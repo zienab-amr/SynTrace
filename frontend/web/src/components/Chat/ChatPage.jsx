@@ -5,7 +5,7 @@ import ChatHeader from './components/ChatHeader.jsx';
 import MessageThread from './components/MessageThread.jsx';
 import ChatComposer from './components/ChatComposer.jsx';
 import ContextPanel from './components/ContextPanel.jsx';
-import { listConversations, getConversationMessages, askAssistant } from '../../services/workspaceService.js';
+import { listConversations, getConversationMessages, askAssistant, deleteConversation } from '../../services/workspaceService.js';
 import { getMeetingPermissions } from '../../services/meetingAIService.js';
 import { suggestedPrompts } from './data/chatDemoData.js';
 import './chat.css';
@@ -111,6 +111,24 @@ function errorText(error) {
   if (error?.name === 'TypeError') return 'Could not reach the SynTrace API. Check that the backend is running and VITE_API_URL points to it.';
   return error?.message || 'The request could not be completed. Please try again.';
 }
+const CHAT_PREFS_STORAGE_KEY = 'syntrace.chat.preferences.v1';
+
+function readChatPreferences() {
+  try {
+    if (typeof window === 'undefined') return {};
+    const value = JSON.parse(window.localStorage.getItem(CHAT_PREFS_STORAGE_KEY) || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
+function applyChatPreferences(conversation, preferences) {
+  if (!conversation) return null;
+  const preference = preferences?.[conversation.id] || {};
+  return { ...conversation, title: preference.title || conversation.title, pinned: Boolean(preference.pinned) };
+}
+function fileSlug(value) {
+  return String(value || 'conversation').toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'conversation';
+}
+
 function newDraft() {
   return {
     id: `draft-${uuid()}`,
@@ -154,10 +172,17 @@ function mapServerMessages(items) {
 
 export default function ChatPage({ currentUser }) {
   const [conversations, setConversations] = useState([]);
+  const [conversationPrefs, setConversationPrefs] = useState(readChatPreferences);
+  const [replyTarget, setReplyTarget] = useState(null);
   const [activeId, setActiveId] = useState(null);
   const [historySearch, setHistorySearch] = useState('');
+  const [historyActionNotice, setHistoryActionNotice] = useState('');
   const [contextOpen, setContextOpen] = useState(false);
+  const [contextMounted, setContextMounted] = useState(false);
+  const [contextClosing, setContextClosing] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [sidebarHidden, setSidebarHidden] = useState(false);
+  const [isCompactChatLayout, setIsCompactChatLayout] = useState(() => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 850px)').matches));
   const [selectedSourceId, setSelectedSourceId] = useState('');
   const [sourceMap, setSourceMap] = useState({});
   const [loadingHistory, setLoadingHistory] = useState(true);
@@ -170,8 +195,44 @@ export default function ChatPage({ currentUser }) {
   const [meetingPermissionLoading, setMeetingPermissionLoading] = useState(true);
   const [meetingPermissionError, setMeetingPermissionError] = useState('');
   const [loadError, setLoadError] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [showLatestButton, setShowLatestButton] = useState(false);
+  const [composerFocusKey, setComposerFocusKey] = useState(0);
+  const shouldStickToBottomRef = useRef(true);
   const threadRef = useRef(null);
-  const activeConversation = conversations.find((item) => item.id === activeId) || null;
+
+  // Keep the sources drawer mounted briefly after closing so it can animate out.
+  useEffect(() => {
+    if (contextOpen) {
+      setContextMounted(true);
+      setContextClosing(false);
+      return undefined;
+    }
+    if (!contextMounted) return undefined;
+    setContextClosing(true);
+    const timer = window.setTimeout(() => {
+      setContextMounted(false);
+      setContextClosing(false);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [contextOpen, contextMounted]);
+
+  useEffect(() => {
+    try { window.localStorage.setItem(CHAT_PREFS_STORAGE_KEY, JSON.stringify(conversationPrefs)); } catch { /* Local conversation organization is an optional convenience. */ }
+    setConversations((current) => current.map((item) => applyChatPreferences(item, conversationPrefs)));
+  }, [conversationPrefs]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const media = window.matchMedia('(max-width: 850px)');
+    const updateLayout = (event) => setIsCompactChatLayout(event.matches);
+    setIsCompactChatLayout(media.matches);
+    media.addEventListener?.('change', updateLayout);
+    return () => media.removeEventListener?.('change', updateLayout);
+  }, []);
+  const activeConversation = applyChatPreferences(conversations.find((item) => item.id === activeId) || null, conversationPrefs);
   const sourceIds = useMemo(() => {
     const ids = (activeConversation?.messages || [])
       .filter((message) => message.role === 'assistant')
@@ -182,6 +243,7 @@ export default function ChatPage({ currentUser }) {
   const userInitials = initialsFor(currentUser);
   const projectName = 'Accessible workspace';
   const canUseMeetingAgent = meetingPermissions.includes('Meetings.UseAgent');
+  const historySidebarExpanded = isCompactChatLayout ? historyOpen : !sidebarHidden;
 
   // Do not send transcript data to older assistant APIs that silently ignore the meeting contract.
   // Normal chat remains available even when the optional Meeting AI contract is not deployed.
@@ -206,7 +268,7 @@ export default function ChatPage({ currentUser }) {
 
   const refreshHistory = async () => {
     const raw = await listConversations();
-    const mapped = unwrapItems(raw, ['conversations']).map(mapConversation).filter((item) => item.id);
+    const mapped = unwrapItems(raw, ['conversations']).map(mapConversation).filter((item) => item.id).map((item) => applyChatPreferences(item, conversationPrefs));
     setConversations((current) => {
       const drafts = current.filter((item) => item.isDraft);
       const byId = new Map(current.filter((item) => !item.isDraft).map((item) => [item.id, item]));
@@ -221,7 +283,7 @@ export default function ChatPage({ currentUser }) {
     listConversations()
       .then((raw) => {
         if (!alive) return;
-        const mapped = unwrapItems(raw, ['conversations']).map(mapConversation).filter((item) => item.id);
+        const mapped = unwrapItems(raw, ['conversations']).map(mapConversation).filter((item) => item.id).map((item) => applyChatPreferences(item, conversationPrefs));
         setConversations(mapped);
         if (mapped.length) setActiveId(mapped[0].id);
       })
@@ -262,26 +324,47 @@ export default function ChatPage({ currentUser }) {
     return () => { alive = false; if (pollTimer) window.clearTimeout(pollTimer); };
   }, [activeId]);
 
+  const lastMessageText = activeConversation?.messages?.[activeConversation.messages.length - 1]?.text;
   useEffect(() => {
     const root = threadRef.current;
-    if (!root) return;
+    if (!root || !shouldStickToBottomRef.current) return;
     root.scrollTo({ top: root.scrollHeight, behavior: 'smooth' });
-  }, [activeId, activeConversation?.messages?.length, sending]);
+    setShowLatestButton(false);
+  }, [activeId, activeConversation?.messages?.length, lastMessageText, sending]);
+
+  const handleThreadScroll = (event) => {
+    const root = event.currentTarget;
+    const atBottom = root.scrollHeight - root.scrollTop - root.clientHeight < 140;
+    shouldStickToBottomRef.current = atBottom;
+    setShowLatestButton(!atBottom);
+  };
+  const scrollToLatest = () => {
+    shouldStickToBottomRef.current = true;
+    threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: 'smooth' });
+    setShowLatestButton(false);
+  };
 
   useEffect(() => {
     const handleKeyDown = (event) => {
-      if (event.key === 'Escape') { setContextOpen(false); setHistoryOpen(false); }
+      if (event.key === 'Escape') {
+        setContextOpen(false);
+        setHistoryOpen(false);
+        if (!deleteBusy) setDeleteTarget(null);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [deleteBusy]);
 
   useEffect(() => {
     if (!visibleSources.some((source) => source.id === selectedSourceId)) setSelectedSourceId(visibleSources[0]?.id || '');
   }, [visibleSources, selectedSourceId]);
 
   const selectConversation = (id) => {
+    shouldStickToBottomRef.current = true;
+    setShowLatestButton(false);
     setMeetingTranscript(''); setMeetingMode(false);
+    setReplyTarget(null);
     setActiveId(id);
     setHistoryOpen(false);
     setContextOpen(false);
@@ -289,7 +372,11 @@ export default function ChatPage({ currentUser }) {
   };
 
   const createConversation = () => {
+    setComposerFocusKey((key) => key + 1);
+    shouldStickToBottomRef.current = true;
+    setShowLatestButton(false);
     setMeetingTranscript(''); setMeetingMode(false);
+    setReplyTarget(null);
     const draft = newDraft();
     setConversations((items) => [draft, ...items]);
     setActiveId(draft.id);
@@ -318,7 +405,7 @@ export default function ChatPage({ currentUser }) {
 
     const tempId = `pending-${uuid()}`;
     const clientMessageId = uuid();
-    const userMessage = { id: `question-${tempId}`, role: 'user', text: question, time: 'Just now' };
+    const userMessage = { id: `question-${tempId}`, role: 'user', text: question, time: 'Just now', replyTo: replyTarget ? { role: replyTarget.role, label: replyTarget.role === 'user' ? 'your message' : 'SynTrace Intelligence', text: String(replyTarget.text || '').slice(0, 220) } : null };
     const pendingMessage = { id: tempId, role: 'assistant', kind: 'pending', text: 'Investigating the records available to your account…', sourceIds: [] };
     const draftId = conversation.id;
     setConversations((items) => items.map((item) => item.id === draftId ? {
@@ -328,6 +415,7 @@ export default function ChatPage({ currentUser }) {
       messages: [...(item.messages || []), userMessage, pendingMessage],
     } : item));
     setSending(true);
+    setReplyTarget(null);
     setLoadError('');
     setContextOpen(false);
 
@@ -343,6 +431,15 @@ export default function ChatPage({ currentUser }) {
       const nestedConversation = read(result, 'conversation', 'Conversation');
       const serverId = read(result, 'conversationId', 'ConversationId') || read(nestedConversation, 'conversationId', 'ConversationId') || read(nestedConversation, 'id', 'Id');
       if (!serverId) throw new Error('The assistant response did not include a saved conversation ID. The answer could not be attached to chat history.');
+      if (conversation.id !== serverId) {
+        setConversationPrefs((current) => {
+          const draftPreference = current[conversation.id];
+          if (!draftPreference) return current;
+          const next = { ...current, [serverId]: { ...(current[serverId] || {}), ...draftPreference } };
+          delete next[conversation.id];
+          return next;
+        });
+      }
       const messageId = read(result, 'messageId', 'MessageId') || read(result, 'id', 'Id') || tempId;
       const links = mapLinks(read(result, 'links', 'Links') || read(result, 'sources', 'Sources'), messageId);
       const answer = read(result, 'answer', 'Answer') || read(result, 'response', 'Response') || read(result, 'content', 'Content') || 'The assistant returned an empty answer.';
@@ -392,6 +489,56 @@ export default function ChatPage({ currentUser }) {
     } finally { setSending(false); }
   };
 
+  const replyToMessage = (message) => {
+    if (!message?.text) return;
+    setReplyTarget(message);
+    setComposerFocusKey((key) => key + 1);
+  };
+
+  const toggleConversationPin = (id) => {
+    setConversationPrefs((current) => ({
+      ...current,
+      [id]: { ...(current[id] || {}), pinned: !current[id]?.pinned },
+    }));
+  };
+
+  const renameConversation = (id, title) => {
+    setConversationPrefs((current) => ({ ...current, [id]: { ...(current[id] || {}), title } }));
+  };
+
+  const exportConversation = async (conversation) => {
+    setHistoryActionNotice('');
+    try {
+      let messages = conversation.messages || [];
+      if (!messages.length && !conversation.isDraft) {
+        const raw = await getConversationMessages(conversation.id);
+        messages = mapServerMessages(raw).messages;
+      }
+      const markdown = [
+        `# ${conversation.title || 'SynTrace conversation'}`,
+        '',
+        `Exported from SynTrace · ${new Date().toLocaleString()}`,
+        '',
+        ...messages.flatMap((message) => [
+          `## ${message.role === 'user' ? 'You' : 'SynTrace Intelligence'}`,
+          '',
+          message.text || '',
+          '',
+        ]),
+      ].join('\n');
+      const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `${fileSlug(conversation.title)}.md`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1200);
+      setHistoryActionNotice(`Exported “${conversation.title}” as Markdown.`);
+    } catch (error) { setHistoryActionNotice(`Could not export this conversation: ${errorText(error)}`); }
+  };
+
   const retryCurrentLoad = async () => {
     setLoadError('');
     if (!activeId || activeConversation?.isDraft) {
@@ -408,21 +555,69 @@ export default function ChatPage({ currentUser }) {
     finally { setLoadingMessages(false); }
   };
 
+  const requestDeleteConversation = (conversation) => {
+    setDeleteTarget(conversation);
+    setDeleteError('');
+  };
+
+  const confirmDeleteConversation = async () => {
+    if (!deleteTarget || deleteBusy) return;
+    const id = deleteTarget.id;
+    setDeleteBusy(true);
+    setDeleteError('');
+    try {
+      if (!deleteTarget.isDraft) await deleteConversation(id);
+      const remaining = conversations.filter((item) => item.id !== id);
+      setConversations(remaining);
+      setConversationPrefs((current) => { const next = { ...current }; delete next[id]; return next; });
+      if (activeId === id) {
+        shouldStickToBottomRef.current = true;
+        setShowLatestButton(false);
+        setActiveId(remaining[0]?.id || null);
+        setContextOpen(false);
+        setReplyTarget(null);
+        setSelectedSourceId('');
+        setMeetingMode(false);
+        setMeetingTranscript('');
+      }
+      setDeleteTarget(null);
+    } catch (error) {
+      setDeleteError(errorText(error));
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const toggleHistorySidebar = () => {
+    if (isCompactChatLayout) {
+      setHistoryOpen((open) => !open);
+      return;
+    }
+    setSidebarHidden((hidden) => !hidden);
+  };
+
   const openSource = (id) => {
     setSelectedSourceId(id);
     setContextOpen(true);
   };
 
   return (
-    <section className={`st-chat-page ${contextOpen ? 'st-chat-page--context-open' : ''} ${historyOpen ? 'st-chat-page--history-open' : ''}`} aria-label="SynTrace AI Assistant">
+    <section className={`st-chat-page ${contextOpen ? 'st-chat-page--context-open' : ''} ${historyOpen ? 'st-chat-page--history-open' : ''} ${sidebarHidden ? 'st-chat-page--sidebar-hidden' : ''}`} aria-label="SynTrace AI Assistant">
       <ChatSidebar
-        conversations={conversations}
+        conversations={conversations.map((item) => applyChatPreferences(item, conversationPrefs))}
         activeId={activeId}
         search={historySearch}
         setSearch={setHistorySearch}
         onSelect={selectConversation}
         onNew={createConversation}
         onClose={() => setHistoryOpen(false)}
+        onDelete={requestDeleteConversation}
+        onTogglePin={toggleConversationPin}
+        onRename={renameConversation}
+        onExport={exportConversation}
+        actionNotice={historyActionNotice}
+        deletingId={deleteBusy ? deleteTarget?.id : sending ? activeId : null}
+        isVisible={isCompactChatLayout ? historyOpen : !sidebarHidden}
       />
 
       <main className="st-chat-main">
@@ -432,18 +627,19 @@ export default function ChatPage({ currentUser }) {
           sourceCount={visibleSources.length}
           onToggleSources={() => setContextOpen((open) => !open)}
           sourcesOpen={contextOpen}
-          onToggleHistory={() => setHistoryOpen((open) => !open)}
+          onToggleHistory={toggleHistorySidebar}
+          sidebarExpanded={historySidebarExpanded}
           onNew={createConversation}
         />
 
-        <div className="st-chat-main__body" ref={threadRef}>
+        <div className="st-chat-main__body" ref={threadRef} onScroll={handleThreadScroll}>
           {loadError && !activeConversation?.messages?.length && (
             <div className="st-chat-load-error" role="alert"><ChatIcon name="info" size={16}/><span>{loadError}</span><button type="button" onClick={retryCurrentLoad}>Retry</button></div>
           )}
           {loadingHistory || loadingMessages ? (
             <div className="st-chat-loading"><span className="st-chat-loading__spinner"/><span>{loadingMessages ? 'Loading conversation…' : 'Loading your conversations…'}</span></div>
           ) : activeConversation?.messages?.length ? (
-            <MessageThread messages={activeConversation.messages} sourceMap={sourceMap} onSourceSelect={openSource} onChoice={sendMessage} userInitials={userInitials}/>
+            <MessageThread messages={activeConversation.messages} sourceMap={sourceMap} onSourceSelect={openSource} onChoice={sendMessage} onRetry={sendMessage} onReply={replyToMessage} retrying={sending} userInitials={userInitials}/>
           ) : (
             <div className="st-chat-welcome">
               <div className="st-chat-welcome__orb"><span><SynTraceMark size={38}/></span></div>
@@ -463,9 +659,10 @@ export default function ChatPage({ currentUser }) {
             </div>
           )}
         </div>
+        {showLatestButton && <button type="button" className="st-chat-scroll-latest" onClick={scrollToLatest}><ChatIcon name="chevronDown" size={15}/>Jump to latest</button>}
 
         <div className="st-chat-main__composer">
-          <div className={`st-chat-meeting-context ${meetingMode ? 'is-open' : ''}`}>
+          {canUseMeetingAgent && <div className={`st-chat-meeting-context ${meetingMode ? 'is-open' : ''}`}>
             <button type="button" className="st-chat-meeting-toggle" onClick={() => setMeetingMode((value) => !value)} aria-expanded={meetingMode} disabled={meetingPermissionLoading || !canUseMeetingAgent} title={!canUseMeetingAgent ? (meetingPermissionError || 'Meeting AI is unavailable for this account.') : 'Attach incremental meeting transcript context'}>
               <ChatIcon name="calendar" size={14}/><span>{meetingPermissionLoading ? 'Checking meeting access…' : meetingMode ? 'Meeting context attached' : 'Add live meeting context'}</span><b>{meetingMode ? '−' : '+'}</b>
             </button>
@@ -479,15 +676,24 @@ export default function ChatPage({ currentUser }) {
                 <button type="button" onClick={() => sendMessage('The meeting is finished. Please wrap it up, submit the transcript for review, and list any questions to carry into the next meeting.')} disabled={sending || !meetingTranscript.trim()} title={!meetingTranscript.trim() ? 'Add the meeting transcript before finishing.' : 'Finish the meeting and submit the current transcript.'}>Finish meeting</button>
               </div>
             </div>}
-          </div>
-          <ChatComposer onSend={sendMessage} disabled={sending} scope={projectName}/>
+          </div>}
+          <ChatComposer onSend={sendMessage} disabled={sending} sending={sending} scope={projectName} focusKey={composerFocusKey} replyTo={replyTarget ? { ...replyTarget, text: String(replyTarget.text || '').slice(0, 220) } : null} onClearReply={() => setReplyTarget(null)}/>
           <div className="st-chat-service-note"><span className="st-chat-status-dot"/> Company-scoped context <i/> Answers use the access granted by your backend role</div>
         </div>
       </main>
 
-      {contextOpen && <button type="button" className="st-chat-context-scrim" aria-label="Close source details" onClick={() => setContextOpen(false)}/>}
-      {contextOpen && <ContextPanel sources={visibleSources} activeSourceId={selectedSourceId} onSelectSource={setSelectedSourceId} onClose={() => setContextOpen(false)} project={projectName}/>}
+      {contextMounted && <button type="button" className={`st-chat-context-scrim ${contextClosing ? 'is-closing' : ''}`} aria-label="Close source details" onClick={() => setContextOpen(false)}/>}
+      {contextMounted && <ContextPanel className={contextClosing ? 'is-closing' : ''} sources={visibleSources} activeSourceId={selectedSourceId} onSelectSource={setSelectedSourceId} onClose={() => setContextOpen(false)} project={projectName}/>}
       {historyOpen && <button type="button" className="st-chat-mobile-scrim" aria-label="Close conversation history" onClick={() => setHistoryOpen(false)}/>}
+      {deleteTarget && <div className="st-chat-confirm-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !deleteBusy) setDeleteTarget(null); }}>
+        <section className="st-chat-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="st-chat-delete-title" aria-describedby="st-chat-delete-description">
+          <span className="st-chat-confirm-dialog__icon"><ChatIcon name="trash" size={19}/></span>
+          <h2 id="st-chat-delete-title">Delete conversation?</h2>
+          <p id="st-chat-delete-description">“{deleteTarget.title}” will be removed from your conversation history. This can’t be undone.</p>
+          {deleteError && <div className="st-chat-confirm-dialog__error" role="alert">{deleteError}</div>}
+          <div className="st-chat-confirm-dialog__actions"><button type="button" onClick={() => setDeleteTarget(null)} disabled={deleteBusy}>Cancel</button><button type="button" className="is-danger" onClick={confirmDeleteConversation} disabled={deleteBusy}>{deleteBusy ? 'Deleting…' : 'Delete conversation'}</button></div>
+        </section>
+      </div>}
     </section>
   );
 }

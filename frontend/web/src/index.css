@@ -122,3 +122,26 @@ button {
   white-space: nowrap;
   border: 0;
 }
+
+button, a, [role="button"] {
+  -webkit-tap-highlight-color: transparent;
+}
+button:active:not(:disabled),
+[role="button"]:active {
+  transform: scale(.975);
+  transition-duration: 90ms !important;
+}
+:focus-visible {
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-theme-transitioning,
+  .st-theme-transitioning body,
+  .st-theme-transitioning #root,
+  .st-theme-transitioning #root *,
+  .st-theme-transitioning #root *::before,
+  .st-theme-transitioning #root *::after {
+    transition-duration: .01ms !important;
+  }
+}

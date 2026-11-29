@@ -11,6 +11,8 @@ export default function ThemeToggle({ className = '' }) {
       className={`theme-toggle ${className}`}
       onClick={toggle}
       aria-label={`Switch to ${next} theme`}
+      aria-pressed={theme === 'light'}
+      data-current-theme={theme}
       title={`Switch to ${next} theme`}
     >
       <svg className="theme-toggle__sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">

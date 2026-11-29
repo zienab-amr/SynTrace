@@ -10,11 +10,11 @@ const iconFor = (type) => ({
   Decision: 'spark',
 }[type] || 'file');
 
-export default function ContextPanel({ sources = [], activeSourceId, onSelectSource, onClose, project }) {
+export default function ContextPanel({ sources = [], activeSourceId, onSelectSource, onClose, project, className = '' }) {
   const activeSource = sources.find((source) => source.id === activeSourceId) || sources[0];
 
   return (
-    <aside className="st-chat-context" aria-label="Cited source records">
+    <aside className={`st-chat-context ${className}`} aria-label="Cited source records">
       <div className="st-chat-context__header">
         <div><span className="st-chat-context__eyebrow">ANSWER REFERENCES</span><h2>Sources</h2><p>Open a record to inspect its available context.</p></div>
         <button type="button" className="st-chat-icon-btn st-chat-context__close" aria-label="Close sources" onClick={onClose}><ChatIcon name="close" size={16}/></button>

@@ -4,31 +4,36 @@ The AI Assistant is maintained as an isolated feature under `src/components/Chat
 
 ## Structure
 
-- `ChatPage.jsx` — page-level state, conversation selection, scope and source drawer state.
-- `chat.css` — all chat-specific layout, responsive behavior and visual styling.
-- `components/ChatSidebar.jsx` — conversation history and search.
-- `components/ChatHeader.jsx` — project scope and chat actions.
-- `components/MessageThread.jsx` — message list.
-- `components/MessageBubble.jsx` — user and assistant message presentation.
-- `components/ChatComposer.jsx` — message input and send behavior.
+- `ChatPage.jsx` — page-level state, conversation selection, source context, reply state and backend orchestration.
+- `chat.css` — chat-specific layout, responsive behavior, motion and styling.
+- `components/ChatSidebar.jsx` — conversation history, search, All/Pinned filters and conversation actions.
+- `components/ChatHeader.jsx` — workspace scope, source panel and chat actions.
+- `components/MessageThread.jsx` — ordered message list and per-message action wiring.
+- `components/MessageBubble.jsx` — user/assistant message actions, copy, reply and retry presentation.
+- `components/MessageContent.jsx` — safe lightweight Markdown rendering for assistant answers.
+- `components/ChatComposer.jsx` — bounded message input, reply preview and send behavior.
 - `components/ContextPanel.jsx` — on-demand source inspector drawer.
 - `components/ChatIcons.jsx` — local SVG icon set.
-- `data/chatDemoData.js` — suggested prompt shortcuts only; conversation history and answers are loaded from the authenticated API.
+- `data/chatDemoData.js` — suggested prompt shortcuts only; history and answers come from the authenticated API.
 
-## Visual behavior
+## Chat behavior
 
-The page uses a focused two-column layout: conversation history and one primary chat canvas. Source details are closed by default and open as an overlay only when a cited source is selected or the Sources action is used. Supporting findings and next steps are collapsed inside each assistant response to avoid repeating information in the conversation and source inspector.
-
-The feature inherits the global SynTrace theme tokens from `src/index.css` and includes local fallbacks. It does not require an additional package.
+- Conversation history is searchable and filterable by All or Pinned.
+- Pinning and display-name overrides are stored locally in this browser. Rename is explicitly local-only because the current API has no conversation-rename endpoint.
+- Any loaded conversation can be exported as Markdown. If a conversation is not loaded, its messages are fetched from the existing messages endpoint before export.
+- Conversations can be deleted through the existing backend DELETE endpoint, with a confirmation step.
+- Each user and assistant message has a Reply action. It opens a contextual reply preview in the composer and sends the follow-up inside the same backend conversation, preserving the existing server-side thread context. The API does not expose a distinct reply-to-message relationship, so the quote annotation is a client-side presentation detail.
+- Assistant answers render headings, lists, tables, quotes, fenced code and safe HTTP(S) links without injecting HTML.
+- Error replies can be retried through the normal assistant ask endpoint.
+- The message reading column and composer share the same desktop width; on narrow screens both use the available width.
 
 ## Backend integration
 
-Conversation history is loaded from `GET /api/assistant/conversations`, message history from `GET /api/assistant/conversations/{id}/messages`, and new turns are sent to `POST /api/assistant/ask`. The frontend does not fabricate assistant answers. Draft conversations remain local until the backend returns a persisted conversation ID; only persisted IDs are used for history requests. Source references are rendered from the links returned by the assistant API.
+The chat uses only the currently available endpoints:
 
+- `GET /api/assistant/conversations`
+- `GET /api/assistant/conversations/{id}/messages`
+- `POST /api/assistant/ask`
+- `DELETE /api/assistant/conversations/{id}`
 
-## Workspace integration and brand usage
-
-- The chat route fills the existing workspace viewport; it no longer adds a second outer card, border, shadow, or rounded frame inside the rounded application shell.
-- Workspace padding is cleared only while `.st-chat-page` is the direct workspace view.
-- All SynTrace marks in the chat use the existing `/assets/syntrace-mark.webp` brand asset from `public/assets`; no replacement mark is drawn in the chat feature.
-- Chat-specific styles and components remain inside this folder.
+No unverified message-reaction, attachment-upload, server-side rename, or cancel-generation endpoints are assumed. The frontend does not fabricate assistant answers. Source references come from the assistant service response.

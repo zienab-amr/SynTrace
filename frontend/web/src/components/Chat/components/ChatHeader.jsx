@@ -1,11 +1,19 @@
 import ChatIcon from './ChatIcons.jsx';
 
-export default function ChatHeader({ title, sourceCount = 0, onToggleSources, sourcesOpen, onToggleHistory, onNew }) {
+export default function ChatHeader({ title, sourceCount = 0, onToggleSources, sourcesOpen, onToggleHistory, sidebarExpanded = true, onNew }) {
   return (
     <header className="st-chat-header">
       <div className="st-chat-header__title-group">
-        <button type="button" className="st-chat-icon-btn st-chat-mobile-menu" onClick={onToggleHistory} aria-label="Open conversations">
-          <ChatIcon name="menu" size={18}/>
+        <button
+          type="button"
+          className={`st-chat-icon-btn st-chat-history-toggle ${sidebarExpanded ? 'is-expanded' : 'is-collapsed'}`}
+          onClick={onToggleHistory}
+          aria-label={sidebarExpanded ? 'Hide conversation history' : 'Show conversation history'}
+          aria-expanded={sidebarExpanded}
+          aria-controls="st-chat-conversation-history"
+          title={sidebarExpanded ? 'Hide conversation history' : 'Show conversation history'}
+        >
+          <ChatIcon name="panel" size={18}/>
         </button>
         <div className="st-chat-header__titles">
           <span className="st-chat-header__eyebrow">SYNTRACE / INTELLIGENCE</span>

@@ -34,6 +34,14 @@ const paths = {
   history: <><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></>,
   pencil: <><path d="m4 16.5-.8 4.3 4.3-.8L19 8.5a2.8 2.8 0 0 0-4-4L4 16.5Z"/><path d="m13.5 6.5 4 4"/></>,
   messageSquare: <><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-6.5A7.5 7.5 0 1 1 20 11.5Z"/></>,
+  retry: <><path d="M20 7v5h-5"/><path d="M20 12a8 8 0 1 1-2.3-5.7L20 9"/></>,
+  trash: <><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></>,
+  arrowUp: <><path d="M12 19V5M5 12l7-7 7 7"/></>,
+  moreVertical: <><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></>,
+  chevronDown: <path d="m6 9 6 6 6-6"/>,
+  pin: <><path d="m16 3 5 5-4 1-4 5-1 4-2-2-2-2-2-2 4-1 5-4Z"/><path d="m9 15-5 6"/></>,
+  download: <><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M4 17v3h16v-3"/></>,
+  reply: <><path d="m9 10-5 4 5 4"/><path d="M4 14h9a7 7 0 0 1 7 7"/></>,
 };
 
 export default function ChatIcon({ name, size = 18, strokeWidth = 1.7, className = '' }) {

@@ -18,10 +18,26 @@ function readStored() {
 let stored = readStored();
 const resolve = () => stored ?? (media.matches ? 'light' : 'dark');
 let current = resolve();
+let transitionTimer = null;
+let transitionFrame = null;
 
 function apply() {
   current = resolve();
-  document.documentElement.dataset.theme = current;
+  const root = document.documentElement;
+  const themeChanged = root.dataset.theme !== current;
+  if (themeChanged) {
+    root.classList.add('st-theme-transitioning');
+    window.clearTimeout(transitionTimer);
+    if (transitionFrame !== null) window.cancelAnimationFrame(transitionFrame);
+  }
+  // The original controller updated React subscribers but never changed the
+  // document attribute. Every theme token and light/dark selector depends on it.
+  root.dataset.theme = current;
+  if (themeChanged) {
+    window.requestAnimationFrame(() => {
+      transitionTimer = window.setTimeout(() => root.classList.remove('st-theme-transitioning'), 660);
+    });
+  }
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', current === 'light' ? '#ebf5ff' : '#071329');
   listeners.forEach((listener) => listener({ resolved: current, chosen: stored }));
