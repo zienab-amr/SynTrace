@@ -10,6 +10,7 @@ import 'package:syntrace/features/onboarding/data/onboarding_service.dart';
 import 'package:syntrace/features/role/data/roles_repository.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/core/cache/cache_operation_lock.dart';
 
 import 'onboarding_state.dart';
 
@@ -215,7 +216,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
     final user = CurrentUserService.instance.user;
 
     final scope = CacheScope.fromCurrentUser();
-    if (user == null || scope == null) return;
+    if (user == null || !user.isAdmin || scope == null) return;
     final guard = CacheSessionGuard.capture(scope);
 
     final pendingMembers = current.data.teamMembers
@@ -301,10 +302,18 @@ class OnboardingCubit extends Cubit<OnboardingState> {
         teamMembers: <Map<String, String>>[],
       );
 
-      await OnboardingService.instance.saveData(completedData);
-
-      if (isClosed || !guard.isValid) return;
-      await SecureStorageService.instance.saveOnboardingCompleted(true);
+      // Save completion for the same tenant/account, never for a new login.
+      await CacheOperationLock.instance.run(() async {
+        guard.ensureValid();
+        await OnboardingService.instance.saveData(completedData);
+        guard.ensureValid();
+        final storage = SecureStorageService.instance;
+        await storage.saveOnboardingCompleted(true);
+        guard.ensureValid();
+        if (await storage.getOnboardingCompleted() != true) {
+          throw StateError('Workspace setup completion was not saved.');
+        }
+      });
 
       if (isClosed || !guard.isValid) return;
 
