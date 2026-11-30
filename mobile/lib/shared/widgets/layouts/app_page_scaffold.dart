@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
-import 'package:syntrace/core/router/routes.dart';
+import 'page_navigation_policy.dart';
 import 'package:syntrace/core/theme/app_icons.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
 import 'package:syntrace/core/theme/app_text_styles.dart';
@@ -43,6 +43,16 @@ class AppPageScaffold extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final isMobile = constraints.maxWidth < 600;
+            String? path;
+            if (GoRouter.maybeOf(context) != null) {
+              try {
+                path = GoRouterState.of(context).matchedLocation;
+              } catch (_) {
+                path = GoRouter.maybeOf(context)?.routeInformationProvider.value.uri.path;
+              }
+            }
+            final secondary = PageNavigationPolicy.isSecondary(path);
+            final pageBack = showBackButton || secondary;
 
             final horizontalPadding = isMobile
                 ? AppSpacing.mobilePage
@@ -67,7 +77,7 @@ class AppPageScaffold extends StatelessWidget {
                       title: title,
                       subtitle: subtitle,
                       actions: actions ?? const [],
-                      showBackButton: showBackButton,
+                      showBackButton: pageBack,
                       onBack: onBack,
                       isMobile: isMobile,
                       horizontalPadding: horizontalPadding,
@@ -149,7 +159,10 @@ class _PageHeader extends StatelessWidget {
     if (context.canPop()) {
       context.pop();
     } else {
-      context.go(AppRoutes.projects);
+      final router = GoRouter.maybeOf(context);
+      if (router != null) {
+        router.go(PageNavigationPolicy.fallback(router.routeInformationProvider.value.uri.path));
+      }
     }
   }
 
@@ -196,7 +209,7 @@ class _PageHeader extends StatelessWidget {
         if (description != null && description.isNotEmpty)
           Padding(
             padding: EdgeInsets.only(
-              left: showBackButton ? 48 : 0,
+              left: 0,
               top: AppSpacing.xs,
             ),
             child: Text(
