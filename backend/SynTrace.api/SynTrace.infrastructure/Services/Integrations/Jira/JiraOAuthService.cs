@@ -65,7 +65,7 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             _logger = logger;
         }
 
-        public async Task<string> ConnectJira()
+        public async Task<string> ConnectJira(ClientPlatform platform = ClientPlatform.Flutter)
         {
             var companyId = _currentTenant.CompanyId;
             var checkExistingConnection = await _jiraOAuthConnectionRepository.CheckConnection(companyId);
@@ -75,7 +75,7 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             }
 
             var state = await _oauthStateRepository.CreateAsync(
-                IntegrationProvider.Jira, OAuthStatePurpose.Company, companyId, _currentEmployee.EmployeeId);
+                IntegrationProvider.Jira, OAuthStatePurpose.Company, companyId, _currentEmployee.EmployeeId, platform: platform);
 
             return CreateAuthorizationUrl(state);
         }
@@ -143,7 +143,8 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
                 return new JiraOAuthCallbackResponse(
                     true,
                     pendingId,
-                    "Choose the Jira site for your company."
+                    "Choose the Jira site for your company.",
+                    oauthState.Platform
                 );
             }
 
@@ -195,7 +196,8 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
                 return new JiraOAuthCallbackResponse(
                     false,
                     null,
-                    "Employee Jira connection completed."
+                    "Employee Jira connection completed.",
+                    oauthState.Platform
                 );
             }
 
@@ -203,7 +205,7 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
                 "Unsupported Jira connection type.");
         }
 
-        public async Task<string> ConnectEmployeeJira()
+        public async Task<string> ConnectEmployeeJira(ClientPlatform platform = ClientPlatform.Flutter)
         {
             var companyId = _currentTenant.CompanyId;
             var employeeId = _currentEmployee.EmployeeId;
@@ -230,7 +232,7 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             }
 
             var state = await _oauthStateRepository.CreateAsync(
-                IntegrationProvider.Jira, OAuthStatePurpose.Employee, companyId, employeeId);
+                IntegrationProvider.Jira, OAuthStatePurpose.Employee, companyId, employeeId, platform: platform);
 
             return CreateAuthorizationUrl(state);
         }

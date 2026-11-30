@@ -27,7 +27,7 @@ public sealed class GitHubOAuthService(
     IGitHubSyncTrigger sync,
     IOptions<GitHubOAuthOptions> options) : IGitHubOAuthService
 {
-    public async Task<GitHubConnectResponse> StartAsync(GitHubConnectMode mode, CancellationToken ct)
+    public async Task<GitHubConnectResponse> StartAsync(GitHubConnectMode mode, CancellationToken ct, ClientPlatform platform = ClientPlatform.Flutter)
     {
         var config = ValidOAuthOptions();
         var company = tenant.CompanyId;
@@ -37,7 +37,7 @@ public sealed class GitHubOAuthService(
 
         var installation = mode == GitHubConnectMode.InstallCompany;
         var verifier = installation ? null : GitHubApiClient.Base64Url(RandomNumberGenerator.GetBytes(32));
-        var state = await states.CreateAsync(IntegrationProvider.GitHub, purpose, company, actor, verifier, ct);
+        var state = await states.CreateAsync(IntegrationProvider.GitHub, purpose, company, actor, verifier, ct, platform);
 
         if (installation)
         {
@@ -67,7 +67,7 @@ public sealed class GitHubOAuthService(
         await EnsureActorAsync(flow.CompanyId, flow.EmployeeId, flow.Purpose, ct);
 
         if (flow.Purpose == OAuthStatePurpose.Company && setupAction == "request" && string.IsNullOrWhiteSpace(code))
-            return new GitHubCallbackResponse("awaiting-approval", null);
+            return new GitHubCallbackResponse("awaiting-approval", null, flow.Platform);
         if (string.IsNullOrWhiteSpace(code) || code.Length > 1024)
             throw new GitHubIntegrationException("GitHub did not return an authorization code.", 400);
 
@@ -81,7 +81,7 @@ public sealed class GitHubOAuthService(
         {
             installations = await EligibleInstallationsAsync(config.AppId, userToken, user.Id, ct);
             if (installations.Count == 0)
-                return new GitHubCallbackResponse("no-eligible-installations", null);
+                return new GitHubCallbackResponse("no-eligible-installations", null, flow.Platform);
         }
 
         var proof = GitHubApiClient.Base64Url(RandomNumberGenerator.GetBytes(32));
@@ -99,7 +99,7 @@ public sealed class GitHubOAuthService(
             ExpiresAt = now.AddMinutes(5)
         });
         await db.SaveChangesAsync(ct);
-        return new GitHubCallbackResponse("confirm", proof);
+        return new GitHubCallbackResponse("confirm", proof, flow.Platform);
     }
 
     public async Task<GitHubPendingConnection> PendingAsync(string completionId, CancellationToken ct)

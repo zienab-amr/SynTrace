@@ -1,8 +1,8 @@
+using SynTrace.Domain.Enums;
 using System.Net;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
-using Microsoft.Extensions.Options;
 using SynTrace.Application.Contracts.Integrations.GitHub;
 using SynTrace.Infrastructure.Integrations.GitHub;
 
@@ -14,21 +14,32 @@ namespace SynTrace_api.Controllers;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class GitHubOAuthController(
     IGitHubOAuthService github,
-    IOptions<GitHubOAuthOptions> options) : ControllerBase
+    IConfiguration configuration,
+    SynTrace.Domain.Interfaces.IOAuthStateRepository oauthStates) : ControllerBase
 {
     [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
     [HttpGet("connect")]
-    public Task<IActionResult> ConnectCompany(CancellationToken ct) =>
-        RunAsync(async () => Ok(await github.StartAsync(GitHubConnectMode.InstallCompany, ct)), ct);
+    public Task<IActionResult> ConnectCompany(CancellationToken ct, [FromQuery] string? platform = null) =>
+        StartAsync(GitHubConnectMode.InstallCompany, platform, ct);
 
     [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
     [HttpGet("authorize-company")]
-    public Task<IActionResult> AuthorizeExistingCompanyInstallation(CancellationToken ct) =>
-        RunAsync(async () => Ok(await github.StartAsync(GitHubConnectMode.ExistingCompanyInstallation, ct)), ct);
+    public Task<IActionResult> AuthorizeExistingCompanyInstallation(CancellationToken ct, [FromQuery] string? platform = null) =>
+        StartAsync(GitHubConnectMode.ExistingCompanyInstallation, platform, ct);
 
     [HttpGet("connect-employee")]
-    public Task<IActionResult> ConnectEmployee(CancellationToken ct) =>
-        RunAsync(async () => Ok(await github.StartAsync(GitHubConnectMode.EmployeeIdentity, ct)), ct);
+    public Task<IActionResult> ConnectEmployee(CancellationToken ct, [FromQuery] string? platform = null) =>
+        StartAsync(GitHubConnectMode.EmployeeIdentity, platform, ct);
+
+    private Task<IActionResult> StartAsync(GitHubConnectMode mode, string? platform, CancellationToken ct) =>
+        RunAsync(async () =>
+        {
+            if (!OAuthFrontendRedirectResolver.TryParsePlatform(platform, out var client))
+                return BadRequest(new { message = "Unsupported client platform." });
+            if (OAuthFrontendRedirectResolver.Resolve(configuration, IntegrationProvider.GitHub, client) is null)
+                return StatusCode(503, new { message = "GitHub frontend callback is not configured." });
+            return Ok(await github.StartAsync(mode, ct, client));
+        }, ct);
 
     [AllowAnonymous]
     [HttpGet("callback")]
@@ -38,17 +49,20 @@ public sealed class GitHubOAuthController(
         {
             Response.Headers["Referrer-Policy"] = "no-referrer";
             if (!string.IsNullOrWhiteSpace(error))
-                return BadRequest(new { message = "GitHub authorization was cancelled or denied." });
+            {
+                if (string.IsNullOrWhiteSpace(state)) return BadRequest(new { message = "Missing OAuth state." });
+                var cancelled = await oauthStates.TryConsumeAsync(state, IntegrationProvider.GitHub, cancellationToken: ct);
+                if (cancelled is null) return BadRequest(new { message = "Invalid or expired OAuth state." });
+                var target = OAuthFrontendRedirectResolver.Resolve(configuration, IntegrationProvider.GitHub, cancelled.Platform);
+                if (target is null) return StatusCode(503, new { message = "GitHub frontend callback is not configured." });
+                return Redirect(QueryHelpers.AddQueryString(target, "status", "cancelled"));
+            }
             if (string.IsNullOrWhiteSpace(state) || state.Length > 128)
                 return BadRequest(new { message = "GitHub did not return a valid linking state." });
 
             var result = await github.CallbackAsync(state, code, setupAction, ct);
-            var destination = options.Value.FrontendRedirectUri;
-            if (string.IsNullOrEmpty(destination))
-                return Ok(result);
-            if (!Uri.TryCreate(destination, UriKind.Absolute, out var frontend) ||
-                !(frontend.Scheme == Uri.UriSchemeHttps || (frontend.Scheme == Uri.UriSchemeHttp && frontend.IsLoopback)) ||
-                !string.IsNullOrEmpty(frontend.UserInfo))
+            var destination = OAuthFrontendRedirectResolver.Resolve(configuration, IntegrationProvider.GitHub, result.Platform);
+            if (destination is null)
             {
                 return StatusCode(503, new { message = "The GitHub completion page is not configured." });
             }

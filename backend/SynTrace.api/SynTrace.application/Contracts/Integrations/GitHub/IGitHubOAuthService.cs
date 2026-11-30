@@ -1,3 +1,4 @@
+using SynTrace.Domain.Enums;
 namespace SynTrace.Application.Contracts.Integrations.GitHub;
 
 public enum GitHubConnectMode
@@ -8,7 +9,7 @@ public enum GitHubConnectMode
 }
 
 public sealed record GitHubConnectResponse(string Url);
-public sealed record GitHubCallbackResponse(string Status, string? CompletionId);
+public sealed record GitHubCallbackResponse(string Status, string? CompletionId, ClientPlatform Platform = ClientPlatform.Flutter);
 public sealed record GitHubInstallationOption(long InstallationId, long AccountId, string AccountLogin, string AccountType, int? RepositoryCount);
 public sealed record GitHubPendingConnection(string Kind, string GitHubLogin, IReadOnlyList<GitHubInstallationOption> Installations);
 public sealed record GitHubRepositoryOption(long RepositoryId, string Owner, string Name, string FullName, string? DefaultBranch, bool IsPrivate);
@@ -18,7 +19,7 @@ public sealed record GitHubProjectStatus(string ProjectId, string? BindingId, lo
 
 public interface IGitHubOAuthService
 {
-    Task<GitHubConnectResponse> StartAsync(GitHubConnectMode mode, CancellationToken cancellationToken);
+    Task<GitHubConnectResponse> StartAsync(GitHubConnectMode mode, CancellationToken cancellationToken, ClientPlatform platform = ClientPlatform.Flutter);
     Task<GitHubCallbackResponse> CallbackAsync(string state, string? code, string? setupAction, CancellationToken cancellationToken);
     Task<GitHubPendingConnection> PendingAsync(string completionId, CancellationToken cancellationToken);
     Task CompleteAsync(string completionId, long? installationId, CancellationToken cancellationToken);

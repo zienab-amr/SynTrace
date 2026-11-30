@@ -47,15 +47,20 @@ internal static class OAuthStateChecks
         await CheckProviderPurposeAndVerifierAsync(db, repository);
         await CheckLegacyJiraAndExpirationAsync(db, repository);
         await CheckConcurrentConsumptionAsync(repository, options, protection);
+        var reactJira = await repository.CreateAsync(IntegrationProvider.Jira, OAuthStatePurpose.Company, CompanyId, EmployeeId, platform: ClientPlatform.React);
+        Expect((await repository.TryConsumeAsync(reactJira, IntegrationProvider.Jira))?.Platform == ClientPlatform.React, "Jira preserves the React platform.");
+        var defaultGitHub = await repository.CreateAsync(IntegrationProvider.GitHub, OAuthStatePurpose.Employee, CompanyId, EmployeeId);
+        Expect((await repository.TryConsumeAsync(defaultGitHub, IntegrationProvider.GitHub))?.Platform == ClientPlatform.Flutter, "Old callers default to Flutter.");
     }
 
     private static async Task CheckProviderPurposeAndVerifierAsync(SynTraceDbContext db, IOAuthStateRepository repository)
     {
         const string verifier = "isolated-test-verifier-for-pkce-round-trip-2026";
         var state = await repository.CreateAsync(IntegrationProvider.GitHub, OAuthStatePurpose.Employee,
-            CompanyId, EmployeeId, verifier);
+            CompanyId, EmployeeId, verifier, platform: ClientPlatform.React);
 
         var stored = await db.OAuthStates.AsNoTracking().SingleAsync(row => row.StateHash == Hash(state));
+        Expect(stored.Platform == ClientPlatform.React, "The originating React platform is persisted.");
         Expect(stored.StateHash != state, "Only a hash of the outgoing state value is stored.");
         Expect(!string.IsNullOrEmpty(stored.EncryptedCodeVerifier) && stored.EncryptedCodeVerifier != verifier,
             "The PKCE verifier is protected in storage.");
@@ -67,7 +72,7 @@ internal static class OAuthStateChecks
 
         var result = await repository.TryConsumeAsync(state, IntegrationProvider.GitHub, OAuthStatePurpose.Employee);
         Expect(result is { CompanyId: CompanyId, EmployeeId: EmployeeId, Purpose: OAuthStatePurpose.Employee }
-            && result.CodeVerifier == verifier, "The matching callback receives the original actor and PKCE verifier.");
+            && result.CodeVerifier == verifier && result.Platform == ClientPlatform.React, "The matching callback receives the original actor and PKCE verifier.");
         Expect(await repository.TryConsumeAsync(state, IntegrationProvider.GitHub) is null,
             "A completed state cannot be consumed again.");
     }
@@ -83,7 +88,7 @@ internal static class OAuthStateChecks
         db.ChangeTracker.Clear();
 
         var result = await repository.TryConsumeAsync(legacyState, IntegrationProvider.Jira);
-        Expect(result is { CompanyId: CompanyId, EmployeeId: EmployeeId, Purpose: OAuthStatePurpose.Company, CodeVerifier: null },
+        Expect(result is { CompanyId: CompanyId, EmployeeId: EmployeeId, Purpose: OAuthStatePurpose.Company, CodeVerifier: null, Platform: ClientPlatform.Flutter },
             "A migrated Jira state using the old wire format still resolves to its original purpose and actor.");
         Expect(await repository.TryConsumeAsync(expiredState, IntegrationProvider.Jira) is null,
             "Expired state never completes a callback.");

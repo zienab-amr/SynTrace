@@ -15,7 +15,7 @@ namespace SynTrace.Application.Features.Integrations.Jira.Commands.ConnectEmploy
         }
         public async Task<string> Handle(ConnectEmployeeJiraCommand request, CancellationToken cancellationToken)
         {
-            return await _jiraOAuthService.ConnectEmployeeJira();
+            return await _jiraOAuthService.ConnectEmployeeJira(request.Platform);
         }
     }
 }

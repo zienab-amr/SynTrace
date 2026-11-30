@@ -1,3 +1,4 @@
+using SynTrace.Domain.Enums;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -59,9 +60,10 @@ internal static class GitHubOAuthChecks
                 actor, actor, new ProjectIntegrationAccess(db), new GitHubApiClient(new ClientFactory(client), config, cache),
                 new SyncTrigger(), config);
 
-            var start = await service.StartAsync(GitHubConnectMode.InstallCompany, default);
+            var start = await service.StartAsync(GitHubConnectMode.InstallCompany, default, ClientPlatform.React);
             Expect(new Uri(start.Url).AbsolutePath == "/apps/syntrace-test/installations/new", "Admin installation URL");
             var callback = await service.CallbackAsync(State(start.Url), "admin-code", null, default);
+            if (callback.Platform != ClientPlatform.React) throw new InvalidOperationException("GitHub callback lost the originating React platform.");
             var proof = callback.CompletionId ?? throw new InvalidOperationException("Missing confirmation ID");
             Expect(callback.Status == "confirm" && !await db.Set<GitHubConnection>().AnyAsync(), "The callback waits for authenticated confirmation");
             var choice = await service.PendingAsync(proof, default);
@@ -80,6 +82,7 @@ internal static class GitHubOAuthChecks
             var parameters = QueryHelpers.ParseQuery(new Uri(start.Url).Query);
             Expect(parameters.ContainsKey("code_challenge") && !parameters.ContainsKey("scope"), "Employee OAuth uses PKCE and App permissions");
             callback = await service.CallbackAsync(State(start.Url), "employee-code", null, default);
+            if (callback.Platform != ClientPlatform.Flutter) throw new InvalidOperationException("GitHub legacy caller must default to Flutter.");
             await service.CompleteAsync(callback.CompletionId!, null, default);
             var identity = await service.EmployeeStatusAsync(default);
             Expect(transport.EmployeeCodeVerifierFound && identity is { Connected: true, GitHubUserId: 700, GitHubLogin: "employee-test" },

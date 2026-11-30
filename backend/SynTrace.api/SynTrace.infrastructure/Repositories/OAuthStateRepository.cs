@@ -27,10 +27,13 @@ public sealed class OAuthStateRepository : IOAuthStateRepository
         string companyId,
         string employeeId,
         string? codeVerifier = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ClientPlatform platform = ClientPlatform.Flutter)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(companyId);
         ArgumentException.ThrowIfNullOrWhiteSpace(employeeId);
+
+        if (!Enum.IsDefined(platform)) throw new ArgumentOutOfRangeException(nameof(platform));
 
         var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         _context.OAuthStates.Add(new OAuthState
@@ -38,6 +41,7 @@ public sealed class OAuthStateRepository : IOAuthStateRepository
             StateHash = ComputeHash(state),
             Provider = provider,
             Purpose = purpose,
+            Platform = platform,
             CompanyId = companyId,
             EmployeeId = employeeId,
             EncryptedCodeVerifier = codeVerifier is null ? null : _codeVerifierProtector.Protect(codeVerifier),
@@ -74,7 +78,7 @@ public sealed class OAuthStateRepository : IOAuthStateRepository
             return null;
 
         var result = await matchingState.AsNoTracking()
-            .Select(row => new { row.CompanyId, row.EmployeeId, row.Purpose, row.EncryptedCodeVerifier })
+            .Select(row => new { row.CompanyId, row.EmployeeId, row.Purpose, row.EncryptedCodeVerifier, row.Platform })
             .SingleOrDefaultAsync(cancellationToken);
 
         if (result is null)
@@ -84,7 +88,7 @@ public sealed class OAuthStateRepository : IOAuthStateRepository
             ? null
             : _codeVerifierProtector.Unprotect(result.EncryptedCodeVerifier);
 
-        return new ConsumedOAuthState(result.CompanyId, result.EmployeeId, result.Purpose, codeVerifier);
+        return new ConsumedOAuthState(result.CompanyId, result.EmployeeId, result.Purpose, codeVerifier, result.Platform);
     }
 
     private static string ComputeHash(string state) =>

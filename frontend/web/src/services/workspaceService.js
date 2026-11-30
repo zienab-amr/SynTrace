@@ -103,7 +103,7 @@ export async function getWorkspaceSnapshot() {
 }
 
 export async function connectJira() {
-  return unwrapPayload(await request(ENDPOINTS.jiraConnect));
+  return unwrapPayload(await request(`${ENDPOINTS.jiraConnect}?platform=react`));
 }
 
 export async function getPendingJiraSites(pendingId) {
@@ -149,7 +149,7 @@ export function reviewKnowledgeSource(sourceId, version, decisions, publish = tr
   });
 }
 
-export function connectGitHub() { return request(ENDPOINTS.githubConnect); }
+export function connectGitHub() { return request(`${ENDPOINTS.githubConnect}?platform=react`); }
 export async function getGitHubPending(completionId) { return unwrapPayload(await request(ENDPOINTS.githubPending(completionId))); }
 export function completeGitHubConnection(payload) { return request(ENDPOINTS.githubComplete, { method: 'POST', body: payload }); }
 export async function getGitHubRepositories() { return unwrapArray(await request(ENDPOINTS.githubRepositories)); }
