@@ -23,3 +23,6 @@ Console.WriteLine("Internal employee identity mapping checks passed.");
 
 await MeetingContractChecks.RunAsync();
 Console.WriteLine("Meeting contract checks passed.");
+
+await ConversationHistoryChecks.RunAsync();
+Console.WriteLine("Conversation history ownership and CQRS checks passed.");
