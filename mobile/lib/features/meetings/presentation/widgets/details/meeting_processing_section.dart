@@ -121,8 +121,9 @@ class MeetingProcessingSection extends StatelessWidget {
   ) {
     switch (status) {
       case KnowledgeSourceStatus.pendingExtraction:
-        return 'Your meeting notes are waiting for '
-            'or undergoing AI processing.';
+        return 'Your meeting notes are waiting for AI processing.';
+      case KnowledgeSourceStatus.processing:
+        return 'AI is analyzing your meeting notes.';
 
       case KnowledgeSourceStatus.extractionFailed:
         return 'The meeting could not be processed. '

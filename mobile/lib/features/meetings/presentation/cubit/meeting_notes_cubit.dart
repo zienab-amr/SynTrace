@@ -25,6 +25,14 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
   String? _clientId;
   String? _projectId;
   String? _selectedMeetingId;
+  MeetingListFilters _filters = const MeetingListFilters();
+
+  MeetingListFilters get filters => _filters;
+
+  Future<void> applyFilters(MeetingListFilters filters) async {
+    if (isClosed || state.isMutating || state.isRefreshing || _isFetchingList) return;
+    await loadMeetings(clientId: _clientId, projectId: _projectId, filters: filters);
+  }
 
   void _safeEmit(MeetingNotesState newState) {
     if (!isClosed) emit(newState);
@@ -55,11 +63,14 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
   Future<void> loadMeetings({
     String? clientId,
     String? projectId,
+    MeetingListFilters? filters,
     bool silent = false,
   }) async {
     if (isClosed) return;
 
-    final filtersChanged = _clientId != clientId || _projectId != projectId;
+    final filtersChanged = _clientId != clientId || _projectId != projectId ||
+        (filters != null && filters != _filters);
+    _filters = filters ?? _filters;
 
     final revision = ++_listRevision;
 
@@ -84,9 +95,10 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
     }
 
     try {
-      final meetings = await _repository.getMeetings(
+      final meetings = await _repository.getFilteredMeetings(
         clientId: clientId,
         projectId: projectId,
+        filters: _filters,
       );
 
       if (isClosed || revision != _listRevision) return;
@@ -247,7 +259,8 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
 
   bool _matchesFilters(KnowledgeSourceSummary meeting) {
     return (_clientId == null || meeting.clientId == _clientId) &&
-        (_projectId == null || meeting.projectId == _projectId);
+        (_projectId == null || meeting.projectId == _projectId) &&
+        _filters.matches(meeting);
   }
 
   // Load Meeting Details
@@ -292,7 +305,7 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
 
       final updatedMeetings = state.meetings.map(
         (meeting) => meeting.id == id ? details.source : meeting,
-      );
+      ).where(_matchesFilters);
 
       _safeEmit(
         state.copyWith(
@@ -420,7 +433,8 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
 
       final message = MeetingNotesRepository.getErrorMessage(error);
 
-      if (_isAccessError(error) && _selectedMeetingId == id) {
+      final conflict = error is DioException && error.response?.statusCode == 409;
+      if ((_isAccessError(error) || conflict) && _selectedMeetingId == id) {
         await loadMeetingDetails(id);
       }
 

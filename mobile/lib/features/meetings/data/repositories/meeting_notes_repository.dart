@@ -39,12 +39,31 @@ class MeetingNotesRepository {
     String? projectId,
     int skip = 0,
     int take = 100,
+  }) => getFilteredSources(clientId: clientId, projectId: projectId, skip: skip, take: take);
+
+  Future<List<KnowledgeSourceSummary>> getFilteredSources({
+    String? clientId,
+    String? projectId,
+    KnowledgeSourceKind? kind,
+    KnowledgeSourceStatus? status,
+    KnowledgeMeetingMode? meetingMode,
+    KnowledgeMeetingSourceType? meetingSourceType,
+    DateTime? meetingFrom,
+    DateTime? meetingTo,
+    int skip = 0,
+    int take = 100,
   }) async {
     final response = await _api.get(
       ApiEndpoints.knowledgeSources,
       queryParameters: {
         if (clientId != null) 'clientId': clientId,
         if (projectId != null) 'projectId': projectId,
+        if (kind != null) 'kind': kind.value,
+        if (status != null) 'status': status.value,
+        if (meetingMode != null) 'meetingMode': meetingMode.value,
+        if (meetingSourceType != null) 'meetingSourceType': meetingSourceType.value,
+        if (meetingFrom != null) 'meetingFrom': meetingFrom.toUtc().toIso8601String(),
+        if (meetingTo != null) 'meetingTo': meetingTo.toUtc().toIso8601String(),
         'skip': skip,
         'take': take,
       },
@@ -76,9 +95,10 @@ class MeetingNotesRepository {
     var skip = 0;
 
     while (true) {
-      final sources = await getSources(
+      final sources = await getFilteredSources(
         clientId: clientId,
         projectId: projectId,
+        kind: KnowledgeSourceKind.meetingNotes,
         skip: skip,
         take: pageSize,
       );
@@ -96,6 +116,51 @@ class MeetingNotesRepository {
   // ═══════════════════════════════════════════
   // Create Meeting
   // ═══════════════════════════════════════════
+
+  Future<List<KnowledgeSourceSummary>> getFilteredMeetings({
+    String? clientId,
+    String? projectId,
+    required MeetingListFilters filters,
+  }) async {
+    if (!filters.isActive) {
+      return getMeetings(clientId: clientId, projectId: projectId);
+    }
+    final meetings = <KnowledgeSourceSummary>[];
+    const pageSize = 100;
+    var skip = 0;
+    while (true) {
+      final page = await getFilteredSources(
+        clientId: clientId,
+        projectId: projectId,
+        kind: KnowledgeSourceKind.meetingNotes,
+        status: filters.status,
+        meetingMode: filters.mode,
+        meetingSourceType: filters.sourceType,
+        meetingFrom: filters.from,
+        meetingTo: filters.toExclusive,
+        skip: skip,
+        take: pageSize,
+      );
+      meetings.addAll(page.where((item) => item.isMeeting));
+      if (page.length < pageSize) break;
+      skip += page.length;
+    }
+    return meetings;
+  }
+
+  Future<KnowledgeSourceSummary> addVersion(
+    String id, AddKnowledgeVersionRequest request,
+  ) async {
+    final response = await _api.post(
+      ApiEndpoints.knowledgeSourceVersions(id),
+      data: request.toJson(),
+      options: Options(extra: {'allow_retry': false}),
+    );
+    _ensureSuccess(response);
+    return KnowledgeSourceSummary.fromJson(
+      Map<String, dynamic>.from(response.data as Map),
+    );
+  }
 
   Future<KnowledgeSourceSummary> createMeeting(
     CreateKnowledgeSourceRequest request,
@@ -150,6 +215,7 @@ class MeetingNotesRepository {
   }) async {
     final response = await _api.post(
       ApiEndpoints.knowledgeSourceRetry(id, version),
+      options: Options(extra: {'allow_retry': false}),
     );
 
     _ensureSuccess(response);
