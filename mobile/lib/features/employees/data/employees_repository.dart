@@ -8,6 +8,7 @@ import 'package:syntrace/core/network/api_client.dart';
 import 'package:syntrace/core/network/api_endpoints.dart';
 import 'package:syntrace/core/network/api_response.dart';
 import 'models/employee_model.dart';
+import 'models/employee_role_set.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 
@@ -261,6 +262,68 @@ class EmployeesRepository {
     }
   }
 
+  String _roleSetPath(String employeeId) =>
+      '/employees/${Uri.encodeComponent(employeeId)}/roles';
+
+  ApiResponse<EmployeeRoleSet> _roleSetFailure(int? status) => ApiResponse.failure(
+    statusCode: status,
+    message: switch (status) {
+      401 => 'Your session has expired. Sign in again.',
+      403 => 'Access denied. You cannot manage this member’s roles.',
+      404 => 'Employee, role or role-management endpoint not found.',
+      409 => 'The role set changed or the change is not allowed. Review the refreshed roles.',
+      400 => 'The role selection was rejected. Review the available roles.',
+      _ => 'Request not confirmed. Refresh before trying again.',
+    },
+  );
+
+  Future<ApiResponse<EmployeeRoleSet>> getAssignedRoles(String employeeId) async {
+    try {
+      final scope = CacheScope.fromCurrentUser();
+      if (scope == null || CurrentUserService.instance.user?.isAdmin != true ||
+          employeeId.isEmpty || employeeId == scope.userId) {
+        return _roleSetFailure(403);
+      }
+      final guard = CacheSessionGuard.capture(scope);
+      final response = await ApiClient.instance.get(
+        _roleSetPath(employeeId),
+        options: Options(extra: {'auth_generation': guard.generation, 'allow_retry': false}),
+      );
+      guard.ensureValid();
+      if (response.statusCode != 200) return _roleSetFailure(response.statusCode);
+      return ApiResponse.success(data: EmployeeRoleSet.fromJson(response.data, employeeId: employeeId));
+    } on DioException catch (e) {
+      return _roleSetFailure(e.response?.statusCode);
+    } catch (_) {
+      return _roleSetFailure(null);
+    }
+  }
+
+  Future<ApiResponse<EmployeeRoleSet>> replaceAssignedRoles(
+      EmployeeRoleSet snapshot, Set<String> roleIds) async {
+    try {
+      final body = snapshot.replacementBody(roleIds);
+      final guard = await _prepareMutation(snapshot.employeeId);
+      guard.ensureValid();
+      final response = await ApiClient.instance.put(
+        _roleSetPath(snapshot.employeeId),
+        data: body,
+        options: Options(extra: {'auth_generation': guard.generation, 'allow_retry': false}),
+      );
+      guard.ensureValid();
+      if (response.statusCode != 200) return _roleSetFailure(response.statusCode);
+      final saved = EmployeeRoleSet.fromJson(response.data, employeeId: snapshot.employeeId);
+      try { await _afterMutation(guard); } catch (_) {}
+      guard.ensureValid();
+      return ApiResponse.success(data: saved);
+    } on DioException catch (e) {
+      return _roleSetFailure(e.response?.statusCode);
+    } catch (_) {
+      return _roleSetFailure(null);
+    }
+  }
+
+  // Legacy operation retained for compatibility; the member editor uses the role-set API.
   Future<ApiResponse<bool>> changeRole(
     String employeeId,
     String newRole, {

@@ -336,7 +336,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
         children: [
           const AppSectionHeader(
             title: 'Workspace access',
-            subtitle: 'Assign a role to this member.',
+            subtitle: 'Choose the initial role. Add or remove additional roles in Team members after creating the account.',
           ),
           const SizedBox(height: 20),
           if (_loadingRoles) const LinearProgressIndicator(),
@@ -349,7 +349,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
             initialValue: _selectedRole,
             isExpanded: true,
             decoration: const InputDecoration(
-              labelText: 'Workspace role',
+              labelText: 'Initial role',
               prefixIcon: Icon(Icons.shield_outlined),
             ),
             items: _roles.map((role) {

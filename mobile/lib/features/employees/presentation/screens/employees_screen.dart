@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/features/role/data/roles_repository.dart';
+import '../../data/employees_repository.dart';
+import '../widgets/employee_roles_dialog.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'package:syntrace/core/models/user_model.dart';
@@ -85,40 +89,30 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
     final scope = CacheScope.fromCurrentUser();
     if (scope == null || !cubit.canManage || cubit.isBusy) return;
     final guard = CacheSessionGuard.capture(scope);
-    if (employee.rolesById.length != employee.roleNames.length) {
-      _showMessage('Refresh the directory to verify existing role IDs.');
-      return;
-    }
-    final result = await RolesRepository().getAllRoles();
-    if (!mounted || !guard.isValid || !cubit.canManage) return;
-    if (!result.success) {
-      _showMessage('Unable to load workspace roles.');
-      return;
-    }
-    final roles = <String, String>{
-      for (final r in result.data ?? [])
-        if (!employee.rolesById.containsKey(r.id)) r.id: r.name,
-    };
-    if (roles.isEmpty) {
-      _showMessage('No replacement roles available.');
-      return;
-    }
-    final selection = await showDialog<(String?, String)>(
+    if (employee.id.isEmpty || employee.id == scope.userId ||
+        cubit.state is! EmployeesLoaded || (cubit.state as EmployeesLoaded).isFromCache) return;
+    final repository = EmployeesRepository();
+    final success = await showDialog<bool>(
       context: context,
-      builder: (_) => _ChangeRoleDialog(employee: employee, roles: roles),
+      barrierDismissible: false,
+      builder: (_) => EmployeeRolesDialog(
+        memberName: employee.fullName,
+        isAuthorized: () => guard.isValid && cubit.canManage,
+        loadAssigned: () => repository.getAssignedRoles(employee.id),
+        loadAvailable: () async {
+          guard.ensureValid();
+          final result = await RolesRepository().getAllRoles();
+          guard.ensureValid();
+          if (!result.success || result.data == null) throw StateError(result.message);
+          return {for (final role in result.data!) role.id: role.name};
+        },
+        save: (snapshot, ids) => repository.replaceAssignedRoles(snapshot, ids),
+      ),
     );
-    if (!mounted || !guard.isValid || selection == null) return;
-    final success = await cubit.changeRole(
-      employee.id,
-      selection.$2,
-      previousRoleId: selection.$1,
-    );
-
+    if (!mounted || !guard.isValid || !cubit.canManage) return;
+    await cubit.refresh();
     if (!mounted || !guard.isValid) return;
-
-    if (success) {
-      _showMessage('Member role updated.');
-    }
+    if (success == true) _showMessage('Member roles updated.');
   }
 
   Future<void> _deleteMember(EmployeeModel employee) async {
@@ -181,7 +175,17 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
         final isAdmin = user.role == UserRole.admin;
 
         return Scaffold(
-          appBar: AppBar(title: const Text('Team members')),
+          appBar: AppBar(
+            leading: IconButton(
+              tooltip: 'Back',
+              icon: const Icon(Icons.arrow_back_rounded),
+              onPressed: () {
+                if (context.canPop()) { context.pop(); }
+                else { context.go(AppRoutes.workspace); }
+              },
+            ),
+            title: const Text('Team members'),
+          ),
           body: SafeArea(
             child: BlocBuilder<EmployeesCubit, EmployeesState>(
               builder: (context, state) {
@@ -272,7 +276,7 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
       return _query.isEmpty ||
           employee.fullName.toLowerCase().contains(_query) ||
           employee.email.toLowerCase().contains(_query) ||
-          employee.role.toLowerCase().contains(_query);
+          employee.roleNames.any((role) => workspaceRoleLabel(role).toLowerCase().contains(_query));
     }).toList();
 
     if (employees.isEmpty) {
@@ -391,13 +395,14 @@ class _EmployeeCard extends StatelessWidget {
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    AppStatusBadge(
-                      label: employee.role,
-                      tone: employee.role.toLowerCase() == 'admin'
-                          ? AppStatusTone.info
-                          : AppStatusTone.neutral,
-                      showDot: false,
-                    ),
+                    if (employee.roleNames.isEmpty)
+                      const AppStatusBadge(label: 'No roles', tone: AppStatusTone.neutral, showDot: false),
+                    for (final role in employee.roleNames)
+                      AppStatusBadge(
+                        label: workspaceRoleLabel(role),
+                        tone: role.trim().toLowerCase() == 'admin' ? AppStatusTone.info : AppStatusTone.neutral,
+                        showDot: false,
+                      ),
                     if (isCurrentUser)
                       const AppStatusBadge(
                         label: 'You',
@@ -418,7 +423,7 @@ class _EmployeeCard extends StatelessWidget {
                 if (value == 'delete') onDelete();
               },
               itemBuilder: (_) => [
-                const PopupMenuItem(value: 'role', child: Text('Change role')),
+                const PopupMenuItem(value: 'role', child: Text('Manage roles')),
                 PopupMenuItem(
                   value: 'delete',
                   child: Text(
@@ -432,70 +437,6 @@ class _EmployeeCard extends StatelessWidget {
       ),
     );
   }
-}
-
-class _ChangeRoleDialog extends StatefulWidget {
-  final EmployeeModel employee;
-  final Map<String, String> roles;
-  const _ChangeRoleDialog({required this.employee, required this.roles});
-  @override
-  State<_ChangeRoleDialog> createState() => _ChangeRoleDialogState();
-}
-
-class _ChangeRoleDialogState extends State<_ChangeRoleDialog> {
-  String? previous;
-  String? next;
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(
-      widget.employee.rolesById.isEmpty
-          ? 'Assign workspace role'
-          : 'Replace workspace role',
-    ),
-    content: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(widget.employee.fullName),
-          if (widget.employee.rolesById.isNotEmpty)
-            DropdownButtonFormField<String>(
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Existing role'),
-              items: widget.employee.rolesById.entries
-                  .map(
-                    (e) => DropdownMenuItem(value: e.key, child: Text(e.value)),
-                  )
-                  .toList(),
-              onChanged: (v) => setState(() => previous = v),
-            ),
-          DropdownButtonFormField<String>(
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Replacement role'),
-            items: widget.roles.entries
-                .map(
-                  (e) => DropdownMenuItem(value: e.key, child: Text(e.value)),
-                )
-                .toList(),
-            onChanged: (v) => setState(() => next = v),
-          ),
-        ],
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
-      ),
-      TextButton(
-        onPressed:
-            (widget.employee.rolesById.isNotEmpty && previous == null) ||
-                next == null
-            ? null
-            : () => Navigator.pop(context, (previous, next!)),
-        child: Text(widget.employee.rolesById.isEmpty ? 'Assign' : 'Replace'),
-      ),
-    ],
-  );
 }
 
 class _EmployeesFeedback extends StatelessWidget {
