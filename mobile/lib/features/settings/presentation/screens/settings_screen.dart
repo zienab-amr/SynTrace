@@ -31,7 +31,9 @@ enum _SettingsSection {
 }
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, this.openIntegrations = false});
+
+  final bool openIntegrations;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -79,6 +81,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.openIntegrations) {
+      _selectedSection = _SettingsSection.integrations;
+    }
 
     context.read<JiraCubit>().loadIntegrations();
     context.read<GitHubCubit>().loadIntegrations();

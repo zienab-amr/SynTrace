@@ -41,7 +41,7 @@ class _GitHubCallbackScreenState extends State<GitHubCallbackScreen> {
   void _goToSettings() {
     if (_navigated || !mounted) return;
     _navigated = true;
-    context.go(AppRoutes.settings);
+    context.go('${AppRoutes.settings}?tab=integrations');
   }
 
   void _showInstallations(GitHubInstallationSelectionRequired state) {

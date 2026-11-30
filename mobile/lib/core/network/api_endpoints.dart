@@ -110,6 +110,7 @@ class ApiEndpoints {
   static const String jiraAdminWebhookStatus =
       '/integrations/jira/admin-webhook/status';
   static const String jiraDisconnect = '/integrations/jira/connection';
+  static const String jiraDisconnectEmployee = '/integrations/jira/employee';
   static const String jiraCallback = '/integrations/Jira/callback';
   static String jiraWebhook(String connectionId) =>
       '/integrations/jira/webhook/$connectionId';

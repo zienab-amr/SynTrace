@@ -34,6 +34,7 @@ class GitHubSection extends StatelessWidget {
           );
         }
         final integration = current.single;
+        final cleanup = cubit.companyCleanupStatus;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -46,7 +47,25 @@ class GitHubSection extends StatelessWidget {
                   ? cubit.disconnectGitHub
                   : null,
             ),
-            if (integration.status == IntegrationStatus.unknown ||
+            if (cleanup != null &&
+                integration.status != IntegrationStatus.unknown &&
+                integration.status != IntegrationStatus.connecting)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  '${cleanup.label}${integration.isFromCache ? " (last saved)" : ""}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            if (cubit.usesCompanyConnection &&
+                integration.canModify &&
+                integration.status == IntegrationStatus.disconnected)
+              TextButton(
+                onPressed: () => cubit.connectGitHub(authorizeExisting: true),
+                child: const Text('Authorize existing GitHub installation'),
+              ),
+            if (cleanup?.isPending == true ||
+                integration.status == IntegrationStatus.unknown ||
                 integration.isFromCache ||
                 integration.status == IntegrationStatus.connecting)
               TextButton(

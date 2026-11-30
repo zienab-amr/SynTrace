@@ -15,12 +15,21 @@ class GitHubRepository {
       authorizeExisting
           ? ApiEndpoints.githubAuthorizeCompany
           : ApiEndpoints.githubConnect,
+      queryParameters: const {'platform': 'flutter'},
+      options: Options(extra: {'allow_retry': false}),
     );
   }
 
   Future<Response> startGitHubEmployeeConnection() {
-    return _apiClient.get(ApiEndpoints.githubConnectEmployee);
+    return _apiClient.get(
+      ApiEndpoints.githubConnectEmployee,
+      queryParameters: const {'platform': 'flutter'},
+      options: Options(extra: {'allow_retry': false}),
+    );
   }
+
+  Future<Response> getEmployeeIdentity() =>
+      _apiClient.get(ApiEndpoints.myIntegrationIdentities);
 
   Future<Response> getGitHubCompanyStatus() =>
       _apiClient.get(ApiEndpoints.githubCompany);
