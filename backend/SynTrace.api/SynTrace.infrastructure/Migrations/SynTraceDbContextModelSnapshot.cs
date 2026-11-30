@@ -904,6 +904,9 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("Platform")
+                        .HasColumnType("int");
+
                     b.Property<int>("Provider")
                         .HasColumnType("int");
 

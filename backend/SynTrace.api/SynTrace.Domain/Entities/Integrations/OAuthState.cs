@@ -8,6 +8,7 @@ public sealed class OAuthState
     public string StateHash { get; set; } = string.Empty;
     public IntegrationProvider Provider { get; set; }
     public OAuthStatePurpose Purpose { get; set; }
+    public ClientPlatform Platform { get; set; } = ClientPlatform.Flutter;
     public string CompanyId { get; set; } = string.Empty;
     public Company Company { get; set; } = null!;
     public string EmployeeId { get; set; } = string.Empty;

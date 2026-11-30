@@ -10,7 +10,8 @@ public interface IOAuthStateRepository
         string companyId,
         string employeeId,
         string? codeVerifier = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        ClientPlatform platform = ClientPlatform.Flutter);
 
     Task<ConsumedOAuthState?> TryConsumeAsync(
         string state,
@@ -23,4 +24,5 @@ public sealed record ConsumedOAuthState(
     string CompanyId,
     string EmployeeId,
     OAuthStatePurpose Purpose,
-    string? CodeVerifier);
+    string? CodeVerifier,
+    ClientPlatform Platform = ClientPlatform.Flutter);
