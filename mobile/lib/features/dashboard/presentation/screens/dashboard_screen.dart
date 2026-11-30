@@ -84,7 +84,7 @@ class _DashboardContent extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
             child: Center(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 720),
+                constraints: const BoxConstraints(maxWidth: 1180),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -112,6 +112,10 @@ class _DashboardContent extends StatelessWidget {
   }
 
   Widget _buildLoaded(BuildContext context, DashboardLoaded loaded) {
+    final summary = DashboardWorkspaceSummary(data: loaded.data, isAdmin: user.isAdmin);
+    final projects = DashboardProjectsSection(data: loaded.data,
+        isAdmin: user.isAdmin, onRetry: onRefresh);
+    final map = DashboardWorkspaceMap(projectCount: loaded.data.totalProjects);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -119,31 +123,26 @@ class _DashboardContent extends StatelessWidget {
           const LinearProgressIndicator(minHeight: 2),
           const SizedBox(height: 12),
         ],
-
-        if (loaded.isFromCache &&
-            (loaded.data.projects != null ||
-                loaded.data.teamMembersCount != null)) ...[
+        if (loaded.isFromCache && (loaded.data.projects != null || loaded.data.teamMembersCount != null)) ...[
           const Text('Workspace may include saved data · Pull to refresh'),
           const SizedBox(height: 12),
         ],
-
-        DashboardWorkspaceMap(projectCount: loaded.data.totalProjects),
-
+        summary,
         const SizedBox(height: 20),
-
-        DashboardWorkspaceSummary(data: loaded.data, isAdmin: user.isAdmin),
-
-        const SizedBox(height: 18),
-
-        const Divider(height: 1),
-
-        const SizedBox(height: 14),
-
-        DashboardProjectsSection(
-          data: loaded.data,
-          isAdmin: user.isAdmin,
-          onRetry: onRefresh,
-        ),
+        LayoutBuilder(builder: (context, constraints) {
+          if (constraints.maxWidth >= 740) {
+            return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(flex: 6, child: projects),
+              const SizedBox(width: 20),
+              Expanded(flex: 4, child: map),
+            ]);
+          }
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            projects,
+            const SizedBox(height: 20),
+            map,
+          ]);
+        }),
       ],
     );
   }

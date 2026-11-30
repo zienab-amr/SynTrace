@@ -114,7 +114,7 @@ class _DashboardWorkspaceMapState extends State<DashboardWorkspaceMap>
                 label: 'Workspace with $count available projects',
                 child: ExcludeSemantics(
                   child: SizedBox(
-                    height: 205,
+                    height: 132,
                     width: double.infinity,
                     child: RepaintBoundary(
                       child: CustomPaint(

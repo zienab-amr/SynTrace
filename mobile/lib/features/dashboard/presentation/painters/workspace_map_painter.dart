@@ -23,7 +23,7 @@ class WorkspaceMapPainter extends CustomPainter {
 
     final center = Offset(size.width / 2, size.height / 2);
 
-    final radius = math.min(size.width, size.height) * 0.32;
+    final radius = math.min(size.width, size.height) * 0.37;
 
     final progress = animation.value;
 
