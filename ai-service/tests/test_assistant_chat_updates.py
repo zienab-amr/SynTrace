@@ -22,9 +22,59 @@ class Recorder:
         return {"status": "ok", "answer": "stub", "links": []}
 
 
-class ChatContractTests:
+class ChatContractTests(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(ai_service.app)
+
+    def test_standalone_social_messages_do_not_need_workspace_services(self):
+        for question in ("hii", "how are you?", "صباح الخير", "ezayak", "thanks"):
+            recorder = Recorder()
+            result = self.ask(recorder, {"question": question}).json()
+            self.assertEqual(result["source"], "chat")
+            self.assertTrue(result["answer"])
+            self.assertFalse(recorder.asked or recorder.prompts)
+
+    def test_definition_does_not_consume_a_project_question(self):
+        recorder = Recorder()
+        reply = self.ask(recorder, {"question": "Explain what a blocker is in one sentence."}).json()
+        self.assertEqual(reply["source"], "general")
+        self.assertIn("stops work", reply["answer"])
+        self.assertFalse(recorder.asked)
+        self.ask(recorder, {"question": "What is a blocker in SYNT-12?", "history": []})
+        self.assertTrue(recorder.asked)
+
+    def test_draft_preserves_supplied_ticket_and_never_searches_or_sends(self):
+        from syntrace_ai.assistant import general
+        q = "Write an email to the client that ABC-12 will be two days late"
+        self.assertTrue(general.supplied_writing_request(q))
+        self.assertFalse(general.supplied_writing_request("Write a message to the team summarizing the sprint"))
+        with patch.object(agent, "_complete", return_value="ABC-99 will be two days late"):
+            self.assertIsNone(general.write_from_message(q))
+
+    def test_status_and_latest_commit_read_both_scoped_sources(self):
+        from syntrace_ai.graph import query_engine as graph
+        from syntrace_ai.github import github_graph
+        ctx = graph.AccessContext("test", ("ABC",), syntrace_projects=("p1",))
+        card = {"key": "ABC-12", "status": "In Progress", "url": "https://example.test/ABC-12"}
+        commit = {"sha": "abc1234", "date": "2026-11-01", "url": "https://example.test/abc1234"}
+        with patch.object(graph, "get_workitem_card", return_value=card), \
+             patch.object(github_graph, "activity", return_value={"commits": [commit]}) as activity:
+            result = agent._ticket_field_answer("What is the Jira status of ABC-12 and what was its last commit?", ctx)
+        activity.assert_called_once_with(ctx, graph.run_query, key="ABC-12", kind="commit", limit=1)
+        self.assertIn("In Progress", result["answer"])
+        self.assertIn("abc1234", result["answer"])
+        self.assertEqual(len(result["links"]), 2)
+
+    def test_ticket_change_preserves_question(self):
+        from syntrace_ai.assistant import conversation
+        turns = conversation.from_history([("Who is assigned to ABC-12?", "ABC-12 is assigned to Sara.")])
+        self.assertEqual(conversation.standalone("What about ABC-13?", turns), "Who is assigned to ABC-13?")
+        self.assertIn("ABC-12", conversation.standalone("And what is its status now?", turns))
+
+    def test_personal_ticket_request_after_greeting_needs_identity(self):
+        result = self.ask(Recorder(), {"question": "Hi, which tickets are assigned to me?"}).json()
+        self.assertEqual(result["source"], "clarification")
+        self.assertIn("Jira identity", result["answer"])
 
     def ask(self, recorder, data):
         with patch.dict(os.environ, {"AI_API_KEY": "test-key"}), \

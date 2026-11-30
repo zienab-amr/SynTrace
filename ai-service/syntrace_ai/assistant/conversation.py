@@ -211,6 +211,12 @@ _CAPS = re.compile(r"\b[A-Z][A-Z0-9]{2,}\b")
 
 def standalone(question, turns, complete=None):
     """The question to answer: the follow-up rewritten with what it refers to, or the question itself."""
+    # "What about B-2?" changes the ticket but retains the preceding question's field.
+    topic = re.fullmatch(r"(?:what about |طب و\s*)([A-Z][A-Z0-9_]*-\d+)[?؟.! ]*", question.strip(), re.I)
+    if turns and topic:
+        previous = turns[-1][1]
+        if len(ag.KEY_RE.findall(previous.upper())) == 1:
+            return re.sub(ag.KEY_RE.pattern, topic.group(1).upper(), previous, flags=re.I)
     # A question that names a ticket already says what it is about, and needs no model call.
     if not turns or ag.KEY_RE.search(question.upper()):
         return question
@@ -228,6 +234,14 @@ def standalone(question, turns, complete=None):
             rf"(?<![\w.-]){re.escape(project)}(?![\w.-])", previous_question, re.IGNORECASE
         ):
             return corrected
+    # Resolve singular follow-ups only when their immediate referent is unambiguous.
+    current = question.casefold().strip().rstrip("?؟.! ")
+    if re.fullmatch(r"(?:and )?(?:what(?: is|'s) its (?:status|priority)(?: now)?|who worked on it before|"
+                    r"the comments|the commits)|ومين اشتغل عليها قبله|والـ? ?status بتاعتها إيه دلوقتي|"
+                    r"والكومنتس|والـ? ?commits", current):
+        keys = turns[-1][3]
+        if len(keys) == 1:
+            return f"{question} ({keys[0]})"
     commit_keys = commit_followup_keys(question, turns)
     if len(commit_keys) == 1:
         return f"{question} ({commit_keys[0]})"

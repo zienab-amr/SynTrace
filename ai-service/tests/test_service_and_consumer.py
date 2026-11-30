@@ -346,13 +346,13 @@ class ProcessorTests(unittest.TestCase):
                 patch.object(ag, "_complete", lambda p: next(replies)):
             result = ag.generate_answer_result("what are story points?", ctx)
         self.assertIn("effort", result["answer"])
-        self.assertIn("not from your Jira data", result["answer"])
+        self.assertEqual(result["source"], "general")
         with patch.object(ag, "answer_key_question", lambda q, c: [{"type": "no_key_found"}]), \
                 patch.object(ag, "_complete", lambda p: '{"kind":"chat"}'):
-            self.assertIn("SynTrace", ag.generate_answer_result("hi", ctx)["answer"])
+            self.assertIn(ag.generate_answer_result("hi", ctx)["answer"], ("Hey!", "Hi there!"))
         with patch.object(ag, "answer_key_question", lambda q, c: [{"type": "no_key_found"}]), \
                 patch.object(ag, "_complete", lambda p: '{"kind":"thanks"}'):
-            self.assertIn("العفو", ag.generate_answer_result("شكرا", ctx)["answer"])
+            self.assertIn(ag.generate_answer_result("شكرا", ctx)["answer"], ("العفو!", "تحت أمرك!"))
         with patch.object(ag, "answer_key_question", lambda q, c: [{"type": "no_key_found"}]), \
                 patch.object(ag, "_complete", lambda p: '{"kind":"action"}'):
             self.assertIn("read-only", ag.generate_answer_result("اعمل تذكرة", ctx)["answer"])
@@ -711,7 +711,7 @@ class ProcessorTests(unittest.TestCase):
         from syntrace_ai.graph import query_engine as qe
         ctx = qe.AccessContext("t", ("AAA",))
         plans = iter(['{"kind":"compound","questions":["one?","two?"]}',
-                      '{"kind":"chat"}', '{"kind":"compound","questions":["x?","y?"]}'])
+                      '{"kind":"chat"}', 'I can help you explore your project.', '{"kind":"compound","questions":["x?","y?"]}'])
         with patch.object(ag, "_complete", lambda p: next(plans)), \
                 patch.object(ag, "_agent_result", lambda q, c: None), \
                 patch.object(ag, "_open_question_result", lambda q, c, s=None: {"status": "ok", "answer": "searched", "links": []}):

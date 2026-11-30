@@ -218,10 +218,47 @@ def ask(request: AskRequest, x_internal_api_key: Optional[str] = Header(default=
     from syntrace_ai.assistant import timing
     timer = timing.begin()
     started = cancel.start(correlation, ASK_DEADLINE)
+    def local_reply(text, source):
+        cancel.check()
+        if not history_sent:
+            conversation.remember(request.company_id, request.employee_id, request.conversation_id,
+                                  question, text, [])
+        timing.end(timer)
+        return AskResponse(status="ok", answer=text, links=[], correlation_id=correlation, source=source)
+
     try:
         cancel.check()   # cancelled before it started
         from syntrace_ai.assistant import general
         if not (request.quoted_excerpts or request.added_to):
+            if not request.transcript:
+                social = general.social_reply(question, turns[-1][2] if turns else "")
+                if social:
+                    return local_reply(social, "chat")
+                if general.asks_about_assistant(question):
+                    reply = general.chat_result(question, _is_arabic(question))
+                    cancel.check()
+                    return local_reply(reply["answer"], "chat")
+                if general.supplied_writing_request(question):
+                    draft = general.write_from_message(question)
+                    cancel.check()
+                    if draft:
+                        return local_reply(draft, "general")
+                    raise HTTPException(503, "Draft generation is unavailable; please retry.")
+                workspace_info = general.workspace_question(question, ctx)
+                if workspace_info:
+                    return local_reply(workspace_info, "general")
+                definition = general.concept_definition(question)
+                if definition:
+                    return local_reply(definition, "general")
+                clarification = general.personal_ticket_scope(question, ctx)
+                if (not ctx.allowed_projects and not ctx.syntrace_projects and
+                        general.KEY_RE.search(question.upper()) and
+                        re.search(r"\b(?:status|assigned|commit)\b|حالتها|المسؤول", question, re.I)):
+                    clarification = ("مفيش مشروع متاح لحسابك أقدر أراجع فيه التذكرة دي."
+                                     if _is_arabic(question) else
+                                     "I don’t have a project in scope where I can check that ticket.")
+                if clarification:
+                    return local_reply(clarification, "clarification")
             identity = general.profile_answer(question, request.employee_display_name)
             if identity:
                 timing.end(timer)
