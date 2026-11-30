@@ -135,13 +135,18 @@ internal sealed class GitHubSyncWorkStep(GitHubSyncStore store, GitHubSyncSource
                 break;
 
             case "code":
-                if (repo.HeadSha != state.TargetHeadSha)
+                if (repo.HeadSha != state.TargetHeadSha ||
+                    !string.Equals(repo.Owner, job.Binding.Owner, StringComparison.Ordinal) ||
+                    !string.Equals(repo.Name, job.Binding.Name, StringComparison.Ordinal) ||
+                    !string.Equals(repo.DefaultBranch, job.Binding.DefaultBranch, StringComparison.Ordinal))
                 {
+                    // Metadata can change while commits/PRs are being paged. Re-read it
+                    // before completing a snapshot, even when both branches share a SHA.
                     await store.ResetTargetAsync(work, ct);
                     return;
                 }
 
-                if (repo.HeadSha == state.LastIndexedHeadSha && state.LastSuccessAtUtc.HasValue)
+                if (repo.HeadSha is not null && repo.HeadSha == state.LastIndexedHeadSha && state.LastSuccessAtUtc.HasValue)
                 {
                     await store.ApplyAsync(work, "start", 1, repo.HeadSha, [], options.Value.ReconcileHours, null, ct);
                     return;
@@ -155,7 +160,10 @@ internal sealed class GitHubSyncWorkStep(GitHubSyncStore store, GitHubSyncSource
                     await store.RevokeAsync(work, ct);
                     return;
                 }
-                if (current.HeadSha != repo.HeadSha)
+                if (current.HeadSha != repo.HeadSha ||
+                    !string.Equals(current.Owner, repo.Owner, StringComparison.Ordinal) ||
+                    !string.Equals(current.Name, repo.Name, StringComparison.Ordinal) ||
+                    !string.Equals(current.DefaultBranch, repo.DefaultBranch, StringComparison.Ordinal))
                 {
                     await store.ResetTargetAsync(work, ct);
                     return;

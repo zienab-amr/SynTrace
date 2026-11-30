@@ -112,6 +112,10 @@ internal sealed class GitHubWebhookQueue(
             var failure = ex.GetType().Name;
             if (failure.Length > 80) failure = failure[..80];
             var retryAt = exhausted ? DateTime.UtcNow : DateTime.UtcNow.AddSeconds(RetryDelaySeconds(row.ProcessingAttempts));
+            // Installation events can call GitHub directly. Keep their durable retry
+            // schedule at or beyond Retry-After / X-RateLimit-Reset as well.
+            if (!exhausted && ex is GitHubApiException { RetryAtUtc: { } providerRetry } && providerRetry > retryAt)
+                retryAt = providerRetry;
             await ProcessingLease(id, lease).ExecuteUpdateAsync(u => u
                 .SetProperty(x => x.NextDispatchAtUtc, retryAt)
                 .SetProperty(x => x.ProcessingNotBeforeUtc, retryAt)

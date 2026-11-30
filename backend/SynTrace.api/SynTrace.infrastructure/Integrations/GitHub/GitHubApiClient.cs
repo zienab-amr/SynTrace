@@ -138,6 +138,11 @@ public sealed class GitHubApiClient(
             {
                 retryAt = DateTimeOffset.FromUnixTimeSeconds(reset);
             }
+            // GitHub recommends waiting at least one minute for a secondary rate limit
+            // without Retry-After. 429 is throttling; a 403 can also mean denied access.
+            // A conservative delay for an ambiguous 403 avoids a rapid retry loop.
+            if (retryAt is null && response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.Forbidden)
+                retryAt = DateTimeOffset.UtcNow.AddMinutes(1);
             throw new GitHubApiException("GitHub rejected or could not complete the request.", response.StatusCode, retryAt?.UtcDateTime);
         }
 

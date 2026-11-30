@@ -38,10 +38,11 @@ internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationRe
             .Select(b => b.Id);
 
         var manual = eventName == "syntrace_mapping" && action == "resync";
+        // Resync can reset a checkpoint, but must not bypass a provider-imposed retry window.
         await Sync.Where(x => !x.Revoked && bindingIds.Contains(x.BindingId))
             .ExecuteUpdateAsync(s => s
                 .SetProperty(x => x.RequestedVersion, x => x.RequestedVersion + 1)
-                .SetProperty(x => x.DueAtUtc, x => manual || x.LastFailure == null ? now : x.DueAtUtc)
+                .SetProperty(x => x.DueAtUtc, x => x.LastFailure == null || x.DueAtUtc <= now ? now : x.DueAtUtc)
                 .SetProperty(x => x.LastIndexedHeadSha, x => manual ? null : x.LastIndexedHeadSha)
                 .SetProperty(x => x.Phase, x => manual ? "start" : x.Phase)
                 .SetProperty(x => x.NextPage, x => manual ? 1 : x.NextPage)
@@ -65,7 +66,8 @@ internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationRe
         {
             var token = Guid.NewGuid().ToString("N");
             var changed = await Sync.Where(x => x.BindingId == bindingId && !x.Revoked
-                        && (x.LeaseUntilUtc == null || x.LeaseUntilUtc <= now))
+                        && (x.LeaseUntilUtc == null || x.LeaseUntilUtc <= now)
+                        && (x.DueAtUtc <= now || Bindings.IgnoreQueryFilters().Any(b => b.Id == x.BindingId && !b.IsActive)))
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.LeaseToken, token)
                     .SetProperty(x => x.LeaseUntilUtc, now.AddMinutes(30))
                     .SetProperty(x => x.RequestedVersion, x => x.Phase == "start" && x.RequestedVersion == x.CompletedVersion
@@ -129,6 +131,9 @@ internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationRe
                 var branch = repository.String("defaultBranch");
                 if (binding.Owner != owner || binding.Name != name || binding.DefaultBranch != branch)
                 {
+                    // The code payload includes repository URLs. A rename/transfer must
+                    // refresh those URLs even when the default branch points at the same SHA.
+                    state.LastIndexedHeadSha = null;
                     binding.Owner = owner;
                     binding.Name = name;
                     binding.FullName = $"{owner}/{name}";
