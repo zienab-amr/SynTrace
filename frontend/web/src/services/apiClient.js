@@ -23,7 +23,13 @@ async function send(path, { method = 'GET', body, auth = true, signal, timeoutMs
   signal?.addEventListener('abort', abortFromCaller, { once: true });
   if (signal?.aborted) abortFromCaller();
 
-  const headers = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+  // Match the Flutter client: ngrok's browser interstitial must not be returned
+  // as the API payload when an OAuth authorization URL is requested.
+  const headers = {
+    Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+    'X-Requested-With': 'XMLHttpRequest',
+    'ngrok-skip-browser-warning': 'true',
+  };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const token = tokenStore.get();
   if (auth && token) headers.Authorization = `Bearer ${token}`;
@@ -46,8 +52,11 @@ async function send(path, { method = 'GET', body, auth = true, signal, timeoutMs
     let data = null;
     if (contentType.includes('json')) data = await response.json().catch(() => null);
     else {
+      // OAuth connect endpoints may intentionally return a plain-text URL.
+      // Preserve the string instead of wrapping it in { message }, otherwise
+      // the integration layer cannot navigate to the authorization page.
       const text = await response.text().catch(() => '');
-      data = text ? { message: text } : null;
+      data = text || null;
     }
     if (!response.ok) throw new HttpError(response.status, data, response.headers);
     return data;

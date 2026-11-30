@@ -204,7 +204,33 @@ export default function WorkspacePlaceholder() {
     setQuery('');
     if (item.id === 'overview') workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
-  const openOAuthUrl = (response, provider) => { const url = typeof response === 'string' ? response : response?.url || response?.authorizationUrl || response?.authorizeUrl; const valid = typeof url === 'string' && /^https:\/\//i.test(url); if (!valid) throw new Error(`The backend did not return a valid ${provider} authorization URL.`); window.location.assign(url); };
+  const openOAuthUrl = (response, provider) => {
+    const findUrl = (value, depth = 0) => {
+      if (depth > 5 || value == null) return '';
+      if (typeof value === 'string') {
+        const candidate = value.trim();
+        return /^https:\/\//i.test(candidate) ? candidate : '';
+      }
+      if (Array.isArray(value) || typeof value !== 'object') return '';
+      const urlKeys = [
+        'url', 'Url', 'authorizationUrl', 'AuthorizationUrl',
+        'authorizeUrl', 'AuthorizeUrl', 'authUrl', 'AuthUrl',
+        'authorization_url', 'authorize_url', 'redirectUrl', 'RedirectUrl',
+      ];
+      for (const key of urlKeys) {
+        const found = findUrl(value[key], depth + 1);
+        if (found) return found;
+      }
+      for (const key of ['data', 'Data', 'result', 'Result', 'payload', 'Payload', 'value', 'Value']) {
+        const found = findUrl(value[key], depth + 1);
+        if (found) return found;
+      }
+      return '';
+    };
+    const url = findUrl(response);
+    if (!url) throw new Error(`The backend did not return a valid ${provider} authorization URL.`);
+    window.location.assign(url);
+  };
 
   const handlePersonalConnect = async (provider) => {
     setPersonalBusy(provider);
