@@ -194,6 +194,12 @@ public sealed class AssistantConversationService(
                     throw new RequestFailureException(409, "Only answered messages can be edited.");
             }
 
+            // The in-memory registry expires and is lost on restart. Reject a replay of
+            // an already persisted root before creating another conversation or calling AI.
+            // The database unique index still arbitrates concurrent inserts.
+            if (await repository.GetMessageByClientMessageIdAsync(clientMessageId, persistCt) is not null)
+                throw new RequestFailureException(409, "This client message ID is already in use.");
+
             // New chat gets its permanent conversationId before the AI call.
             var chatId = conversation?.Id ?? Guid.NewGuid().ToString();
             pending = pendingTurns.Create(companyId, employeeId, clientMessageId, chatId,

@@ -26,3 +26,6 @@ Console.WriteLine("Meeting contract checks passed.");
 
 await ConversationHistoryChecks.RunAsync();
 Console.WriteLine("Conversation history ownership and CQRS checks passed.");
+
+await AssistantAppendConcurrencyChecks.RunAsync();
+Console.WriteLine("Assistant append cancellation and concurrency checks passed.");
