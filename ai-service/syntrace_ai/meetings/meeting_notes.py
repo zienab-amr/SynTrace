@@ -1314,8 +1314,9 @@ def project_names(ctx):
 def chat_meetings(llm=None):
     """The chat's way into live meeting help, wired to the graph and the live helper."""
     from syntrace_ai.meetings.chat_meeting import ChatMeetings
+    from syntrace_ai.assistant import cancel
     return ChatMeetings(run_query, live_sessions(llm), project_names,
-                        lambda ctx, project: requirement_memory.open_questions(ctx, run_query, project))
+                        lambda ctx, project: requirement_memory.open_questions(ctx, run_query, project), check_cancel=cancel.check)
 
 
 def requirement_history(ctx, question=None, project=None, requirement_uid=None):

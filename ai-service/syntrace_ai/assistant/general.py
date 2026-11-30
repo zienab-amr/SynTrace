@@ -199,27 +199,40 @@ def personal_ticket_scope(question, ctx):
     return None
 
 
+
 def product_overview(question):
     """Answer a direct question about SynTrace itself without searching Jira."""
     text = " ".join(question.casefold().split()).rstrip("?؟.! ")
+
     if not re.fullmatch(
-        r"(?:(?:(?:can|could) you )?(?:tell me about|explain|describe) syntrace|"
-        r"(?:what is syntrace|what does syntrace do|give me an overview of syntrace)|"
-        r"(?:(?:يعني|هو) (?:إيه|ايه)|عرفني على|كلمني عن|(?:ممكن )?تشرحلي) (?:syntrace|سين تريس))",
+        r"(?:(?:(?:can|could) you )?"
+        r"(?:tell me about|explain|describe|summari[sz]e) syntrace|"
+        r"(?:what is syntrace|what does syntrace do|"
+        r"give me (?:an overview|a summary) of syntrace)|"
+        r"(?:(?:يعني|هو) (?:إيه|ايه)|عرفني على|كلمني عن|"
+        r"(?:ممكن )?تشرحلي|(?:ممكن )?لخصلي|لخص) "
+        r"(?:syntrace|سين تريس))",
         text,
     ):
         return None
+
     if re.search(r"[\u0600-\u06ff]", text):
         return (
-            "SynTrace بيساعد فرق البرمجة تتابع شغل المشاريع. بيربط تذاكر Jira "
-            "بنشاط GitHub، وبيستخدم المعرفة دي عشان يجاوب على أسئلة الفريق. "
-            "وفيه مسار لتحليل الاجتماعات ومراجعة المتطلبات والقرارات."
+            "SynTrace بيساعد فرق البرمجة تتابع شغل المشاريع. "
+            "بيربط تذاكر Jira بنشاط GitHub، وبيستخدم المعرفة دي "
+            "عشان يجاوب على أسئلة الفريق. وفيه مسار لتحليل "
+            "الاجتماعات ومراجعة المتطلبات والقرارات."
         )
+
     return (
-        "SynTrace helps software teams understand their project work. It connects Jira tickets "
-        "with GitHub activity and uses that project data to answer team questions. It also supports "
-        "analyzing meetings and reviewing the requirements and decisions captured in them."
+        "SynTrace helps software teams understand their project work. "
+        "It connects Jira tickets with GitHub activity and uses that "
+        "project data to answer team questions. It also supports "
+        "analyzing meetings and reviewing the requirements and "
+        "decisions captured in them."
     )
+
+
 
 
 def profile_answer(question, display_name):

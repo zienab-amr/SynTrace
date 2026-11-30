@@ -60,6 +60,12 @@ class AccessContext:
     jira_account_id: str = None  # who is asking, for questions such as "my tickets"
     syntrace_projects: tuple = ()  # SynTrace project ids for knowledge sources; empty = no knowledge
     can_read_meetings: bool = True  # approved meetings in answers; the chat sets it from the user's permissions
+    allowed_github_binding_ids: tuple = ()  # empty = deny GitHub access
+    github_user_id: str = None
+    employee_id: str = None
+    permission_fingerprint: tuple = ()
+    require_fresh: bool = False
+    github_login: str = None
 
 
 def default_context():

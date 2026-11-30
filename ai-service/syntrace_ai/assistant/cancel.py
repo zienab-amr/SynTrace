@@ -16,8 +16,10 @@ import time
 KEEP_SECONDS = 600
 MAX_IDS = 5000
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 _cancelled = {}   # correlation id -> when it was cancelled
+_latest = {}  # conversation scope -> (correlation, started_at)
+_scope = contextvars.ContextVar("syntrace_conversation_scope", default=None)
 _current = contextvars.ContextVar("syntrace_request", default=None)
 
 
@@ -43,9 +45,22 @@ def cancel(correlation_id):
 _deadline = contextvars.ContextVar("syntrace_deadline", default=None)
 
 
-def start(correlation_id, seconds=None):
-    """Mark the running request, and when it must stop calling the model. -> a token for finish()."""
-    return _current.set(correlation_id), _deadline.set(time.monotonic() + seconds if seconds else None)
+def start(correlation_id, seconds=None, scope=None):
+    """Latest request wins for one tenant/employee/conversation in this process."""
+    if scope is not None:
+        now = time.monotonic()
+        with _lock:
+            for key, (_, ts) in list(_latest.items()):
+                if now - ts > KEEP_SECONDS:
+                    del _latest[key]
+            if len(_latest) >= MAX_IDS and scope not in _latest:
+                _latest.pop(next(iter(_latest)))
+            # A request cancelled before arrival must not supersede the current one.
+            if correlation_id not in _cancelled:
+                _latest[scope] = (correlation_id, now)
+    return (_current.set(correlation_id),
+            _deadline.set(time.monotonic() + seconds if seconds else None),
+            _scope.set(scope))
 
 
 def left():
@@ -55,19 +70,35 @@ def left():
 
 
 def finish(token):
-    current, deadline = token
+    current, deadline, scope = token
+    _scope.reset(scope)
     _deadline.reset(deadline)
     _current.reset(current)
 
 
+def check_cancelled():
+    correlation = _current.get()
+    scope = _scope.get()
+    if correlation is None:
+        return
+    with _lock:
+        if correlation in _cancelled:
+            raise Cancelled(correlation)
+        latest = _latest.get(scope) if scope is not None else None
+        if latest is not None and latest[0] != correlation:
+            raise Cancelled(correlation)
+
+
+def commit_if_current(work):
+    """Serialize a short process-memory/cache mutation with local cancellation."""
+    with _lock:
+        check()
+        return work()
+
+
 def check():
     """Raise Cancelled when the running request was cancelled. Call it before every model call."""
+    check_cancelled()
     remaining = left()
     if remaining is not None and remaining <= 0:
         raise TimeUp()
-    correlation_id = _current.get()
-    if correlation_id is None:
-        return
-    with _lock:
-        if correlation_id in _cancelled:
-            raise Cancelled(correlation_id)

@@ -174,6 +174,52 @@ def from_history(pairs):
     return turns
 
 
+def authorized_references(turns, ctx):
+    """Retain permitted references, not previous answer bodies."""
+    projects = {
+        str(p).upper() for p in ctx.allowed_projects
+    }
+
+    safe = []
+
+    for timestamp, question, answer, keys in turns:
+        candidates = [
+            *(keys or []),
+            *ag.KEY_RE.findall((question or "").upper()),
+            *ag.KEY_RE.findall((answer or "").upper()),
+        ]
+
+        visible = list(dict.fromkeys(
+            key.upper()
+            for key in candidates
+            if isinstance(key, str)
+            and ag.KEY_RE.fullmatch(key.upper())
+            and key.upper().rsplit("-", 1)[0] in projects
+        ))[:5]
+
+        def redact(match):
+            key = match.group(0).upper()
+            if key.rsplit("-", 1)[0] in projects:
+                return match.group(0)
+            return "[unavailable ticket]"
+
+        safe_question = re.sub(
+            ag.KEY_RE.pattern,
+            redact,
+            question or "",
+            flags=re.IGNORECASE,
+        )
+
+        safe.append((
+            timestamp,
+            safe_question,
+            ", ".join(visible),
+            visible,
+        ))
+
+    return safe
+
+
 def forget(company, user, chat=None):
     with _lock:
         _memory.pop(_key(company, user, chat), None)

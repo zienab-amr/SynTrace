@@ -27,8 +27,11 @@ def embed(texts):
 @unittest.skipUnless(READY, "set NEO4J_INTEGRATION=1 and NEO4J_URI")
 class GitHubNeo4jTests(unittest.TestCase):
     def setUp(self):
+        with get_driver().session() as session:
+            gg.ensure_binding_schema(session)
+
         self.tenant = f"test-github-{uuid.uuid4().hex[:8]}"
-        self.ctx = AccessContext(self.tenant, ("SYNT",), None, ("p1",))
+        self.ctx = AccessContext(self.tenant, ("SYNT",), None, ("p1",), allowed_github_binding_ids=("b1",))
         self.addCleanup(lambda: run_query("MATCH (n) WHERE n.tenant_id = $t DETACH DELETE n", t=self.tenant))
 
     def apply(self, e):
@@ -38,6 +41,314 @@ class GitHubNeo4jTests(unittest.TestCase):
 
     def count(self, label, where=""):
         return run_query(f"MATCH (n:{label}) WHERE n.tenant_id = $t {where} RETURN count(n) AS n", t=self.tenant)[0]["n"]
+
+    def test_repository_binding_isolation(self):
+        from dataclasses import replace
+
+        for binding, repo, sha, number, marker in (
+            ("b1", "AllowedRepo", "a" * 40, 7, "ALLOWED_MARKER"),
+            ("b2", "PrivateRepo", "b" * 40, 8, "PRIVATE_MARKER"),
+        ):
+            events = [
+                commit(1, binding=binding, sha=sha,
+                       message=f"SYNT-12 Google {marker}"),
+                pull_request(2, binding=binding, number=number,
+                             title=f"SYNT-12 Google {marker}"),
+                code_file(3, binding=binding,
+                          content=f"def google(): return '{marker}'"),
+            ]
+            for event in events:
+                url = event["payload"].get("url")
+                if url:
+                    event["payload"]["url"] = url.replace(
+                        "syntrace-team/SynTrace",
+                        f"syntrace-team/{repo}",
+                    )
+                self.apply(event)
+
+        both = replace(
+            self.ctx,
+            allowed_github_binding_ids=("b1", "b2"),
+        )
+        denied = replace(
+            self.ctx,
+            allowed_github_binding_ids=(),
+        )
+
+        # Both repositories exist in the same tenant and project.
+        self.assertEqual(
+            gg.activity(both, run_query)["commit_total"], 2
+        )
+
+        # Only b1 can contribute activity.
+        result = gg.activity(self.ctx, run_query)
+        self.assertEqual(result["commit_total"], 1)
+        self.assertEqual(result["pr_total"], 1)
+        self.assertEqual(result["repos"], ["syntrace-team/AllowedRepo"])
+        self.assertNotIn("PRIVATE_MARKER", str(result))
+
+        # Asking explicitly for the hidden repository must not help.
+        hidden = gg.activity(
+            self.ctx, run_query, repository="PrivateRepo"
+        )
+        self.assertEqual(hidden["commit_total"], 0)
+        self.assertEqual(hidden["pr_total"], 0)
+
+        self.assertEqual(
+            gg.project_repositories(self.ctx, run_query, "SYNT"),
+            ["b1"],
+        )
+
+        self.assertEqual(
+            [r["repo"] for r in gg.indexing_status(self.ctx, run_query)],
+            ["syntrace-team/AllowedRepo"],
+        )
+
+        # Jira/GitHub cross-source evidence.
+        run_query(
+            "CREATE (:WorkItem {uid: $u, tenant_id: $t, "
+            "key: 'SYNT-12', project_key: 'SYNT', "
+            "summary: 'Google login', issuetype: 'Story', "
+            "status: 'Open', statusCategory: 'new'})",
+            u=f"{self.tenant}:wi:SYNT-12", t=self.tenant,
+        )
+
+        progress = gg.code_progress(self.ctx, run_query, "SYNT-12")
+        self.assertEqual(progress["root"]["commits"], 1)
+        self.assertEqual(
+            [p["number"] for p in progress["root"]["prs"]], [7]
+        )
+
+        evidence = gg.jira_vs_github(self.ctx, run_query)
+        items = evidence["items"]["merged_open"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(
+            [p["number"] for p in items[0]["prs"]], [7]
+        )
+        self.assertEqual(items[0]["commits"], 1)
+
+        # Named file retrieval.
+        named = gg.name_hits("AuthController.cs", self.ctx, run_query)
+        self.assertTrue(named)
+        self.assertIn("ALLOWED_MARKER", str(named))
+        self.assertNotIn("PRIVATE_MARKER", str(named))
+
+        # Warm the broad vector cache before restricting access.
+        gg.embed_pending(self.tenant, run_query, embed)
+        broad = gg._vectors(both, run_query)
+        self.assertIn("PRIVATE_MARKER", str(broad))
+
+        narrow = gg._vectors(self.ctx, run_query)
+        self.assertTrue(narrow)
+        self.assertNotIn("PRIVATE_MARKER", str(narrow))
+        self.assertEqual(gg._vectors(denied, run_query), [])
+
+        hits = gg.search_code(
+            "google", self.ctx, run_query, embed, k=20
+        )
+        self.assertTrue(hits)
+        self.assertNotIn("PrivateRepo", str(hits))
+        self.assertNotIn("PRIVATE_MARKER", str(hits))
+
+        # Revalidate previously retrieved vector hits.
+        old_hits = [(kind, row) for kind, row, _, _ in broad]
+        alive = gg._live(old_hits, self.ctx, run_query)
+
+        private_uids = {
+            row["uid"] for _, row, _, _ in broad
+            if "PrivateRepo" in str(row.get("url"))
+        }
+        self.assertTrue(private_uids)
+        self.assertFalse(private_uids & alive)
+
+        # Do not validate unauthorized PRs and commit hashes.
+        self.assertEqual(
+            gg.unverified_claims("PR #7", self.ctx, run_query), []
+        )
+        self.assertIn(
+            "#8",
+            gg.unverified_claims("PR #8", self.ctx, run_query),
+        )
+        self.assertIn(
+            "bbbbbbb",
+            gg.unverified_claims(
+                "commit bbbbbbb", self.ctx, run_query
+            ),
+        )
+
+        # Simulate immediate permission withdrawal.
+        # No revocation event has been delivered yet.
+        self.assertEqual(self.count("GitHubRepository"), 2)
+        self.assertEqual(
+            gg.activity(denied, run_query)["commit_total"], 0
+        )
+        self.assertEqual(gg.indexing_status(denied, run_query), [])
+        self.assertEqual(
+            gg.search_code("google", denied, run_query, embed), []
+        )
+
+    def test_empty_binding_scope_fails_closed(self):
+        from dataclasses import replace
+
+        denied = replace(
+            self.ctx,
+            allowed_github_binding_ids=(),
+        )
+
+        def forbidden(*args, **kwargs):
+            self.fail("Unauthorized scope reached the database or embedder")
+
+        self.assertEqual(
+            gg.activity(denied, forbidden)["commit_total"], 0
+        )
+        self.assertEqual(gg.indexing_status(denied, forbidden), [])
+        self.assertEqual(
+            gg.project_repositories(denied, forbidden, "SYNT"), []
+        )
+        self.assertIsNone(
+            gg.code_progress(denied, forbidden, "SYNT-12")
+        )
+        self.assertEqual(
+            gg.name_hits("AuthController.cs", denied, forbidden), []
+        )
+        self.assertEqual(
+            gg.search_code("google", denied, forbidden, forbidden), []
+        )
+        self.assertEqual(gg._vectors(denied, forbidden), [])
+        self.assertEqual(
+            gg.unverified_claims("PR #7", denied, forbidden), ["#7"]
+        )
+
+    def test_citation_repository_isolation(self):
+        from dataclasses import replace
+        from syntrace_ai.assistant import answer_generator as ag
+
+        sha = "a" * 40
+
+        for binding, repo, repo_id in (
+            ("b1", "AllowedRepo", 501),
+            ("b2", "PrivateRepo", 502),
+        ):
+            events = [
+                commit(1, binding=binding, sha=sha),
+                pull_request(2, binding=binding, number=7),
+                code_file(3, binding=binding),
+            ]
+
+            for event in events:
+                event["repositoryId"] = repo_id
+
+                url = event["payload"].get("url")
+                if url:
+                    event["payload"]["url"] = url.replace(
+                        "syntrace-team/SynTrace",
+                        f"syntrace-team/{repo}",
+                    )
+
+                self.apply(event)
+
+        allowed = [
+            f"https://github.com/syntrace-team/AllowedRepo/commit/{sha}",
+            "https://github.com/syntrace-team/AllowedRepo/pull/7",
+        ]
+
+        private = [
+            f"https://github.com/syntrace-team/PrivateRepo/commit/{sha}",
+            "https://github.com/syntrace-team/PrivateRepo/pull/7",
+        ]
+
+        # Exact commit and pull request citations.
+        self.assertEqual(
+            gg.unverified_urls(allowed, self.ctx, run_query),
+            [],
+        )
+
+        self.assertEqual(
+            set(gg.unverified_urls(private, self.ctx, run_query)),
+            set(private),
+        )
+
+        # Even when the commit SHA and PR number are identical.
+        self.assertEqual(
+            gg.unverified_claims("PR #7", self.ctx, run_query),
+            [],
+        )
+
+        # Code chunk citations must also respect the binding.
+        rows = run_query(
+            "MATCH (c:CodeChunk {tenant_id: $t}) "
+            "RETURN c.binding_id AS binding, c.url AS url",
+            t=self.tenant,
+        )
+
+        allowed_chunks = [
+            r["url"] for r in rows if r["binding"] == "b1"
+        ]
+
+        private_chunks = [
+            r["url"] for r in rows if r["binding"] == "b2"
+        ]
+
+        self.assertTrue(allowed_chunks)
+        self.assertTrue(private_chunks)
+
+        self.assertEqual(
+            gg.unverified_urls(
+                allowed_chunks, self.ctx, run_query
+            ),
+            [],
+        )
+
+        self.assertEqual(
+            set(gg.unverified_urls(
+                private_chunks, self.ctx, run_query
+            )),
+            set(private_chunks),
+        )
+
+        # Authorized citations survive the final answer check.
+        for url in allowed + allowed_chunks:
+            result = ag._github_checked(
+                {
+                    "status": "ok",
+                    "answer": "Requested source.",
+                    "links": [{"key": "source", "url": url}],
+                },
+                "Show the source",
+                self.ctx,
+            )
+
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["links"][0]["url"], url)
+
+        # Unauthorized citations never survive the final check.
+        for url in private + private_chunks:
+            result = ag._github_checked(
+                {
+                    "status": "ok",
+                    "answer": f"Requested source: {url}",
+                    "links": [{"key": "source", "url": url}],
+                },
+                "Show the source",
+                self.ctx,
+            )
+
+            self.assertEqual(result["status"], "no_results")
+            self.assertEqual(result["links"], [])
+            self.assertNotIn(url, result["answer"])
+
+        # Permission withdrawn before any revocation event.
+        denied = replace(
+            self.ctx,
+            allowed_github_binding_ids=(),
+        )
+
+        self.assertEqual(
+            set(gg.unverified_urls(
+                allowed, denied, run_query
+            )),
+            set(allowed),
+        )
 
     def test_lifecycle(self):
         self.assertEqual(self.apply(commit(1)), "upserted")
@@ -57,7 +368,7 @@ class GitHubNeo4jTests(unittest.TestCase):
         self.assertEqual(gg.activity(self.ctx, run_query, state="open")["pr_total"], 0)
         self.assertEqual(gg.activity(self.ctx, run_query, author="ZIENAB")["commit_total"], 1)
         self.assertEqual(gg.activity(self.ctx, run_query, text="google", kind="commit")["commit_total"], 1)
-        self.assertEqual(gg.activity(AccessContext(self.tenant, ("SYNT",), None, ("p2",)), run_query)["pr_total"], 0)
+        self.assertEqual(gg.activity(AccessContext(self.tenant, ("SYNT",), None, ("p2",), allowed_github_binding_ids=("b1",)), run_query)["pr_total"], 0)
 
         self.assertEqual(gg.embed_pending(self.tenant, run_query, embed), 4)   # commit, PR, 2 chunks
         self.assertEqual(self.count("CodeChunk", "AND n.needs_embedding"), 0)
@@ -100,7 +411,80 @@ class GitHubNeo4jTests(unittest.TestCase):
             self.assertEqual(self.count(label), 0, label)
         self.assertEqual(self.count("Commit"), 1)                    # the other repository stays
         self.assertEqual(self.apply(commit(3)), "stale")            # a late retry can't bring it back
-        self.assertEqual(self.apply(commit(5)), "upserted")         # bound again later
+        # The old generation can never return.
+        self.assertEqual(self.apply(commit(5)), "stale")
+        self.assertEqual(self.apply(commit(999)), "stale")
+        self.assertEqual(self.apply(pull_request(999)), "stale")
+        self.assertEqual(self.apply(code_file(999)), "stale")
+        self.assertEqual(self.apply(sync_completed(999)), "stale")
+        self.assertEqual(self.apply(revoked(999)), "stale")
+
+        # A new binding is a new generation, even with a lower version.
+        self.assertEqual(
+            self.apply(commit(1, binding="b3", sha=SHA2)),
+            "upserted",
+        )
+        self.assertEqual(self.count("Commit", "AND n.binding_id = 'b1'"), 0)
+        self.assertEqual(self.count("Commit", "AND n.binding_id = 'b3'"), 1)
+        self.assertEqual(self.count("GitHubRevoked"), 1)
+
+    def test_revocation_concurrent_with_upserts(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        self.apply(commit(1))
+        barrier = Barrier(2)
+
+        def apply_concurrently(event):
+            barrier.wait(timeout=10)
+            return self.apply(event)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(apply_concurrently, revoked(2))
+            second = pool.submit(apply_concurrently, commit(999))
+
+            self.assertEqual(first.result(timeout=30), "revoked")
+            self.assertIn(
+                second.result(timeout=30),
+                ("upserted", "stale"),
+            )
+
+        self.assertEqual(self.count("Commit"), 0)
+        self.assertEqual(self.count("GitHubRepository"), 0)
+        self.assertEqual(self.count("GitHubRevoked"), 1)
+        self.assertEqual(self.apply(commit(1000)), "stale")
+
+
+    def test_revocation_does_not_cross_tenant_boundary(self):
+        other_tenant = self.tenant + "-other"
+
+        self.addCleanup(
+            lambda: run_query(
+                "MATCH (n) WHERE n.tenant_id = $t DETACH DELETE n",
+                t=other_tenant,
+            )
+        )
+
+        event = commit(1)
+        event["companyId"] = other_tenant
+
+        with get_driver().session() as session:
+            session.execute_write(
+                lambda tx: gg.apply_event(tx, event)
+            )
+
+        self.apply(commit(1))
+        self.apply(revoked(2))
+
+        rows = run_query(
+            "MATCH (n:Commit) WHERE n.tenant_id = $t "
+            "RETURN count(n) AS total",
+            t=other_tenant,
+        )
+
+        self.assertEqual(rows[0]["total"], 1)
+        self.assertEqual(self.count("Commit"), 0)
+
 
     def test_identity_gives_the_jira_name(self):
         self.apply(pull_request(1))
@@ -157,7 +541,7 @@ class GitHubNeo4jTests(unittest.TestCase):
         self.assertEqual(self.count("Commit", "AND n.syntrace_project_id = 'p2'"), 2)
         self.assertEqual(self.count("CodeChunk", "AND n.syntrace_project_id = 'p1'"), 0)
         self.assertEqual(gg.activity(self.ctx, run_query)["commit_total"], 0)        # p1 sees nothing now
-        p2 = AccessContext(self.tenant, ("SYNT",), None, ("p2",))
+        p2 = AccessContext(self.tenant, ("SYNT",), None, ("p2",), allowed_github_binding_ids=("b1",))
         self.assertEqual(gg.activity(p2, run_query)["commit_total"], 2)
         late = pull_request(2)                                  # from before the move
         self.apply(late)

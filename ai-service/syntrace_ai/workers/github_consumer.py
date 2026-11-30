@@ -54,6 +54,7 @@ class GitHubProcessor:
     def __init__(self, session_factory=None, embed=None, bump=None):
         self.session_factory = session_factory or (lambda: webhook_handler.get_driver().session())
         self.embed = embed
+        self._binding_schema_ready = False
         self.bump = bump or (lambda tenant: cache_version.bump(tenant, self.session_factory))
 
     def process(self, body):
@@ -78,7 +79,13 @@ class GitHubProcessor:
     def _apply(self, event):
         def work():
             with self.session_factory() as session:
-                return session.execute_write(lambda tx: github_graph.apply_event(tx, event))
+                if not self._binding_schema_ready:
+                    github_graph.ensure_binding_schema(session)
+                    self._binding_schema_ready = True
+
+                return session.execute_write(
+                    lambda tx: github_graph.apply_event(tx, event)
+                )
         return work
 
 

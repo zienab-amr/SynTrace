@@ -1127,7 +1127,7 @@ def apply_issue_link(tx, link, tenant_id, site_id, remove=False):
 MEETING_LABELS = ("Source", "MeetingItem", "SourceChunk", "DraftTask",
                   "KnowledgeSource", "KnowledgeEvidence", "KnowledgeCursor",
                   "GitHubRepository", "Commit", "PullRequest", "CodeFile", "CodeChunk", "GitHubRevoked",
-                  "GitHubUser")
+                  "GitHubUser", "GitHubBindingState")
 
 
 def delete_tenant(tx, tenant_id, limit=1000, keep_labels=()):
