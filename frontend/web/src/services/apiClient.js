@@ -13,7 +13,7 @@ export class HttpError extends Error {
   }
 }
 
-async function send(path, { method = 'GET', body, auth = true, signal, timeoutMs = TIMEOUT_MS } = {}) {
+async function send(path, { method = 'GET', body, auth = true, signal, timeoutMs = TIMEOUT_MS, retryOn401 = true } = {}) {
   // An empty API_BASE_URL is intentional in production: fetch('/api/...')
   // reaches the shared domain root, independently of the React '/web/' mount.
 
@@ -87,7 +87,7 @@ export async function request(path, options = {}) {
   try {
     return await send(path, options);
   } catch (error) {
-    if (error instanceof HttpError && error.status === 401 && options.auth !== false) {
+    if (error instanceof HttpError && error.status === 401 && options.auth !== false && options.retryOn401 !== false) {
       try {
         await refreshSession();
       } catch (refreshError) {

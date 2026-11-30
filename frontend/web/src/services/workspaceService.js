@@ -39,9 +39,10 @@ export async function getWorkspaceSnapshot() {
     request(`${ENDPOINTS.knowledgeSources}?skip=0&take=100`),
     request(ENDPOINTS.jiraSyncStatus),
     request(ENDPOINTS.githubCompany),
+    request(ENDPOINTS.identitiesMe),
   ]);
 
-  const [projectsResult, clientsResult, employeesResult, sourcesResult, jiraResult, githubResult] = results;
+  const [projectsResult, clientsResult, employeesResult, sourcesResult, jiraResult, githubResult, identitiesResult] = results;
   const projects = projectsResult.status === 'fulfilled' ? unwrapArray(projectsResult.value) : [];
   const clients = clientsResult.status === 'fulfilled' ? unwrapArray(clientsResult.value) : [];
   const employees = employeesResult.status === 'fulfilled' ? unwrapArray(employeesResult.value) : [];
@@ -81,6 +82,8 @@ export async function getWorkspaceSnapshot() {
     githubState = 'Unavailable';
   }
 
+  const identities = identitiesResult.status === 'fulfilled' ? unwrapPayload(identitiesResult.value) : null;
+
   const resourceStates = {
     projects: statusOf(projectsResult),
     clients: statusOf(clientsResult),
@@ -99,12 +102,15 @@ export async function getWorkspaceSnapshot() {
     .filter(([, message]) => Boolean(message))
     .map(([resource, message]) => `${resource}: ${message}`);
 
-  return { projects, clients, employees, knowledgeSources, jiraStatus, githubStatus, resourceStates, resourceErrors, failures };
+  return { projects, clients, employees, knowledgeSources, jiraStatus, githubStatus, personalIdentities: identities, resourceStates, resourceErrors, failures };
 }
 
-export async function connectJira() {
-  return unwrapPayload(await request(`${ENDPOINTS.jiraConnect}?platform=react`));
-}
+export async function connectJira() { return unwrapPayload(await request(ENDPOINTS.jiraConnect)); }
+export async function connectPersonalJira() { return unwrapPayload(await request(ENDPOINTS.jiraEmployeeConnect)); }
+export async function disconnectPersonalJira() { return request(ENDPOINTS.jiraEmployeeDisconnect, { method: 'DELETE' }); }
+export async function connectPersonalGitHub() { return unwrapPayload(await request(ENDPOINTS.githubEmployeeConnect)); }
+export async function disconnectPersonalGitHub() { return request(ENDPOINTS.githubEmployeeDisconnect, { method: 'DELETE' }); }
+export async function getPersonalIdentities() { return unwrapPayload(await request(ENDPOINTS.identitiesMe)); }
 
 export async function getPendingJiraSites(pendingId) {
   const query = new URLSearchParams({ pendingId });
@@ -130,8 +136,13 @@ export function createClient(payload) {
   return request(ENDPOINTS.clients, { method: 'POST', body: payload });
 }
 
-export function createMeetingNote(payload) {
-  return request(ENDPOINTS.knowledgeSources, { method: 'POST', body: payload });
+export function createMeetingNote(payload) { return request(ENDPOINTS.knowledgeSources, { method: 'POST', body: payload }); }
+// Version updates preserve the same meetingMode / meetingAt / meetingSourceType contract.
+export function addKnowledgeSourceVersion(sourceId, payload) { return request(`${ENDPOINTS.knowledgeSource(sourceId)}/versions`, { method: 'POST', body: payload }); }
+export function getKnowledgeSources(filters = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+  return request(`${ENDPOINTS.knowledgeSources}?${params.toString()}`);
 }
 
 export async function getKnowledgeSource(sourceId, version) {
@@ -149,7 +160,8 @@ export function reviewKnowledgeSource(sourceId, version, decisions, publish = tr
   });
 }
 
-export function connectGitHub() { return request(`${ENDPOINTS.githubConnect}?platform=react`); }
+export async function connectGitHub() { return unwrapPayload(await request(ENDPOINTS.githubConnect)); }
+export async function authorizeCompanyGitHub() { return unwrapPayload(await request(ENDPOINTS.githubAuthorizeCompany)); }
 export async function getGitHubPending(completionId) { return unwrapPayload(await request(ENDPOINTS.githubPending(completionId))); }
 export function completeGitHubConnection(payload) { return request(ENDPOINTS.githubComplete, { method: 'POST', body: payload }); }
 export async function getGitHubRepositories() { return unwrapArray(await request(ENDPOINTS.githubRepositories)); }
@@ -161,5 +173,5 @@ export function syncGitHubProject(projectId) { return request(ENDPOINTS.githubPr
 export function listConversations() { return request(ENDPOINTS.assistantConversations); }
 export function getConversationMessages(conversationId) { return request(ENDPOINTS.assistantMessages(conversationId)); }
 // The API allows the AI provider up to 90 seconds; leave headroom for retrieval and persistence.
-export function askAssistant(payload) { return request(ENDPOINTS.assistantAsk, { method: 'POST', body: payload, timeoutMs: 100000 }); }
+export function askAssistant(payload, options = {}) { return request(ENDPOINTS.assistantAsk, { method: 'POST', body: payload, timeoutMs: 100000, signal: options.signal, retryOn401: false }); }
 export function deleteConversation(conversationId) { return request(ENDPOINTS.assistantConversation(conversationId), { method: 'DELETE' }); }
