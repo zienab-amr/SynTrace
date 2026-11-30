@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../../chat/data/models/chat_message.dart';
+import '../../../chat/presentation/widgets/message_bubble.dart';
+import '../../../chat/presentation/widgets/chat_input.dart';
 import '../../data/repositories/meeting_contract_repository.dart';
 import '../../data/repositories/meeting_notes_repository.dart';
 
@@ -32,13 +35,13 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
   static const maxTranscript = 400000;
   final _title = TextEditingController();
   final _transcript = TextEditingController();
-  final _question = TextEditingController();
+  final _scroll = ScrollController();
   final _dismissed = <String>{};
-  String? _project;
+  late String? _project = widget.projects.singleOrNull?.key;
   String? _session;
   List<Map<String, dynamic>> _suggestions = [];
   List<Map<String, dynamic>> _wrapUp = [];
-  Map<String, dynamic>? _answer;
+  final _messages = <ChatMessage>[];
   Map<String, dynamic>? _ended;
   String? _error;
   bool _busy = false;
@@ -47,7 +50,7 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
   void dispose() {
     _title.dispose();
     _transcript.dispose();
-    _question.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -94,9 +97,14 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
     );
   }
 
-  void _assist() => unawaited(
-    _run(() async {
-      final question = _question.text.trim();
+  Future<bool> _assist(String question) async {
+    if (_busy) return false;
+    if (question.length > 400) {
+      setState(() => _error = 'Use up to 400 characters per meeting message.');
+      return false;
+    }
+    var sent = false;
+    await _run(() async {
       final result = await widget.repository.assistLive(
         _session!,
         transcript: _transcript.text,
@@ -111,13 +119,40 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
           for (final s in _rows(result['suggestions']))
             if (!known.contains(s['id']) && !_dismissed.contains(s['id'])) s,
         ];
-        _answer = result['answer'] is Map
-            ? Map<String, dynamic>.from(result['answer'] as Map)
-            : null;
-        if (question.isNotEmpty) _question.clear();
+        if (question.isNotEmpty) {
+          _addMessage(ChatRole.user, question);
+          final answer = result['answer'];
+          final quote = answer is Map ? answer['quote'] : null;
+          _addMessage(
+            ChatRole.ai,
+            answer is Map && answer['text'] != null
+                ? [answer['text'], if (quote != null) '“$quote”'].join('\n\n')
+                : 'No answer was returned for this question.',
+          );
+        }
+        sent = true;
       });
-    }),
-  );
+      if (question.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _scroll.hasClients) {
+            _scroll.jumpTo(_scroll.position.maxScrollExtent);
+          }
+        });
+      }
+    });
+    return sent;
+  }
+
+  void _addMessage(ChatRole role, String text) {
+    _messages.add(
+      ChatMessage(
+        id: '${_messages.length}',
+        role: role,
+        content: text,
+        timestamp: DateTime.now(),
+      ),
+    );
+  }
 
   void _dismiss(String id) => setState(() {
     _dismissed.add(id);
@@ -136,12 +171,12 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
   }
 
   Future<void> _wrapNow() => _run(() async {
-      final result = await widget.repository.wrapUpLive(
-        _session!,
-        _transcript.text,
-      );
-      if (mounted) setState(() => _wrapUp = _rows(result['suggestions']));
-    });
+    final result = await widget.repository.wrapUpLive(
+      _session!,
+      _transcript.text,
+    );
+    if (mounted) setState(() => _wrapUp = _rows(result['suggestions']));
+  });
 
   Future<void> _end() async {
     final hasText = _transcript.text.trim().isNotEmpty;
@@ -188,7 +223,23 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Live meeting assistant')),
+    bottomNavigationBar: _session != null && _ended == null
+        ? Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            child: SafeArea(
+              child: ChatInput(
+                enabled: !_busy,
+                hintText: 'Message the meeting assistant...',
+                onSend: (message, _) => _assist(message),
+              ),
+            ),
+          )
+        : null,
+    resizeToAvoidBottomInset: false,
     body: ListView(
+      controller: _scroll,
       padding: const EdgeInsets.all(24),
       children: [
         if (_busy) const LinearProgressIndicator(),
@@ -206,7 +257,15 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
       'Get questions to ask, missing details and conflicts while the meeting is going on.',
     ),
     DropdownButtonFormField<String>(
-      decoration: const InputDecoration(labelText: 'Project'),
+      initialValue: _project,
+      decoration: InputDecoration(
+        labelText: 'Project',
+        helperText: widget.projects.isEmpty
+            ? 'No projects available. Check your project access and reopen this screen.'
+            : _project == null
+            ? 'Choose a project to enable live help.'
+            : null,
+      ),
       items: [
         for (final project in widget.projects)
           DropdownMenuItem(value: project.key, child: Text(project.name)),
@@ -226,34 +285,35 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
   ];
 
   List<Widget> _live(BuildContext context) => [
-    TextField(
-      controller: _transcript,
-      enabled: !_busy,
-      minLines: 6,
-      maxLines: 14,
-      maxLength: maxTranscript,
-      decoration: const InputDecoration(
-        labelText: 'Transcript so far',
-        helperText: 'Paste the whole transcript each time; only new lines are read.',
+    if (_project != null)
+      ListTile(
+        leading: const Icon(Icons.folder_outlined),
+        title: Text(
+          widget.projects.where((p) => p.key == _project).firstOrNull?.name ??
+              _project!,
+        ),
+        subtitle: _title.text.trim().isEmpty ? null : Text(_title.text.trim()),
       ),
-    ),
-    TextField(
-      controller: _question,
-      enabled: !_busy,
-      maxLength: 400,
-      decoration: const InputDecoration(
-        labelText: 'Ask about the project (optional)',
-      ),
+    ExpansionTile(
+      title: const Text('Meeting transcript'),
+      children: [
+        TextField(
+          controller: _transcript,
+          enabled: !_busy,
+          minLines: 2,
+          maxLines: 6,
+          maxLength: maxTranscript,
+          decoration: const InputDecoration(labelText: 'Transcript so far'),
+        ),
+        TextButton(
+          onPressed: _busy ? null : () => _assist(''),
+          child: const Text('Get help'),
+        ),
+      ],
     ),
     Wrap(
       spacing: 8,
-      runSpacing: 8,
       children: [
-        FilledButton.icon(
-          onPressed: _busy ? null : _assist,
-          icon: const Icon(Icons.tips_and_updates_outlined),
-          label: const Text('Get help'),
-        ),
         OutlinedButton(
           onPressed: _busy ? null : _wrap,
           child: const Text('Wrap up'),
@@ -264,32 +324,23 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
         ),
       ],
     ),
-    if (_answer case final answer?)
-      Card(
-        child: ListTile(
-          leading: const Icon(Icons.question_answer_outlined),
-          title: SelectableText(answer['text']?.toString() ?? ''),
-          subtitle: answer['quote'] == null
-              ? null
-              : Text('“${answer['quote']}”'),
-        ),
-      ),
     if (_wrapUp.isNotEmpty) ...[
-      Text(
-        'Before you end',
-        style: Theme.of(context).textTheme.titleMedium,
-      ),
+      Text('Before you end', style: Theme.of(context).textTheme.titleMedium),
       for (final s in _wrapUp) _suggestion(s, dismissible: false),
     ],
     if (_suggestions.isNotEmpty)
       Text('Suggestions', style: Theme.of(context).textTheme.titleMedium)
     else
-      const Text('No suggestions yet. Paste the transcript and tap Get help.'),
+      const Text('Ask a question below, or add the meeting transcript.'),
     for (final s in _suggestions) _suggestion(s, dismissible: true),
+    for (final message in _messages)
+      MessageBubble(key: ValueKey(message.id), message: message),
   ];
 
   Widget _suggestion(Map<String, dynamic> s, {required bool dismissible}) {
-    final ref = s['ref'] is Map ? Map<String, dynamic>.from(s['ref'] as Map) : null;
+    final ref = s['ref'] is Map
+        ? Map<String, dynamic>.from(s['ref'] as Map)
+        : null;
     return Card(
       child: ListTile(
         leading: Icon(switch (s['kind']) {
@@ -304,6 +355,8 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
         subtitle: Text(
           [
             _kind(s['kind']?.toString()),
+            if (s['lines'] case final List lines when lines.isNotEmpty)
+              'Lines ${lines.join(', ')}',
             if (s['quote'] case final quote?) '“$quote”',
             if (ref != null) 'Earlier: ${ref['text']}',
           ].join(' · '),
@@ -348,8 +401,7 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
         'For the next meeting',
         style: Theme.of(context).textTheme.titleMedium,
       ),
-      if (notAsked.isEmpty && open.isEmpty)
-        const Text('Nothing left to ask.'),
+      if (notAsked.isEmpty && open.isEmpty) const Text('Nothing left to ask.'),
       for (final item in notAsked)
         ListTile(
           leading: const Icon(Icons.record_voice_over_outlined),

@@ -10,6 +10,7 @@ import 'package:syntrace/features/projects/data/models/project_api_model.dart';
 class _Repository extends Fake implements MeetingContractRepository {
   Set<String> grants = {'Meetings.ReadApproved'};
   String status = 'approved';
+  bool lateDraft = false;
   final calls = <String>[];
   String? lastQuery;
   List<String> lastDismiss = const [];
@@ -35,13 +36,29 @@ class _Repository extends Fake implements MeetingContractRepository {
           {
             'id': 'd1',
             'title': 'SSO login',
-            'status': 'approved',
-            'jiraKey': calls.contains('publish d1') ? 'TEAM-9' : null,
+            'status': status == 'pending_review' || lateDraft ? 'pending' : 'approved',
+            'jiraKey': null, // The Jira webhook has not arrived yet.
           },
         ],
       },
     ],
   };
+
+  @override
+  Future<Map<String, dynamic>> review(String id, {
+    required List<String> approve, required List<String> delete, required Map<String, List<String>> links,
+  }) async {
+    calls.add('approve ${approve.single}');
+    status = 'approved';
+    return get(id);
+  }
+
+  @override
+  Future<Map<String, dynamic>> approveDraft(String meetingId, String draftId) async {
+    calls.add('late approval $meetingId $draftId');
+    lateDraft = false;
+    return get(meetingId);
+  }
 
   @override
   Future<Map<String, dynamic>> retry(String id) async {
@@ -60,7 +77,7 @@ class _Repository extends Fake implements MeetingContractRepository {
   Future<List<Map<String, dynamic>>> list(String projectKey, {String? status}) async {
     calls.add('list $projectKey ${status ?? 'all'}');
     return [
-      {'sourceId': 'm1', 'title': 'Kickoff', 'status': 'approved', 'items': 3, 'toReview': 0},
+      {'sourceId': 'm1', 'title': 'Kickoff', 'status': 'approved', 'items': 3, 'toReview': 0, 'sourceType': 'offline', 'conflicts': 1, 'draftCount': 2},
     ];
   }
 
@@ -155,9 +172,28 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('a reviewer approves a late draft without reopening its meeting', (tester) async {
+    final repository = _Repository()..lateDraft = true
+      ..grants = {'Meetings.Approve', 'Meetings.ReadApproved'};
+    await _pump(tester, MeetingContractScreen(initialMeetingId: 'm1', repository: repository,
+      loadProjects: () async => [project]));
+    final tab = find.text('Jira drafts (1)');
+    await tester.ensureVisible(tab);
+    await tester.tap(tab);
+    await tester.pumpAndSettle();
+    final button = find.text('Approve draft: SSO login');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(repository.calls, ['late approval m1 d1']);
+    expect(button, findsNothing);
+    expect(find.text('Publish "SSO login" to Jira'), findsNothing);
+  });
+
   testWidgets('an approved draft is published to Jira', (tester) async {
     final repository = _Repository()
-      ..grants = {'Meetings.ReadApproved', 'Meetings.PublishJiraTasks'};
+      ..status = 'pending_review'
+      ..grants = {'Meetings.ReadApproved', 'Meetings.PublishJiraTasks', 'Meetings.Approve', 'Meetings.ReadPending'};
     await _pump(
       tester,
       MeetingContractScreen(
@@ -166,11 +202,20 @@ void main() {
         loadProjects: () async => [project],
       ),
     );
-    final drafts = find.textContaining('Jira drafts');
-    await tester.ensureVisible(drafts);
+    final drafts = find.text('Jira drafts (1)');
+    await tester.scrollUntilVisible(drafts, 250, scrollable: find.byType(Scrollable).first);
     await tester.pumpAndSettle();
     await tester.tap(drafts);
     await tester.pumpAndSettle();
+    final approve = find.text('Approve draft: SSO login');
+    await tester.ensureVisible(approve);
+    await tester.tap(approve);
+    await tester.pumpAndSettle();
+    final submit = find.text('Submit review');
+    await tester.ensureVisible(submit);
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(repository.calls, contains('approve d1'));
     final publish = find.text('Publish "SSO login" to Jira');
     await tester.ensureVisible(publish);
     await tester.pumpAndSettle();
@@ -187,12 +232,16 @@ void main() {
       tester,
       MeetingContractScreen(repository: repository, loadProjects: () async => [project]),
     );
+    await tester.tap(find.text('Project meetings'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byType(DropdownButtonFormField<String>).first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Portal').last);
     await tester.pumpAndSettle();
     expect(repository.calls, contains('list P1 all'));
     expect(find.textContaining('3 items'), findsOneWidget);
+    expect(find.textContaining('In person'), findsOneWidget);
+    expect(find.textContaining('2 Jira drafts'), findsOneWidget);
     await tester.tap(find.text('Kickoff'));
     await tester.pumpAndSettle();
     expect(find.text('Approved'), findsWidgets);
@@ -264,7 +313,9 @@ void main() {
     await tester.tap(find.text('Start live help'));
     await tester.pumpAndSettle();
     expect(repository.calls, contains('start P1'));
-    await tester.enterText(find.byType(TextField).first, 'Client: we need SSO');
+    await tester.tap(find.text('Meeting transcript'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Transcript so far'), 'Client: we need SSO');
     await tester.tap(find.text('Get help'));
     await tester.pumpAndSettle();
     expect(find.text('Ask which identity provider they use'), findsOneWidget);

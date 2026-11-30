@@ -3,6 +3,32 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/features/meetings/presentation/widgets/details/meeting_analysis_details.dart';
 
 void main() {
+  testWidgets(
+    'evidence checks reflect the readings returned for this meeting',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: MeetingAnalysisOverview(
+              meeting: {
+                'rejectedItems': 2,
+                'runInfo': {
+                  'readings': {'both': 4, 'second_only': 1},
+                },
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Evidence checks'));
+      await tester.pumpAndSettle();
+      expect(find.text('Found in both readings: 4'), findsOneWidget);
+      expect(find.text('Second reading only: 1'), findsOneWidget);
+      expect(find.text('Items rejected during extraction: 2'), findsOneWidget);
+      expect(find.textContaining('Fallback used:'), findsNothing);
+    },
+  );
+
   testWidgets('scope resolves server item IDs to their meeting text', (
     tester,
   ) async {

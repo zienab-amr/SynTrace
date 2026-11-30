@@ -17,14 +17,39 @@ import 'create_meeting_screen.dart';
 import 'meeting_contract_screen.dart';
 import 'meeting_details_screen.dart';
 
-class MeetingNotesScreen extends StatefulWidget {
+class MeetingNotesScreen extends StatelessWidget {
   const MeetingNotesScreen({super.key});
 
   @override
-  State<MeetingNotesScreen> createState() => _MeetingNotesScreenState();
+  Widget build(BuildContext context) {
+    if (!MeetingContractRepository.enabled) return const _SavedNotes();
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Meetings'),
+          bottom: const TabBar(
+            tabs: [
+              Tab(text: 'Meeting AI'),
+              Tab(text: 'Meeting notes'),
+            ],
+          ),
+        ),
+        body: const TabBarView(
+          children: [MeetingContractScreen(embedded: true), _SavedNotes()],
+        ),
+      ),
+    );
+  }
 }
 
-class _MeetingNotesScreenState extends State<MeetingNotesScreen> {
+class _SavedNotes extends StatefulWidget {
+  const _SavedNotes();
+  @override
+  State<_SavedNotes> createState() => _SavedNotesState();
+}
+
+class _SavedNotesState extends State<_SavedNotes> {
   @override
   void initState() {
     super.initState();
@@ -73,20 +98,6 @@ class _MeetingNotesScreenState extends State<MeetingNotesScreen> {
       body: AppPageScaffold(
         title: 'Meeting Notes',
         subtitle: 'Manage your meeting notes and transcripts',
-        actions: [
-          if (MeetingContractRepository.enabled)
-            OutlinedButton.icon(
-              icon: const Icon(Icons.auto_awesome_outlined),
-              onPressed: () => Navigator.push<void>(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => const MeetingContractScreen(),
-                ),
-              ),
-              label: const Text('Meeting AI'),
-            ),
-        ],
-
         child: BlocBuilder<MeetingNotesCubit, MeetingNotesState>(
           builder: (context, state) {
             if (state.isLoading ||

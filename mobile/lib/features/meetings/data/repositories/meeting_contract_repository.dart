@@ -213,6 +213,9 @@ class MeetingContractRepository {
   Future<void> deleteLive(String sessionId) async =>
       _ensureSuccess(await _api.delete(_livePath(sessionId)));
 
+  Future<Map<String, dynamic>> approveDraft(String meetingId, String draftId) async =>
+      _body(await _api.post('${_meetingPath(meetingId)}/drafts/${Uri.encodeComponent(draftId)}/approve'));
+
   /// Creates the Jira ticket of an approved draft: {jiraKey, url, subtaskKeys, failedSubtasks}.
   Future<Map<String, dynamic>> publishDraft(
     String meetingId,

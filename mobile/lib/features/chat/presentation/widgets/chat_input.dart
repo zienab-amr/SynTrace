@@ -6,7 +6,13 @@ class ChatInput extends StatefulWidget {
   final Future<bool> Function(String, List<String>) onSend;
   final bool enabled;
 
-  const ChatInput({super.key, required this.onSend, this.enabled = true});
+  final String hintText;
+  const ChatInput({
+    super.key,
+    required this.onSend,
+    this.enabled = true,
+    this.hintText = 'Ask about your engineering data...',
+  });
 
   @override
   State<ChatInput> createState() => ChatInputState();
@@ -219,7 +225,7 @@ class ChatInputState extends State<ChatInput> {
                           fontSize: 14,
                         ),
                         decoration: InputDecoration(
-                          hintText: 'Ask about your engineering data...',
+                          hintText: widget.hintText,
                           hintStyle: TextStyle(
                             color: theme.colorScheme.onSurface.withValues(
                               alpha: 0.4,

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import 'meeting_contract_screen.dart';
+import '../../data/repositories/meeting_contract_repository.dart';
 import '../../data/models/knowledge_source_model.dart';
 import '../cubit/meeting_notes_cubit.dart';
 import '../cubit/meeting_notes_state.dart';
@@ -265,6 +267,26 @@ class _MeetingDetailsScreenState extends State<MeetingDetailsScreen>
 
               children: [
                 MeetingHeader(details: details, state: state),
+                if (MeetingContractRepository.enabled &&
+                    (details.sourceText?.trim().isNotEmpty ?? false)) ...[
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: FilledButton.tonalIcon(
+                      icon: const Icon(Icons.auto_awesome_outlined),
+                      label: const Text('Analyze with Meeting AI'),
+                      onPressed: !state.canUseSelectedMeeting
+                          ? null
+                          : () => Navigator.push(
+                              context,
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    MeetingContractScreen(savedNote: details),
+                              ),
+                            ),
+                    ),
+                  ),
+                ],
 
                 const SizedBox(height: 20),
 

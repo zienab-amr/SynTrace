@@ -82,6 +82,43 @@ class RolesRepository {
       name.trim().isNotEmpty && name.trim().length <= 256;
   bool _validId(String id) => id.trim().isNotEmpty && id.trim().length <= 256;
 
+  String _meetingAccessPath(String id) =>
+      '/roles/${Uri.encodeComponent(id)}/meeting-permissions';
+
+  Future<({Set<String> available, Set<String> granted})> meetingAccess(
+    String id,
+  ) async {
+    final scope = CacheScope.fromCurrentUser();
+    if (scope == null || CurrentUserService.instance.user?.isAdmin != true) {
+      throw const FormatException('Company administrator access required.');
+    }
+    final guard = CacheSessionGuard.capture(scope);
+    final response = await _apiClient.get(
+      _meetingAccessPath(id),
+      options: _options(guard),
+    );
+    guard.ensureValid();
+    if (response.statusCode != 200) {
+      throw const FormatException('Could not load meeting access.');
+    }
+    final body = response.data as Map;
+    return (
+      available: Set<String>.from(body['available'] as List),
+      granted: Set<String>.from(body['permissions'] as List),
+    );
+  }
+
+  Future<ApiResponse<dynamic>> saveMeetingAccess(
+    String id,
+    Set<String> grants,
+  ) => _mutate(
+    (options) => _apiClient.put(
+      _meetingAccessPath(id),
+      data: {'permissions': grants.toList()..sort()},
+      options: options,
+    ),
+  );
+
   Future<ApiResponse<dynamic>> createRole(
     String name,
     String description,
