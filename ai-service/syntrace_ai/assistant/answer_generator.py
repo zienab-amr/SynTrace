@@ -4,6 +4,9 @@ answer_generator.py
 كل الدوال بتاخد ctx (AccessContext) وبتمرره لطبقة الـ retrieval: الفلترة قبل الـ LLM.
 """
 import logging
+import math
+from threading import Lock
+from time import monotonic, sleep
 import os
 import re
 
@@ -104,9 +107,95 @@ _MAIN_USED_UNTIL = 0.0
 _RETRY_IN = re.compile(r"try again in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?", re.I)
 
 
+_ROUTE_COOLDOWNS = {}
+_COOLDOWN_LOCK = Lock()
+COOLDOWN_MAX_WAIT = float(
+    os.getenv("GROQ_COOLDOWN_MAX_WAIT", "30")
+)
+
+
+def record_cooldown(error, route):
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", {})
+
+    try:
+        seconds = float(headers.get("retry-after", 0))
+    except (TypeError, ValueError):
+        return
+
+    if not math.isfinite(seconds) or seconds <= 0:
+        return
+
+    until = monotonic() + seconds + 0.5
+
+    with _COOLDOWN_LOCK:
+        _ROUTE_COOLDOWNS[route] = max(
+            until, _ROUTE_COOLDOWNS.get(route, 0)
+        )
+
+    log.info("Route cooldown: %s for %.2fs", route, seconds)
+
+
+def cooldown_remaining(route):
+    with _COOLDOWN_LOCK:
+        return max(
+            0.0,
+            _ROUTE_COOLDOWNS.get(route, 0) - monotonic()
+        )
+
+
+def pick_ready_route(models):
+    from syntrace_ai.assistant import cancel, timing
+
+    stop = monotonic() + COOLDOWN_MAX_WAIT
+
+    while models:
+        cancel.check()
+
+        waits = [(route, cooldown_remaining(route))
+                 for route in models]
+
+        for route, wait in waits:
+            if wait <= 0:
+                return route
+
+        shortest = min(wait for _, wait in waits)
+        remaining = cancel.left()
+
+        if shortest > stop - monotonic():
+            return None
+
+        if remaining is not None and shortest + 8 >= remaining:
+            return None
+
+        with timing.stage("rate_limit_wait"):
+            sleep(min(shortest, 0.25))
+
+    return None
+
+
 def note_limit(error, route):
     """Remember a used-up daily limit of the main account (`route` is the model name that was refused)."""
     global _MAIN_USED_UNTIL
+    record_cooldown(error, route)
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", {})
+    limits = {
+        name: headers.get(name)
+        for name in (
+            "retry-after",
+            "x-ratelimit-limit-tokens",
+            "x-ratelimit-remaining-tokens",
+            "x-ratelimit-reset-tokens",
+            "x-ratelimit-limit-requests",
+            "x-ratelimit-remaining-requests",
+            "x-ratelimit-reset-requests",
+        )
+        if headers.get(name) is not None
+    }
+
+    log.warning("Rate limit diagnostics: route=%s limits=%s", route, limits)
+
     text = str(error)
     if (route or "").startswith(FALLBACK_ACCOUNT) or not re.search(r"(tokens|requests) per day|\b(TPD|RPD)\b", text):
         return
@@ -384,7 +473,13 @@ _STAGE = "answer"   # which step is calling the model, for measuring only
 def _complete(prompt):
     """The answer text, or None. A rate limit moves on to the fallback (fallback_model) when one is set."""
     from syntrace_ai.assistant import cancel
-    for route in routes():
+    pending = routes()
+    retried_limits = set()
+    while pending:
+        route = pick_ready_route(pending)
+        if route is None:
+            return None
+        pending.remove(route)
         cancel.check()   # a cancelled question must not spend more tokens
         from syntrace_ai.assistant import timing
         try:
@@ -402,6 +497,9 @@ def _complete(prompt):
             if type(e).__name__ != "RateLimitError":
                 return None
             note_limit(e, route)
+            if cooldown_remaining(route) > 0 and route not in retried_limits:
+                retried_limits.add(route)
+                pending.append(route)
             if route == GROQ_MODEL and fallback_model():
                 log.warning("rate limited: moving to the fallback %s", fallback_model())
     return None

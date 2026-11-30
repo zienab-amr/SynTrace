@@ -76,6 +76,11 @@ def _example_vectors():
         return _vectors
 
 
+def warmup():
+    """Precompute intent embeddings before serving requests."""
+    return len(_example_vectors())
+
+
 def _shape(question):
     """Ticket keys become one placeholder key, so "close ABC-7" is as close to "close SYNT-9" as possible."""
     return KEY_RE.sub("SYNT-1", " ".join(question.split()))

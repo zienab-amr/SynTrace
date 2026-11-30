@@ -8,6 +8,7 @@ Tenant and allowed projects come from the backend, which takes them from the use
 Question and answer text are never logged, except that setting UNANSWERED_LOG_PATH writes
 unanswered questions to that private file, so they can be reviewed. It is off by default.
 """
+import asyncio
 import hashlib
 import json
 import re
@@ -50,6 +51,24 @@ def _resume_meetings():
 
 @asynccontextmanager
 async def _lifespan(_app):
+    if os.getenv("INTENT_WARMUP", "0") == "1":
+        from syntrace_ai.assistant import intent
+
+        started = time.monotonic()
+
+        try:
+            count = await asyncio.to_thread(intent.warmup)
+            log.info(
+                "Intent warmup completed: %d vectors in %.2fs",
+                count,
+                time.monotonic() - started
+            )
+        except Exception as exc:
+            log.warning(
+                "Intent warmup failed: %s",
+                type(exc).__name__
+            )
+
     threading.Thread(target=_resume_meetings, daemon=True).start()
     yield
 
