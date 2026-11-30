@@ -11,6 +11,7 @@ public sealed class CreateKnowledgeSourceRequest
     [Required, StringLength(200)] public string Title { get; init; } = "";
     [StringLength(256_000)] public string? Text { get; init; }
     public KnowledgeMeetingMode? MeetingMode { get; init; }
+    public KnowledgeMeetingSourceType? MeetingSourceType { get; init; }
     public DateTimeOffset? MeetingAt { get; init; }
 }
 
@@ -20,6 +21,7 @@ public sealed class AddKnowledgeVersionRequest
     [Required, StringLength(200)] public string Title { get; init; } = "";
     [StringLength(256_000)] public string? Text { get; init; }
     public KnowledgeMeetingMode? MeetingMode { get; init; }
+    public KnowledgeMeetingSourceType? MeetingSourceType { get; init; }
     public DateTimeOffset? MeetingAt { get; init; }
 }
 
@@ -30,9 +32,11 @@ public sealed record KnowledgeEvidenceView(Guid Id, KnowledgeEvidenceKind Kind, 
     int QuoteOffset, KnowledgeEvidenceDecision Decision);
 public sealed record KnowledgeSourceView(KnowledgeSourceSummary Source, KnowledgeMeetingMode? MeetingMode,
     DateTimeOffset? MeetingAt, string? FileName, string? SourceText, IReadOnlyList<KnowledgeEvidenceView> Evidence,
-    string? FailureCode);
+    string? FailureCode, KnowledgeMeetingSourceType? MeetingSourceType = null);
 public sealed record KnowledgeExtractionJob(Guid Id, int Version, string ClientId, string? ProjectId,
-    KnowledgeSourceKind Kind, string Title, string MediaType, string? Text, string? FileName);
+    KnowledgeSourceKind Kind, string Title, string MediaType, string? Text, string? FileName,
+    KnowledgeMeetingMode? MeetingMode = null, DateTimeOffset? MeetingAt = null,
+    KnowledgeMeetingSourceType? MeetingSourceType = null);
 public sealed record KnowledgeEvidenceInput(KnowledgeEvidenceKind Kind,
     [Required, StringLength(2000)] string Text, [Required, StringLength(4000)] string Quote);
 public sealed record KnowledgeExtractionRequest(

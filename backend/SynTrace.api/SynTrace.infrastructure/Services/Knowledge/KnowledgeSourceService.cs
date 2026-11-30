@@ -48,7 +48,7 @@ public sealed class KnowledgeSourceService(
             ProjectId = request.ProjectId, Kind = request.Kind, CreatedByEmployeeId = actor.Employee,
             CreatedAtUtc = now, UpdatedAtUtc = now, CurrentVersion = 1, Revision = 1
         };
-        var version = BuildVersion(source, 1, actor.Employee, request.Title, content, request.MeetingMode, request.MeetingAt);
+        var version = BuildVersion(source, 1, actor.Employee, request.Title, content, request.MeetingMode, request.MeetingAt, request.MeetingSourceType);
         Sources.Add(source);
         Versions.Add(version);
         await SaveAsync(ct);
@@ -65,7 +65,7 @@ public sealed class KnowledgeSourceService(
         if (source.CurrentVersion != request.ExpectedVersion)
             throw Conflict();
         var number = source.CurrentVersion + 1;
-        var version = BuildVersion(source, number, access.Actor.Employee, request.Title, content, request.MeetingMode, request.MeetingAt);
+        var version = BuildVersion(source, number, access.Actor.Employee, request.Title, content, request.MeetingMode, request.MeetingAt, request.MeetingSourceType);
         source.CurrentVersion = number;
         Touch(source);
         Versions.Add(version);
@@ -234,7 +234,8 @@ public sealed class KnowledgeSourceService(
                    && v.Status == KnowledgeSourceStatus.PendingExtraction
                orderby v.CreatedAtUtc, s.Id
                select new KnowledgeExtractionJob(s.Id, v.Number, s.ClientId, s.ProjectId, s.Kind,
-                   v.Title, v.MediaType, v.Text, v.FileName)).Take(take).ToListAsync(ct);
+                   v.Title, v.MediaType, v.Text, v.FileName, v.MeetingMode, v.MeetingAtUtc,
+                    v.MeetingSourceType)).Take(take).ToListAsync(ct);
 
     public async Task<byte[]> ReadPendingPdfAsync(string companyId, Guid id, int version, CancellationToken ct) =>
         await (from s in Sources.AsNoTracking()
@@ -360,7 +361,8 @@ public sealed class KnowledgeSourceService(
         ?? throw Missing();
 
     private static KnowledgeSourceVersion BuildVersion(KnowledgeSource source, int number, string actor, string title,
-        KnowledgeContent content, KnowledgeMeetingMode? meetingMode, DateTimeOffset? meetingAt)
+        KnowledgeContent content, KnowledgeMeetingMode? meetingMode, DateTimeOffset? meetingAt,
+        KnowledgeMeetingSourceType? meetingSourceType)
     {
         if (string.IsNullOrWhiteSpace(title) || title.Length > 200)
             throw Invalid("A title of at most 200 characters is required.");
@@ -368,8 +370,10 @@ public sealed class KnowledgeSourceService(
         {
             if (meetingMode is null || !Enum.IsDefined(meetingMode.Value) || meetingAt is null)
                 throw Invalid("Choose Online or InPerson and supply the meeting date.");
+            if (meetingSourceType.HasValue && !Enum.IsDefined(meetingSourceType.Value))
+                throw Invalid("Choose ManualNotes, Transcript or LiveTranscript.");
         }
-        else if (meetingMode is not null || meetingAt is not null)
+        else if (meetingMode is not null || meetingAt is not null || meetingSourceType is not null)
         {
             throw Invalid("Meeting metadata is only valid for meeting notes.");
         }
@@ -385,7 +389,8 @@ public sealed class KnowledgeSourceService(
             SourceId = source.Id, Number = number, Title = title.Trim(), CreatedByEmployeeId = actor,
             CreatedAtUtc = DateTime.UtcNow, Status = KnowledgeSourceStatus.PendingExtraction,
             MediaType = content.MediaType, Text = content.Text, Pdf = content.Pdf, FileName = content.FileName,
-            MeetingMode = meetingMode, MeetingAtUtc = meetingAt?.ToUniversalTime()
+            MeetingMode = meetingMode, MeetingAtUtc = meetingAt?.ToUniversalTime(),
+            MeetingSourceType = meetingSourceType
         };
     }
 
@@ -443,7 +448,7 @@ public sealed class KnowledgeSourceService(
             v.Evidence.Where(e => canEdit || e.Decision == KnowledgeEvidenceDecision.Approved)
                 .OrderBy(e => e.QuoteOffset).ThenBy(e => e.Id)
                 .Select(e => new KnowledgeEvidenceView(e.Id, e.Kind, e.Text, e.Quote, e.QuoteOffset, e.Decision)).ToArray(),
-            canEdit ? v.FailureCode : null);
+            canEdit ? v.FailureCode : null, v.MeetingSourceType);
 
     private static KnowledgeSourceException Conflict() => new(StatusCodes.Status409Conflict,
         "This source version or status changed. Refresh and retry.");

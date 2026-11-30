@@ -6,6 +6,8 @@ namespace SynTrace.Domain.Entities.Knowledge;
 public enum KnowledgeSourceKind { Documentation = 1, Requirements = 2, MeetingNotes = 3 }
 [JsonConverter(typeof(JsonStringEnumConverter<KnowledgeMeetingMode>))]
 public enum KnowledgeMeetingMode { Online = 1, InPerson = 2 }
+[JsonConverter(typeof(JsonStringEnumConverter<KnowledgeMeetingSourceType>))]
+public enum KnowledgeMeetingSourceType { ManualNotes = 1, Transcript = 2, LiveTranscript = 3 }
 [JsonConverter(typeof(JsonStringEnumConverter<KnowledgeSourceStatus>))]
 public enum KnowledgeSourceStatus { PendingExtraction, ExtractionFailed, AwaitingReview, Published, Rejected }
 [JsonConverter(typeof(JsonStringEnumConverter<KnowledgeEvidenceKind>))]
@@ -39,6 +41,7 @@ public sealed class KnowledgeSourceVersion
     public string? Text { get; set; }
     public byte[]? Pdf { get; set; }
     public KnowledgeMeetingMode? MeetingMode { get; set; }
+    public KnowledgeMeetingSourceType? MeetingSourceType { get; set; }
     public DateTimeOffset? MeetingAtUtc { get; set; }
     public string CreatedByEmployeeId { get; set; } = null!;
     public DateTime CreatedAtUtc { get; set; }

@@ -1471,6 +1471,9 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<int?>("MeetingMode")
                         .HasColumnType("int");
 
+                    b.Property<int?>("MeetingSourceType")
+                        .HasColumnType("int");
+
                     b.Property<byte[]>("Pdf")
                         .HasColumnType("varbinary(max)");
 
