@@ -1,6 +1,7 @@
 ﻿using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using SynTrace.Application.Messaging;
 using SynTrace.Contracts.IntegrationEvents.Jira;
@@ -15,15 +16,18 @@ namespace SynTrace.Infrastructure.Messaging.RabbitMQ.Publishing
         private readonly RabbitMqConnectionProvider _connectionProvider;
         private readonly JiraRoutingKeyResolver _routingKeyResolver;
         private readonly IOptions<RabbitMqTopologyOptions> _topologyOptions;
+        private readonly ILogger<RabbitMqJiraEventPublisher>? _logger;
 
         public RabbitMqJiraEventPublisher(
             RabbitMqConnectionProvider connectionProvider,
             IOptions<RabbitMqTopologyOptions> topologyOptions,
-            JiraRoutingKeyResolver routingKeyResolver)
+            JiraRoutingKeyResolver routingKeyResolver,
+            ILogger<RabbitMqJiraEventPublisher>? logger = null)
         {
             _connectionProvider = connectionProvider;
             _topologyOptions = topologyOptions;
             _routingKeyResolver = routingKeyResolver;
+            _logger = logger;
         }
 
         public async Task PublishAsync(CanonicalJiraEvent message, CancellationToken cancellationToken)
@@ -59,13 +63,24 @@ namespace SynTrace.Infrastructure.Messaging.RabbitMQ.Publishing
                 }
             };
 
-            await channel.BasicPublishAsync(
-                exchange: topology.ExchangeName,
-                routingKey: routingKey,
-                mandatory: true,
-                basicProperties: properties,
-                body: body,
-                cancellationToken: cancellationToken);
+            try
+            {
+                await channel.BasicPublishAsync(
+                    exchange: topology.ExchangeName,
+                    routingKey: routingKey,
+                    mandatory: true,
+                    basicProperties: properties,
+                    body: body,
+                    cancellationToken: cancellationToken);
+                _logger?.LogDebug("Confirmed Jira event {EventId} ({EventType}) via {RoutingKey}, correlation {CorrelationId}.",
+                    message.EventId, message.EventType, routingKey, message.CorrelationId);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                _logger?.LogWarning("Jira event publication failed for {EventId} ({EventType}) via {RoutingKey}, correlation {CorrelationId}: {ExceptionType}.",
+                    message.EventId, message.EventType, routingKey, message.CorrelationId, ex.GetType().Name);
+                throw;
+            }
         }
     }
 }

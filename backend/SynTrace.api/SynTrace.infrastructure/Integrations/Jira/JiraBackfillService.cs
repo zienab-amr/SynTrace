@@ -94,6 +94,9 @@ public sealed class JiraBackfillService : IJiraBackfillService
         string connectionId, string companyId, string cloudId, string siteUrl, List<(string Id, string Key)> projects, CancellationToken ct)
     {
         var scope = new JiraProjectionScope(_db, companyId, connectionId);
+        // Group catalog, snapshots and completion by import attempt without changing
+        // stable per-issue event IDs or the canonical event schema.
+        var importRunId = Guid.NewGuid().ToString("N");
         async Task Publish(JiraEventType type, string entity, object payload)
         {
             await scope.RequireActiveAsync(ct);
@@ -106,7 +109,7 @@ public sealed class JiraBackfillService : IJiraBackfillService
                 JiraConnectionId = connectionId,
                 CloudId = cloudId,
                 SiteUrl = siteUrl,
-                CorrelationId = connectionId,
+                CorrelationId = importRunId,
                 ReceivedAtUtc = DateTimeOffset.UtcNow,
                 Payload = JsonSerializer.SerializeToElement(payload, payload.GetType(), JiraEventContractJson.Options)
             }, ct);
@@ -150,7 +153,7 @@ public sealed class JiraBackfillService : IJiraBackfillService
         }
 
         await Publish(JiraEventType.ImportCompleted, DateTime.UtcNow.Ticks.ToString(), new { issueCount = sent });
-        _logger.LogInformation("Sent {Count} issues to the AI for connection {ConnectionId}.", sent, connectionId);
+        _logger.LogInformation("Published {Count} issue snapshots for connection {ConnectionId}, import {ImportRunId}. AI processing is asynchronous.", sent, connectionId, importRunId);
     }
 
     private async Task<JsonNode?> GetFullIssueAsync(string connectionId, string issueId, CancellationToken ct)

@@ -8,6 +8,7 @@ x-rabbit-env: &rabbit-env
   RabbitMQ__VirtualHost: "/"
   RabbitMQ__UserName: ${RABBITMQ_USER:?Set RABBITMQ_USER in .env}
   RabbitMQ__Password: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+  RabbitMQ__Topology__AiSplitQueuesEnabled: "${SYNTRACE_JIRA_AI_SPLIT_QUEUES:-false}"
 
 x-db: &db "Server=sqlserver,1433;Database=SynTraceDB;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env};TrustServerCertificate=True;Encrypt=False"
 

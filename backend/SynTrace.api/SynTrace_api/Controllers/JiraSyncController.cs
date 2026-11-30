@@ -65,7 +65,10 @@ namespace SynTrace.Api.Controllers
                 lastSyncError = c.LastSyncError,
                 webhookRegistered = c.WebhookId != null,
                 webhookExpiresAt = c.WebhookExpiresAt,
+                // Legacy name retained for clients; this is the publication watermark,
+                // not confirmation that the AI has consumed all queued snapshots.
                 aiImportCompletedAt = c.AiImportCompletedAt,
+                aiImportPublishedAt = c.AiImportCompletedAt,
                 adminWebhookConfigured = adminWebhook?.Configured ?? false,
                 adminWebhookLastReceivedAt = adminWebhook?.LastReceivedAt
             });
