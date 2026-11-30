@@ -1,4 +1,5 @@
 using SynTrace.Domain.Enums;
+using SynTrace.Application.Contracts.Integrations.Jira;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -70,6 +71,15 @@ namespace SynTrace_api.Controllers
             {
                 return Conflict(ex.Message);
             }
+        }
+
+        [Authorize]
+        [HttpDelete("employee")]
+        public async Task<IActionResult> DisconnectEmployeeJira(
+            [FromServices] IJiraOAuthService jira, CancellationToken cancellationToken)
+        {
+            await jira.DisconnectEmployeeJiraAsync(cancellationToken);
+            return NoContent();
         }
 
         [AllowAnonymous]

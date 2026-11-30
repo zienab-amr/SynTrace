@@ -24,5 +24,6 @@ namespace SynTrace.Application.Contracts.Integrations.Jira
             string cloudId,
             CancellationToken cancellationToken
         ); public Task<string> ConnectEmployeeJira(ClientPlatform platform = ClientPlatform.Flutter);
+        Task DisconnectEmployeeJiraAsync(CancellationToken cancellationToken);
     }
 }

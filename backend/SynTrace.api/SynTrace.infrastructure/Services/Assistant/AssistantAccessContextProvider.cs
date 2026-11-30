@@ -2,18 +2,19 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SynTrace.Application.Contracts.Assistant;
 using SynTrace.Application.Contracts.Meetings;
-using SynTrace.Domain.Enums;
+using SynTrace.Application.Contracts.Repositories;
 using SynTrace.Infrastructure.Options;
 using SynTrace.Infrastructure.Persistence.Context;
 
 namespace SynTrace.Infrastructure.Services.Assistant;
 
-/// <summary>Infrastructure adapter for the assistant access policy and Jira account lookup.</summary>
+/// <summary>Infrastructure adapter for the assistant access policy and personal provider identity lookup.</summary>
 public sealed class AssistantAccessContextProvider(
     AssistantProjectAccess projectAccess,
     SynTraceDbContext db,
     IOptions<AiServiceOptions> options,
-    IMeetingPermissionService meetingPermissions) : IAssistantAccessContextProvider
+    IMeetingPermissionService meetingPermissions,
+    IEmployeeIdentityLookupRepository identities) : IAssistantAccessContextProvider
 {
     public async Task<AssistantAccessContext> GetForCurrentEmployeeAsync(
         string companyId, string employeeId, CancellationToken ct)
@@ -34,13 +35,12 @@ public sealed class AssistantAccessContextProvider(
             scope = scope with { EmployeeDisplayName = name.Length <= 300 ? name : name[..300] };
         }
 
-        var jiraAccountId = await db.JiraConnections.AsNoTracking()
-            .Where(c => c.CompanyId == companyId && c.ConnectedByEmployeeId == employeeId &&
-                        c.JiraConnectionType == JiraConnectionType.Employee && c.status &&
-                        db.JiraConnections.Any(company => company.CompanyId == companyId && company.status &&
-                            company.JiraConnectionType == JiraConnectionType.Company &&
-                            company.CloudId == c.CloudId))
-            .Select(c => c.JiraAccountId).FirstOrDefaultAsync(ct);
+        var identity = await identities.GetEmployeeIdentityAsync(companyId, employeeId, ct);
+        if (identity is null)
+            return new AssistantAccessContext(new([], []), null, false);
+
+        var jiraAccountId = identity.JiraAccountId;
+        scope = scope with { GitHubUserId = identity.GitHubUserId, GitHubLogin = identity.GitHubLogin };
 
         if (!options.Value.EnableMeetingContract)
             return new AssistantAccessContext(scope, jiraAccountId, true);

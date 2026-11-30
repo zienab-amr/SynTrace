@@ -7,68 +7,70 @@ using SynTrace.Infrastructure.Persistence.Context;
 
 namespace SynTrace.Infrastructure.Repositories;
 
-/// <summary>
-/// Maps provider identities to the SynTrace employee who linked them. The company ID
-/// is always applied explicitly: the internal AI endpoint does not have a user JWT
-/// and must not rely on the current-tenant global query filter.
-/// </summary>
+/// <summary>Single source of truth for personal identities. All lookups are explicitly tenant-scoped,
+/// including internal requests that have no employee JWT.</summary>
 public sealed class EmployeeIdentityLookupRepository(SynTraceDbContext db)
     : IEmployeeIdentityLookupRepository
 {
+    public async Task<EmployeeIdentityResolution?> GetEmployeeIdentityAsync(
+        string companyId, string employeeId, CancellationToken cancellationToken)
+        => (await ResolveAsync(companyId, employeeId, cancellationToken)).SingleOrDefault();
+
     public async Task<IReadOnlyList<InternalEmployeeIdentityDTO>> GetCompanyIdentitiesAsync(
-        string companyId,
-        CancellationToken cancellationToken)
+        string companyId, CancellationToken cancellationToken)
+        => (await ResolveAsync(companyId, null, cancellationToken))
+            .Select(x => new InternalEmployeeIdentityDTO(x.EmployeeId, x.JiraAccountId, x.GitHubUserId, x.GitHubLogin))
+            .ToArray();
+
+    private async Task<IReadOnlyList<EmployeeIdentityResolution>> ResolveAsync(
+        string companyId, string? employeeId, CancellationToken ct)
     {
-        var employeeIds = await db.Employees.AsNoTracking()
-            .Where(e => e.CompanyId == companyId)
-            .OrderBy(e => e.Id)
-            .Select(e => e.Id)
-            .ToListAsync(cancellationToken);
-
+        var employees = db.Employees.AsNoTracking().Where(e => e.CompanyId == companyId);
+        var requested = employees.Where(e => employeeId == null || e.Id == employeeId);
+        var employeeIds = await requested.OrderBy(e => e.Id).Select(e => e.Id).ToListAsync(ct);
         if (employeeIds.Count == 0)
-            return Array.Empty<InternalEmployeeIdentityDTO>();
+            return Array.Empty<EmployeeIdentityResolution>();
 
-        // GitHub personal identity is linked through a separate employee OAuth flow.
-        // Never use a GitHub organization/installation account as an employee identity.
         var githubLinks = await db.Set<GitHubEmployeeIdentity>().AsNoTracking()
-            .Where(g => g.CompanyId == companyId)
+            .Where(g => g.CompanyId == companyId && (employeeId == null || g.EmployeeId == employeeId) &&
+                g.GitHubUserId > 0 && employees.Any(e => e.Id == g.EmployeeId))
             .Select(g => new { g.EmployeeId, g.GitHubUserId, g.GitHubLogin })
-            .ToListAsync(cancellationToken);
+            .ToListAsync(ct);
+        // The database also enforces unique GitHub account ownership within a tenant.
         var githubByEmployee = githubLinks.ToDictionary(g => g.EmployeeId, StringComparer.Ordinal);
 
-        // Only an employee's active Jira identity on the company's currently connected
-        // Jira site is meaningful for matching an issue assignee to an employee.
         var activeCloudId = await db.JiraConnections.AsNoTracking()
             .Where(c => c.CompanyId == companyId && c.JiraConnectionType == JiraConnectionType.Company && c.status)
-            .Select(c => c.CloudId)
-            .FirstOrDefaultAsync(cancellationToken);
+            .Select(c => c.CloudId).SingleOrDefaultAsync(ct);
 
-        List<JiraEmployeeLink> jiraLinks = string.IsNullOrWhiteSpace(activeCloudId)
+        // Load only identity metadata, never encrypted tokens. The duplicate check must consider
+        // every employee on this site, even when resolving only the current employee.
+        var jiraLinks = string.IsNullOrWhiteSpace(activeCloudId)
             ? new List<JiraEmployeeLink>()
             : await db.JiraConnections.AsNoTracking()
                 .Where(c => c.CompanyId == companyId && c.JiraConnectionType == JiraConnectionType.Employee &&
-                    c.status && c.CloudId == activeCloudId && c.JiraAccountId != "")
+                    c.status && c.CloudId == activeCloudId && employees.Any(e => e.Id == c.ConnectedByEmployeeId))
                 .Select(c => new JiraEmployeeLink(c.ConnectedByEmployeeId, c.JiraAccountId))
-                .ToListAsync(cancellationToken);
+                .ToListAsync(ct);
 
-        // A Jira account can otherwise be linked by multiple employees. Do not
-        // assign an ambiguous external identity to either employee: the AI must not
-        // claim the wrong person wrote a commit or owns a ticket.
         var ambiguousAccountIds = jiraLinks
+            .Where(j => !string.IsNullOrWhiteSpace(j.AccountId))
             .GroupBy(j => j.AccountId, StringComparer.Ordinal)
-            .Where(group => group.Select(j => j.EmployeeId).Distinct(StringComparer.Ordinal).Count() > 1)
-            .Select(group => group.Key)
-            .ToHashSet(StringComparer.Ordinal);
-        var jiraByEmployee = jiraLinks
-            .Where(j => !ambiguousAccountIds.Contains(j.AccountId))
-            .ToDictionary(j => j.EmployeeId, j => j.AccountId, StringComparer.Ordinal);
+            .Where(g => g.Select(j => j.EmployeeId).Distinct(StringComparer.Ordinal).Count() > 1)
+            .Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+        var jiraByEmployee = jiraLinks.ToLookup(j => j.EmployeeId, StringComparer.Ordinal);
 
-        return employeeIds.Select(employeeId =>
+        return employeeIds.Select(id =>
         {
-            githubByEmployee.TryGetValue(employeeId, out var github);
-            jiraByEmployee.TryGetValue(employeeId, out var jiraAccountId);
-            return new InternalEmployeeIdentityDTO(
-                employeeId, jiraAccountId, github?.GitHubUserId, github?.GitHubLogin);
+            githubByEmployee.TryGetValue(id, out var github);
+            var candidates = jiraByEmployee[id].ToArray();
+            var jira = candidates.Length == 1 ? candidates[0] : null;
+            var ambiguous = candidates.Length > 1 || (jira is not null &&
+                (string.IsNullOrWhiteSpace(jira.AccountId) || ambiguousAccountIds.Contains(jira.AccountId)));
+            var validJira = jira is not null && !ambiguous;
+            return new EmployeeIdentityResolution(id,
+                validJira ? jira!.AccountId : null, validJira ? activeCloudId : null, ambiguous,
+                github?.GitHubUserId, string.IsNullOrWhiteSpace(github?.GitHubLogin) ? null : github.GitHubLogin);
         }).ToArray();
     }
 

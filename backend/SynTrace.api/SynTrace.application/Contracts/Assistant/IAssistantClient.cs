@@ -16,6 +16,8 @@ public sealed record AssistantResult(AssistantAnswer? Answer, AssistantFailure F
 public sealed record AssistantProjectScope(IReadOnlyList<string> JiraKeys, IReadOnlyList<string> SynTraceProjectIds)
 {
     public string? EmployeeDisplayName { get; init; }
+    public long? GitHubUserId { get; init; }
+    public string? GitHubLogin { get; init; }
     public MeetingAssistantPermissions? MeetingPermissions { get; init; }
     public IReadOnlyList<string> MeetingProjectIds => JiraKeys.Concat(SynTraceProjectIds)
         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();

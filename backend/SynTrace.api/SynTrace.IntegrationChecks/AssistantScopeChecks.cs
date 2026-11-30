@@ -13,6 +13,8 @@ using SynTrace.Infrastructure.Services.Meetings;
 using Microsoft.EntityFrameworkCore;
 using SynTrace.Domain.Entities;
 using SynTrace.Domain.Entities.Jira;
+using SynTrace.Domain.Entities.GitHub;
+using SynTrace.Infrastructure.Repositories;
 using SynTrace.Domain.Enums;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
@@ -51,6 +53,30 @@ internal static class AssistantScopeChecks
         var scope = await assistant.GetScopeAsync(company.CompanyId, employee.Id, default);
         if (!scope.JiraKeys.SequenceEqual(new[] { "TEAM" }) || !scope.SynTraceProjectIds.SequenceEqual(new[] { "p1" }))
             throw new InvalidOperationException("Assistant access must follow project membership.");
+
+        var config = Options.Create(new AiServiceOptions { EnableSynTraceProjectScope = true });
+        var identityLookup = new EmployeeIdentityLookupRepository(db);
+        var contextProvider = new AssistantAccessContextProvider(assistant, db, config, new TestPermissions(), identityLookup);
+        var access = await contextProvider.GetForCurrentEmployeeAsync(company.CompanyId, employee.Id, default);
+        if (access.JiraAccountId is not null || access.Scope.GitHubUserId is not null)
+            throw new InvalidOperationException("Company integrations alone must never establish personal identity.");
+
+        jira.CloudId = "cloud-a";
+        db.Add(new JiraConnection
+        {
+            Id = "jira-personal", CompanyId = company.CompanyId, ConnectedByEmployeeId = employee.Id,
+            JiraConnectionType = JiraConnectionType.Employee, CloudId = "cloud-a", JiraAccountId = "jira-account"
+        });
+        db.Add(new GitHubEmployeeIdentity
+        {
+            CompanyId = company.CompanyId, EmployeeId = employee.Id, GitHubUserId = 12345, GitHubLogin = "test-user"
+        });
+        await db.SaveChangesAsync();
+        access = await contextProvider.GetForCurrentEmployeeAsync(company.CompanyId, employee.Id, default);
+        if (access.JiraAccountId != "jira-account" || access.Scope.GitHubUserId != 12345 ||
+            access.Scope.GitHubLogin != "test-user" || access.Scope.EmployeeDisplayName != "Test Member" ||
+            !access.Scope.JiraKeys.SequenceEqual(new[] { "TEAM" }))
+            throw new InvalidOperationException("Assistant context must carry verified personal identities without widening project scope.");
 
         await CheckMeetingGatewayAsync(assistant);
         jira.status = false;
@@ -95,6 +121,8 @@ internal static class AssistantScopeChecks
         var history = Enumerable.Range(0, 20).Select(i => new AssistantHistoryTurn("q" + i, "a" + i)).ToArray();
         var scope = new AssistantProjectScope(["TEAM"], ["p1"])
         {
+            GitHubUserId = 12345,
+            GitHubLogin = "test-user",
             MeetingPermissions = new MeetingAssistantPermissions(true, false, false, false)
         };
         var reply = await assistantClient.AskAsync("question", "a", "employee", scope, "correlation",
@@ -106,9 +134,20 @@ internal static class AssistantScopeChecks
             var json = payload.RootElement;
             if (json.GetProperty("history").GetArrayLength() != 20 ||
                 json.GetProperty("jiraAccountId").GetString() != "jira-account" ||
+                json.GetProperty("githubUserId").GetInt64() != 12345 ||
+                json.GetProperty("githubLogin").GetString() != "test-user" ||
                 !json.GetProperty("permissions").GetProperty("canReadApprovedMeetings").GetBoolean() ||
                 json.GetProperty("permissions").GetProperty("canApproveMeeting").GetBoolean())
                 throw new InvalidOperationException("Assistant payload must contain explicit permissions, Jira identity and all 20 turns.");
+        }
+        await assistantClient.AskAsync("question", "a", "employee", new AssistantProjectScope(["TEAM"], ["p1"]),
+            "correlation", null, "chat-id", [], [], [], false, default);
+        using (var missing = JsonDocument.Parse(factory.LastPayload!))
+        {
+            if (missing.RootElement.GetProperty("jiraAccountId").ValueKind != JsonValueKind.Null ||
+                missing.RootElement.GetProperty("githubUserId").ValueKind != JsonValueKind.Null ||
+                missing.RootElement.GetProperty("githubLogin").ValueKind != JsonValueKind.Null)
+                throw new InvalidOperationException("Unlinked personal identities must be sent as explicit nulls.");
         }
         await ExpectStatus(403, () => gateway.ReviewAsync("source", new ReviewMeetingRequest([], [], null), default));
         permissions.Grants.Add(MeetingPermission.Approve);

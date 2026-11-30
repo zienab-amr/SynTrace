@@ -1,6 +1,6 @@
 namespace SynTrace.Application.Contracts.Assistant;
 
-/// <summary>Returns project scope + authenticated Jira identity; never accepts IDs from Flutter.</summary>
+/// <summary>Returns project scope + verified personal identities; never accepts provider IDs from frontend clients.</summary>
 public sealed record AssistantAccessContext(
     AssistantProjectScope Scope, string? JiraAccountId, bool HasAccessibleProjects)
 {

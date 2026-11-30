@@ -205,6 +205,10 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
                 "Unsupported Jira connection type.");
         }
 
+        public Task DisconnectEmployeeJiraAsync(CancellationToken cancellationToken) =>
+            _jiraOAuthConnectionRepository.DisconnectEmployeeAsync(
+                _currentTenant.CompanyId, _currentEmployee.EmployeeId, cancellationToken);
+
         public async Task<string> ConnectEmployeeJira(ClientPlatform platform = ClientPlatform.Flutter)
         {
             var companyId = _currentTenant.CompanyId;

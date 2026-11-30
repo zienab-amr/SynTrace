@@ -56,6 +56,8 @@ public sealed class AssistantClient : IAssistantClient
             ["employeeDisplayName"] = scope.EmployeeDisplayName!,
             ["allowedProjects"] = _options.EnableMeetingContract ? scope.MeetingProjectIds : scope.JiraKeys,
             ["jiraAccountId"] = jiraAccountId!,
+            ["githubUserId"] = scope.GitHubUserId!,
+            ["githubLogin"] = scope.GitHubLogin!,
             ["conversationId"] = conversationId,
             // The AI accepts question/answer pairs in chronological order.
             ["history"] = history.Select(turn => new { question = turn.Question, answer = turn.Answer }).ToArray(),
