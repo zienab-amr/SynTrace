@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -44,11 +46,46 @@ class GitHubActivitySection extends StatelessWidget {
   }
 }
 
-class _ActivityContent extends StatelessWidget {
+class _ActivityContent extends StatefulWidget {
   final GitHubActivityKind kind;
   final String identity;
 
   const _ActivityContent({required this.kind, required this.identity});
+
+  @override
+  State<_ActivityContent> createState() => _ActivityContentState();
+}
+
+class _ActivityContentState extends State<_ActivityContent>
+    with WidgetsBindingObserver {
+  late final GitHubActivityCubit _cubit;
+  Timer? _accessTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _cubit = context.read<GitHubActivityCubit>();
+    WidgetsBinding.instance.addObserver(this);
+    _accessTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (mounted) unawaited(_cubit.verifyAccess());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_cubit.resumeAccessChecks());
+    } else {
+      _cubit.pauseAccessChecks();
+    }
+  }
+
+  @override
+  void dispose() {
+    _accessTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
 
   Future<void> _openDetails(
     BuildContext context,
@@ -97,7 +134,7 @@ class _ActivityContent extends StatelessWidget {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => _ProtectedActivityDetails(
-          identity: identity,
+          identity: widget.identity,
           item: verifiedItem,
           cubit: cubit,
           bindingId: bindingId,
@@ -113,7 +150,7 @@ class _ActivityContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GitHubActivityList(
-      kind: kind,
+      kind: widget.kind,
       onItemTap: (item) => _openDetails(context, item),
     );
   }
@@ -137,16 +174,12 @@ class _ProtectedActivityDetails extends StatefulWidget {
       _ProtectedActivityDetailsState();
 }
 
-class _ProtectedActivityDetailsState extends State<_ProtectedActivityDetails>
-    with WidgetsBindingObserver {
-  bool _verifying = false;
+class _ProtectedActivityDetailsState extends State<_ProtectedActivityDetails> {
   bool _accessDenied = false;
 
   @override
   void initState() {
     super.initState();
-
-    WidgetsBinding.instance.addObserver(this);
 
     CurrentUserService.instance.userNotifier.addListener(_checkIdentity);
   }
@@ -170,7 +203,6 @@ class _ProtectedActivityDetailsState extends State<_ProtectedActivityDetails>
 
     setState(() {
       _accessDenied = true;
-      _verifying = false;
     });
 
     if (ModalRoute.of(context)?.isCurrent == true) {
@@ -178,58 +210,8 @@ class _ProtectedActivityDetailsState extends State<_ProtectedActivityDetails>
     }
   }
 
-  Future<void> _verifyAccess() async {
-    if (!mounted || _accessDenied || _verifying) {
-      return;
-    }
-
-    if (!_hasSameIdentity || widget.cubit.isClosed) {
-      _denyAccess();
-      return;
-    }
-
-    setState(() {
-      _verifying = true;
-    });
-
-    await widget.cubit.refresh();
-
-    if (!mounted) return;
-
-    if (widget.cubit.isClosed || !_hasSameIdentity) {
-      _denyAccess();
-      return;
-    }
-
-    final state = widget.cubit.state;
-
-    final itemStillAvailable = state.items.any(
-      (item) => item.id == widget.item.id,
-    );
-
-    if (state.status != GitHubActivityStatus.success ||
-        state.source?.bindingId != widget.bindingId ||
-        !itemStillAvailable) {
-      _denyAccess();
-      return;
-    }
-
-    setState(() {
-      _verifying = false;
-    });
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _verifyAccess();
-    }
-  }
-
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-
     CurrentUserService.instance.userNotifier.removeListener(_checkIdentity);
 
     super.dispose();
@@ -237,23 +219,22 @@ class _ProtectedActivityDetailsState extends State<_ProtectedActivityDetails>
 
   @override
   Widget build(BuildContext context) {
-    if (_accessDenied || !_hasSameIdentity) {
+    if (_accessDenied || !_hasSameIdentity || widget.cubit.isClosed) {
       return Scaffold(
         appBar: AppBar(title: const Text('Activity')),
         body: const Center(child: Text('Activity access unavailable.')),
       );
     }
 
-    if (_verifying) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Activity')),
-        body: const Center(child: CircularProgressIndicator()),
-      );
-    }
-
     return BlocBuilder<GitHubActivityCubit, GitHubActivityState>(
       bloc: widget.cubit,
       builder: (context, state) {
+        if (state.status == GitHubActivityStatus.loading) {
+          return Scaffold(
+            appBar: AppBar(title: const Text('Activity')),
+            body: const Center(child: CircularProgressIndicator()),
+          );
+        }
         if (state.status != GitHubActivityStatus.success ||
             state.source?.bindingId != widget.bindingId) {
           return Scaffold(

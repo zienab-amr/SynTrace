@@ -1,5 +1,10 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:syntrace/core/cache/cache_scope.dart';
+import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/core/services/current_user_service.dart';
+import 'package:syntrace/features/settings/data/models/github_model.dart';
+import 'package:syntrace/features/settings/data/repositories/github_repository.dart';
 
 import '../../../data/github_activity_repository.dart';
 import '../../../data/models/github_activity_model.dart';
@@ -8,6 +13,13 @@ import 'github_activity_state.dart';
 
 class GitHubActivityCubit extends Cubit<GitHubActivityState> {
   final GitHubActivityRepository _repository;
+  final GitHubRepository _statusRepository;
+  final _session = CurrentUserService.instance;
+  CacheSessionGuard? _guard;
+  GitHubProjectStatus? _verifiedStatus;
+  bool _checkingAccess = false;
+  bool get _sessionValid => _guard?.isValid == true;
+  bool _active = true;
 
   final String projectId;
   final GitHubActivityKind kind;
@@ -18,13 +30,101 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
     required this.projectId,
     required this.kind,
     GitHubActivityRepository? repository,
+    GitHubRepository? statusRepository,
   }) : _repository = repository ?? GitHubActivityRepository(),
-       super(const GitHubActivityState());
+       _statusRepository = statusRepository ?? GitHubRepository(),
+       super(const GitHubActivityState()) {
+    final scope = CacheScope.fromCurrentUser();
+    if (scope != null) {
+      try {
+        _guard = CacheSessionGuard.capture(scope);
+      } catch (_) {
+        // Do not start a request on behalf of a stale route.
+      }
+    }
+    _session.userNotifier.addListener(_onSessionChanged);
+  }
+
+  void _onSessionChanged() {
+    if (!_sessionValid) clearActivity();
+  }
+
+  void pauseAccessChecks() {
+    _active = false;
+    clearActivity();
+  }
+
+  Future<void> resumeAccessChecks() async {
+    if (isClosed || _active) return;
+    _active = true;
+    await loadActivity();
+  }
+
+  Future<GitHubProjectStatus> _readProjectStatus() async {
+    final response = await _statusRepository.getGitHubProjectStatus(projectId);
+    final code = response.statusCode ?? 0;
+    if (code < 200 || code >= 300) {
+      throw DioException(
+        requestOptions: response.requestOptions,
+        response: response,
+        type: DioExceptionType.badResponse,
+      );
+    }
+    final status = GitHubProjectStatus.fromJson(
+      Map<String, dynamic>.from(response.data as Map),
+    );
+    if (status.projectId != projectId) {
+      throw const FormatException('Unexpected project status.');
+    }
+    return status;
+  }
+
+  void _hideUnavailable() {
+    _verifiedStatus = null;
+    emit(const GitHubActivityState(
+      status: GitHubActivityStatus.unavailable,
+      errorMessage: 'Repository activity is no longer available.',
+    ));
+  }
+
+  /// Check the authoritative binding without fetching every activity page.
+  /// A new binding, branch, name or sync revision invalidates old activity.
+  Future<void> verifyAccess() async {
+    if (isClosed || !_sessionValid || !_active || _checkingAccess ||
+        state.isBusy || state.status != GitHubActivityStatus.success) return;
+    final source = state.source;
+    final previous = _verifiedStatus;
+    if (source == null || previous == null) return;
+    final token = _createRequest();
+    _checkingAccess = true;
+    try {
+      final status = await _readProjectStatus();
+      if (!_isCurrentRequest(token)) return;
+      if (!status.canReadActivity) {
+        _hideUnavailable();
+      } else if (!status.matchesActivitySource(source) ||
+          !status.hasSameActivityRevision(previous)) {
+        await loadActivity();
+      }
+    } catch (error) {
+      if (_isCurrentRequest(token)) _handleError(error);
+    } finally {
+      _checkingAccess = false;
+    }
+  }
 
   // Initial Loading
 
   Future<void> loadActivity() async {
-    if (isClosed) return;
+    if (isClosed || !_active) return;
+    if (!_sessionValid) {
+      emit(const GitHubActivityState(
+        status: GitHubActivityStatus.forbidden,
+        errorMessage: 'Your session is unavailable.',
+      ));
+      return;
+    }
+    _verifiedStatus = null;
 
     final token = _createRequest();
 
@@ -36,7 +136,7 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
   // Refresh
 
   Future<void> refresh() async {
-    if (isClosed) return;
+    if (isClosed || !_sessionValid || !_active) return;
 
     if (state.status != GitHubActivityStatus.success) {
       await loadActivity();
@@ -70,6 +170,13 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
 
       if (!_isCurrentRequest(token)) return;
 
+      final status = await _readProjectStatus();
+      if (!_isCurrentRequest(token)) return;
+      if (!status.matchesActivitySource(page.source)) {
+        _hideUnavailable();
+        return;
+      }
+      _verifiedStatus = status;
       final ids = <String>{};
       final items = page.items.where((item) => ids.add(item.id));
       emit(
@@ -90,7 +197,7 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
   // Pagination
 
   Future<void> loadMore() async {
-    if (isClosed || !state.canLoadMore) return;
+    if (isClosed || !_sessionValid || !_active || !state.canLoadMore) return;
 
     final offset = state.nextOffset;
     final previousSource = state.source;
@@ -113,6 +220,24 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
 
       if (!_isCurrentRequest(token)) return;
 
+      // Recheck access before appending data from a possibly revoked binding.
+      GitHubProjectStatus status;
+      try {
+        status = await _readProjectStatus();
+      } catch (error) {
+        if (_isCurrentRequest(token)) _handleError(error);
+        return;
+      }
+      if (!_isCurrentRequest(token)) return;
+      if (!status.matchesActivitySource(page.source)) {
+        _hideUnavailable();
+        return;
+      }
+      final previousStatus = _verifiedStatus;
+      if (previousStatus == null || !status.hasSameActivityRevision(previousStatus)) {
+        await loadActivity();
+        return;
+      }
       final sourceChanged =
           previousSource.bindingId != page.source.bindingId ||
           previousSource.repositoryId != page.source.repositoryId ||
@@ -169,6 +294,7 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
 
     _cancelToken?.cancel();
     _cancelToken = null;
+    _verifiedStatus = null;
 
     emit(const GitHubActivityState());
   }
@@ -186,7 +312,8 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
   }
 
   bool _isCurrentRequest(CancelToken token) {
-    return !isClosed && !token.isCancelled && identical(_cancelToken, token);
+    return !isClosed && _sessionValid && _active &&
+        !token.isCancelled && identical(_cancelToken, token);
   }
 
   // Error Handling
@@ -219,7 +346,7 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
 
     // Project or repository is unavailable.
 
-    if (statusCode == 404) {
+    if (statusCode == 404 || statusCode == 409 || statusCode == 410) {
       emit(
         GitHubActivityState(
           status: GitHubActivityStatus.unavailable,
@@ -230,7 +357,7 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
       return;
     }
 
-    // Keep previously loaded data on pagination errors.
+    // Keep previously verified pages only on an ordinary pagination error.
 
     if (isPagination) {
       emit(state.copyWith(isLoadingMore: false, paginationError: message));
@@ -304,6 +431,9 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
 
   @override
   Future<void> close() {
+    _session.userNotifier.removeListener(_onSessionChanged);
+    _guard = null;
+    _verifiedStatus = null;
     _cancelToken?.cancel();
     _cancelToken = null;
 
