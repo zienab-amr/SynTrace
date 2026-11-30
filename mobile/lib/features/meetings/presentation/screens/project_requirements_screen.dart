@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../data/repositories/meeting_contract_repository.dart';
 import '../../data/repositories/meeting_notes_repository.dart';
+import 'open_questions_screen.dart';
 import '../widgets/shared/text_edit_dialog.dart';
 
 /// Every requirement of a project and its story across meetings: added, changed, cancelled,
@@ -96,9 +97,7 @@ class _ProjectRequirementsScreenState extends State<ProjectRequirementsScreen> {
       if (!mounted) return;
       final byId = {for (final r in updated) r['id']: r};
       setState(() {
-        _requirements = [
-          for (final r in _requirements) byId[r['id']] ?? r,
-        ];
+        _requirements = [for (final r in _requirements) byId[r['id']] ?? r];
       });
     });
   }
@@ -124,6 +123,23 @@ class _ProjectRequirementsScreenState extends State<ProjectRequirementsScreen> {
               tooltip: 'Search',
               icon: const Icon(Icons.search),
               onPressed: _busy ? null : () => unawaited(_load()),
+            ),
+          ),
+        ),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton.icon(
+            icon: const Icon(Icons.help_outline),
+            label: const Text('Open project questions'),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => OpenQuestionsScreen(
+                  repository: widget.repository,
+                  projectKey: widget.projectKey,
+                  projectName: widget.projectName,
+                ),
+              ),
             ),
           ),
         ),
@@ -162,6 +178,9 @@ class _ProjectRequirementsScreenState extends State<ProjectRequirementsScreen> {
                   if (change['meeting'] case final meeting?) '$meeting',
                   if (change['meetingDate'] case final date?) '$date',
                   if (change['by'] case final by?) 'by $by',
+                  if (change['lines'] case final List lines
+                      when lines.isNotEmpty)
+                    'Lines ${lines.join(', ')}',
                   if (change['quote'] case final quote?) '“$quote”',
                 ].join(' · '),
               ),

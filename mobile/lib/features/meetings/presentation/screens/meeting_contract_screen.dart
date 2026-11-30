@@ -1,3 +1,5 @@
+import 'package:syntrace/core/theme/app_spacing.dart';
+import '../../data/models/knowledge_source_model.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -7,6 +9,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
+import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/features/projects/data/models/project_api_model.dart';
 import 'package:syntrace/features/projects/data/projects_repository.dart';
 
@@ -19,14 +22,34 @@ import 'meeting_document_screen.dart';
 import 'open_questions_screen.dart';
 import 'project_requirements_screen.dart';
 
+enum _MeetingPage { home, online, offline, projects, detail }
+
 class MeetingContractScreen extends StatefulWidget {
   const MeetingContractScreen({
     super.key,
     this.initialMeetingId,
+    this.embedded = false,
+    this.savedNote,
     this.repository,
     this.loadProjects,
-  });
+  }) : _page = _MeetingPage.home,
+       _initialProject = null;
+
+  const MeetingContractScreen._page(
+    this._page, {
+    required this.repository,
+    required this.loadProjects,
+    this.initialMeetingId,
+    String? project,
+  }) : _initialProject = project,
+       embedded = false,
+       savedNote = null;
+
+  final String? _initialProject;
+  final _MeetingPage _page;
   final String? initialMeetingId;
+  final bool embedded;
+  final KnowledgeSourceDetails? savedNote;
   final MeetingContractRepository? repository;
   final Future<List<ProjectApiModel>> Function()? loadProjects;
 
@@ -44,6 +67,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   Uint8List? _pdfBytes;
   String? _pdfName;
   static const _maxPdfBytes = 10500000;
+  final _publishedKeys = <String, String>{};
   final _approve = <String>{};
   final _remove = <String>{};
   final _links = <String, Set<String>>{};
@@ -77,6 +101,18 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget._page == _MeetingPage.offline) _type = 'offline';
+    final note = widget.savedNote;
+    if (note != null) {
+      _title.text = note.title;
+      _text.text = note.sourceText ?? '';
+      _date = note.meetingAt?.toLocal() ?? _date;
+      _type = switch (note.meetingMode) {
+        KnowledgeMeetingMode.online => 'online',
+        KnowledgeMeetingMode.inPerson => 'offline',
+        null => 'note',
+      };
+    }
     unawaited(_load());
   }
 
@@ -101,8 +137,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     var projects = <ProjectApiModel>[];
     if (needsProjects) {
       try {
-        projects = await (widget.loadProjects ??
-            () => ProjectsRepository().getProjects())();
+        projects =
+            await (widget.loadProjects ??
+                () => ProjectsRepository().getProjects())();
       } catch (_) {
         // A meeting opened from the chat still shows without the project list.
       }
@@ -110,7 +147,20 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     if (!mounted) return;
     setState(() {
       _permissions = permissions;
-      _projects = projects;
+      final note = widget.savedNote;
+      _projects = note == null
+          ? projects
+          : projects
+                .where(
+                  (p) =>
+                      p.clientId == note.source.clientId &&
+                      (note.source.projectId == null ||
+                          p.id == note.source.projectId),
+                )
+                .toList();
+      if (_projects.any((p) => p.id == widget._initialProject))
+        _project = widget._initialProject;
+      if (note != null && _projects.length == 1) _project = _projects.single.id;
     });
     final initial = widget.initialMeetingId;
     if (initial != null && _meeting == null) {
@@ -163,6 +213,11 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   }
 
   void _open(String id, {bool reset = true}) {
+    if (_page == _MeetingPage.projects && id.isNotEmpty) {
+      _recent.putIfAbsent(id, () => id);
+      _navigate(_MeetingPage.detail, meetingId: id);
+      return;
+    }
     if (id.isEmpty) return;
     unawaited(_perform(() async => _show(await _api.get(id), reset: reset)));
   }
@@ -276,13 +331,68 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     }),
   );
 
+  _MeetingPage get _page {
+    if (widget.initialMeetingId != null) return _MeetingPage.detail;
+    if (widget.savedNote != null) {
+      return widget.savedNote!.meetingMode == KnowledgeMeetingMode.online
+          ? _MeetingPage.online
+          : _MeetingPage.offline;
+    }
+    return widget._page;
+  }
+
+  void _navigate(_MeetingPage page, {String? meetingId}) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MeetingContractScreen._page(
+          page,
+          repository: _api,
+          loadProjects: widget.loadProjects,
+          initialMeetingId: meetingId,
+          project: _listProject,
+        ),
+      ),
+    );
+  }
+
+  Widget _destination(
+    String title,
+    String subtitle,
+    IconData icon,
+    _MeetingPage page,
+  ) => Card(
+    child: ListTile(
+      leading: Icon(icon),
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => _navigate(page),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final meeting = _meeting;
+    final theme = Theme.of(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final inset = width < 600 ? AppSpacing.mobilePage : AppSpacing.desktopPage;
+    final horizontal = width > 1040 ? (width - 1040) / 2 + inset : inset;
     return Scaffold(
-      appBar: AppBar(title: const Text('Meeting AI')),
+      appBar: widget.embedded
+          ? null
+          : AppBar(
+              title: Text(switch (_page) {
+                _MeetingPage.online => 'Online meeting',
+                _MeetingPage.offline => 'Offline meeting',
+                _MeetingPage.projects => 'Project meetings',
+                _ => 'Meeting AI',
+              }),
+            ),
       body: ListView(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.symmetric(
+          horizontal: horizontal,
+          vertical: AppSpacing.lg,
+        ),
         children: [
           if (_busy) const LinearProgressIndicator(),
           if (_error case final error?)
@@ -294,16 +404,106 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                       widget.initialMeetingId != null)))
             TextButton(onPressed: _load, child: const Text('Retry')),
           if (_permissions != null) ...[
-            if (_canCreate)
-              ExpansionTile(
-                key: const PageStorageKey('meeting-create'),
-                leading: const Icon(Icons.note_add_outlined),
-                title: const Text('Analyze a meeting'),
-                subtitle: const Text('Transcript, notes or PDF'),
-                children: [_createForm(context)],
+            if (_page == _MeetingPage.home &&
+                (_canCreate ||
+                    _canRead ||
+                    _can('Meetings.UseAgent') ||
+                    _can('Meetings.ManageLiveSessions'))) ...[
+              _destination(
+                'Online meeting',
+                'Live assistance and meeting transcripts',
+                Icons.videocam_outlined,
+                _MeetingPage.online,
               ),
-            if (_permissions!.contains('Meetings.UseAgent') ||
-                _permissions!.contains('Meetings.ReadApproved'))
+              _destination(
+                'Offline meeting',
+                'Notes from an in-person meeting',
+                Icons.groups_outlined,
+                _MeetingPage.offline,
+              ),
+            ],
+            if (_page != _MeetingPage.detail &&
+                _page != _MeetingPage.projects &&
+                !_canCreate)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Meeting analysis access',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const Text(
+                        'To analyze a transcript, ask your company administrator for Create and Read pending meetings on your role.',
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          if (CurrentUserService.instance.user?.isAdmin == true)
+                            TextButton(
+                              onPressed: _busy
+                                  ? null
+                                  : () async {
+                                      await context.push(AppRoutes.roles);
+                                      if (mounted) await _load();
+                                    },
+                              child: const Text('Manage role access'),
+                            ),
+                          TextButton(
+                            onPressed: _busy ? null : _load,
+                            child: const Text('Refresh access'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if ((_page == _MeetingPage.online ||
+                    _page == _MeetingPage.offline) &&
+                _canCreate)
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: ExpansionTile(
+                  initiallyExpanded: widget.savedNote != null,
+                  childrenPadding: const EdgeInsets.all(AppSpacing.lg),
+                  shape: const Border(),
+                  collapsedShape: const Border(),
+                  key: const PageStorageKey('meeting-create'),
+                  leading: const Icon(Icons.note_add_outlined),
+                  title: const Text('Analyze a meeting'),
+                  subtitle: Text(
+                    _page == _MeetingPage.online
+                        ? 'Transcript, notes or PDF'
+                        : 'In-person notes or PDF',
+                  ),
+                  children: [_createForm(context)],
+                ),
+              ),
+            if ((_page == _MeetingPage.online ||
+                    _page == _MeetingPage.projects) &&
+                _can('Meetings.ManageLiveSessions'))
+              Card(
+                color: theme.colorScheme.primaryContainer,
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  textColor: theme.colorScheme.onPrimaryContainer,
+                  iconColor: theme.colorScheme.onPrimaryContainer,
+                  leading: const Icon(Icons.forum_outlined),
+                  title: const Text('Start live meeting'),
+                  subtitle: const Text(
+                    'Paste the conversation as it happens and get questions to ask',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _busy ? null : _openLive,
+                ),
+              ),
+            if (GoRouter.maybeOf(context) != null &&
+                _page != _MeetingPage.home &&
+                _page != _MeetingPage.detail &&
+                (_can('Meetings.UseAgent') || _can('Meetings.ReadApproved')))
               ListTile(
                 leading: const Icon(Icons.forum_outlined),
                 title: const Text('Meeting assistant'),
@@ -313,57 +513,80 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => context.push(AppRoutes.chat),
               ),
-            if (_can('Meetings.ManageLiveSessions'))
-              ListTile(
-                leading: const Icon(Icons.mic_none_outlined),
-                title: const Text('Live meeting assistant'),
-                subtitle: const Text(
-                  'Questions to ask and gaps while the meeting is going on',
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _busy ? null : _openLive,
-              ),
-            if (_can('Meetings.ReadApproved')) ...[
+            if (_page == _MeetingPage.projects &&
+                _can('Meetings.ReadApproved')) ...[
               ListTile(
                 leading: const Icon(Icons.history_edu_outlined),
                 title: const Text('Project requirements'),
                 subtitle: const Text('Every requirement and how it changed'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: _busy ? null : () => _openProjectScreen(requirements: true),
+                onTap: _busy
+                    ? null
+                    : () => _openProjectScreen(requirements: true),
               ),
               ListTile(
                 leading: const Icon(Icons.help_outline),
                 title: const Text('Open questions'),
                 subtitle: const Text('What to ask in the next meeting'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: _busy ? null : () => _openProjectScreen(requirements: false),
+                onTap: _busy
+                    ? null
+                    : () => _openProjectScreen(requirements: false),
               ),
             ],
+            if (_page != _MeetingPage.detail &&
+                _page != _MeetingPage.projects &&
+                _canRead)
+              _destination(
+                'Project meetings',
+                'Browse meetings by project',
+                Icons.calendar_month_outlined,
+                _MeetingPage.projects,
+              ),
             const SizedBox(height: 24),
-            if (_canRead) _meetingsList(context),
-            ExpansionTile(
-              title: const Text('Find a meeting by ID'),
-              leading: const Icon(Icons.search),
-              children: [
-                if (_recent.isNotEmpty) ...[
-                  const ListTile(title: Text('Opened this session')),
-                  for (final entry in _recent.entries.toList().reversed)
-                    ListTile(
-                      title: Text(entry.value),
-                      onTap: _busy ? null : () => _open(entry.key),
+            if (_page == _MeetingPage.projects && _canRead) ...[
+              if (_canCreate)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => _navigate(_MeetingPage.online),
+                      icon: const Icon(Icons.videocam_outlined),
+                      label: const Text('New online meeting'),
                     ),
+                    OutlinedButton.icon(
+                      onPressed: () => _navigate(_MeetingPage.offline),
+                      icon: const Icon(Icons.groups_outlined),
+                      label: const Text('New offline meeting'),
+                    ),
+                  ],
+                ),
+              _meetingsList(context),
+            ],
+            if (_page == _MeetingPage.projects && _canRead)
+              ExpansionTile(
+                title: const Text('Find a meeting by ID'),
+                leading: const Icon(Icons.search),
+                children: [
+                  if (_recent.isNotEmpty) ...[
+                    const ListTile(title: Text('Opened this session')),
+                    for (final entry in _recent.entries.toList().reversed)
+                      ListTile(
+                        title: Text(entry.value),
+                        onTap: _busy ? null : () => _open(entry.key),
+                      ),
+                  ],
+                  TextField(
+                    controller: _id,
+                    enabled: !_busy,
+                    decoration: const InputDecoration(labelText: 'Meeting ID'),
+                  ),
+                  OutlinedButton(
+                    onPressed: _busy ? null : () => _open(_id.text.trim()),
+                    child: const Text('Open meeting'),
+                  ),
                 ],
-                TextField(
-                  controller: _id,
-                  enabled: !_busy,
-                  decoration: const InputDecoration(labelText: 'Meeting ID'),
-                ),
-                OutlinedButton(
-                  onPressed: _busy ? null : () => _open(_id.text.trim()),
-                  child: const Text('Open meeting'),
-                ),
-              ],
-            ),
+              ),
           ],
           if (meeting != null) _result(meeting),
         ],
@@ -394,9 +617,13 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   }
 
   Future<void> _openProjectScreen({required bool requirements}) async {
-    final project = await _pickProject(
-      requirements ? 'Requirements of which project?' : 'Open questions of which project?',
-    );
+    final project =
+        _listProject ??
+        await _pickProject(
+          requirements
+              ? 'Requirements of which project?'
+              : 'Open questions of which project?',
+        );
     if (project == null || !mounted) return;
     await Navigator.push<void>(
       context,
@@ -424,7 +651,11 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
         builder: (_) => LiveMeetingScreen(
           repository: _api,
           projects: [
-            for (final p in _projects) (key: p.id, name: p.name),
+            for (final p in _projects)
+              if (_page != _MeetingPage.projects ||
+                  _listProject == null ||
+                  p.id == _listProject)
+                (key: p.id, name: p.name),
           ],
           canSendForReview: _canCreate,
         ),
@@ -446,9 +677,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
 
   Widget _meetingsList(BuildContext context) => ExpansionTile(
     key: const PageStorageKey('meeting-list'),
-    initiallyExpanded: true,
+    initiallyExpanded: widget.initialMeetingId == null,
     leading: const Icon(Icons.event_note_outlined),
-    title: const Text('Project meetings'),
+    title: const Text('Browse meetings'),
     children: [
       DropdownButtonFormField<String>(
         initialValue: _listProject,
@@ -472,7 +703,8 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
         children: [
           for (final (value, label) in [
             (null, 'All'),
-            if (_can('Meetings.ReadPending')) ('pending_review', 'Pending review'),
+            if (_can('Meetings.ReadPending'))
+              ('pending_review', 'Pending review'),
             ('approved', 'Approved'),
             if (_can('Meetings.ReadPending')) ('failed', 'Failed'),
           ])
@@ -502,12 +734,39 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
             subtitle: Text(
               [
                 _statusLabel(m['status']?.toString() ?? ''),
+                if (m['sourceType'] case final String type)
+                  type == 'offline' ? 'In person' : type,
+                if ((m['conflicts'] as num? ?? 0) > 0)
+                  "${m['conflicts']} conflict${m['conflicts'] == 1 ? '' : 's'}",
+                if ((m['draftCount'] as num? ?? 0) > 0)
+                  "${m['draftCount']} Jira draft${m['draftCount'] == 1 ? '' : 's'}",
                 if (m['meetingDate'] case final date?) '$date',
                 '${m['items'] ?? 0} items',
-                if ((m['toReview'] as num? ?? 0) > 0) '${m['toReview']} to review',
+                if ((m['toReview'] as num? ?? 0) > 0)
+                  '${m['toReview']} to review',
                 if (m['linkedSourceId'] != null) 'correction',
               ].join(' · '),
             ),
+            trailing: m['status'] == 'failed' && _canCreate
+                ? TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _perform(() async {
+                            await _api.retry(m['sourceId'] as String);
+                            final rows = await _api.list(
+                              _listProject!,
+                              status: _listStatus,
+                            );
+                            if (mounted) setState(() => _meetings = rows);
+                          }),
+                    child: const Text('Retry'),
+                  )
+                : Icon(
+                    Icons.chevron_right,
+                    semanticLabel: m['status'] == 'pending_review'
+                        ? 'Review meeting'
+                        : 'Open meeting',
+                  ),
             onTap: _busy ? null : () => _open(m['sourceId'] as String),
           ),
       ],
@@ -522,9 +781,8 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     _ => status,
   };
 
-  void _retry(String id) => unawaited(
-    _perform(() async => _show(await _api.retry(id), reset: true)),
-  );
+  void _retry(String id) =>
+      unawaited(_perform(() async => _show(await _api.retry(id), reset: true)));
 
   Future<void> _addCorrection(Map<String, dynamic> meeting) async {
     final text = await TextEditDialog.show(
@@ -592,6 +850,10 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     _perform(() async {
       final result = await _api.publishDraft(meetingId, draft['id'] as String);
       if (!mounted) return;
+      final key = result['jiraKey'];
+      if (key is String && key.isNotEmpty) {
+        setState(() => _publishedKeys[draft['id'] as String] = key);
+      }
       final failed = (result['failedSubtasks'] as List? ?? const []).length;
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(
@@ -611,7 +873,15 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         DropdownButtonFormField<String>(
-          decoration: const InputDecoration(labelText: 'Project'),
+          initialValue: _project,
+          isExpanded: true,
+          decoration: InputDecoration(
+            labelText: 'Project',
+            prefixIcon: const Icon(Icons.folder_outlined),
+            helperText: widget.savedNote != null && _projects.isEmpty
+                ? 'No accessible project for this meeting.'
+                : null,
+          ),
           items: [
             for (final project in _projects)
               DropdownMenuItem(value: project.id, child: Text(project.name)),
@@ -619,20 +889,30 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
           onChanged: _busy ? null : (value) => _project = value,
           validator: (value) => value == null ? 'Select a project' : null,
         ),
-        DropdownButtonFormField<String>(
-          initialValue: _type,
-          decoration: const InputDecoration(labelText: 'Meeting type'),
-          items: const [
-            DropdownMenuItem(value: 'online', child: Text('Online')),
-            DropdownMenuItem(value: 'offline', child: Text('Offline')),
-            DropdownMenuItem(value: 'note', child: Text('Notes')),
-            DropdownMenuItem(value: 'pdf', child: Text('PDF')),
+        const SizedBox(height: AppSpacing.lg),
+        Text('Meeting type', style: Theme.of(context).textTheme.labelLarge),
+        const SizedBox(height: AppSpacing.sm),
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.xs,
+          children: [
+            for (final option in [
+              if (_page == _MeetingPage.online)
+                ('online', 'Online', Icons.videocam_outlined),
+              if (_page == _MeetingPage.offline)
+                ('offline', 'In person', Icons.groups_outlined),
+              ('note', 'Notes', Icons.notes_rounded),
+              ('pdf', 'PDF', Icons.picture_as_pdf_outlined),
+            ])
+              ChoiceChip(
+                avatar: Icon(option.$3, size: 18),
+                label: Text(option.$2),
+                selected: _type == option.$1,
+                onSelected: _busy
+                    ? null
+                    : (_) => setState(() => _type = option.$1),
+              ),
           ],
-          onChanged: _busy
-              ? null
-              : (value) {
-                  if (value != null) setState(() => _type = value);
-                },
         ),
         TextButton(
           onPressed: _busy
@@ -651,6 +931,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
           ),
         ),
         TextFormField(
+          key: const PageStorageKey('meeting-analysis-title'),
           controller: _title,
           enabled: !_busy,
           maxLength: 300,
@@ -666,17 +947,24 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
           )
         else
           TextFormField(
+            key: const PageStorageKey('meeting-analysis-text'),
             controller: _text,
             enabled: !_busy,
             minLines: 4,
             maxLines: 10,
             maxLength: 400000,
-            decoration: const InputDecoration(labelText: 'Transcript or notes'),
+            decoration: const InputDecoration(
+              labelText: 'Transcript or notes',
+              helperText:
+                  'Emails and detected sensitive numbers are masked before AI analysis.',
+              helperMaxLines: 3,
+            ),
             validator: (value) => value?.trim().isNotEmpty == true
                 ? null
                 : 'Enter the meeting text',
           ),
         TextFormField(
+          key: const PageStorageKey('meeting-analysis-glossary'),
           controller: _glossary,
           enabled: !_busy,
           maxLength: 4000,
@@ -717,6 +1005,22 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     final draftItems = items.where(
       (item) => meetingObjects(item['drafts']).isNotEmpty,
     );
+    final closesReview = items
+        .where((i) => i['status'] == 'pending')
+        .every((i) => _approve.contains(i['id']) || _remove.contains(i['id']));
+    final needsDraftDecision =
+        canReview &&
+        closesReview &&
+        draftItems.any(
+          (item) =>
+              !_remove.contains(item['id']) &&
+              meetingObjects(item['drafts']).any(
+                (d) =>
+                    d['status'] == 'pending' &&
+                    !_approve.contains(d['id']) &&
+                    !_remove.contains(d['id']),
+              ),
+        );
     final historyItems = items.where(
       (item) =>
           meetingObjects(item['relatedEarlier']).isNotEmpty ||
@@ -844,14 +1148,55 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
           if (_section == 'Review items') ...[
             if (emptyReview)
               const Text('No items were extracted from this meeting.'),
-            ..._items(items, canReview),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final cards = Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: _items(items, canReview),
+                );
+                final summary = meeting['summary'];
+                if (summary is! String || summary.isEmpty) return cards;
+                final overview = Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Summary',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        SelectableText(summary),
+                        if (draftItems.isNotEmpty)
+                          TextButton(
+                            onPressed: () =>
+                                setState(() => _section = 'Jira drafts'),
+                            child: const Text('Review Jira drafts'),
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+                if (constraints.maxWidth < 760)
+                  return Column(children: [overview, cards]);
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 2, child: cards),
+                    const SizedBox(width: 16),
+                    Expanded(child: overview),
+                  ],
+                );
+              },
+            ),
           ],
           if (_section == 'Project history') ...[
             if (historyItems.isEmpty)
               const Text(
                 'No earlier meetings or answers are linked to these items.',
               ),
-            if (_permissions!.contains('Meetings.ReadApproved'))
+            if (GoRouter.maybeOf(context) != null &&
+                _permissions!.contains('Meetings.ReadApproved'))
               TextButton.icon(
                 icon: const Icon(Icons.forum_outlined),
                 label: const Text('Ask about project requirements'),
@@ -875,29 +1220,93 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
               ),
               MeetingItemDrafts(item: item),
               for (final draft in meetingObjects(item['drafts']))
-                if (draft['jiraKey'] == null && status == 'approved')
+                if (canReview &&
+                    draft['status'] == 'pending' &&
+                    draft['id'] is String &&
+                    !_remove.contains(item['id']))
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final approve in [true, false])
+                        FilterChip(
+                          label: Text(
+                            '${approve ? 'Approve' : 'Remove'} draft: ${draft['title']}',
+                          ),
+                          selected: (approve ? _approve : _remove).contains(
+                            draft['id'],
+                          ),
+                          onSelected: _busy
+                              ? null
+                              : (selected) => setState(() {
+                                  final id = draft['id'] as String;
+                                  _approve.remove(id);
+                                  _remove.remove(id);
+                                  if (selected)
+                                    (approve ? _approve : _remove).add(id);
+                                }),
+                        ),
+                    ],
+                  )
+                else if (status == 'approved' &&
+                    draft['status'] == 'pending' &&
+                    draft['id'] is String &&
+                    draft['stale'] != true &&
+                    item['needsReview'] != true &&
+                    _can('Meetings.ReadApproved') &&
+                    _can('Meetings.Approve'))
+                  OutlinedButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _perform(() async {
+                            _show(
+                              await _api.approveDraft(
+                                id,
+                                draft['id'] as String,
+                              ),
+                              reset: true,
+                            );
+                          }),
+                    child: Text('Approve draft: ${draft['title']}'),
+                  )
+                else if (_publishedKeys[draft['id']] case final key?)
+                  SelectableText('Published to Jira: $key')
+                else if (draft['jiraKey'] == null && status == 'approved')
                   Align(
                     alignment: AlignmentDirectional.centerStart,
-                    child: draft['status'] == 'approved' &&
-                            _can('Meetings.PublishJiraTasks')
-                        ? FilledButton.icon(
+                    child: draft['status'] != 'approved'
+                        ? const Text(
+                            'This meeting is closed. The draft was not approved for publication.',
+                          )
+                        : draft['stale'] == true || item['needsReview'] == true
+                        ? const Text(
+                            'This draft needs review before publication.',
+                          )
+                        : !_can('Meetings.PublishJiraTasks') ||
+                              !_can('Meetings.ReadApproved')
+                        ? const Text(
+                            'Publishing requires permission to read approved meetings and publish Jira tasks.',
+                          )
+                        : FilledButton.icon(
                             icon: const Icon(Icons.upload_outlined),
                             label: Text('Publish "${draft['title']}" to Jira'),
                             onPressed: _busy ? null : () => _publish(id, draft),
-                          )
-                        : Text(
-                            draft['status'] == 'approved'
-                                ? 'Publishing to Jira needs the Publish Jira tasks permission.'
-                                : 'Approve this draft in the review to publish it.',
                           ),
                   ),
             ],
           ],
         ],
+        if (needsDraftDecision)
+          TextButton(
+            onPressed: () => setState(() => _section = 'Jira drafts'),
+            child: const Text(
+              'Review pending Jira drafts before closing this meeting',
+            ),
+          ),
         if (canReview &&
             (_section == 'Review items' || hasChanges || emptyReview))
           FilledButton(
-            onPressed: _busy || (!hasChanges && !emptyReview)
+            onPressed:
+                _busy || needsDraftDecision || (!hasChanges && !emptyReview)
                 ? null
                 : () => _review(id),
             child: Text(
@@ -925,6 +1334,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
           'Proposals to review',
           style: Theme.of(context).textTheme.titleMedium,
         ),
+        const Text(
+          'Review proposals before treating them as agreed requirements.',
+        ),
         for (final item in proposals) _item(item, canReview),
       ],
       if (other.isNotEmpty) ...[
@@ -947,7 +1359,18 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${item['type']} · ${item['status']}'),
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('${item['type']} · ${item['status']}'),
+                if (item['relation'] == 'conflict')
+                  const Chip(
+                    avatar: Icon(Icons.compare_arrows),
+                    label: Text('Conflict'),
+                  ),
+              ],
+            ),
             SelectableText(item['text'].toString()),
             if (item['evidence'] case final evidence?)
               SelectableText(evidence.toString()),

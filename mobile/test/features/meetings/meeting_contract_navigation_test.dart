@@ -51,6 +51,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Sprint planning'), findsOneWidget);
+      await tester.ensureVisible(find.text('Jira drafts (0)'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Jira drafts (0)'));
       await tester.pumpAndSettle();
       expect(find.text('This meeting has no Jira drafts.'), findsOneWidget);
@@ -62,7 +64,7 @@ void main() {
       expect(repository.approved, isTrue);
       // the status line, beside the project meetings filter chip of the same name
       expect(find.text('Approved'), findsWidgets);
-      expect(find.text('Pending review'), findsOneWidget);
+      expect(find.text('Pending review'), findsNothing);
       expect(approve, findsNothing);
     },
   );

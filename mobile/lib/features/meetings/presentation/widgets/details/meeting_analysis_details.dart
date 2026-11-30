@@ -23,6 +23,27 @@ class MeetingAnalysisOverview extends StatelessWidget {
         _strings(ids).map((id) => items[id]).whereType<String>();
     final references = _strings(meeting['unresolvedReferences']);
     final rejected = meeting['rejectedItems'];
+    final run = meeting['runInfo'];
+    final readings = run is Map ? run['readings'] : null;
+    final route = run is Map ? run['extract_route'] : null;
+    final fallback = run is Map ? run['extract_fallback'] : null;
+    final checks = <String>[
+      if (rejected is num) 'Items rejected during extraction: $rejected',
+      if (readings is Map)
+        for (final entry in const {
+          'both': 'Found in both readings',
+          'first_only': 'First reading only',
+          'second_only': 'Second reading only',
+          'type_disagreed': 'Classifications differed',
+          'first': 'Initial reading',
+          'added': 'Added on review',
+          'repeated': 'Repeated on review',
+        }.entries)
+          if (readings[entry.key] is num)
+            '${entry.value}: ${readings[entry.key]}',
+      if (route is String && route.isNotEmpty) 'Extraction route: $route',
+      if (fallback is String && fallback.isNotEmpty) 'Fallback used: $fallback',
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -32,8 +53,15 @@ class MeetingAnalysisOverview extends StatelessWidget {
           _details('Open points', scopeText(scope['open'])),
         ],
         _details('Unresolved Jira references', references),
-        if (rejected is num && rejected > 0)
-          Text('Items rejected during extraction: $rejected'),
+        if (checks.isNotEmpty)
+          ExpansionTile(
+            leading: const Icon(Icons.fact_check_outlined),
+            title: const Text('Evidence checks'),
+            children: [
+              for (final check in checks)
+                ListTile(dense: true, title: Text(check)),
+            ],
+          ),
       ],
     );
   }

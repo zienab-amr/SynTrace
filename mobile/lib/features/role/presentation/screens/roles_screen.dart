@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../data/models/role_model.dart';
+import '../../data/roles_repository.dart';
+import 'meeting_access_dialog.dart';
 import '../cubit/roles_cubit.dart';
 import '../cubit/roles_state.dart';
 
@@ -161,6 +163,30 @@ class _RolesScreenState extends State<RolesScreen> {
           final role = state.roles[index];
           return ListTile(
             title: Text(role.name),
+            leading: IconButton(
+              tooltip: 'Meeting access for ${role.name}',
+              icon: const Icon(Icons.meeting_room_outlined),
+              onPressed: () {
+                final repository = RolesRepository();
+                showDialog<void>(
+                  context: context,
+                  builder: (_) => MeetingAccessDialog(
+                    roleName: role.name,
+                    load: () => repository.meetingAccess(role.id),
+                    save: (grants) async {
+                      if (!cubit.canManage) {
+                        return 'Your session has changed. Reopen Roles.';
+                      }
+                      final response = await repository.saveMeetingAccess(
+                        role.id,
+                        grants,
+                      );
+                      return response.success ? null : response.message;
+                    },
+                  ),
+                );
+              },
+            ),
             subtitle: _reserved(role)
                 ? const Text('Reserved company administrator role')
                 : null,
