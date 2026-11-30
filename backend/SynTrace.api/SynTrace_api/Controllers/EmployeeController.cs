@@ -61,6 +61,19 @@ public sealed class EmployeeController(IMediator mediator, IEmployeeRepository d
             result.Revision));
     }
 
+    [HasPermission(PermissionKeys.Employees.AssignRoles)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [HttpPut("~/api/employees/{employeeId}/roles")]
+    public async Task<ActionResult<EmployeeRoleSetResponseDTO>> ReplaceAssignedRoles(
+        [FromRoute, Required, StringLength(100)] string employeeId,
+        [FromBody] ReplaceEmployeeRoleSetRequest request, CancellationToken ct)
+    {
+        var result = await directory.ReplaceAssignedRoleSetAsync(employeeId, request.RoleIds, request.Revision, ct);
+        return Ok(new EmployeeRoleSetResponseDTO(result.EmployeeId,
+            result.Roles.Select(role => new EmployeeRoleResponseDTO(role.Id, role.Name)).ToArray(),
+            result.Revision));
+    }
+
     [HttpGet("all-employee")]
     public async Task<ActionResult<EmployeeResponseDTO[]>> AllEmployee(CancellationToken ct) =>
         Ok(await ResponsesAsync(await mediator.Send(new GetAllEmployeesQuery(), ct)));

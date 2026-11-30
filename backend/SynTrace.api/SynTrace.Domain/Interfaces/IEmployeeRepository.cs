@@ -15,6 +15,8 @@ public interface IEmployeeRepository
     Task<IList<Employee>> GetEmployeesByRoleAsync(string role);
     Task<ILookup<string, Role>> GetRolesForEmployeesAsync(string[] employeeIds);
     Task<EmployeeRoleSet> GetAssignedRoleSetAsync(string employeeId, CancellationToken ct);
+    Task<EmployeeRoleSet> ReplaceAssignedRoleSetAsync(string employeeId, IReadOnlyList<string> roleIds,
+        string revision, CancellationToken ct);
 }
 
 public sealed record AssignedEmployeeRole(string Id, string? Name);
