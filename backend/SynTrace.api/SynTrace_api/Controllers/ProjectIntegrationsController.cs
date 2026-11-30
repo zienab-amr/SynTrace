@@ -104,6 +104,34 @@ public sealed class ProjectIntegrationsController(
         return updated == 0 ? NotFound() : NoContent();
     }
 
+    [HttpGet("{projectId}/members")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetMembers(string projectId, CancellationToken ct)
+    {
+        var companyId = tenant.CompanyId;
+        var employeeId = employee.EmployeeId;
+        var project = await access.ReadProjectAsync(companyId, employeeId, projectId, ct);
+        if (project is null)
+            return NotFound();
+
+        var members = await (from membership in db.EmployeeProjects.AsNoTracking()
+                             join member in db.Employees.AsNoTracking()
+                                 on membership.EmployeeId equals member.Id
+                             where membership.CompanyId == companyId
+                                 && membership.ProjectId == projectId
+                                 && member.CompanyId == companyId
+                             orderby member.FirstName, member.LastName, member.Id
+                             select new
+                             {
+                                 membership.EmployeeId,
+                                 member.FirstName,
+                                 member.LastName,
+                                 member.Email,
+                                 membership.Role
+                             }).ToListAsync(ct);
+        return Ok(members);
+    }
+
     [HttpPut("{projectId}/members/{employeeId}")]
     [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
     public async Task<IActionResult> AddMember(string projectId, string employeeId,
