@@ -6,10 +6,33 @@ const initialValues = {
   name: '', clientId: '', description: '',
   title: '', text: '', projectId: '', meetingMode: 'Online', meetingSourceType: 'ManualNotes', meetingAt: '',
   firstName: '', lastName: '', employeeEmail: '', employeePhone: '', password: '', roleId: '',
+  clientStatus: '0', projectStatus: '0',
 };
 
-export default function WorkspaceCreateDialog({ mode, clients = [], projects = [], roles = [], busy = false, onClose, onSubmit }) {
-  const [values, setValues] = useState(initialValues);
+const CLIENT_STATUSES = ['Active', 'Archived', 'Blocked'];
+const PROJECT_STATUSES = ['Not Started', 'In Progress', 'On Hold', 'Completed', 'Cancelled', 'Archived'];
+
+function statusIndex(value, labels, fallback = '') {
+  if (Number.isInteger(value) && value >= 0 && value < labels.length) return String(value);
+  if (typeof value === 'string') {
+    const normalized = value.replace(/[ _-]/g, '').toLowerCase();
+    const index = labels.findIndex((label) => label.replace(/[ _-]/g, '').toLowerCase() === normalized);
+    if (index >= 0) return String(index);
+    if (/^\d+$/.test(value) && Number(value) < labels.length) return String(Number(value));
+  }
+  return String(fallback);
+}
+
+function valuesFor(mode, record) {
+  if (!record) return initialValues;
+  const value = (camel, pascal, fallback = '') => record?.[camel] ?? record?.[pascal] ?? fallback;
+  if (mode === 'clientEdit') return { ...initialValues, clientName: value('clientName', 'ClientName'), email: value('email', 'Email'), phoneNumber: value('phoneNumber', 'PhoneNumber'), clientStatus: statusIndex(value('status', 'Status', null), CLIENT_STATUSES, '') };
+  if (mode === 'projectEdit') return { ...initialValues, name: value('projectName', 'ProjectName', value('name', 'Name')), description: value('description', 'Description'), projectStatus: statusIndex(value('projectStatus', 'ProjectStatus', value('status', 'Status', null)), PROJECT_STATUSES, '') };
+  return initialValues;
+}
+
+export default function WorkspaceCreateDialog({ mode, clients = [], projects = [], roles = [], initialRecord = null, busy = false, onClose, onSubmit }) {
+  const [values, setValues] = useState(() => valuesFor(mode, initialRecord));
   const [error, setError] = useState('');
   const set = (key, value) => setValues((current) => ({ ...current, [key]: value }));
 
@@ -28,13 +51,13 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
 
   const headings = {
     project: ['New project', 'Create a company-scoped project record.'],
+    projectEdit: ['Edit project', 'Update the project details and lifecycle status.'],
     client: ['New client', 'Add a client to your company workspace.'],
+    clientEdit: ['Edit client', 'Update the client contact information and status.'],
     meeting: ['New meeting note', 'Save the original meeting content for knowledge extraction.'],
     employee: ['Add employee', 'Create a company employee account and assign an existing role.'],
   };
   const [title, description] = headings[mode] || headings.project;
-  const needsClient = mode === 'project' || mode === 'meeting';
-  const needsProject = mode === 'meeting';
 
   return (
     <div className="st-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
@@ -51,15 +74,17 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
             <label>Role<select required value={values.roleId} onChange={(event) => set('roleId', event.target.value)}><option value="">Select a role</option>{roles.map((role) => { const id = role.id ?? role.Id; const name = role.name ?? role.Name ?? id; return <option key={id} value={id}>{name}</option>; })}</select></label>
             {!roles.length && <p className="st-dialog__hint">No roles are available. Refresh the workspace or check your Admin permissions.</p>}
           </>}
-          {mode === 'client' && <>
+          {(mode === 'client' || mode === 'clientEdit') && <>
             <label>Client name<input required maxLength={200} value={values.clientName} onChange={(event) => set('clientName', event.target.value)} placeholder="e.g. Atlas Software" autoFocus/></label>
             <div className="st-dialog__row"><label>Email <span>Optional</span><input type="email" maxLength={254} value={values.email} onChange={(event) => set('email', event.target.value)} placeholder="contact@company.com"/></label><label>Phone <span>Optional</span><input type="tel" maxLength={50} value={values.phoneNumber} onChange={(event) => set('phoneNumber', event.target.value)} placeholder="+20 ..."/></label></div>
+            <label>Client status<select required value={values.clientStatus} onChange={(event) => set('clientStatus', event.target.value)}><option value="" disabled>Select a status</option>{CLIENT_STATUSES.map((status, index) => <option key={status} value={index}>{status}</option>)}</select></label>
           </>}
-          {mode === 'project' && <>
+          {(mode === 'project' || mode === 'projectEdit') && <>
             <label>Project name<input required maxLength={200} value={values.name} onChange={(event) => set('name', event.target.value)} placeholder="e.g. ERP Platform" autoFocus/></label>
-            <label>Client<select required value={values.clientId} onChange={(event) => set('clientId', event.target.value)}><option value="">Select a client</option>{clients.map((client) => { const id = client.clientId ?? client.ClientId ?? client.id ?? client.Id; const name = client.clientName ?? client.ClientName ?? client.name ?? client.Name ?? id; return <option key={id} value={id}>{name}</option>; })}</select></label>
+            {mode === 'project' && <label>Client<select required value={values.clientId} onChange={(event) => set('clientId', event.target.value)}><option value="">Select a client</option>{clients.map((client) => { const id = client.clientId ?? client.ClientId ?? client.id ?? client.Id; const name = client.clientName ?? client.ClientName ?? client.name ?? client.Name ?? id; return <option key={id} value={id}>{name}</option>; })}</select></label>}
             <label>Description <span>Optional</span><textarea rows="3" maxLength={4000} value={values.description} onChange={(event) => set('description', event.target.value)} placeholder="What is this project about?"/></label>
-            {!clients.length && <p className="st-dialog__hint">Create a client first. The Projects API requires a valid client ID.</p>}
+            {mode === 'projectEdit' && <label>Project status<select required value={values.projectStatus} onChange={(event) => set('projectStatus', event.target.value)}><option value="" disabled>Select a status</option>{PROJECT_STATUSES.map((status, index) => <option key={status} value={index}>{status}</option>)}</select></label>}
+            {mode === 'project' && !clients.length && <p className="st-dialog__hint">Create a client first. The Projects API requires a valid client ID.</p>}
           </>}
           {mode === 'meeting' && <>
             <label>Meeting title<input required maxLength={200} value={values.title} onChange={(event) => set('title', event.target.value)} placeholder="e.g. Sprint planning" autoFocus/></label>
@@ -69,7 +94,7 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
             <p className="st-dialog__hint">The meeting mode (Online / In person) is independent from the content input type. Live transcript is reserved for content produced by the Live Meeting Agent.</p>
           </>}
           {error && <div className="st-dialog__error" role="alert">{error}</div>}
-          <footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="st-dialog__submit" disabled={busy || (mode === 'project' && !clients.length) || (mode === 'meeting' && (!clients.length || !projects.length)) || (mode === 'employee' && !roles.length)}>{busy ? 'Saving…' : mode === 'meeting' ? 'Save meeting note' : mode === 'client' ? 'Create client' : mode === 'employee' ? 'Create employee' : 'Create project'}</button></footer>
+          <footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="st-dialog__submit" disabled={busy || (mode === 'project' && !clients.length) || (mode === 'meeting' && (!clients.length || !projects.length)) || (mode === 'employee' && !roles.length)}>{busy ? 'Saving…' : mode === 'meeting' ? 'Save meeting note' : mode === 'clientEdit' ? 'Save client' : mode === 'client' ? 'Create client' : mode === 'projectEdit' ? 'Save project' : mode === 'employee' ? 'Create employee' : 'Create project'}</button></footer>
         </form>
       </section>
     </div>

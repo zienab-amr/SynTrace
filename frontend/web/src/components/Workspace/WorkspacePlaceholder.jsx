@@ -5,7 +5,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { navigate } from '../../router/router.jsx';
 import ChatPage from '../Chat/ChatPage.jsx';
 import MeetingAI from './MeetingAI.jsx';
-import { getWorkspaceSnapshot, getKnowledgeSources, createProject, createClient, createEmployee, getCompanyRoles, createMeetingNote, getKnowledgeSource, retryKnowledgeExtraction, reviewKnowledgeSource } from '../../services/workspaceService.js';
+import { getWorkspaceSnapshot, getKnowledgeSources, createProject, updateProject, createClient, updateClient, createEmployee, getCompanyRoles, createMeetingNote, getKnowledgeSource, retryKnowledgeExtraction, reviewKnowledgeSource } from '../../services/workspaceService.js';
 import { connectPersonalJira, disconnectPersonalJira, connectPersonalGitHub, disconnectPersonalGitHub, getPersonalIdentities, authorizeCompanyGitHub, connectJira, getPendingJiraSites, completeJiraConnection, startJiraSync, connectGitHub, getGitHubPending, completeGitHubConnection, getGitHubRepositories, getGitHubProjectStatus, mapGitHubRepository, unmapGitHubRepository, syncGitHubProject } from '../../integrations/integrationService.js';
 import WorkspaceCreateDialog from './WorkspaceCreateDialog.jsx';
 import IntegrationHub from '../../integrations/IntegrationHub.jsx';
@@ -16,6 +16,7 @@ import buildGraphData from './pages/KnowledgeGraph/buildGraphData.js';
 import KnowledgeGraphPage from './pages/KnowledgeGraph/KnowledgeGraphPage.jsx';
 import DashboardPage from './pages/Dashboard/DashboardPage.jsx';
 import ProjectsPage from './pages/Projects/ProjectsPage.jsx';
+import ClientsPage from './pages/Clients/ClientsPage.jsx';
 import TeamPage from './pages/Team/TeamPage.jsx';
 import KnowledgePage from './pages/Knowledge/KnowledgePage.jsx';
 import KnowledgeSourceDetailDialog from './pages/Knowledge/Details/KnowledgeSourceDetailDialog.jsx';
@@ -61,6 +62,7 @@ export default function WorkspacePlaceholder() {
   const [profileClosing, setProfileClosing] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState('');
+  const [editingRecord, setEditingRecord] = useState(null);
   const [companyRoles, setCompanyRoles] = useState([]);
   const [creating, setCreating] = useState(false);
   const [jiraSyncing, setJiraSyncing] = useState(false);
@@ -194,6 +196,7 @@ export default function WorkspacePlaceholder() {
   const navItems = [
     { id: 'overview', icon: 'grid', label: 'Dashboard', group: 'WORKSPACE' },
     { id: 'projects', icon: 'folder', label: 'Projects', group: 'WORKSPACE' },
+    { id: 'clients', icon: 'users', label: 'Clients', group: 'WORKSPACE' },
     { id: 'team', icon: 'users', label: 'Team', group: 'WORKSPACE' },
     { id: 'knowledge', icon: 'book', label: 'Knowledge sources', group: 'WORKSPACE' },
     { id: 'graph', icon: 'graph', label: 'Knowledge Graph', group: 'WORKSPACE' },
@@ -419,15 +422,26 @@ export default function WorkspacePlaceholder() {
   const handleCreateResource = async (values) => {
     setCreating(true);
     try {
-      if (createMode === 'client') {
-        await createClient({ clientName: values.clientName.trim(), email: values.email.trim() || null, phoneNumber: values.phoneNumber.trim() || null });
-        setToast('Client created successfully.');
+      if (createMode === 'client' || createMode === 'clientEdit') {
+        const payload = { clientName: values.clientName.trim(), email: values.email.trim() || null, phoneNumber: values.phoneNumber.trim() || null, status: Number(values.clientStatus) };
+        if (createMode === 'clientEdit') {
+          const clientId = String(read(editingRecord, 'clientId', 'ClientId') || read(editingRecord, 'id', 'Id') || '');
+          await updateClient(clientId, payload);
+          setToast('Client updated successfully.');
+        } else {
+          await createClient(payload);
+          setToast('Client created successfully.');
+        }
       } else if (createMode === 'employee') {
-        await createEmployee({ firstName: values.firstName.trim(), lastName: values.lastName.trim(), email: values.employeeEmail.trim(), phoneNumber: values.employeePhone.trim() || null, password: values.password, roleId: values.roleId });
+        await createEmployee({ firstName: values.firstName.trim(), lastName: values.lastName.trim(), email: values.employeeEmail.trim().toLowerCase(), phoneNumber: values.employeePhone.trim() || null, password: values.password, roleId: values.roleId });
         setToast('Employee created successfully.');
       } else if (createMode === 'project') {
         await createProject({ clientId: values.clientId, name: values.name.trim(), description: values.description.trim() || null });
         setToast('Project created successfully.');
+      } else if (createMode === 'projectEdit') {
+        const projectId = projectIdOf(editingRecord);
+        await updateProject(projectId, { name: values.name.trim(), description: values.description.trim() || null, status: Number(values.projectStatus) });
+        setToast('Project updated successfully.');
       } else if (createMode === 'meeting') {
         await createMeetingNote({
           clientId: values.clientId, projectId: values.projectId || null, kind: 'MeetingNotes', title: values.title.trim(),
@@ -435,7 +449,7 @@ export default function WorkspacePlaceholder() {
         });
         setToast('Meeting note saved. Knowledge extraction is now handled by the backend workflow.');
       }
-      setCreateMode(''); setCreateOpen(false);
+      setCreateMode(''); setEditingRecord(null); setCreateOpen(false);
       await reloadWorkspace();
     } finally { setCreating(false); }
   };
@@ -500,7 +514,7 @@ export default function WorkspacePlaceholder() {
     <main className="st-stage st-executive-shell">
       <div className="st-frame">
         {toast && <div className="st-toast" role="status"><Icon name="info" size={15}/><span>{toast}</span><button type="button" aria-label="Dismiss notification" onClick={() => setToast('')}><Icon name="close" size={14}/></button></div>}
-        {createMode && <WorkspaceCreateDialog mode={createMode} clients={clients} projects={projects} roles={companyRoles} busy={creating} onClose={() => !creating && setCreateMode('')} onSubmit={handleCreateResource}/>}
+        {createMode && <WorkspaceCreateDialog key={`${createMode}-${editingRecord ? (editingRecord.clientId || editingRecord.ClientId || editingRecord.projectId || editingRecord.ProjectId || '') : 'new'}`} mode={createMode} initialRecord={editingRecord} clients={clients} projects={projects} roles={companyRoles} busy={creating} onClose={() => { if (!creating) { setCreateMode(''); setEditingRecord(null); } }} onSubmit={handleCreateResource}/>}
         {jiraPending && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog st-jira-site-dialog" role="dialog" aria-modal="true" aria-labelledby="st-jira-site-title"><header className="st-dialog__header"><div><span className="st-section-label">ATLASSIAN AUTHORIZATION</span><h2 id="st-jira-site-title">Choose your Jira site</h2><p>Select the company Jira Cloud site to finish linking this workspace.</p></div><button type="button" className="st-dialog__close" onClick={() => setJiraPending(null)} aria-label="Close">×</button></header><div className="st-dialog__form">{jiraPending.loading ? <div className="st-chat-loading">Loading available Jira sites…</div> : jiraPending.sites.length ? <label>Jira Cloud site<select value={jiraPending.selectedCloudId} onChange={(event) => setJiraPending((current) => ({ ...current, selectedCloudId: event.target.value }))}>{jiraPending.sites.map((site) => <option key={site.cloudId || site.CloudId} value={site.cloudId || site.CloudId}>{site.siteUrl || site.SiteUrl}</option>)}</select></label> : <p className="st-dialog__hint">No Jira sites were returned for this authorization.</p>}{jiraPending.error && <div className="st-dialog__error" role="alert">{jiraPending.error}</div>}<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setJiraPending(null)}>Cancel</button><button type="button" className="st-dialog__submit" disabled={jiraPending.loading || jiraPending.submitting || !jiraPending.selectedCloudId} onClick={finishJiraSiteSelection}>{jiraPending.submitting ? 'Connecting…' : 'Connect site'}</button></footer></div></section></div>}
         {githubPending && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="st-github-confirm-title"><header className="st-dialog__header"><div><span className="st-section-label">GITHUB AUTHORIZATION</span><h2 id="st-github-confirm-title">{githubPending.kind === 'employee' ? 'Confirm personal GitHub account' : 'Choose GitHub installation'}</h2><p>{githubPending.kind === 'employee' ? 'Link this GitHub identity to your SynTrace employee account' : 'Confirm the organization installation SynTrace may access'}{githubPending.githubLogin ? ` · @${githubPending.githubLogin}` : ''}.</p></div><button type="button" className="st-dialog__close" onClick={() => setGithubPending(null)} aria-label="Close">×</button></header><div className="st-dialog__form">{githubPending.loading ? <div className="st-chat-loading">Loading GitHub authorization…</div> : githubPending.kind === 'employee' ? <p className="st-dialog__hint">Only your personal GitHub identity will be linked. No organization installation or repository access is being selected here.</p> : githubPending.installations.length ? <label>GitHub installation<select value={githubPending.selectedInstallationId} onChange={(event) => setGithubPending((current) => ({ ...current, selectedInstallationId: event.target.value }))}><option value="">Choose an installation</option>{githubPending.installations.map((item) => <option key={item.installationId} value={item.installationId}>{item.accountLogin} · {item.accountType}{item.repositoryCount != null ? ` · ${item.repositoryCount} repositories` : ''}</option>)}</select></label> : <p className="st-dialog__hint">No eligible installation was returned. Install the SynTrace GitHub App for the organization, then restart the connection.</p>}{githubPending.error && <div className="st-dialog__error" role="alert">{githubPending.error}</div>}<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setGithubPending(null)}>Cancel</button><button type="button" className="st-dialog__submit" disabled={githubPending.loading || githubPending.submitting || (githubPending.kind !== 'employee' && !githubPending.selectedInstallationId)} onClick={handleGitHubComplete}>{githubPending.submitting ? 'Connecting…' : githubPending.kind === 'employee' ? 'Confirm personal account' : 'Confirm installation'}</button></footer></div></section></div>}
         {githubMapOpen && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="st-github-map-title"><header className="st-dialog__header"><div><span className="st-section-label">PROJECT REPOSITORY</span><h2 id="st-github-map-title">Map a GitHub repository</h2><p>Connect one repository to a project. SynTrace will index commits, pull requests and permitted code context.</p></div><button type="button" className="st-dialog__close" onClick={() => setGithubMapOpen(false)} aria-label="Close">×</button></header><div className="st-dialog__form">{!projects.length ? <p className="st-dialog__hint">Create a project before mapping a repository.</p> : <><label>Project<select value={githubProjectId} onChange={(event) => handleGitHubProjectChange(event.target.value)}>{projects.map((project) => { const id = projectIdOf(project); return <option key={id} value={id}>{projectLabel(project)}</option>; })}</select></label><label>GitHub repository<select value={githubRepositoryId} onChange={(event) => setGithubRepositoryId(event.target.value)} disabled={githubLoading || !githubRepositories.length}><option value="">Choose a repository</option>{githubRepositories.map((repo) => <option key={repo.repositoryId} value={repo.repositoryId}>{repo.fullName}{repo.isPrivate ? ' · Private' : ''}</option>)}</select></label>{githubLoading && <div className="st-chat-loading">Loading repository access…</div>}{githubProjectStatus?.fullName && <p className="st-dialog__hint">Current mapping: {githubProjectStatus.fullName} · Sync: {statusText(githubProjectStatus.syncStatus)} · Access: {statusText(githubProjectStatus.accessStatus || githubProjectStatus.repositoryStatus || (String(githubProjectStatus.syncStatus || '').toLowerCase() === 'unavailable' ? 'Unavailable' : 'Backend verified'))} · Cleanup: {statusText(githubProjectStatus.cleanupStatus || 'Not required')}. Cached activity is not considered valid after access revocation or while cleanup is pending.</p>}{!githubLoading && !githubRepositories.length && <p className="st-dialog__hint">No repositories were returned. Check the GitHub App installation and repository permissions.</p>}</> }<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setGithubMapOpen(false)}>Close</button>{githubProjectStatus?.repositoryId && <button type="button" className="st-dialog__cancel" disabled={githubBusy || githubLoading} onClick={handleGitHubUnmap}>Unlink</button>}{githubProjectStatus?.repositoryId && <button type="button" className="st-dialog__cancel" disabled={githubBusy || githubLoading || ['pending','running','inprogress'].includes(String(githubProjectStatus.cleanupStatus || '').toLowerCase()) || ['unavailable','revoked','suspended'].includes(String(githubProjectStatus.accessStatus || githubProjectStatus.repositoryStatus || githubProjectStatus.syncStatus || '').toLowerCase())} onClick={handleGitHubSync}>Sync now</button>}<button type="button" className="st-dialog__submit" disabled={githubBusy || githubLoading || !githubProjectId || !githubRepositoryId || !projects.length || (githubProjectStatus?.repositoryId && String(githubProjectStatus.repositoryId) !== githubRepositoryId)} onClick={handleGitHubMap}>{githubBusy ? 'Working…' : githubProjectStatus?.repositoryId ? 'Repository mapped' : 'Map repository'}</button></footer></div></section></div>}
@@ -521,7 +535,7 @@ export default function WorkspacePlaceholder() {
             <a className="st-brand" href="#workspace" onClick={(event) => { event.preventDefault(); openNav({ id: 'overview' }); workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); }} aria-label="SynTrace home"><img src={assetUrl('assets/syntrace-mark.webp')} alt="SynTrace"/></a>
             <div className="st-workspace-switcher"><span className="st-workspace-symbol">S</span><span><strong>SynTrace</strong><small>{loading ? 'Loading workspace…' : 'Company workspace'}</small></span></div>
           </div>
-          <label className="st-search"><Icon name="search" size={17}/><input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => { const target = activeView === 'knowledge' ? 'knowledge' : 'projects'; if (activeView !== target) openNav({ id: target }); }} placeholder={activeView === 'knowledge' ? 'Search knowledge…' : 'Search projects…'} aria-label={activeView === 'knowledge' ? 'Search knowledge sources' : 'Search accessible projects'}/><kbd>⌘ K</kbd></label>
+          <label className="st-search"><Icon name="search" size={17}/><input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => { const target = ['knowledge', 'clients', 'team'].includes(activeView) ? activeView : 'projects'; if (activeView !== target) openNav({ id: target }); }} placeholder={activeView === 'knowledge' ? 'Search knowledge…' : activeView === 'clients' ? 'Search clients…' : activeView === 'team' ? 'Search team…' : 'Search projects…'} aria-label={activeView === 'knowledge' ? 'Search knowledge sources' : activeView === 'clients' ? 'Search clients' : activeView === 'team' ? 'Search team members' : 'Search accessible projects'}/><kbd>⌘ K</kbd></label>
           <div className="st-topbar__tools">
             <ThemeToggle className="st-theme-toggle"/>
             <div className="st-dropdown-anchor"><button type="button" className="st-profile-button" onClick={() => setProfileOpen((open) => !open)} aria-label="Open profile menu" aria-expanded={profileOpen}><span>{initials}</span></button>
@@ -543,7 +557,9 @@ export default function WorkspacePlaceholder() {
 
           <section className="st-workspace" aria-label="SynTrace workspace">
             <div className="st-workspace__scroll" ref={workspaceScrollRef} key={activeView}>
-              {activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'meetings' ? <MeetingAI projects={projects} onBack={() => openNav({ id: 'overview' })}/> : activeView === 'integrations' ? (
+              {activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'clients' ? (
+                <ClientsPage clients={clients} projects={projects} loading={loading} error={resourceErrors.clients} query={query} isAdmin={isAdmin} onCreate={() => { setEditingRecord(null); setCreateMode('client'); }} onEdit={(client) => { setEditingRecord(client); setCreateMode('clientEdit'); }}/>
+              ) : activeView === 'meetings' ? <MeetingAI projects={projects} onBack={() => openNav({ id: 'overview' })}/> : activeView === 'integrations' ? (
                 <IntegrationHub
                   githubStatus={githubStatus}
                   jiraStatus={jiraStatus}
@@ -567,9 +583,9 @@ export default function WorkspacePlaceholder() {
               ) : activeView === 'graph' ? (
                 <KnowledgeGraphPage nodes={graph.nodes} edges={graph.edges} graphHeight={graph.graphHeight} totals={graph.totals} query={graphQuery} setQuery={setGraphQuery} searchRef={graphSearchRef} selectedId={selectedNodeId} setSelectedId={setSelectedNodeId} category={graphCategory} setCategory={setGraphCategory} zoom={graphZoom} setZoom={setGraphZoom}/>
               ) : activeView === 'team' ? (
-                <TeamPage employees={employees} loading={loading} error={resourceErrors.employees} isAdmin={isAdmin} onAddEmployee={async () => { try { const roles = await getCompanyRoles(); setCompanyRoles(roles); if (!roles.length) { setToast('No company roles were returned. Check Admin access and create a role before adding an employee.'); return; } setCreateMode('employee'); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } }}/>
+                <TeamPage employees={employees} loading={loading} error={resourceErrors.employees} query={query} isAdmin={isAdmin} onAddEmployee={async () => { try { const roles = await getCompanyRoles(); setCompanyRoles(roles); if (!roles.length) { setToast('No company roles were returned. Check Admin access and create a role before adding an employee.'); return; } setEditingRecord(null); setCreateMode('employee'); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } }}/>
               ) : activeView === 'projects' ? (
-                <ProjectsPage projects={projects} clients={clients} sourceCounts={projectSourceCounts} loading={loading} query={query} isAdmin={isAdmin} onCreate={() => setCreateMode('project')} onCreateClient={() => setCreateMode('client')} onOpenProject={(project) => { setGraphQuery(projectLabel(project)); openNav({ id: 'graph' }); }}/>
+                <ProjectsPage projects={projects} clients={clients} sourceCounts={projectSourceCounts} loading={loading} query={query} isAdmin={isAdmin} onCreate={() => { setEditingRecord(null); setCreateMode('project'); }} onCreateClient={() => { setEditingRecord(null); setCreateMode('client'); }} onEditProject={(project) => { setEditingRecord(project); setCreateMode('projectEdit'); }} onOpenProject={(project) => { setGraphQuery(projectLabel(project)); openNav({ id: 'graph' }); }}/>
               ) : activeView === 'knowledge' ? (
                 <KnowledgePage sources={knowledgePageSources} projects={projects} clients={clients} loading={loading} query={query} filters={knowledgeFilters} onFiltersChange={loadKnowledgeWithFilters} knowledgeAvailable={resourceStates.knowledge === 'Available'} onOpenSource={handleOpenMeetingNote} onOpenGraph={() => openNav({ id: 'graph' })} onStartMeeting={() => openNav({ id: 'meetings' })}/>
               ) : (

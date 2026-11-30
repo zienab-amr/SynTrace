@@ -33,3 +33,15 @@ This update is limited to `frontend/web`. It does not modify the .NET backend, F
 - Slack is not presented as an available integration because no Slack backend OAuth contract is exposed.
 
 Validation: all 63 JavaScript/JSX source files passed TypeScript parser syntax checks; relative imports resolved except the two expected Vite `?raw` HTML imports. A production Vite build could not be run because dependencies are not installed and the npm package was not available in the local cache.
+
+
+## Client, project and employee directory alignment (2026-11-30)
+
+Compared the React workspace flows with the `sprint-4` .NET DTOs/controllers and the Flutter repositories/models:
+
+- **Clients:** the React create/edit payload uses `clientName`, `email`, `phoneNumber` and numeric `status` (`Active=0`, `Archived=1`, `Blocked=2`). Client records show the backend `clientId`, contact fields and status. Admin-only editing calls `PUT /api/Client/{clientId}`.
+- **Projects:** creation retains the Flutter request shape `{ clientId, name, description }`. Editing uses `PUT /api/projects/{projectId}` with `{ name, description, status }`, and status indices match Flutter (`Not Started`, `In Progress`, `On Hold`, `Completed`, `Cancelled`, `Archived`). The directory surfaces client association, status, creation date and Jira mapping; project, client and company IDs are available as row metadata/tooltips.
+- **Employees:** creation remains aligned with `CreateEmployeeCommand` and Flutter: `{ firstName, lastName, email, password, phoneNumber, roleId }`. Role options are read from `/api/Role/get-all-roles`. The directory renders name, employee ID, email, phone, assigned roles and company ID metadata.
+- Added a Clients workspace view with search, client/project association counts, and Admin-only create/edit actions. Added Admin-only project editing without introducing backend or Flutter changes.
+
+Verification after these changes: all 65 JavaScript/JSX files passed TypeScript parser syntax checks; all 153 relative import targets resolved. `npm ci` timed out while fetching packages, the npm cache is empty, and no local Vite executable is available, so a production build and browser/API runtime test could not be completed in this environment. A live run against the configured backend is still required to verify permissions and responses.

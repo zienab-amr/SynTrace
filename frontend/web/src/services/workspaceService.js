@@ -136,6 +136,16 @@ export function createClient(payload) {
   return request(ENDPOINTS.clients, { method: 'POST', body: payload });
 }
 
+export function updateClient(clientId, payload) {
+  if (!clientId) throw new Error('A client ID is required to update a client.');
+  return request(`${ENDPOINTS.clients}/${encodeURIComponent(clientId)}`, { method: 'PUT', body: payload });
+}
+
+export function updateProject(projectId, payload) {
+  if (!projectId) throw new Error('A project ID is required to update a project.');
+  return request(ENDPOINTS.project(projectId), { method: 'PUT', body: payload });
+}
+
 export function createMeetingNote(payload) { return request(ENDPOINTS.knowledgeSources, { method: 'POST', body: payload }); }
 // Version updates preserve the same meetingMode / meetingAt / meetingSourceType contract.
 export function addKnowledgeSourceVersion(sourceId, payload) { return request(`${ENDPOINTS.knowledgeSource(sourceId)}/versions`, { method: 'POST', body: payload }); }
