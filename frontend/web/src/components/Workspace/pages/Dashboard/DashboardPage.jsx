@@ -11,17 +11,60 @@ const shortcuts = [
   { id: 'integrations', icon: 'plug', title: 'Integrations', description: 'Manage Jira and GitHub connections', action: 'Manage links', tone: 'slate' },
 ];
 
+
+function readProjectStatus(project) {
+  const raw = [project?.healthStatus, project?.HealthStatus, project?.projectHealth, project?.ProjectHealth,
+    project?.projectStatus, project?.ProjectStatus, project?.status, project?.Status,
+    project?.state, project?.State, project?.riskLevel, project?.RiskLevel]
+    .find((value) => value !== null && value !== undefined && String(value).trim() !== '');
+  if (raw && typeof raw === 'object') return raw.status ?? raw.Status ?? raw.state ?? raw.State ?? raw.label ?? raw.Label ?? '';
+  return raw || '';
+}
+function classifyProjectStatus(value) {
+  const normalized = String(value || '').toLowerCase().replace(/[\s_-]+/g, '');
+  if (!normalized) return 'unreported';
+  if (/blocked|blocker|critical|onhold|stuck/.test(normalized)) return 'blocked';
+  if (/risk|delayed|late|warning|behind|yellow|amber/.test(normalized)) return 'atRisk';
+  if (/ontrack|healthy|complete|completed|done|green|good/.test(normalized)) return 'onTrack';
+  if (/progress|active|open|ongoing|started/.test(normalized)) return 'inProgress';
+  return 'other';
+}
+function projectHealthSummary(projects = []) {
+  const result = { total: projects.length, onTrack: 0, atRisk: 0, blocked: 0, inProgress: 0, other: 0, unreported: 0, reported: 0 };
+  projects.forEach((project) => {
+    const group = classifyProjectStatus(readProjectStatus(project));
+    result[group] += 1;
+    if (group !== 'unreported') result.reported += 1;
+  });
+  return result;
+}
+function healthGradient(health) {
+  const parts = [
+    ['#20dda8', health.onTrack], ['#f0ad55', health.atRisk], ['#ef7180', health.blocked],
+    ['#36b9ff', health.inProgress], ['#8798ad', health.other], ['#c5ced9', health.unreported],
+  ].filter(([, count]) => count > 0);
+  if (!health.total || !parts.length) return 'conic-gradient(var(--st-ws-line) 0% 100%)';
+  let cursor = 0;
+  const stops = parts.map(([color, count]) => { const start = cursor; cursor += (count / health.total) * 100; return `${color} ${start.toFixed(2)}% ${cursor.toFixed(2)}%`; });
+  return `conic-gradient(${stops.join(', ')})`;
+}
+
 function numericValue(value) {
   if (value === null || value === undefined || value === '—' || value === '') return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-export default function DashboardPage({ displayName, loading, failures, metrics, onNavigate, onRefresh }) {
+export default function DashboardPage({ displayName, loading, failures, metrics, projects = [], onNavigate, onRefresh }) {
   const knownMetrics = metrics.map((metric) => ({ ...metric, numeric: numericValue(metric.value) }));
   const maxCount = Math.max(1, ...knownMetrics.map((metric) => metric.numeric ?? 0));
-  const availableCount = knownMetrics.filter((metric) => metric.numeric !== null).length;
   const dataState = loading ? 'Syncing workspace data' : failures?.length ? 'Some data is unavailable' : 'Workspace data is up to date';
+  const projectHealth = projectHealthSummary(projects);
+  const healthSegments = [
+    { id: 'onTrack', label: 'On track', color: '#20dda8' }, { id: 'atRisk', label: 'At risk', color: '#f0ad55' },
+    { id: 'blocked', label: 'Blocked', color: '#ef7180' }, { id: 'inProgress', label: 'In progress', color: '#36b9ff' },
+    { id: 'other', label: 'Other status', color: '#8798ad' }, { id: 'unreported', label: 'Status not reported', color: '#c5ced9' },
+  ].filter((item) => projectHealth[item.id] > 0);
 
   return (
     <div className="st-page st-overview-page st-view-enter">
@@ -75,13 +118,18 @@ export default function DashboardPage({ displayName, loading, failures, metrics,
           <footer className="st-overview-chart__foot">Bars compare the current record counts. No historical or estimated values are shown.</footer>
         </article>
 
-        <article className="st-overview-health">
-          <div className="st-overview-card-heading"><div><span className="st-section-label">DATA AVAILABILITY</span><h2>Workspace coverage</h2><p>Live counts returned by the API</p></div><Icon name="target" size={19}/></div>
-          <div className="st-overview-health__summary"><strong>{availableCount}<span> / {knownMetrics.length}</span></strong><small>areas reporting data</small></div>
-          <div className="st-overview-health__segments" aria-label={`${availableCount} of ${knownMetrics.length} data areas reporting`}>
-            {knownMetrics.map((metric) => <span key={metric.id} className={metric.numeric === null ? 'is-missing' : 'is-ready'} title={`${metric.label}: ${metric.numeric === null ? 'Unavailable' : 'Available'}`}/>) }
+        <article className="st-overview-health st-project-health-card">
+          <div className="st-overview-card-heading"><div><span className="st-section-label">PROJECT PORTFOLIO</span><h2>Project Health</h2><p>Status distribution from accessible projects</p></div><Icon name="target" size={19}/></div>
+          <div className="st-project-health-card__content">
+            <div className="st-project-health-donut" style={{ '--project-health-gradient': healthGradient(projectHealth) }} role="img" aria-label={`${projectHealth.reported} projects have a reported status out of ${projectHealth.total}`}>
+              <div><strong>{projectHealth.total}</strong><small>projects</small></div>
+            </div>
+            <div className="st-project-health-legend">
+              {healthSegments.map((segment) => <div className="st-project-health-legend__row" key={segment.id}><i style={{ background: segment.color }}/><span>{segment.label}</span><strong>{projectHealth[segment.id]}</strong></div>)}
+              {!projectHealth.total && <p className="st-project-health-empty">No accessible projects have been returned yet.</p>}
+            </div>
           </div>
-          <p className="st-overview-health__note">{loading ? 'Refreshing the workspace snapshot…' : failures?.length ? 'Some workspace endpoints did not return data. Unavailable counts are left blank.' : availableCount === knownMetrics.length ? 'All workspace areas are reporting a live count.' : 'Unavailable areas are marked clearly instead of showing estimated numbers.'}</p>
+          <p className="st-overview-health__note">{loading ? 'Refreshing project status…' : projectHealth.reported ? `${projectHealth.reported} of ${projectHealth.total} projects returned a status. Missing statuses are shown separately.` : projectHealth.total ? 'The projects endpoint did not return health or status fields yet. No health scores are being estimated.' : 'Project health will appear when accessible project records are available.'}</p>
         </article>
       </section>
 

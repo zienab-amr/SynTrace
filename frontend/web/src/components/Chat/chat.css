@@ -1209,3 +1209,186 @@
   .st-chat-history-row,
   .st-chat-history-item { transition-duration: .01ms !important; }
 }
+
+
+/* Jarvis multi-message reply composer */
+.st-chat-composer-replies { display: grid; gap: 6px; max-height: 180px; overflow: auto; margin-bottom: 9px; }
+.st-chat-composer-replies__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--chat-muted); font-size: 10px; }
+.st-chat-composer-replies__head strong { display: inline-flex; align-items: center; gap: 6px; color: var(--chat-blue); font-size: 10px; }
+.st-chat-composer-replies__head button { border: 0; background: transparent; color: var(--chat-subtle); font: inherit; cursor: pointer; }
+.st-chat-composer-replies__head button:hover { color: var(--chat-text); }
+.st-chat-message-action.is-selected { border-color: color-mix(in srgb, var(--chat-mint) 34%, var(--chat-line)); background: color-mix(in srgb, var(--chat-mint) 9%, transparent); color: var(--chat-mint); }
+.st-chat-reply-quote-list { display: grid; gap: 6px; margin-bottom: 7px; }
+.st-chat-reply-quote-list .st-chat-reply-quote { margin-bottom: 0; }
+:root[data-theme='light'] .st-chat-page { --chat-text: #10243e; --chat-muted: #344d69; --chat-subtle: #526b86; }
+:root[data-theme='light'] .st-chat-page .st-chat-header__eyebrow,
+:root[data-theme='light'] .st-chat-page .st-chat-history-group__label,
+:root[data-theme='light'] .st-chat-page .st-chat-service-note { color: #526b86; }
+
+/* Jarvis composer labels and inline user-message editing. */
+.st-chat-composer__hint {
+  margin-left: auto;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--chat-blue) 30%, var(--chat-line));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--chat-blue) 9%, var(--chat-panel));
+  color: var(--chat-blue);
+  font-size: 10px;
+  font-weight: 720;
+  letter-spacing: .035em;
+}
+.st-chat-message-edit {
+  display: grid;
+  gap: 9px;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--chat-blue) 42%, var(--chat-line));
+  border-radius: 13px;
+  background: var(--chat-panel);
+  box-shadow: 0 8px 24px rgba(0, 12, 28, .08);
+}
+.st-chat-message-edit textarea {
+  display: block;
+  width: 100%;
+  min-height: 58px;
+  max-height: 220px;
+  resize: vertical;
+  padding: 9px 10px;
+  border: 1px solid var(--chat-line);
+  border-radius: 9px;
+  outline: none;
+  background: var(--chat-bg);
+  color: var(--chat-text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.st-chat-message-edit textarea:focus { border-color: var(--chat-blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-blue) 12%, transparent); }
+.st-chat-message-edit p { margin: 0; color: var(--chat-subtle); font-size: 10px; line-height: 1.5; }
+.st-chat-message-edit__actions { display: flex; justify-content: flex-end; gap: 7px; }
+.st-chat-message-edit__actions button { min-height: 31px; padding: 0 10px; border: 1px solid var(--chat-line); border-radius: 8px; background: transparent; color: var(--chat-muted); font: inherit; font-size: 10px; font-weight: 650; cursor: pointer; }
+.st-chat-message-edit__actions button.is-primary { border-color: transparent; background: var(--chat-blue); color: #061a30; }
+.st-chat-message-edit__actions button:disabled { opacity: .45; cursor: not-allowed; }
+.st-chat-message-edit__actions button:not(:disabled):hover { filter: brightness(1.07); }
+
+/* Keep the conversation rail in SynTrace navy even while the workspace is in Light mode. */
+:root[data-theme='light'] .st-chat-sidebar {
+  background: #081b36 !important;
+  border-right-color: rgba(166, 199, 235, .16) !important;
+  color: #e7f1ff !important;
+}
+:root[data-theme='light'] .st-chat-sidebar .st-chat-sidebar__brand strong,
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-item,
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-item__copy strong { color: #e8f2ff !important; }
+:root[data-theme='light'] .st-chat-sidebar .st-chat-sidebar__brand small,
+:root[data-theme='light'] .st-chat-sidebar .st-chat-sidebar__foot,
+:root[data-theme='light'] .st-chat-sidebar .st-chat-sidebar__foot small,
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-group__label,
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-item__copy small { color: #9fb3cf !important; }
+:root[data-theme='light'] .st-chat-sidebar .st-chat-new-btn {
+  border-color: rgba(49, 185, 255, .48) !important;
+  background: linear-gradient(115deg, rgba(19, 86, 138, .68), rgba(12, 47, 83, .94)) !important;
+  color: #f2f8ff !important;
+}
+:root[data-theme='light'] .st-chat-sidebar .st-chat-list-search {
+  border-color: rgba(170, 201, 236, .2) !important;
+  background: #0d2748 !important;
+  color: #9fb9d9 !important;
+}
+:root[data-theme='light'] .st-chat-sidebar .st-chat-list-search input { color: #f0f6ff !important; }
+:root[data-theme='light'] .st-chat-sidebar .st-chat-list-search input::placeholder { color: #91a9c8 !important; }
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-filters button {
+  border-color: rgba(170, 201, 236, .16) !important;
+  background: transparent !important;
+  color: #a9bdd8 !important;
+}
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-filters button.is-active,
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-filters button:hover {
+  border-color: rgba(49, 185, 255, .42) !important;
+  background: rgba(49, 185, 255, .13) !important;
+  color: #eaf6ff !important;
+}
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-filters button span {
+  background: #17395f !important;
+  color: #d9e9fb !important;
+}
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-item:hover,
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-item.is-active {
+  border-color: rgba(49, 185, 255, .38) !important;
+  background: rgba(49, 185, 255, .12) !important;
+  color: #fff !important;
+}
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-more,
+:root[data-theme='light'] .st-chat-sidebar .st-chat-sidebar__close { color: #b8cbe2 !important; }
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-menu {
+  border-color: rgba(170, 201, 236, .2) !important;
+  background: #102a4b !important;
+  box-shadow: 0 14px 34px rgba(0, 5, 16, .35) !important;
+}
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-menu button { color: #e2edfc !important; }
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-menu button:hover { background: rgba(49, 185, 255, .12) !important; }
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-empty strong { color: #e2edfc !important; }
+:root[data-theme='light'] .st-chat-sidebar .st-chat-history-empty span { color: #9fb3cf !important; }
+
+@media (max-width: 560px) {
+  .st-chat-message-edit { padding: 8px; }
+  .st-chat-message-edit__actions button { min-height: 34px; }
+}
+
+/* --------------------------------------------------------------------------
+   Full-height workspace fix
+   Keep the workspace frame, navigation rail, chat history and chat canvas on
+   one shared viewport height. The previous min-height-only frame combined
+   with independently calculated chat heights left a blank strip underneath.
+   -------------------------------------------------------------------------- */
+.st-frame:has(.st-chat-page) {
+  display: flex;
+  height: calc(100dvh - clamp(20px, 3.2vw, 48px));
+  min-height: 0;
+  flex-direction: column;
+}
+.st-frame:has(.st-chat-page) > .st-topbar {
+  flex: 0 0 auto;
+}
+.st-frame:has(.st-chat-page) > .st-frame__body,
+.st-frame__body:has(.st-chat-page) {
+  height: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.st-frame__body:has(.st-chat-page) > .st-workspace {
+  height: 100%;
+  min-height: 0;
+}
+.st-workspace__scroll:has(> .st-chat-page) {
+  height: 100% !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+.st-workspace__scroll:has(> .st-chat-page) > .st-chat-page {
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+}
+.st-chat-page > .st-chat-sidebar,
+.st-chat-page > .st-chat-main {
+  height: 100%;
+  min-height: 0;
+}
+@media (max-width: 960px) {
+  .st-frame:has(.st-chat-page) {
+    height: calc(100dvh - clamp(12px, 2.4vw, 24px));
+  }
+  .st-frame__body:has(.st-chat-page) {
+    min-height: 0;
+  }
+  .st-workspace__scroll:has(> .st-chat-page) {
+    height: 100% !important;
+    min-height: 0 !important;
+  }
+  .st-workspace__scroll:has(> .st-chat-page) > .st-chat-page {
+    height: 100% !important;
+    min-height: 0 !important;
+  }
+}

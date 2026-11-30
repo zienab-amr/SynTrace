@@ -1129,3 +1129,76 @@
   .st-stage.st-executive-shell .st-sidebar-visibility-toggle,
   .st-stage.st-executive-shell .st-rail__item { transition-duration: .01ms !important; }
 }
+
+/* SynTrace navy navigation rail stays on-brand in Light mode. */
+:root[data-theme='light'] .st-stage.st-executive-shell .st-rail {
+  border-right-color: rgba(166, 199, 235, .16) !important;
+  background: #081b36 !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-rail__group-label { color: #8fa8c9 !important; }
+:root[data-theme='light'] .st-stage.st-executive-shell .st-rail__item {
+  color: #b4c6df !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-rail__item > svg:first-child { color: #9bb2d0 !important; }
+:root[data-theme='light'] .st-stage.st-executive-shell .st-rail__item:hover {
+  background: rgba(49, 185, 255, .1) !important;
+  color: #f1f7ff !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-rail__item.is-active {
+  background: linear-gradient(100deg, rgba(49, 185, 255, .2), rgba(32, 221, 168, .08)) !important;
+  color: #f5fbff !important;
+  box-shadow: inset 3px 0 0 #31b9ff !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-rail__item.is-active > svg:first-child { color: #31c4ff !important; }
+:root[data-theme='light'] .st-stage.st-executive-shell .st-sidebar-visibility-toggle {
+  border-color: rgba(166, 199, 235, .2) !important;
+  background: #10294a !important;
+  color: #e8f2ff !important;
+}
+
+/* Unified brand header: keep the horizontal top navigation navy in Light mode too. */
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar {
+  background: #081b36 !important;
+  border-bottom-color: rgba(166, 199, 235, .16) !important;
+  color: #f2f7ff !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-workspace-switcher {
+  border-color: rgba(166, 199, 235, .2) !important;
+  background: rgba(255, 255, 255, .065) !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-workspace-switcher strong {
+  color: #f4f8ff !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-workspace-switcher small,
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-workspace-switcher > svg {
+  color: #a9bfd9 !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-search {
+  border-color: rgba(166, 199, 235, .22) !important;
+  background: #10294a !important;
+  color: #b6c9e1 !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-search input {
+  color: #f4f8ff !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-search input::placeholder {
+  color: #9bb1ce !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-search kbd {
+  border-color: rgba(166, 199, 235, .24) !important;
+  color: #b7c9df !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-theme-toggle,
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-round-button,
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-sidebar-visibility-toggle {
+  border-color: rgba(166, 199, 235, .22) !important;
+  background: rgba(255, 255, 255, .075) !important;
+  color: #edf5ff !important;
+}
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-theme-toggle:hover,
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-round-button:hover,
+:root[data-theme='light'] .st-stage.st-executive-shell .st-topbar .st-sidebar-visibility-toggle:hover {
+  border-color: rgba(49, 185, 255, .58) !important;
+  background: rgba(49, 185, 255, .16) !important;
+  color: #ffffff !important;
+}

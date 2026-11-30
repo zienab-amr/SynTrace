@@ -93,7 +93,7 @@ function mapLinks(links, messageId) {
       record: key,
       project: 'Accessible workspace',
       date: 'Referenced in this answer',
-      snippet: url ? 'This source link was returned by the SynTrace Assistant service.' : 'The assistant returned this source key without a browser URL.',
+      snippet: url ? 'This source link was returned by the Jarvis service.' : 'The assistant returned this source key without a browser URL.',
       provenance: 'Assistant source reference',
       url,
       tone: isJira ? 'blue' : 'mint',
@@ -112,6 +112,25 @@ function errorText(error) {
   return error?.message || 'The request could not be completed. Please try again.';
 }
 const CHAT_PREFS_STORAGE_KEY = 'syntrace.chat.preferences.v1';
+const REPLY_START = '[[JARVIS_REPLY_CONTEXT_V1]]';
+const REPLY_END = '[[/JARVIS_REPLY_CONTEXT_V1]]';
+const MESSAGE_START = '[[JARVIS_MESSAGE_V1]]';
+function encodeReplyPrompt(question, replies) {
+  if (!replies?.length) return question;
+  const context = replies.map((message) => ({ role: message.role, label: message.role === 'user' ? 'User' : 'Jarvis', text: String(message.text || '').slice(0, 1200) }));
+  return `${REPLY_START}\n${JSON.stringify(context)}\n${REPLY_END}\n${MESSAGE_START}\n${question}`;
+}
+function decodeReplyPrompt(value) {
+  const raw = String(value || '');
+  const start = raw.indexOf(`${REPLY_START}\n`);
+  const end = raw.indexOf(`\n${REPLY_END}`);
+  const messageStart = raw.indexOf(`${MESSAGE_START}\n`);
+  if (start < 0 || end < 0 || messageStart < 0 || end < start) return { text: raw, replies: [] };
+  try {
+    const replies = JSON.parse(raw.slice(start + REPLY_START.length + 1, end));
+    return { text: raw.slice(messageStart + MESSAGE_START.length + 1), replies: Array.isArray(replies) ? replies : [] };
+  } catch { return { text: raw, replies: [] }; }
+}
 
 function readChatPreferences() {
   try {
@@ -146,13 +165,14 @@ function mapServerMessages(items) {
   const messages = [];
   unwrapItems(items, ['messages', 'conversationMessages']).forEach((raw) => {
     const id = read(raw, 'id', 'Id');
-    const question = read(raw, 'question', 'Question') || '';
+    const decodedQuestion = decodeReplyPrompt(read(raw, 'question', 'Question') || '');
+    const question = decodedQuestion.text;
     const answer = read(raw, 'answer', 'Answer') || '';
     const status = String(read(raw, 'status', 'Status') || 'pending').toLowerCase();
     const createdAt = read(raw, 'createdAt', 'CreatedAt');
     const links = mapLinks(read(raw, 'links', 'Links'), id);
     links.forEach((source) => { sourceMap[source.id] = source; });
-    messages.push({ id: `${id}-question`, role: 'user', text: question, time: formatTime(createdAt) });
+    messages.push({ id: `${id}-question`, role: 'user', text: question, time: formatTime(createdAt), replyTo: decodedQuestion.replies });
     const meeting = read(raw, 'meeting', 'Meeting') || null;
     const choices = read(raw, 'choices', 'Choices') || read(meeting, 'choices', 'Choices') || [];
     messages.push({
@@ -173,7 +193,7 @@ function mapServerMessages(items) {
 export default function ChatPage({ currentUser }) {
   const [conversations, setConversations] = useState([]);
   const [conversationPrefs, setConversationPrefs] = useState(readChatPreferences);
-  const [replyTarget, setReplyTarget] = useState(null);
+  const [replyTargets, setReplyTargets] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const [historySearch, setHistorySearch] = useState('');
   const [historyActionNotice, setHistoryActionNotice] = useState('');
@@ -364,7 +384,7 @@ export default function ChatPage({ currentUser }) {
     shouldStickToBottomRef.current = true;
     setShowLatestButton(false);
     setMeetingTranscript(''); setMeetingMode(false);
-    setReplyTarget(null);
+    setReplyTargets([]);
     setActiveId(id);
     setHistoryOpen(false);
     setContextOpen(false);
@@ -376,7 +396,7 @@ export default function ChatPage({ currentUser }) {
     shouldStickToBottomRef.current = true;
     setShowLatestButton(false);
     setMeetingTranscript(''); setMeetingMode(false);
-    setReplyTarget(null);
+    setReplyTargets([]);
     const draft = newDraft();
     setConversations((items) => [draft, ...items]);
     setActiveId(draft.id);
@@ -385,8 +405,10 @@ export default function ChatPage({ currentUser }) {
     setLoadError('');
   };
 
-  const sendMessage = async (text) => {
+  const sendMessage = async (text, replyOverride = null) => {
     const question = text.trim();
+    const selectedReplies = Array.isArray(replyOverride) ? replyOverride : replyTargets;
+    const apiQuestion = encodeReplyPrompt(question, selectedReplies);
     if (!question || sending) return;
     const transcriptPart = meetingMode ? meetingTranscript.trim() : '';
     if (transcriptPart && !canUseMeetingAgent) {
@@ -405,7 +427,7 @@ export default function ChatPage({ currentUser }) {
 
     const tempId = `pending-${uuid()}`;
     const clientMessageId = uuid();
-    const userMessage = { id: `question-${tempId}`, role: 'user', text: question, time: 'Just now', replyTo: replyTarget ? { role: replyTarget.role, label: replyTarget.role === 'user' ? 'your message' : 'SynTrace Intelligence', text: String(replyTarget.text || '').slice(0, 220) } : null };
+    const userMessage = { id: `question-${tempId}`, role: 'user', text: question, time: 'Just now', replyTo: selectedReplies.map((item) => ({ role: item.role, label: item.role === 'user' ? 'your message' : 'Jarvis', text: String(item.text || '').slice(0, 220) })) };
     const pendingMessage = { id: tempId, role: 'assistant', kind: 'pending', text: 'Investigating the records available to your account…', sourceIds: [] };
     const draftId = conversation.id;
     setConversations((items) => items.map((item) => item.id === draftId ? {
@@ -415,13 +437,13 @@ export default function ChatPage({ currentUser }) {
       messages: [...(item.messages || []), userMessage, pendingMessage],
     } : item));
     setSending(true);
-    setReplyTarget(null);
+    setReplyTargets([]);
     setLoadError('');
     setContextOpen(false);
 
     try {
       const rawResult = await askAssistant({
-        question,
+        question: apiQuestion,
         conversationId: conversation.isDraft ? undefined : conversation.id,
         clientMessageId,
         transcript: transcriptPart || null,
@@ -491,8 +513,16 @@ export default function ChatPage({ currentUser }) {
 
   const replyToMessage = (message) => {
     if (!message?.text) return;
-    setReplyTarget(message);
+    setReplyTargets((current) => current.some((item) => item.id === message.id) ? current : [...current, message]);
     setComposerFocusKey((key) => key + 1);
+  };
+  const removeReplyTarget = (id) => setReplyTargets((current) => current.filter((item) => item.id !== id));
+
+  // The current assistant API has no message-update endpoint. Editing resends the revised
+  // prompt as a new turn in the same conversation, preserving server history.
+  const editAndResendMessage = (message, revisedText) => {
+    if (message?.role !== 'user' || !revisedText?.trim() || sending) return;
+    sendMessage(revisedText.trim(), message.replyTo || []);
   };
 
   const toggleConversationPin = (id) => {
@@ -515,13 +545,14 @@ export default function ChatPage({ currentUser }) {
         messages = mapServerMessages(raw).messages;
       }
       const markdown = [
-        `# ${conversation.title || 'SynTrace conversation'}`,
+        `# ${conversation.title || 'Jarvis conversation'}`,
         '',
         `Exported from SynTrace · ${new Date().toLocaleString()}`,
         '',
         ...messages.flatMap((message) => [
-          `## ${message.role === 'user' ? 'You' : 'SynTrace Intelligence'}`,
+          `## ${message.role === 'user' ? 'You' : 'Jarvis'}`,
           '',
+          ...(Array.isArray(message.replyTo) && message.replyTo.length ? ['Reply context:', ...message.replyTo.map((reply) => `> ${reply.label || (reply.role === 'user' ? 'You' : 'Jarvis')}: ${reply.text}`), ''] : []),
           message.text || '',
           '',
         ]),
@@ -575,7 +606,7 @@ export default function ChatPage({ currentUser }) {
         setShowLatestButton(false);
         setActiveId(remaining[0]?.id || null);
         setContextOpen(false);
-        setReplyTarget(null);
+        setReplyTargets([]);
         setSelectedSourceId('');
         setMeetingMode(false);
         setMeetingTranscript('');
@@ -602,7 +633,7 @@ export default function ChatPage({ currentUser }) {
   };
 
   return (
-    <section className={`st-chat-page ${contextOpen ? 'st-chat-page--context-open' : ''} ${historyOpen ? 'st-chat-page--history-open' : ''} ${sidebarHidden ? 'st-chat-page--sidebar-hidden' : ''}`} aria-label="SynTrace AI Assistant">
+    <section className={`st-chat-page ${contextOpen ? 'st-chat-page--context-open' : ''} ${historyOpen ? 'st-chat-page--history-open' : ''} ${sidebarHidden ? 'st-chat-page--sidebar-hidden' : ''}`} aria-label="Jarvis 5.1">
       <ChatSidebar
         conversations={conversations.map((item) => applyChatPreferences(item, conversationPrefs))}
         activeId={activeId}
@@ -639,11 +670,11 @@ export default function ChatPage({ currentUser }) {
           {loadingHistory || loadingMessages ? (
             <div className="st-chat-loading"><span className="st-chat-loading__spinner"/><span>{loadingMessages ? 'Loading conversation…' : 'Loading your conversations…'}</span></div>
           ) : activeConversation?.messages?.length ? (
-            <MessageThread messages={activeConversation.messages} sourceMap={sourceMap} onSourceSelect={openSource} onChoice={sendMessage} onRetry={sendMessage} onReply={replyToMessage} retrying={sending} userInitials={userInitials}/>
+            <MessageThread messages={activeConversation.messages} sourceMap={sourceMap} onSourceSelect={openSource} onChoice={sendMessage} onRetry={(text, replies) => sendMessage(text, replies)} onReply={replyToMessage} onEdit={editAndResendMessage} selectedReplyIds={replyTargets.map((item) => item.id)} retrying={sending} userInitials={userInitials}/>
           ) : (
             <div className="st-chat-welcome">
               <div className="st-chat-welcome__orb"><span><SynTraceMark size={38}/></span></div>
-              <span className="st-chat-welcome__eyebrow">SYNTRACE INTELLIGENCE</span>
+              <span className="st-chat-welcome__eyebrow">JARVIS 5.1</span>
               <h2>See the context<br/><em>behind the work.</em></h2>
               <p>Ask about the projects and knowledge records you are authorized to access. Answers are generated from your company-scoped workspace.</p>
               <div className="st-chat-suggestions" aria-label="Suggested questions">
@@ -677,7 +708,7 @@ export default function ChatPage({ currentUser }) {
               </div>
             </div>}
           </div>}
-          <ChatComposer onSend={sendMessage} disabled={sending} sending={sending} scope={projectName} focusKey={composerFocusKey} replyTo={replyTarget ? { ...replyTarget, text: String(replyTarget.text || '').slice(0, 220) } : null} onClearReply={() => setReplyTarget(null)}/>
+          <ChatComposer onSend={sendMessage} disabled={sending} sending={sending} scope={projectName} focusKey={composerFocusKey} replyTargets={replyTargets} onRemoveReply={removeReplyTarget} onClearReplies={() => setReplyTargets([])}/>
           <div className="st-chat-service-note"><span className="st-chat-status-dot"/> Company-scoped context <i/> Answers use the access granted by your backend role</div>
         </div>
       </main>

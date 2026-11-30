@@ -39,12 +39,12 @@ function useCopyStatus() {
   return [status, copy];
 }
 
-function ReplyAction({ onReply }) {
+function ReplyAction({ onReply, selected = false }) {
   if (!onReply) return null;
-  return <button type="button" className="st-chat-message-action" onClick={onReply} title="Reply to this message"><ChatIcon name="reply" size={14}/><span>Reply</span></button>;
+  return <button type="button" className={`st-chat-message-action ${selected ? 'is-selected' : ''}`} onClick={onReply} aria-pressed={selected} title={selected ? 'Message added to multi-reply' : 'Add this message to multi-reply'}><ChatIcon name={selected ? 'check' : 'reply'} size={14}/><span>{selected ? 'Added' : 'Reply'}</span></button>;
 }
 
-function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetry, onReply, retrying = false, style, animateIn = false }) {
+function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetry, onReply, retrying = false, style, animateIn = false, replySelected = false }) {
   const [copyStatus, copyAnswer] = useCopyStatus();
   const citedSources = (message.sourceIds || []).map((id) => sourceMap[id]).filter(Boolean);
   const plainText = message.text || [message.intro, message.summary, ...(message.findings || []).map((item) => `${item.title}. ${item.body}`), ...(message.nextSteps || [])].filter(Boolean).join('\n\n');
@@ -54,7 +54,7 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
       <article className={`st-chat-message st-chat-message--assistant ${animateIn ? 'st-chat-message--arrive' : ''}`} aria-live="polite" style={style}>
         <div className="st-chat-message__avatar"><SynTraceMark size={23}/></div>
         <div className="st-chat-message__body">
-          <div className="st-chat-message__byline"><strong>SynTrace Intelligence</strong><span className="st-chat-message__mode">Working</span></div>
+          <div className="st-chat-message__byline"><strong>Jarvis</strong><span className="st-chat-message__mode">Working</span></div>
           <div className="st-chat-thinking"><span className="st-chat-thinking__dots" aria-hidden="true"><i/><i/><i/></span><span>{message.text || 'Searching your workspace…'}</span></div>
         </div>
       </article>
@@ -66,11 +66,11 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
       <article className={`st-chat-message st-chat-message--assistant ${animateIn ? 'st-chat-message--arrive' : ''}`} style={style}>
         <div className="st-chat-message__avatar"><SynTraceMark size={23}/></div>
         <div className="st-chat-message__body">
-          <div className="st-chat-message__byline"><strong>SynTrace Intelligence</strong><span className="st-chat-message__mode st-chat-message__mode--error">Couldn’t complete</span></div>
+          <div className="st-chat-message__byline"><strong>Jarvis</strong><span className="st-chat-message__mode st-chat-message__mode--error">Couldn’t complete</span></div>
           <div className="st-chat-local-notice st-chat-error-notice"><ChatIcon name="info" size={16}/><p>{plainText}</p></div>
           <div className="st-chat-message-actions">
             {onRetry && <button type="button" className="st-chat-message-action is-primary" onClick={onRetry} disabled={retrying}><ChatIcon name="retry" size={14}/><span>{retrying ? 'Retrying…' : 'Try again'}</span></button>}
-            <ReplyAction onReply={onReply ? () => onReply(message) : undefined}/>
+            <ReplyAction selected={replySelected} onReply={onReply ? () => onReply(message) : undefined}/>
           </div>
         </div>
       </article>
@@ -82,7 +82,7 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
       <div className="st-chat-message__avatar"><SynTraceMark size={23}/></div>
       <div className="st-chat-message__body">
         <div className="st-chat-message__byline">
-          <strong>SynTrace Intelligence</strong>
+          <strong>Jarvis</strong>
           <span className="st-chat-message__mode">Workspace answer</span>
         </div>
         <div className="st-chat-answer">
@@ -105,28 +105,50 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
           <button type="button" className="st-chat-message-action" onClick={() => copyAnswer(plainText)} title={copyStatus === 'failed' ? 'Clipboard access was denied' : 'Copy answer'}>
             <ChatIcon name={copyStatus === 'copied' ? 'check' : copyStatus === 'failed' ? 'info' : 'copy'} size={14}/><span>{copyStatus === 'copied' ? 'Copied' : copyStatus === 'failed' ? 'Unavailable' : 'Copy'}</span>
           </button>
-          <ReplyAction onReply={onReply ? () => onReply(message) : undefined}/>
+          <ReplyAction selected={replySelected} onReply={onReply ? () => onReply(message) : undefined}/>
         </div>
       </div>
     </article>
   );
 }
 
-export default function MessageBubble({ message, sourceMap, onSourceSelect, onChoice, onRetry, onReply, retrying = false, userInitials = 'ST', style, animateIn = false }) {
+export default function MessageBubble({ message, sourceMap, onSourceSelect, onChoice, onRetry, onReply, onEdit, retrying = false, userInitials = 'ST', style, animateIn = false, replySelected = false }) {
   const [copyStatus, copyText] = useCopyStatus();
-  if (message.role === 'assistant') return <AssistantMessage message={message} sourceMap={sourceMap} onSourceSelect={onSourceSelect} onChoice={onChoice} onRetry={onRetry} onReply={onReply} retrying={retrying} style={style} animateIn={animateIn}/>;
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(message.text || '');
+  useEffect(() => {
+    if (!editing) setEditDraft(message.text || '');
+  }, [message.id, message.text, editing]);
+  if (message.role === 'assistant') return <AssistantMessage message={message} sourceMap={sourceMap} onSourceSelect={onSourceSelect} onChoice={onChoice} onRetry={onRetry} onReply={onReply} retrying={retrying} style={style} animateIn={animateIn} replySelected={replySelected}/>;
+  const submitEdit = (event) => {
+    event.preventDefault();
+    const nextText = editDraft.trim();
+    if (!nextText || nextText === message.text || retrying || !onEdit) return;
+    onEdit(message, nextText);
+    setEditing(false);
+  };
   return (
     <article className={`st-chat-message st-chat-message--user ${animateIn ? 'st-chat-message--arrive' : ''}`} style={style}>
       <div className="st-chat-message__body">
         <div className="st-chat-message__byline"><span>You</span><time>{message.time || 'Just now'}</time></div>
-        {message.replyTo && <div className="st-chat-reply-quote"><span>Replying to {message.replyTo.label}</span><p>{message.replyTo.text}</p></div>}
-        <div className="st-chat-user-bubble">{message.text}</div>
-        <div className="st-chat-message-actions st-chat-message-actions--user">
+        {Array.isArray(message.replyTo) && message.replyTo.length > 0 && <div className="st-chat-reply-quote-list">{message.replyTo.map((reply, index) => <div className="st-chat-reply-quote" key={`${message.id}-reply-${index}`}><span>Replying to {reply.label || (reply.role === 'user' ? 'your message' : 'Jarvis')}</span><p>{reply.text}</p></div>)}</div>}
+        {editing ? (
+          <form className="st-chat-message-edit" onSubmit={submitEdit}>
+            <textarea autoFocus rows={Math.min(7, Math.max(2, editDraft.split('\n').length))} maxLength={2000} value={editDraft} onChange={(event) => setEditDraft(event.target.value)} aria-label="Edit your message" disabled={retrying}/>
+            <p>Sending this revision adds a new turn. The original saved message stays in conversation history.</p>
+            <div className="st-chat-message-edit__actions">
+              <button type="button" onClick={() => { setEditDraft(message.text || ''); setEditing(false); }} disabled={retrying}>Cancel</button>
+              <button type="submit" className="is-primary" disabled={retrying || !editDraft.trim() || editDraft.trim() === message.text}>{retrying ? 'Sending…' : 'Send revision'}</button>
+            </div>
+          </form>
+        ) : <div className="st-chat-user-bubble">{message.text}</div>}
+        {!editing && <div className="st-chat-message-actions st-chat-message-actions--user">
           <button type="button" className="st-chat-message-action" onClick={() => copyText(message.text || '')} title={copyStatus === 'failed' ? 'Clipboard access was denied' : 'Copy message'}>
-            <ChatIcon name={copyStatus === 'copied' ? 'check' : copyStatus === 'failed' ? 'info' : 'copy'} size={13}/><span>{copyStatus === 'copied' ? 'Copied' : 'Copy'}</span>
+            <ChatIcon name={copyStatus === 'copied' ? 'check' : copyStatus === 'failed' ? 'info' : 'copy'} size={13}/><span>{copyStatus === 'copied' ? 'Copied' : copyStatus === 'failed' ? 'Unavailable' : 'Copy'}</span>
           </button>
-          <ReplyAction onReply={onReply ? () => onReply(message) : undefined}/>
-        </div>
+          {onEdit && <button type="button" className="st-chat-message-action" onClick={() => { setEditDraft(message.text || ''); setEditing(true); }} disabled={retrying} title="Edit and resend this message"><ChatIcon name="pencil" size={13}/><span>Edit</span></button>}
+          <ReplyAction selected={replySelected} onReply={onReply ? () => onReply(message) : undefined}/>
+        </div>}
       </div>
       <div className="st-chat-user-avatar">{userInitials}</div>
     </article>

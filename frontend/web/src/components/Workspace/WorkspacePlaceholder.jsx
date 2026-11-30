@@ -493,6 +493,7 @@ export default function WorkspacePlaceholder() {
               ) : (
                 <DashboardPage
                   displayName={displayName}
+                  projects={projects}
                   loading={loading}
                   failures={snapshot.failures}
                   onNavigate={(id) => openNav({ id })}

@@ -52,7 +52,7 @@ export default function ContextPanel({ sources = [], activeSourceId, onSelectSou
         </section>
       )}
 
-      <div className="st-chat-context-foot"><ChatIcon name="info" size={14}/><span>Sources are returned by the SynTrace Assistant service. Open the original record when a URL is available.</span></div>
+      <div className="st-chat-context-foot"><ChatIcon name="info" size={14}/><span>Sources are returned by the Jarvis service. Open the original record when a URL is available.</span></div>
     </aside>
   );
 }

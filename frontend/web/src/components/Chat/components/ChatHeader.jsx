@@ -16,7 +16,7 @@ export default function ChatHeader({ title, sourceCount = 0, onToggleSources, so
           <ChatIcon name="panel" size={18}/>
         </button>
         <div className="st-chat-header__titles">
-          <span className="st-chat-header__eyebrow">SYNTRACE / INTELLIGENCE</span>
+          <span className="st-chat-header__eyebrow">JARVIS / 5.1</span>
           <h1 title={title}>{title || 'New conversation'}</h1>
         </div>
       </div>

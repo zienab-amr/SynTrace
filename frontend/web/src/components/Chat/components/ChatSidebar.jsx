@@ -79,7 +79,7 @@ export default function ChatSidebar({ conversations, activeId, search, setSearch
       <div className="st-chat-sidebar__top">
         <div className="st-chat-sidebar__brand">
           <span className="st-chat-sidebar__brand-mark"><img src={assetUrl('assets/syntrace-mark.webp')} alt="" aria-hidden="true" draggable="false"/></span>
-          <span><strong>SynTrace</strong><small>AI Assistant</small></span>
+          <span><strong>Jarvis</strong><small>Jarvis 5.1 · AI Assistant</small></span>
           <button type="button" className="st-chat-icon-btn st-chat-sidebar__close" aria-label="Close conversation list" onClick={onClose}><ChatIcon name="close" size={16}/></button>
         </div>
         <button type="button" className="st-chat-new-btn" onClick={onNew}><ChatIcon name="plus" size={16}/><span>New conversation</span></button>
@@ -106,7 +106,7 @@ export default function ChatSidebar({ conversations, activeId, search, setSearch
         {!matches.length && <div className="st-chat-history-empty"><ChatIcon name={conversations.length ? 'search' : 'message'} size={18}/><strong>{filter === 'pinned' ? 'No pinned conversations' : conversations.length ? 'No conversations found' : 'No conversations yet'}</strong><span>{filter === 'pinned' ? 'Pin important chats from the conversation menu.' : conversations.length ? 'Try another keyword.' : 'Start a new conversation to save your first question.'}</span></div>}
       </div>
 
-      <div className="st-chat-sidebar__foot"><span className="st-chat-status-dot"/><span>Workspace context stays company-scoped.</span><small>Names & pins are saved on this device.</small></div>
+      <div className="st-chat-sidebar__foot"><span className="st-chat-status-dot"/><span>Jarvis uses your company-scoped workspace context.</span><small>Names & pins are saved on this device.</small></div>
     </aside>
   );
 }
