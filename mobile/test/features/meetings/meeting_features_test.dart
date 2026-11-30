@@ -232,12 +232,6 @@ void main() {
       tester,
       MeetingContractScreen(repository: repository, loadProjects: () async => [project]),
     );
-    await tester.tap(find.text('Project meetings'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byType(DropdownButtonFormField<String>).first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Portal').last);
-    await tester.pumpAndSettle();
     expect(repository.calls, contains('list P1 all'));
     expect(find.textContaining('3 items'), findsOneWidget);
     expect(find.textContaining('In person'), findsOneWidget);

@@ -32,8 +32,8 @@ class MeetingNotesScreen extends StatelessWidget {
           title: const Text('Meetings'),
           bottom: const TabBar(
             tabs: [
-              Tab(text: 'Meeting AI'),
-              Tab(text: 'Meeting notes'),
+              Tab(text: 'Project meetings'),
+              Tab(text: 'Saved notes'),
             ],
           ),
         ),

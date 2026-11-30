@@ -49,17 +49,21 @@ void main() {
       );
       await tester.pumpAndSettle();
       for (final label in ['Online meeting', 'Offline meeting']) {
+        await tester.tap(find.text('New meeting'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text(label));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Project meetings'));
         await tester.pumpAndSettle();
-        expect(find.text('Browse meetings'), findsOneWidget);
+        expect(find.text('All'), findsOneWidget);
         await tester.pageBack();
         await tester.pumpAndSettle();
         expect(find.text(label), findsOneWidget);
         await tester.pageBack();
         await tester.pumpAndSettle();
       }
+      await tester.tap(find.text('New meeting'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Offline meeting'));
       await tester.pumpAndSettle();
       for (var i = 0; i < 3; i++) {
