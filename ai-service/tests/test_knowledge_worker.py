@@ -34,10 +34,17 @@ class FakeBackend:
         self._pending, self._changes = list(pending), list(changes)
         self.views, self.submit_status, self.submitted = views or {}, submit_status, []
 
-    def pending(self, company, take=kw.PENDING_TAKE):
-        return [j for j in self._pending if j.get("company", company) == company][:take]
+    def claim(self, company):
+        from datetime import datetime, timezone, timedelta
+        if not hasattr(self, "claimed"):
+            self.claimed = set()
+        for i, job in enumerate(self._pending):
+            if i not in self.claimed and job.get("company", company) == company:
+                self.claimed.add(i)
+                return dict(job, attemptId=f"attempt-{i}", leaseUntilUtc=(datetime.now(timezone.utc) + timedelta(minutes=20)).isoformat())
+        return None
 
-    def pdf(self, company, source_id, version):
+    def pdf(self, company, source_id, version, attempt_id):
         return None
 
     def submit(self, company, source_id, version, body):
@@ -136,15 +143,16 @@ class PendingTests(unittest.TestCase):
     def test_bad_json_twice_reports_extraction_unavailable(self):
         backend = FakeBackend(pending=[self.job()])
         kw.process_pending(backend, "c1", llm=lambda p: "sorry")
-        self.assertEqual(backend.submitted[0][2], {"failureCode": "ExtractionUnavailable"})
+        self.assertEqual(backend.submitted[0][2], {"failureCode": "ExtractionUnavailable", "attemptId": "attempt-0"})
 
-    def test_rate_limit_leaves_the_job_pending(self):
+    def test_rate_limit_reports_retry_to_backend(self):
         backend = FakeBackend(pending=[self.job()])
 
         def limited(prompt):
             raise mn.ExtractionUnavailable("meeting extraction is rate limited; try again later")
         self.assertEqual(kw.process_pending(backend, "c1", llm=limited), 0)
-        self.assertEqual(backend.submitted, [])
+        self.assertEqual(backend.submitted[0][2], {
+            "failureCode": "RateLimited", "attemptId": "attempt-0", "retryAfterSeconds": 60})
 
     def test_superseded_version_is_not_counted(self):
         backend = FakeBackend(pending=[self.job()], submit_status=409)

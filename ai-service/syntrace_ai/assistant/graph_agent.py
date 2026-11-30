@@ -163,7 +163,8 @@ Rules:
   whose ticket is still open, status that does not match the code), call jira_vs_github. Give the
   counts first, then up to ten tickets with their pull requests.
 - For commits, pull requests, branches, merges, code reviews waiting, or who changed code, call
-  github_activity, with the ticket key when the question names one. Name every pull request by its
+  github_activity, with the ticket key when the question names one. For the signed-in user's own GitHub work,
+  set mine=true; never guess their GitHub identity from a Jira name or display name. Name every pull request by its
   number ("PR #65") and every commit by its short sha, as the tool wrote them, in Arabic replies too and
   even when the question only asks who made it ("PR #65 عمله mp911de"). Never name a pull
   request, commit or link that no tool returned in this conversation. Whether a ticket's work was
@@ -309,7 +310,7 @@ TOOLS = [
                                                   "that many days: stuck reviews). To learn about the ticket a pull request or "
                                                   "commit mentions, then call get_ticket with that key.",
         "parameters": {"type": "object", "properties": {"key": TEXT, "number": {"type": "integer"}, "sha": TEXT,
-                                                        "repository": TEXT, "author": TEXT, "state": TEXT, "kind": TEXT,
+                                                        "repository": TEXT, "author": TEXT, "mine": {"type": "boolean"}, "state": TEXT, "kind": TEXT,
                                                         "text": TEXT, "since_days": {"type": "integer"},
                                                         "idle_days": {"type": "integer"}, "from_date": TEXT,
                                                         "to_date": TEXT}}}},
@@ -847,9 +848,11 @@ class Walk:
         try:
             from syntrace_ai.github import github_graph
             from syntrace_ai.graph.query_engine import run_query as _rq
-            prs = github_graph.activity(self.ctx, _rq, author=found["me"], kind="pull_request", state="open", limit=5)
-            for pr in prs.get("pull_requests") or []:
-                lines.append(f"Open pull request #{pr.get('number')}: {pr.get('title')} ({', '.join(pr.get('jira_keys') or [])})")
+            own_id = github_graph.github_identity_id(getattr(self.ctx, "github_user_id", None))
+            if own_id is not None:
+                prs = github_graph.activity(self.ctx, _rq, author_id=own_id, kind="pull_request", state="open", limit=5)
+                for pr in prs.get("pull_requests") or []:
+                    lines.append(f"Open pull request #{pr.get('number')}: {pr.get('title')} ({', '.join(pr.get('keys') or [])})")
         except Exception as error:
             log.warning("pull requests for my tasks failed: %s", type(error).__name__)
         return "\n".join(lines)
@@ -938,8 +941,14 @@ class Walk:
             named = _named_projects(self.question, self.ctx)
             if len(named) == 1:
                 arguments = dict(arguments, repository=named[0])
+        mine = arguments.get("mine") is True
+        own_id = github_graph.github_identity_id(getattr(self.ctx, "github_user_id", None)) if mine else None
+        if mine and own_id is None:
+            return "No GitHub account is linked to this user. Link it in SynTrace first."
+        identity_filter = {"author_id": own_id} if mine else {}
         result = github_graph.activity(
-            self.ctx, run_query, key=_key(arguments) if key else None, author=arguments.get("author"),
+            self.ctx, run_query, key=_key(arguments) if key else None,
+            author=None if mine else arguments.get("author"), **identity_filter,
             state=arguments.get("state"), kind=arguments.get("kind"), text=arguments.get("text"),
             since_days=since if isinstance(since, int) and since > 0 else None, number=arguments.get("number"),
             sha=arguments.get("sha"), repository=arguments.get("repository"),

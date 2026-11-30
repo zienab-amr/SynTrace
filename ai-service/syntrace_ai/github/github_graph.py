@@ -448,13 +448,17 @@ def _number(value):
 
 
 def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=None, since_days=None, limit=10,
-             number=None, sha=None, repository=None, idle_days=None, from_date=None, to_date=None):
+             number=None, sha=None, repository=None, idle_days=None, from_date=None, to_date=None, author_id=None):
     """Pull requests and commits, newest first, in the asker's allowed SynTrace projects.
     -> {"pull_requests": [...], "commits": [...], "pr_total", "commit_total", "repos": [...]}"""
     projects = _projects(ctx)
     empty = {"pull_requests": [], "commits": [], "pr_total": 0, "commit_total": 0, "repos": []}
     if not projects or not _bindings(ctx):
         return empty
+    if author_id is not None:
+        author_id = github_identity_id(author_id)
+        if author_id is None:
+            return empty
     key = (key or "").strip().upper() or None
     keys = None
     if key:
@@ -469,6 +473,7 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
               "number": _number(number),
               "sha": (sha or "").strip().lower() or None, "repo": (repository or "").strip().lower() or None,
               "idle_before": _since(idle_days), "from": _day(from_date), "to": _day(to_date, end=True)}
+    params["author_id"] = author_id
     if (from_date and not params["from"]) or (to_date and not params["to"]):
         return empty                              # a date it can't read: nothing rather than everything
     params["bindings"] = _bindings(ctx)
@@ -508,6 +513,7 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
     if kind in (None, "", "pull_request", "pr"):
         rows = run_query(
             "MATCH (n:PullRequest)-[:IN_REPO]->(r:GitHubRepository) WHERE " + common +
+            "AND ($author_id IS NULL OR n.author_id = $author_id) "
             "AND ($number IS NULL OR n.number = $number) "
             "AND ($idle_before IS NULL OR coalesce(n.pr_updated_at, n.created_at) <= $idle_before) "
             "AND ($text IS NULL OR toLower(n.title + ' ' + coalesce(n.body, '') + ' ' + coalesce(n.head_ref, '')) CONTAINS $text) "
@@ -529,6 +535,7 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
     if kind in (None, "", "commit") and state in (None, "merged"):
         rows = run_query(
             "MATCH (n:Commit)-[:IN_REPO]->(r:GitHubRepository) WHERE " + common +
+            "AND ($author_id IS NULL OR n.author_id = $author_id) "
             "AND ($sha IS NULL OR n.sha STARTS WITH $sha) "
             "AND ($text IS NULL OR toLower(n.message) CONTAINS $text) "
             "AND ($since IS NULL OR n.committed_at >= $since) "
@@ -985,19 +992,43 @@ def code_context(hits):
 
 # ---------- 4. Who is who: SynTrace employee, Jira account, GitHub account ----------
 
+def github_identity_id(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(str(value))
+    except (TypeError, ValueError):
+        return None
+    return number if 0 < number <= 9223372036854775807 else None
+
+
+def identity_rows(tenant, rows):
+    from collections import Counter
+    candidates = {}
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        gid = github_identity_id(r.get("gitHubUserId", r.get("githubUserId")))
+        employee = str(r.get("employeeId") or "").strip()
+        jira = str(r.get("jiraAccountId") or "").strip() or None
+        if gid is None or not employee:
+            continue
+        key = (employee, gid, jira)
+        candidates[key] = {"uid": f"{tenant}:github-user:{gid}", "github_id": gid,
+                           "employee_id": employee, "jira_account_id": jira,
+                           "login": _str(r.get("gitHubLogin", r.get("githubLogin")), 256)}
+    employees = Counter(x[0] for x in candidates)
+    github = Counter(x[1] for x in candidates)
+    jira_accounts = Counter(x[2] for x in candidates if x[2] is not None)
+    return [r for (eid, gid, jira), r in candidates.items()
+            if employees[eid] == github[gid] == 1 and (jira is None or jira_accounts[jira] == 1)]
+
+
 def link_identities(tx, tenant, rows):
     """Replace the company's GitHub-to-Jira links with the backend's list (each employee linked both
     accounts themselves, through OAuth). rows: [{employeeId, jiraAccountId, gitHubUserId, gitHubLogin}].
     The Jira person is matched at query time, so a person who appears later is still found."""
-    clean = []
-    for r in rows or []:
-        try:
-            gid = int(r.get("gitHubUserId"))
-        except (TypeError, ValueError):
-            continue
-        clean.append({"uid": f"{tenant}:github-user:{gid}", "github_id": gid,
-                      "login": _str(r.get("gitHubLogin"), 256), "employee_id": _str(r.get("employeeId"), 200),
-                      "jira_account_id": _str(r.get("jiraAccountId"), 200) or None})
+    clean = identity_rows(tenant, rows)
     tx.run("MATCH (g:GitHubUser {tenant_id: $t}) WHERE NOT g.github_id IN $ids DETACH DELETE g",
            t=tenant, ids=[c["github_id"] for c in clean])
     tx.run("MATCH (:Person)-[s:SAME_AS]->(g:GitHubUser {tenant_id: $t}) DELETE s", t=tenant)

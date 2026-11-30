@@ -17,7 +17,7 @@ import signal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 import pika
@@ -50,8 +50,30 @@ class Settings:
     retry_queue: str = field(default_factory=lambda: os.getenv("AI_RETRY_QUEUE", "syntrace.ai.jira.retry"))
     dead_exchange: str = field(default_factory=lambda: os.getenv("AI_DEAD_EXCHANGE", "syntrace.ai.dlx"))
     dead_queue: str = field(default_factory=lambda: os.getenv("AI_DEAD_QUEUE", "syntrace.ai.jira.dead-letter"))
+    bindings: tuple = ("jira.#", "ai.#")
     retry_ttl_ms: int = field(default_factory=lambda: int(os.getenv("AI_RETRY_TTL_MS", "30000")))
     max_retries: int = field(default_factory=lambda: int(os.getenv("AI_MAX_RETRIES", "5")))
+
+
+def jira_settings(split=None):
+    if split is None:
+        split = os.getenv("SYNTRACE_JIRA_AI_SPLIT_QUEUES", "false").lower() in ("1", "true", "yes")
+    base = Settings()
+    if not split:
+        return [base]
+    configs = []
+    for name, bindings in (("realtime", ("jira.#", "ai.company.#")), ("backfill", ("ai.import.#",))):
+        queue = f"syntrace.ai.jira.{name}"
+        prefix = f"AI_{name.upper()}"
+        configs.append(replace(base, queue=queue, bindings=bindings,
+            retry_exchange=f"{queue}.retry.exchange", dead_exchange=f"{queue}.dlx",
+            retry_queue=os.getenv(f"{prefix}_RETRY_QUEUE", f"{queue}.retry"),
+            dead_queue=os.getenv(f"{prefix}_DEAD_QUEUE", f"{queue}.dead-letter")))
+    return configs
+
+
+class ImportCatalogPending(RuntimeError):
+    retryable = True
 
 
 @dataclass
@@ -63,8 +85,9 @@ class Decision:
 class CatalogStore:
     """Custom-field definitions per company and Jira site, kept in Neo4j."""
 
-    def __init__(self, session_factory):
+    def __init__(self, session_factory, read_through=False):
         self.session_factory, self._cache = session_factory, {}
+        self.read_through = read_through
 
     @staticmethod
     def _uid(tenant, site):
@@ -82,13 +105,45 @@ class CatalogStore:
 
     def get(self, tenant, site):
         key = (tenant, site)
-        if key not in self._cache:
+        if self.read_through or key not in self._cache:
             with self.session_factory() as session:
                 row = session.execute_read(lambda tx: tx.run(
                     "MATCH (c:FieldCatalog {uid: $uid}) RETURN c.meta_json AS meta",
                     uid=self._uid(tenant, site)).single())
             self._cache[key] = json.loads(row["meta"]) if row else {}
         return self._cache[key]
+
+    @staticmethod
+    def _run_uid(tenant, site, run_id):
+        import hashlib
+        return "import:" + hashlib.sha256(json.dumps([tenant, site, run_id]).encode()).hexdigest()
+
+    def save_run(self, tenant, site, run_id, fields):
+        meta = field_catalog.meta_from_api(fields)
+        uid = self._run_uid(tenant, site, run_id)
+        with self.session_factory() as session:
+            session.execute_write(lambda tx: tx.run(
+                "MERGE (c:ImportFieldCatalog {uid: $uid}) "
+                "SET c.tenant_id = $t, c.jira_site_id = $s, c.correlation_id = $run, c.meta_json = $meta",
+                uid=uid, t=tenant, s=site, run=run_id, meta=json.dumps(meta, ensure_ascii=False)).consume())
+        # Current real-time catalog is maintained separately by the normal catalog path.
+        return self.save(tenant, site, fields)
+
+    def get_run(self, tenant, site, run_id):
+        with self.session_factory() as session:
+            row = session.execute_read(lambda tx: tx.run(
+                "MATCH (c:ImportFieldCatalog {uid: $uid, tenant_id: $t}) RETURN c.meta_json AS meta",
+                uid=self._run_uid(tenant, site, run_id), t=tenant).single())
+        if row is None:
+            raise ImportCatalogPending("waiting for this import run's field catalog")
+        return json.loads(row["meta"])
+
+    def mark_completed(self, tenant, site, run_id):
+        with self.session_factory() as session:
+            session.execute_write(lambda tx: tx.run(
+                "MERGE (r:ImportRun {uid: $uid}) SET r.tenant_id = $t, r.jira_site_id = $s, "
+                "r.correlation_id = $run, r.completion_received = true",
+                uid=self._run_uid(tenant, site, run_id), t=tenant, s=site, run=run_id).consume())
 
     def forget(self, tenant):
         self._cache = {k: v for k, v in self._cache.items() if k[0] != tenant}
@@ -166,14 +221,29 @@ class EmbeddingWorker:
 class EventProcessor:
     """Turns one message into graph writes and says what to do with it. No RabbitMQ code here."""
 
-    def __init__(self, session_factory=None, catalog=None, handle=None, embed=None):
+    def __init__(self, session_factory=None, catalog=None, handle=None, embed=None, historical=False, split=False):
         self.session_factory = session_factory or (lambda: webhook_handler.get_driver().session())
-        self.catalog = catalog or CatalogStore(self.session_factory)
+        self.catalog = catalog or CatalogStore(self.session_factory, read_through=split)
+        self.historical = historical
         self.handle = handle or webhook_handler.handle_event
         self.embed = embed
 
-    def process(self, body):
-        """Apply one message, then mark the company's cached answers as out of date."""
+    def process(self, body, correlation_id=None):
+        """Apply one message, preserving the historical import run ID."""
+        if self.historical:
+            try:
+                event = json.loads(body)
+                if not isinstance(event, dict):
+                    return Decision("dead", "invalid json")
+                declared = event.get("correlationId")
+                if declared and correlation_id and declared != correlation_id:
+                    return Decision("dead", "conflicting import correlation IDs")
+                event["correlationId"] = declared or correlation_id
+                if not event["correlationId"]:
+                    return Decision("dead", "historical correlation ID is required")
+                body = json.dumps(event).encode()
+            except (ValueError, TypeError):
+                return Decision("dead", "invalid json")
         decision = self._process(body)
         if decision.action == "ack":
             try:
@@ -204,6 +274,8 @@ class EventProcessor:
             fields = (event.get("payload") or {}).get("fields")
             if not isinstance(fields, list):
                 return Decision("dead", "FieldCatalog needs payload.fields")
+            if self.historical:
+                return self._guard(lambda: self.catalog.save_run(tenant, site, event["correlationId"], fields))
             return self._guard(lambda: self.catalog.save(tenant, site, fields))
         if kind == "PriorityCatalog":
             names = [p.get("name") for p in (event.get("payload") or {}).get("priorities") or []
@@ -214,6 +286,10 @@ class EventProcessor:
         if kind == "IssueSnapshot":
             return self._guard(lambda: self._snapshot(event, tenant, site))
         if kind == "ImportCompleted":
+            if self.historical:
+                result = self._guard(lambda: self.catalog.mark_completed(tenant, site, event["correlationId"]))
+                if result.action != "ack":
+                    return result
             if self.embed:
                 self.embed(tenant)
             return Decision("ack")
@@ -230,7 +306,8 @@ class EventProcessor:
         issue = event.get("payload")
         if not isinstance(issue, dict) or not issue.get("key"):
             raise ValueError("IssueSnapshot needs a Jira issue in payload")
-        meta = self.catalog.get(tenant, site)
+        meta = (self.catalog.get_run(tenant, site, event["correlationId"]) if self.historical
+                else self.catalog.get(tenant, site))
         with self.session_factory() as session:
             return session.execute_write(lambda tx: ingest.upsert_issue_detailed(
                 tx, issue, tenant, payload_mode="full", site_id=site, authoritative=True,
@@ -294,8 +371,8 @@ def route(decision, retries, max_retries):
 def declare_topology(channel, s):
     channel.exchange_declare(s.exchange, "topic", durable=True)
     channel.queue_declare(s.queue, durable=True)
-    channel.queue_bind(s.queue, s.exchange, "jira.#")
-    channel.queue_bind(s.queue, s.exchange, "ai.#")
+    for binding in s.bindings:
+        channel.queue_bind(s.queue, s.exchange, binding)
     channel.exchange_declare(s.retry_exchange, "direct", durable=True)
     channel.queue_declare(s.retry_queue, durable=True, arguments={
         "x-message-ttl": s.retry_ttl_ms, "x-dead-letter-exchange": "",
@@ -353,7 +430,10 @@ class Consumer:
                     break
                 if method is None:
                     continue
-                job = self._executor.submit(self.processor.process, body)
+                if getattr(self.processor, "historical", False) is True:
+                    job = self._executor.submit(self.processor.process, body, getattr(properties, "correlation_id", None))
+                else:
+                    job = self._executor.submit(self.processor.process, body)
                 while not job.done():
                     connection.process_data_events(time_limit=1)
                 try:
@@ -379,8 +459,14 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     embeddings = EmbeddingWorker()
     embeddings.start()
-    consumer = Consumer(EventProcessor(embed=embeddings.request))
-    consumers = [consumer]
+    configs = jira_settings()
+    split = len(configs) == 2
+    consumers = [Consumer(EventProcessor(embed=embeddings.request,
+                   historical=s.queue == "syntrace.ai.jira.backfill", split=split), s)
+                 for s in configs]
+    consumer = consumers[0]
+    for extra in consumers[1:]:
+        threading.Thread(target=extra.run, name="jira-backfill-consumer", daemon=True).start()
     if os.getenv("GITHUB_CONSUMER", "1") == "1":   # GitHub events on their own connection and thread
         from syntrace_ai.workers import github_consumer
         github = github_consumer.consumer(embed=embeddings.request)

@@ -47,6 +47,42 @@ _LONG = {"gemini": ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-flash-latest", "GE
                         "OPENROUTER_FALLBACK_MODEL")}
 
 
+from contextvars import ContextVar
+from email.utils import parsedate_to_datetime
+
+_RETRY_HINT = ContextVar("knowledge_retry_after", default=None)
+
+
+def reset_retry_hint():
+    return _RETRY_HINT.set(None)
+
+
+def restore_retry_hint(token):
+    _RETRY_HINT.reset(token)
+
+
+def retry_hint():
+    return _RETRY_HINT.get()
+
+
+def remember_retry_after(headers):
+    if not headers:
+        return
+    value = headers.get("Retry-After") or headers.get("retry-after")
+    if value is None:
+        return
+    try:
+        seconds = float(value)
+    except (ValueError, TypeError):
+        try:
+            seconds = parsedate_to_datetime(str(value)).timestamp() - time.time()
+        except (ValueError, TypeError, OverflowError):
+            return
+    if not (0 <= seconds < float("inf")):
+        return
+    _RETRY_HINT.set(max(_RETRY_HINT.get() or 0, min(3600, max(1, seconds))))
+
+
 class LLMUnavailable(Exception):
     def __init__(self, message, rate_limited=False):
         super().__init__(message)
@@ -133,6 +169,7 @@ def _groq(model, prompt, temperature):
     except Exception as exc:
         if type(exc).__name__ == "RateLimitError":
             ag.note_limit(exc, route)
+            remember_retry_after(getattr(getattr(exc, "response", None), "headers", None))
             raise RateLimited(str(exc)) from None
         raise
     ag.count_tokens(completion, "meeting")
@@ -165,6 +202,7 @@ def _openai_compatible(name, url, key_env, timeout, model, prompt, temperature, 
         # the whole meeting (a ConnectionError sent team_meeting_1 to Groq in parts)
         raise RateLimited(f"{name} connection failed (busy): {type(exc).__name__}") from None
     if response.status_code == 429:
+        remember_retry_after(getattr(response, "headers", None))
         try:
             until = _daily_limit_error(response.json())
         except ValueError:

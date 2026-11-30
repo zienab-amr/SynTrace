@@ -105,13 +105,16 @@ class AskRequest(CamelModel):
         ),
         serialization_alias="gitHubUserId",
     )
+    github_login: Optional[str] = Field(default=None, max_length=256,
+        validation_alias=AliasChoices("gitHubLogin", "githubLogin", "github_login"),
+        serialization_alias="gitHubLogin")
     jira_account_id: Optional[str] = Field(default=None, max_length=200)
     # One chat in the app. Follow-up questions are read in the context of the same chat only.
     conversation_id: Optional[str] = Field(default=None, max_length=200)
     # The chat's last questions and answers, oldest first, when the backend keeps the chat history.
     # When the field is sent, even as [], it is the whole context: the service's own short memory is not
     # used (it could belong to another chat after a restart or a load balancer move).
-    history: List["Turn"] = Field(default_factory=list, max_length=conversation.KEPT_TURNS * 2)
+    history: List["Turn"] = Field(default_factory=list, max_length=max(1, int(os.getenv("ASK_HISTORY_MAX_TURNS", str(conversation.KEPT_TURNS * 2)))))
     # The user edited an earlier question: how many of the chat's last questions to forget first,
     # counting the edited one. Only needed while the backend does not send history.
     edited_turns: int = Field(default=0, ge=0, le=50)
@@ -183,7 +186,7 @@ _answers = {}
 
 def _cached_answer(question, ctx):
     from copy import deepcopy
-    if CACHE_SECONDS <= 0 or ctx.allowed_github_binding_ids:
+    if CACHE_SECONDS <= 0 or ctx.allowed_github_binding_ids or ctx.require_fresh:
         return generate_answer_result(question, ctx)
     version = cache_version.token(ctx.tenant_id, run_query)
     if version is None:   # Neo4j can't say whether data changed, so don't trust saved answers
@@ -203,9 +206,11 @@ def _cached_answer(question, ctx):
     result = generate_answer_result(question, ctx)
     cancel.check()   # a cancelled request's answer is not saved
     if result["status"] == "ok":
-        if len(_answers) >= CACHE_SIZE:
-            _answers.pop(next(iter(_answers)))
-        _answers[key] = (now, deepcopy(result))
+        def save():
+            if len(_answers) >= CACHE_SIZE:
+                _answers.pop(next(iter(_answers)))
+            _answers[key] = (now, deepcopy(result))
+        cancel.commit_if_current(save)
     return result
 
 
@@ -270,31 +275,35 @@ def ask(
             else None
         ),
         employee_id=request.employee_id,
+        require_fresh=os.getenv("ASK_FRESH_READS", "1") != "0",
+        github_login=request.github_login,
         permission_fingerprint=tuple(sorted(
             request.permissions.model_dump().items()
         )),
     )
     history_sent = "history" in request.model_fields_set
-    if history_sent:
-        turns = conversation.from_history([(t.question, t.answer) for t in request.history])
-    else:
-        conversation.drop_last(request.company_id, request.employee_id, request.conversation_id,
-                               request.edited_turns)
-        turns = conversation.recent(request.company_id, request.employee_id, request.conversation_id)
     from syntrace_ai.assistant import timing
-    turns = conversation.authorized_references(turns, ctx)
     timer = timing.begin()
-    started = cancel.start(correlation, ASK_DEADLINE)
+    scope = (request.company_id, request.employee_id, request.conversation_id) if request.conversation_id else None
+    started = cancel.start(correlation, ASK_DEADLINE, scope=scope)
     def local_reply(text, source):
         cancel.check()
         if not history_sent:
-            conversation.remember(request.company_id, request.employee_id, request.conversation_id,
-                                  question, text, [])
+            cancel.commit_if_current(lambda: conversation.remember(
+                request.company_id, request.employee_id, request.conversation_id,
+                question, text, []))
         timing.end(timer)
         return AskResponse(status="ok", answer=text, links=[], correlation_id=correlation, source=source)
 
     try:
         cancel.check()   # cancelled before it started
+        if history_sent:
+            turns = conversation.from_history([(t.question, t.answer) for t in request.history])
+        else:
+            cancel.commit_if_current(lambda: conversation.drop_last(
+                request.company_id, request.employee_id, request.conversation_id, request.edited_turns))
+            turns = conversation.recent(request.company_id, request.employee_id, request.conversation_id)
+        turns = conversation.authorized_references(turns, ctx)
         from syntrace_ai.assistant import general
         if not (request.quoted_excerpts or request.added_to):
             if not request.transcript:
@@ -328,15 +337,23 @@ def ask(
                     return local_reply(clarification, "clarification")
             identity = general.profile_answer(question, request.employee_display_name)
             if identity:
+                cancel.check()
                 timing.end(timer)
                 return AskResponse(status="ok", answer=identity, links=[], correlation_id=correlation,
                                    source="identity")
             overview = general.product_overview(question)
             if overview:
+                cancel.check()
                 timing.end(timer)
                 return AskResponse(status="ok", answer=overview, links=[], correlation_id=correlation,
                                    source="general")
-        meeting = _chat_meeting(request, ctx, question)
+        if request.quoted_excerpts:
+            turns = turns + conversation.authorized_references(
+                conversation.quoted(request.quoted_excerpts), ctx
+            )
+        asked = conversation.merge([m[:2000] for m in request.added_to] + [question], turns) if request.added_to else question
+        cancel.check()
+        meeting = _chat_meeting(request, ctx, asked)
         if meeting is not None:
             log.info("ask correlation=%s meeting", correlation)
             timing.end(timer)
@@ -347,24 +364,28 @@ def ask(
                                       choices=[str(c.get("name") if isinstance(c, dict) else c)
                                                for c in info.get("choices") or []][:4]
                                       if info.get("needsProject") else [])
-        if request.quoted_excerpts:   # what the user replied to is the newest context
-            turns = turns + conversation.authorized_references(
-                conversation.quoted(request.quoted_excerpts), ctx
-            )
         commit_keys = conversation.commit_followup_keys(question, turns) if not request.added_to else []
         if len(commit_keys) > 1:   # "commits?" after several tickets: ask which one first
+            cancel.check()
             timing.end(timer)
             return AskResponse(status="ok",
                                answer=("تقصد كوميتات أنهي تذكرة؟" if _is_arabic(question)
                                        else "Which ticket's commits do you want?"),
                                links=[], correlation_id=correlation, source="clarification",
                                choices=[f"Commits for {key}" for key in commit_keys[:4]])
-        if request.added_to:
-            asked = conversation.merge([m[:2000] for m in request.added_to] + [question], turns)
-        else:
+        if not request.added_to:
             asked = conversation.standalone(question, turns)
         result = _cached_answer(asked, ctx)
         cancel.check()   # cancelled while answering: this answer must not be returned or remembered
+        try:
+            result["answer"] = names.latinize(result["answer"], names.people(ctx))
+        except Exception as exc:
+            log.warning("name check failed: %s", type(exc).__name__)
+        cancel.check()
+        if result["status"] == "ok" and not history_sent:
+            cancel.commit_if_current(lambda: conversation.remember(
+                request.company_id, request.employee_id, request.conversation_id,
+                question, result["answer"], result["links"]))
     except cancel.TimeUp:
         result = {"status": "no_results", "answer": TIME_UP_AR if _is_arabic(question) else TIME_UP_EN,
                   "links": [], "source": "timeout"}
@@ -381,13 +402,6 @@ def ask(
     log.info("ask correlation=%s status=%s source=%s %s", correlation, result["status"], result.get("source"),
              timing.summary())
     timing.end(timer)
-    try:
-        result["answer"] = names.latinize(result["answer"], names.people(ctx))
-    except Exception as exc:   # a name list problem must never fail the answer
-        log.warning("name check failed: %s", type(exc).__name__)
-    if result["status"] == "ok" and not history_sent:
-        conversation.remember(request.company_id, request.employee_id, request.conversation_id,
-                              question, result["answer"], result["links"])
     _record_unanswered(question, request.company_id, result["status"], correlation)
     if result["status"] == "search_unavailable":
         log.error("search unavailable correlation=%s", correlation)

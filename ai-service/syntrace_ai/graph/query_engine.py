@@ -64,6 +64,8 @@ class AccessContext:
     github_user_id: str = None
     employee_id: str = None
     permission_fingerprint: tuple = ()
+    require_fresh: bool = False
+    github_login: str = None
 
 
 def default_context():
