@@ -1,4 +1,7 @@
+using System.ComponentModel.DataAnnotations;
 using MediatR;
+using SynTrace.Api.Authorization;
+using SynTrace.Application.Contracts.Authorization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SynTrace.Application.Contracts;
@@ -44,6 +47,18 @@ public sealed class EmployeeController(IMediator mediator, IEmployeeRepository d
     {
         await mediator.Send(command, ct);
         return Ok();
+    }
+
+    [HasPermission(PermissionKeys.Employees.AssignRoles)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [HttpGet("~/api/employees/{employeeId}/roles")]
+    public async Task<ActionResult<EmployeeRoleSetResponseDTO>> GetAssignedRoles(
+        [FromRoute, Required, StringLength(100)] string employeeId, CancellationToken ct)
+    {
+        var result = await directory.GetAssignedRoleSetAsync(employeeId, ct);
+        return Ok(new EmployeeRoleSetResponseDTO(result.EmployeeId,
+            result.Roles.Select(role => new EmployeeRoleResponseDTO(role.Id, role.Name)).ToArray(),
+            result.Revision));
     }
 
     [HttpGet("all-employee")]

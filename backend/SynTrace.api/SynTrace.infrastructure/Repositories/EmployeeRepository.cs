@@ -1,4 +1,6 @@
 using System.Data;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using SynTrace.Application.Contracts;
@@ -145,6 +147,44 @@ public sealed class EmployeeRepository(
                            orderby role.NormalizedName
                            select new { employee.Id, Role = role }).ToListAsync();
         return roles.ToLookup(x => x.Id, x => x.Role);
+    }
+
+    public async Task<EmployeeRoleSet> GetAssignedRoleSetAsync(string employeeId, CancellationToken ct)
+    {
+        var companyId = tenant.CompanyId;
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+        // Check current administrative authority inside the same transaction as the role-set read.
+        if (!await access.IsCompanyAdminAsync(companyId, actor.EmployeeId, ct))
+            throw new RequestFailureException(403, "A current company administrator is required.");
+
+        var employee = await CompanyEmployees.AsNoTracking()
+            .Where(e => e.Id == employeeId)
+            .Select(e => new { e.Id, e.CompanyId, e.ConcurrencyStamp })
+            .SingleOrDefaultAsync(ct)
+            ?? throw new RequestFailureException(404, "Employee was not found.");
+
+        var roles = await (from assignment in db.UserRoles.AsNoTracking()
+                           join role in CompanyRoles.AsNoTracking() on assignment.RoleId equals role.Id
+                           where assignment.UserId == employee.Id
+                           select new AssignedEmployeeRole(role.Id, role.Name)).ToArrayAsync(ct);
+
+        var ordered = roles.OrderBy(role => role.Id, StringComparer.Ordinal).ToArray();
+        var revision = ComputeRoleSetRevision(employee.CompanyId, employee.Id,
+            employee.ConcurrencyStamp, ordered.Select(role => role.Id));
+
+        await transaction.CommitAsync(ct);
+        return new EmployeeRoleSet(employee.Id, Array.AsReadOnly(ordered), revision);
+    }
+
+    // Opaque, deterministic edit token; no raw Identity stamp is exposed.
+    // Include the canonical role IDs so a changed assignment set also changes its revision.
+    private static string ComputeRoleSetRevision(string companyId, string employeeId,
+        string? concurrencyStamp, IEnumerable<string> roleIds)
+    {
+        var parts = new string?[] { companyId, employeeId, concurrencyStamp }
+            .Concat(roleIds.OrderBy(id => id, StringComparer.Ordinal));
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(parts)));
     }
 
     private async Task<Role?> ResolveRoleAsync(string role)
