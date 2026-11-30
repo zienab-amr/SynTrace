@@ -5,9 +5,10 @@ const initialValues = {
   clientName: '', email: '', phoneNumber: '',
   name: '', clientId: '', description: '',
   title: '', text: '', projectId: '', meetingMode: 'Online', meetingSourceType: 'ManualNotes', meetingAt: '',
+  firstName: '', lastName: '', employeeEmail: '', employeePhone: '', password: '', roleId: '',
 };
 
-export default function WorkspaceCreateDialog({ mode, clients = [], projects = [], busy = false, onClose, onSubmit }) {
+export default function WorkspaceCreateDialog({ mode, clients = [], projects = [], roles = [], busy = false, onClose, onSubmit }) {
   const [values, setValues] = useState(initialValues);
   const [error, setError] = useState('');
   const set = (key, value) => setValues((current) => ({ ...current, [key]: value }));
@@ -29,6 +30,7 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
     project: ['New project', 'Create a company-scoped project record.'],
     client: ['New client', 'Add a client to your company workspace.'],
     meeting: ['New meeting note', 'Save the original meeting content for knowledge extraction.'],
+    employee: ['Add employee', 'Create a company employee account and assign an existing role.'],
   };
   const [title, description] = headings[mode] || headings.project;
   const needsClient = mode === 'project' || mode === 'meeting';
@@ -42,6 +44,13 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
           <button type="button" className="st-dialog__close" onClick={onClose} disabled={busy} aria-label="Close dialog">×</button>
         </header>
         <form className="st-dialog__form" onSubmit={submit}>
+          {mode === 'employee' && <>
+            <div className="st-dialog__row"><label>First name<input required maxLength={100} value={values.firstName} onChange={(event) => set('firstName', event.target.value)} autoFocus/></label><label>Last name<input required maxLength={100} value={values.lastName} onChange={(event) => set('lastName', event.target.value)}/></label></div>
+            <label>Work email<input required type="email" maxLength={256} value={values.employeeEmail} onChange={(event) => set('employeeEmail', event.target.value)} placeholder="name@company.com"/></label>
+            <div className="st-dialog__row"><label>Phone <span>Optional</span><input type="tel" maxLength={40} value={values.employeePhone} onChange={(event) => set('employeePhone', event.target.value)} /></label><label>Initial password<input required type="password" minLength={8} maxLength={128} value={values.password} onChange={(event) => set('password', event.target.value)} autoComplete="new-password"/></label></div>
+            <label>Role<select required value={values.roleId} onChange={(event) => set('roleId', event.target.value)}><option value="">Select a role</option>{roles.map((role) => { const id = role.id ?? role.Id; const name = role.name ?? role.Name ?? id; return <option key={id} value={id}>{name}</option>; })}</select></label>
+            {!roles.length && <p className="st-dialog__hint">No roles are available. Refresh the workspace or check your Admin permissions.</p>}
+          </>}
           {mode === 'client' && <>
             <label>Client name<input required maxLength={200} value={values.clientName} onChange={(event) => set('clientName', event.target.value)} placeholder="e.g. Atlas Software" autoFocus/></label>
             <div className="st-dialog__row"><label>Email <span>Optional</span><input type="email" maxLength={254} value={values.email} onChange={(event) => set('email', event.target.value)} placeholder="contact@company.com"/></label><label>Phone <span>Optional</span><input type="tel" maxLength={50} value={values.phoneNumber} onChange={(event) => set('phoneNumber', event.target.value)} placeholder="+20 ..."/></label></div>
@@ -60,7 +69,7 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
             <p className="st-dialog__hint">The meeting mode (Online / In person) is independent from the content input type. Live transcript is reserved for content produced by the Live Meeting Agent.</p>
           </>}
           {error && <div className="st-dialog__error" role="alert">{error}</div>}
-          <footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="st-dialog__submit" disabled={busy || (mode === 'project' && !clients.length) || (mode === 'meeting' && (!clients.length || !projects.length))}>{busy ? 'Saving…' : mode === 'meeting' ? 'Save meeting note' : mode === 'client' ? 'Create client' : 'Create project'}</button></footer>
+          <footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="st-dialog__submit" disabled={busy || (mode === 'project' && !clients.length) || (mode === 'meeting' && (!clients.length || !projects.length)) || (mode === 'employee' && !roles.length)}>{busy ? 'Saving…' : mode === 'meeting' ? 'Save meeting note' : mode === 'client' ? 'Create client' : mode === 'employee' ? 'Create employee' : 'Create project'}</button></footer>
         </form>
       </section>
     </div>

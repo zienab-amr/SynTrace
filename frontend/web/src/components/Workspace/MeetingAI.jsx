@@ -238,7 +238,13 @@ export default function MeetingAI({ projects = [], onBack }) {
       setDocumentText(''); setDocumentDirty(false); setRewriteWarnings([]); setView('analyze');
       setNotice(linkedSourceId ? 'Correction submitted and linked to the approved meeting.' : 'Meeting submitted. SynTrace is analyzing it now.');
       if (created?.sourceId) await refreshMeeting(created.sourceId);
-    } catch (err) { setError(messageOf(err, 'The meeting could not be submitted.')); }
+    } catch (err) {
+      const detail = messageOf(err, 'The meeting could not be submitted.');
+      const normalized = String(detail).toLowerCase();
+      setError(err?.status === 503 && (normalized.includes('meeting contract') || normalized.includes('ai service'))
+        ? `${detail} The backend Meeting AI contract is disabled or its matching AI service is not ready. The backend team must deploy the matching AI service and set SYNTRACE_ENABLE_MEETING_CONTRACT=true; the flag defaults to false. Do not enable it against an older AI service.`
+        : detail);
+    }
     finally { setSubmitting(false); }
   };
 

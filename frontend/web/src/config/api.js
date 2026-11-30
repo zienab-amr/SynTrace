@@ -38,6 +38,8 @@ export const ENDPOINTS = {
   resetPassword: '/api/Auth/reset-password',
   me: '/api/Employee/me',
   employees: '/api/Employee/all-employee',
+  createEmployee: '/api/Employee/create-employee',
+  roles: '/api/Role/get-all-roles',
   clients: '/api/Client',
   projects: '/api/projects',
   knowledgeSources: '/api/knowledge/sources',

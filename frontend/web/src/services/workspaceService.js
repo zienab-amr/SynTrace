@@ -175,3 +175,13 @@ export function getConversationMessages(conversationId) { return request(ENDPOIN
 // The API allows the AI provider up to 90 seconds; leave headroom for retrieval and persistence.
 export function askAssistant(payload, options = {}) { return request(ENDPOINTS.assistantAsk, { method: 'POST', body: payload, timeoutMs: 100000, signal: options.signal, retryOn401: false }); }
 export function deleteConversation(conversationId) { return request(ENDPOINTS.assistantConversation(conversationId), { method: 'DELETE' }); }
+
+export function createEmployee(payload) {
+  return request(ENDPOINTS.createEmployee, { method: 'POST', body: payload });
+}
+
+export async function getCompanyRoles() {
+  const value = unwrapPayload(await request(ENDPOINTS.roles));
+  if (Array.isArray(value)) return value;
+  return Array.isArray(value?.items) ? value.items : Array.isArray(value?.roles) ? value.roles : [];
+}
