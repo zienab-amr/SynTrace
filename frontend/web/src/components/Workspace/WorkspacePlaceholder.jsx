@@ -1,11 +1,12 @@
 import { assetUrl } from '../../lib/assetUrl.js';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ThemeToggle from '../common/ThemeToggle.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { navigate } from '../../router/router.jsx';
 import ChatPage from '../Chat/ChatPage.jsx';
 import MeetingAI from './MeetingAI.jsx';
-import { getWorkspaceSnapshot, getKnowledgeSources, createProject, updateProject, createClient, updateClient, createEmployee, getCompanyRoles, createMeetingNote, getKnowledgeSource, retryKnowledgeExtraction, reviewKnowledgeSource } from '../../services/workspaceService.js';
+import MeetingNotesPage from './pages/MeetingNotesPage.jsx';
+import { getWorkspaceSnapshot, getKnowledgeSources, createProject, updateProject, createClient, updateClient, createEmployee, getCompanyRoles, createMeetingNote, addKnowledgeSourceVersion, deleteKnowledgeSource, getKnowledgeSource, retryKnowledgeExtraction, reviewKnowledgeSource } from '../../services/workspaceService.js';
 import { connectPersonalJira, disconnectPersonalJira, connectPersonalGitHub, disconnectPersonalGitHub, getPersonalIdentities, authorizeCompanyGitHub, connectJira, getPendingJiraSites, completeJiraConnection, startJiraSync, connectGitHub, getGitHubPending, completeGitHubConnection, getGitHubRepositories, getGitHubProjectStatus, mapGitHubRepository, unmapGitHubRepository, syncGitHubProject } from '../../integrations/integrationService.js';
 import WorkspaceCreateDialog from './WorkspaceCreateDialog.jsx';
 import IntegrationHub from '../../integrations/IntegrationHub.jsx';
@@ -81,10 +82,14 @@ export default function WorkspacePlaceholder() {
   const [meetingDetailLoading, setMeetingDetailLoading] = useState(false);
   const [meetingDetailError, setMeetingDetailError] = useState('');
   const [meetingRetrying, setMeetingRetrying] = useState(false);
+  const [meetingDeleting, setMeetingDeleting] = useState(false);
   const [meetingReviewing, setMeetingReviewing] = useState(false);
   const [meetingEvidenceDecisions, setMeetingEvidenceDecisions] = useState({});
   const [toast, setToast] = useState('');
   const [knowledgePageSources, setKnowledgePageSources] = useState([]);
+  const [meetingNoteSources, setMeetingNoteSources] = useState([]);
+  const [meetingNotesLoading, setMeetingNotesLoading] = useState(false);
+  const [meetingNotesError, setMeetingNotesError] = useState('');
   const [snapshot, setSnapshot] = useState({ projects: [], clients: [], employees: [], knowledgeSources: [], jiraStatus: { connected: null }, githubStatus: { connected: null }, personalIdentities: null, resourceStates: {}, resourceErrors: {}, failures: [] });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -136,6 +141,28 @@ export default function WorkspacePlaceholder() {
   // Review/retry controls are offered by the source lifecycle state; the API enforces permissions and returns 403 when disallowed.
   const canReviewMeetingNotes = true;
 
+  const loadAllMeetingNotes = useCallback(async () => {
+    setMeetingNotesLoading(true);
+    setMeetingNotesError('');
+    try {
+      const allNotes = [];
+      const pageSize = 100;
+      let skip = 0;
+      while (true) {
+        const result = await getKnowledgeSources({ kind: 'MeetingNotes', skip, take: pageSize });
+        const payload = result?.data ?? result?.result ?? result;
+        const page = Array.isArray(payload) ? payload : payload?.items || payload?.sources || payload?.knowledgeSources || [];
+        const noteRows = page.filter((source) => sourceKind(source).replace(/[\s_-]/g, '').toLowerCase() === 'meetingnotes');
+        allNotes.push(...noteRows);
+        if (page.length < pageSize) break;
+        skip += page.length;
+      }
+      setMeetingNoteSources(allNotes);
+    } catch (error) {
+      setMeetingNotesError(error?.data?.detail || error?.data?.message || error?.message || 'Meeting notes could not be loaded.');
+    } finally { setMeetingNotesLoading(false); }
+  }, []);
+
   const reloadWorkspace = async () => {
     setLoading(true);
     setLoadError('');
@@ -150,6 +177,8 @@ export default function WorkspacePlaceholder() {
   };
 
   useEffect(() => { reloadWorkspace(); }, []);
+
+  useEffect(() => { if (activeView === 'meeting-notes') loadAllMeetingNotes(); }, [activeView, loadAllMeetingNotes]);
 
   // Refresh Knowledge Sources while the backend lifecycle is still processing.
   useEffect(() => {
@@ -199,6 +228,7 @@ export default function WorkspacePlaceholder() {
     { id: 'clients', icon: 'users', label: 'Clients', group: 'WORKSPACE' },
     { id: 'team', icon: 'users', label: 'Team', group: 'WORKSPACE' },
     { id: 'knowledge', icon: 'book', label: 'Knowledge sources', group: 'WORKSPACE' },
+    { id: 'meeting-notes', icon: 'calendar', label: 'Meeting notes', group: 'WORKSPACE' },
     { id: 'graph', icon: 'graph', label: 'Knowledge Graph', group: 'WORKSPACE' },
     { id: 'meetings', icon: 'calendar', label: 'Meeting AI', group: 'AI TOOLS' },
     { id: 'assistant', icon: 'chat', label: 'AI Assistant', group: 'AI TOOLS' },
@@ -380,6 +410,47 @@ export default function WorkspacePlaceholder() {
     finally { setMeetingDetailLoading(false); }
   };
 
+  const handleRefreshMeetingNote = async () => {
+    const source = meetingDetail?.source || meetingDetail?.Source || meetingDetail;
+    const id = read(source, 'id', 'Id');
+    if (!id) return;
+    setMeetingDetailLoading(true);
+    setMeetingDetailError('');
+    try {
+      const detail = await getKnowledgeSource(id);
+      setMeetingDetail(detail);
+      const evidence = detail?.evidence || detail?.Evidence || [];
+      setMeetingEvidenceDecisions(Object.fromEntries(evidence.map((item) => [item.id || item.Id, String(item.decision || item.Decision).toLowerCase() === 'approved'])));
+      await loadAllMeetingNotes();
+    } catch (error) { setMeetingDetailError(error?.data?.detail || error?.data?.message || error?.message || 'Meeting note could not be refreshed.'); }
+    finally { setMeetingDetailLoading(false); }
+  };
+
+  const handleDeleteMeetingNote = async () => {
+    const source = meetingDetail?.source || meetingDetail?.Source || meetingDetail;
+    const id = read(source, 'id', 'Id');
+    const title = read(source, 'title', 'Title') || 'this meeting note';
+    if (!id || meetingDeleting) return;
+    if (!window.confirm(`Withdraw \"${title}\" and its published results? This action cannot be undone from this screen.`)) return;
+    setMeetingDeleting(true);
+    setMeetingDetailError('');
+    try {
+      await deleteKnowledgeSource(id);
+      setMeetingDetail(null);
+      setToast('Meeting note withdrawn successfully.');
+      await reloadWorkspace();
+      await loadAllMeetingNotes();
+    } catch (error) { setMeetingDetailError(error?.data?.detail || error?.data?.message || error?.message || 'Meeting note could not be deleted.'); }
+    finally { setMeetingDeleting(false); }
+  };
+
+  const startMeetingVersion = () => {
+    if (!meetingDetail) return;
+    setEditingRecord(meetingDetail);
+    setMeetingDetail(null);
+    setCreateMode('meetingVersion');
+  };
+
   const handleRetryMeetingNote = async () => {
     const source = meetingDetail?.source || meetingDetail?.Source || meetingDetail;
     const id = read(source, 'id', 'Id');
@@ -392,6 +463,7 @@ export default function WorkspacePlaceholder() {
       const detail = await getKnowledgeSource(id, version);
       setMeetingDetail(detail);
       await reloadWorkspace();
+      await loadAllMeetingNotes();
     } catch (error) { setMeetingDetailError(error?.data?.detail || error?.data?.message || error?.message || 'AI extraction could not be retried.'); }
     finally { setMeetingRetrying(false); }
   };
@@ -415,6 +487,7 @@ export default function WorkspacePlaceholder() {
       setMeetingDetail(detail);
       setToast('Meeting evidence reviewed and published to the project knowledge base.');
       await reloadWorkspace();
+      await loadAllMeetingNotes();
     } catch (error) { setMeetingDetailError(error?.data?.detail || error?.data?.message || error?.message || 'Meeting review could not be saved.'); }
     finally { setMeetingReviewing(false); }
   };
@@ -442,6 +515,15 @@ export default function WorkspacePlaceholder() {
         const projectId = projectIdOf(editingRecord);
         await updateProject(projectId, { name: values.name.trim(), description: values.description.trim() || null, status: Number(values.projectStatus) });
         setToast('Project updated successfully.');
+      } else if (createMode === 'meetingVersion') {
+        const source = editingRecord?.source || editingRecord?.Source || editingRecord;
+        const sourceId = read(source, 'id', 'Id');
+        if (!sourceId) throw new Error('The meeting note ID is missing. Refresh the note and try again.');
+        await addKnowledgeSourceVersion(sourceId, {
+          expectedVersion: Number(values.expectedVersion), title: values.title.trim(), text: values.text.trim(),
+          meetingMode: values.meetingMode, meetingAt: new Date(values.meetingAt).toISOString(), meetingSourceType: values.meetingSourceType,
+        });
+        setToast('A new meeting source version was saved.');
       } else if (createMode === 'meeting') {
         await createMeetingNote({
           clientId: values.clientId, projectId: values.projectId || null, kind: 'MeetingNotes', title: values.title.trim(),
@@ -449,8 +531,15 @@ export default function WorkspacePlaceholder() {
         });
         setToast('Meeting note saved. Knowledge extraction is now handled by the backend workflow.');
       }
+      const meetingListChanged = ['meeting', 'meetingVersion'].includes(createMode);
+      const reopenMeetingId = createMode === 'meetingVersion' ? read(editingRecord?.source || editingRecord?.Source || editingRecord, 'id', 'Id') : '';
       setCreateMode(''); setEditingRecord(null); setCreateOpen(false);
       await reloadWorkspace();
+      if (meetingListChanged) await loadAllMeetingNotes();
+      if (reopenMeetingId) {
+        try { setMeetingDetail(await getKnowledgeSource(reopenMeetingId)); }
+        catch (error) { setToast(error?.data?.detail || error?.message || 'The new version was saved, but the latest details could not be loaded.'); }
+      }
     } finally { setCreating(false); }
   };
 
@@ -518,7 +607,7 @@ export default function WorkspacePlaceholder() {
         {jiraPending && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog st-jira-site-dialog" role="dialog" aria-modal="true" aria-labelledby="st-jira-site-title"><header className="st-dialog__header"><div><span className="st-section-label">ATLASSIAN AUTHORIZATION</span><h2 id="st-jira-site-title">Choose your Jira site</h2><p>Select the company Jira Cloud site to finish linking this workspace.</p></div><button type="button" className="st-dialog__close" onClick={() => setJiraPending(null)} aria-label="Close">×</button></header><div className="st-dialog__form">{jiraPending.loading ? <div className="st-chat-loading">Loading available Jira sites…</div> : jiraPending.sites.length ? <label>Jira Cloud site<select value={jiraPending.selectedCloudId} onChange={(event) => setJiraPending((current) => ({ ...current, selectedCloudId: event.target.value }))}>{jiraPending.sites.map((site) => <option key={site.cloudId || site.CloudId} value={site.cloudId || site.CloudId}>{site.siteUrl || site.SiteUrl}</option>)}</select></label> : <p className="st-dialog__hint">No Jira sites were returned for this authorization.</p>}{jiraPending.error && <div className="st-dialog__error" role="alert">{jiraPending.error}</div>}<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setJiraPending(null)}>Cancel</button><button type="button" className="st-dialog__submit" disabled={jiraPending.loading || jiraPending.submitting || !jiraPending.selectedCloudId} onClick={finishJiraSiteSelection}>{jiraPending.submitting ? 'Connecting…' : 'Connect site'}</button></footer></div></section></div>}
         {githubPending && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="st-github-confirm-title"><header className="st-dialog__header"><div><span className="st-section-label">GITHUB AUTHORIZATION</span><h2 id="st-github-confirm-title">{githubPending.kind === 'employee' ? 'Confirm personal GitHub account' : 'Choose GitHub installation'}</h2><p>{githubPending.kind === 'employee' ? 'Link this GitHub identity to your SynTrace employee account' : 'Confirm the organization installation SynTrace may access'}{githubPending.githubLogin ? ` · @${githubPending.githubLogin}` : ''}.</p></div><button type="button" className="st-dialog__close" onClick={() => setGithubPending(null)} aria-label="Close">×</button></header><div className="st-dialog__form">{githubPending.loading ? <div className="st-chat-loading">Loading GitHub authorization…</div> : githubPending.kind === 'employee' ? <p className="st-dialog__hint">Only your personal GitHub identity will be linked. No organization installation or repository access is being selected here.</p> : githubPending.installations.length ? <label>GitHub installation<select value={githubPending.selectedInstallationId} onChange={(event) => setGithubPending((current) => ({ ...current, selectedInstallationId: event.target.value }))}><option value="">Choose an installation</option>{githubPending.installations.map((item) => <option key={item.installationId} value={item.installationId}>{item.accountLogin} · {item.accountType}{item.repositoryCount != null ? ` · ${item.repositoryCount} repositories` : ''}</option>)}</select></label> : <p className="st-dialog__hint">No eligible installation was returned. Install the SynTrace GitHub App for the organization, then restart the connection.</p>}{githubPending.error && <div className="st-dialog__error" role="alert">{githubPending.error}</div>}<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setGithubPending(null)}>Cancel</button><button type="button" className="st-dialog__submit" disabled={githubPending.loading || githubPending.submitting || (githubPending.kind !== 'employee' && !githubPending.selectedInstallationId)} onClick={handleGitHubComplete}>{githubPending.submitting ? 'Connecting…' : githubPending.kind === 'employee' ? 'Confirm personal account' : 'Confirm installation'}</button></footer></div></section></div>}
         {githubMapOpen && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="st-github-map-title"><header className="st-dialog__header"><div><span className="st-section-label">PROJECT REPOSITORY</span><h2 id="st-github-map-title">Map a GitHub repository</h2><p>Connect one repository to a project. SynTrace will index commits, pull requests and permitted code context.</p></div><button type="button" className="st-dialog__close" onClick={() => setGithubMapOpen(false)} aria-label="Close">×</button></header><div className="st-dialog__form">{!projects.length ? <p className="st-dialog__hint">Create a project before mapping a repository.</p> : <><label>Project<select value={githubProjectId} onChange={(event) => handleGitHubProjectChange(event.target.value)}>{projects.map((project) => { const id = projectIdOf(project); return <option key={id} value={id}>{projectLabel(project)}</option>; })}</select></label><label>GitHub repository<select value={githubRepositoryId} onChange={(event) => setGithubRepositoryId(event.target.value)} disabled={githubLoading || !githubRepositories.length}><option value="">Choose a repository</option>{githubRepositories.map((repo) => <option key={repo.repositoryId} value={repo.repositoryId}>{repo.fullName}{repo.isPrivate ? ' · Private' : ''}</option>)}</select></label>{githubLoading && <div className="st-chat-loading">Loading repository access…</div>}{githubProjectStatus?.fullName && <p className="st-dialog__hint">Current mapping: {githubProjectStatus.fullName} · Sync: {statusText(githubProjectStatus.syncStatus)} · Access: {statusText(githubProjectStatus.accessStatus || githubProjectStatus.repositoryStatus || (String(githubProjectStatus.syncStatus || '').toLowerCase() === 'unavailable' ? 'Unavailable' : 'Backend verified'))} · Cleanup: {statusText(githubProjectStatus.cleanupStatus || 'Not required')}. Cached activity is not considered valid after access revocation or while cleanup is pending.</p>}{!githubLoading && !githubRepositories.length && <p className="st-dialog__hint">No repositories were returned. Check the GitHub App installation and repository permissions.</p>}</> }<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setGithubMapOpen(false)}>Close</button>{githubProjectStatus?.repositoryId && <button type="button" className="st-dialog__cancel" disabled={githubBusy || githubLoading} onClick={handleGitHubUnmap}>Unlink</button>}{githubProjectStatus?.repositoryId && <button type="button" className="st-dialog__cancel" disabled={githubBusy || githubLoading || ['pending','running','inprogress'].includes(String(githubProjectStatus.cleanupStatus || '').toLowerCase()) || ['unavailable','revoked','suspended'].includes(String(githubProjectStatus.accessStatus || githubProjectStatus.repositoryStatus || githubProjectStatus.syncStatus || '').toLowerCase())} onClick={handleGitHubSync}>Sync now</button>}<button type="button" className="st-dialog__submit" disabled={githubBusy || githubLoading || !githubProjectId || !githubRepositoryId || !projects.length || (githubProjectStatus?.repositoryId && String(githubProjectStatus.repositoryId) !== githubRepositoryId)} onClick={handleGitHubMap}>{githubBusy ? 'Working…' : githubProjectStatus?.repositoryId ? 'Repository mapped' : 'Map repository'}</button></footer></div></section></div>}
-        {meetingDetail && <KnowledgeSourceDetailDialog meetingDetail={meetingDetail} meetingDetailLoading={meetingDetailLoading} meetingDetailError={meetingDetailError} canReviewMeetingNotes={canReviewMeetingNotes} meetingEvidenceDecisions={meetingEvidenceDecisions} setMeetingEvidenceDecisions={setMeetingEvidenceDecisions} meetingReviewing={meetingReviewing} meetingRetrying={meetingRetrying} onClose={() => setMeetingDetail(null)} onReview={handleReviewMeetingNote} onRetry={handleRetryMeetingNote}/>}
+        {meetingDetail && <KnowledgeSourceDetailDialog meetingDetail={meetingDetail} meetingDetailLoading={meetingDetailLoading} meetingDetailError={meetingDetailError} canReviewMeetingNotes={canReviewMeetingNotes} meetingEvidenceDecisions={meetingEvidenceDecisions} setMeetingEvidenceDecisions={setMeetingEvidenceDecisions} meetingReviewing={meetingReviewing} meetingRetrying={meetingRetrying} meetingDeleting={meetingDeleting} onClose={() => setMeetingDetail(null)} onRefresh={handleRefreshMeetingNote} onNewVersion={startMeetingVersion} onDelete={handleDeleteMeetingNote} onReview={handleReviewMeetingNote} onRetry={handleRetryMeetingNote}/>}
         <header className="st-topbar">
           <div className="st-topbar__brand-area">
             <button
@@ -535,7 +624,7 @@ export default function WorkspacePlaceholder() {
             <a className="st-brand" href="#workspace" onClick={(event) => { event.preventDefault(); openNav({ id: 'overview' }); workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); }} aria-label="SynTrace home"><img src={assetUrl('assets/syntrace-mark.webp')} alt="SynTrace"/></a>
             <div className="st-workspace-switcher"><span className="st-workspace-symbol">S</span><span><strong>SynTrace</strong><small>{loading ? 'Loading workspace…' : 'Company workspace'}</small></span></div>
           </div>
-          <label className="st-search"><Icon name="search" size={17}/><input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => { const target = ['knowledge', 'clients', 'team'].includes(activeView) ? activeView : 'projects'; if (activeView !== target) openNav({ id: target }); }} placeholder={activeView === 'knowledge' ? 'Search knowledge…' : activeView === 'clients' ? 'Search clients…' : activeView === 'team' ? 'Search team…' : 'Search projects…'} aria-label={activeView === 'knowledge' ? 'Search knowledge sources' : activeView === 'clients' ? 'Search clients' : activeView === 'team' ? 'Search team members' : 'Search accessible projects'}/><kbd>⌘ K</kbd></label>
+          <label className="st-search"><Icon name="search" size={17}/><input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => { const target = ['knowledge', 'clients', 'team', 'meeting-notes'].includes(activeView) ? activeView : 'projects'; if (activeView !== target) openNav({ id: target }); }} placeholder={activeView === 'knowledge' ? 'Search knowledge…' : activeView === 'clients' ? 'Search clients…' : activeView === 'team' ? 'Search team…' : activeView === 'meeting-notes' ? 'Search meeting notes…' : 'Search projects…'} aria-label={activeView === 'knowledge' ? 'Search knowledge sources' : activeView === 'clients' ? 'Search clients' : activeView === 'team' ? 'Search team members' : activeView === 'meeting-notes' ? 'Search meeting notes' : 'Search accessible projects'}/><kbd>⌘ K</kbd></label>
           <div className="st-topbar__tools">
             <ThemeToggle className="st-theme-toggle"/>
             <div className="st-dropdown-anchor"><button type="button" className="st-profile-button" onClick={() => setProfileOpen((open) => !open)} aria-label="Open profile menu" aria-expanded={profileOpen}><span>{initials}</span></button>
@@ -557,8 +646,10 @@ export default function WorkspacePlaceholder() {
 
           <section className="st-workspace" aria-label="SynTrace workspace">
             <div className="st-workspace__scroll" ref={workspaceScrollRef} key={activeView}>
-              {activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'clients' ? (
-                <ClientsPage clients={clients} projects={projects} loading={loading} error={resourceErrors.clients} query={query} isAdmin={isAdmin} onCreate={() => { setEditingRecord(null); setCreateMode('client'); }} onEdit={(client) => { setEditingRecord(client); setCreateMode('clientEdit'); }}/>
+              {activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'meeting-notes' ? (
+                <MeetingNotesPage sources={meetingNoteSources} projects={projects} clients={clients} loading={meetingNotesLoading} error={meetingNotesError} query={query} onCreate={() => { setEditingRecord(null); setCreateMode('meeting'); }} onRefresh={loadAllMeetingNotes} onOpenSource={handleOpenMeetingNote}/>
+              ) : activeView === 'clients' ? (
+                <ClientsPage clients={clients} projects={projects} loading={loading} error={resourceErrors.clients} query={query} isAdmin={isAdmin} onCreate={() => { setEditingRecord(null); setCreateMode('client'); }} onEdit={(client) => { setEditingRecord(client); setCreateMode('clientEdit'); }} onRefresh={reloadWorkspace}/>
               ) : activeView === 'meetings' ? <MeetingAI projects={projects} onBack={() => openNav({ id: 'overview' })}/> : activeView === 'integrations' ? (
                 <IntegrationHub
                   githubStatus={githubStatus}
@@ -585,7 +676,7 @@ export default function WorkspacePlaceholder() {
               ) : activeView === 'team' ? (
                 <TeamPage employees={employees} loading={loading} error={resourceErrors.employees} query={query} isAdmin={isAdmin} onAddEmployee={async () => { try { const roles = await getCompanyRoles(); setCompanyRoles(roles); if (!roles.length) { setToast('No company roles were returned. Check Admin access and create a role before adding an employee.'); return; } setEditingRecord(null); setCreateMode('employee'); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } }}/>
               ) : activeView === 'projects' ? (
-                <ProjectsPage projects={projects} clients={clients} sourceCounts={projectSourceCounts} loading={loading} query={query} isAdmin={isAdmin} onCreate={() => { setEditingRecord(null); setCreateMode('project'); }} onCreateClient={() => { setEditingRecord(null); setCreateMode('client'); }} onEditProject={(project) => { setEditingRecord(project); setCreateMode('projectEdit'); }} onOpenProject={(project) => { setGraphQuery(projectLabel(project)); openNav({ id: 'graph' }); }}/>
+                <ProjectsPage projects={projects} clients={clients} sourceCounts={projectSourceCounts} loading={loading} query={query} isAdmin={isAdmin} onCreate={() => { setEditingRecord(null); setCreateMode('project'); }} onCreateClient={() => { setEditingRecord(null); setCreateMode('client'); }} onEditProject={(project) => { setEditingRecord(project); setCreateMode('projectEdit'); }} onRefresh={reloadWorkspace} onOpenProject={(project) => { setGraphQuery(projectLabel(project)); openNav({ id: 'graph' }); }}/>
               ) : activeView === 'knowledge' ? (
                 <KnowledgePage sources={knowledgePageSources} projects={projects} clients={clients} loading={loading} query={query} filters={knowledgeFilters} onFiltersChange={loadKnowledgeWithFilters} knowledgeAvailable={resourceStates.knowledge === 'Available'} onOpenSource={handleOpenMeetingNote} onOpenGraph={() => openNav({ id: 'graph' })} onStartMeeting={() => openNav({ id: 'meetings' })}/>
               ) : (

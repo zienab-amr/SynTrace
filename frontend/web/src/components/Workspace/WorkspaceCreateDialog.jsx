@@ -4,7 +4,8 @@ import './workspace-dialog.css';
 const initialValues = {
   clientName: '', email: '', phoneNumber: '',
   name: '', clientId: '', description: '',
-  title: '', text: '', projectId: '', meetingMode: 'Online', meetingSourceType: 'ManualNotes', meetingAt: '',
+  title: '', text: '', projectId: '', meetingMode: 'Online', meetingSourceType: 'ManualNotes', meetingAt: '', expectedVersion: 1,
+  participants: '', draftPoint: '', draftPointType: 'note', discussionPoints: [],
   firstName: '', lastName: '', employeeEmail: '', employeePhone: '', password: '', roleId: '',
   clientStatus: '0', projectStatus: '0',
 };
@@ -23,16 +24,44 @@ function statusIndex(value, labels, fallback = '') {
   return String(fallback);
 }
 
+function valueOf(record, camel, pascal, fallback = '') { return record?.[camel] ?? record?.[pascal] ?? fallback; }
+
 function valuesFor(mode, record) {
   if (!record) return initialValues;
   const value = (camel, pascal, fallback = '') => record?.[camel] ?? record?.[pascal] ?? fallback;
   if (mode === 'clientEdit') return { ...initialValues, clientName: value('clientName', 'ClientName'), email: value('email', 'Email'), phoneNumber: value('phoneNumber', 'PhoneNumber'), clientStatus: statusIndex(value('status', 'Status', null), CLIENT_STATUSES, '') };
   if (mode === 'projectEdit') return { ...initialValues, name: value('projectName', 'ProjectName', value('name', 'Name')), description: value('description', 'Description'), projectStatus: statusIndex(value('projectStatus', 'ProjectStatus', value('status', 'Status', null)), PROJECT_STATUSES, '') };
+  if (mode === 'meetingVersion') {
+    const source = record?.source ?? record?.Source ?? record;
+    const meetingAt = record?.meetingAt ?? record?.MeetingAt ?? source?.meetingAt ?? source?.MeetingAt;
+    return { ...initialValues, expectedVersion: Number(valueOf(source, 'version', 'Version', 1)), title: valueOf(source, 'title', 'Title', ''), text: record?.sourceText ?? record?.SourceText ?? '', meetingMode: valueOf(source, 'meetingMode', 'MeetingMode', 'Online') || 'Online', meetingSourceType: valueOf(source, 'meetingSourceType', 'MeetingSourceType', 'ManualNotes') || 'ManualNotes', meetingAt: meetingAt ? localDateTimeValue(meetingAt) : localDateTimeNow() };
+  }
   return initialValues;
 }
 
+function localDateTimeValue(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return localDateTimeNow();
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+function localDateTimeNow() {
+  const date = new Date();
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+function buildMeetingSourceText(values) {
+  const sections = [];
+  if (values.participants.trim()) sections.push(`Participants:\n${values.participants.trim()}`);
+  if (values.discussionPoints.length) sections.push(`Key Discussion Points:\n${values.discussionPoints.map((point) => `- ${point.type[0].toUpperCase()}${point.type.slice(1)}: ${point.text}`).join('\n')}`);
+  if (values.text.trim()) sections.push(`${values.meetingSourceType === 'Transcript' ? 'Meeting Transcript' : 'Meeting Notes'}:\n${values.text.trim()}`);
+  return sections.join('\n\n');
+}
+
 export default function WorkspaceCreateDialog({ mode, clients = [], projects = [], roles = [], initialRecord = null, busy = false, onClose, onSubmit }) {
-  const [values, setValues] = useState(() => valuesFor(mode, initialRecord));
+  const [values, setValues] = useState(() => ({ ...valuesFor(mode, initialRecord), ...(mode === 'meeting' ? { meetingAt: localDateTimeNow() } : {}) }));
   const [error, setError] = useState('');
   const set = (key, value) => setValues((current) => ({ ...current, [key]: value }));
 
@@ -45,7 +74,16 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
   const submit = async (event) => {
     event.preventDefault();
     setError('');
-    try { await onSubmit(values); }
+    if ((mode === 'meeting' || mode === 'meetingVersion') && !values.text.trim() && !values.discussionPoints.length) {
+      setError('Add meeting notes, a transcript, or at least one discussion point.');
+      return;
+    }
+    const meetingPayload = mode === 'meeting' ? { ...values, text: buildMeetingSourceText(values) } : values;
+    if (mode === 'meeting' && meetingPayload.text.length > 256000) {
+      setError('The complete meeting source exceeds the 256,000 character limit. Shorten the notes or discussion points.');
+      return;
+    }
+    try { await onSubmit(meetingPayload); }
     catch (cause) { setError(cause?.data?.detail || cause?.data?.message || cause?.message || 'The request could not be completed.'); }
   };
 
@@ -55,6 +93,7 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
     client: ['New client', 'Add a client to your company workspace.'],
     clientEdit: ['Edit client', 'Update the client contact information and status.'],
     meeting: ['New meeting note', 'Save the original meeting content for knowledge extraction.'],
+    meetingVersion: ['Add a meeting version', 'Create a new source version without overwriting the previous meeting record.'],
     employee: ['Add employee', 'Create a company employee account and assign an existing role.'],
   };
   const [title, description] = headings[mode] || headings.project;
@@ -88,13 +127,27 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
           </>}
           {mode === 'meeting' && <>
             <label>Meeting title<input required maxLength={200} value={values.title} onChange={(event) => set('title', event.target.value)} placeholder="e.g. Sprint planning" autoFocus/></label>
-            <div className="st-dialog__row"><label>Client<select required value={values.clientId} onChange={(event) => { set('clientId', event.target.value); set('projectId', ''); }}><option value="">Select a client</option>{clients.map((client) => { const id = client.clientId ?? client.ClientId ?? client.id ?? client.Id; const name = client.clientName ?? client.ClientName ?? client.name ?? client.Name ?? id; return <option key={id} value={id}>{name}</option>; })}</select></label><label>Project<select value={values.projectId} onChange={(event) => set('projectId', event.target.value)}><option value="">Select a project</option>{projects.filter((project) => String(project.clientId ?? project.ClientId) === values.clientId).map((project) => { const id = project.projectId ?? project.ProjectId ?? project.id ?? project.Id; const name = project.projectName ?? project.ProjectName ?? project.name ?? project.Name ?? id; return <option key={id} value={id}>{name}</option>; })}</select></label></div>
-            <div className="st-dialog__row"><label>Meeting type<select value={values.meetingMode} onChange={(event) => set('meetingMode', event.target.value)}><option value="Online">Online</option><option value="InPerson">In person</option></select></label><label>Content input type<select value={values.meetingSourceType} onChange={(event) => set('meetingSourceType', event.target.value)}><option value="ManualNotes">Manual notes</option><option value="Transcript">Transcript</option><option value="LiveTranscript" disabled title="Only generated by the Live Meeting Agent">Live transcript · Live Agent only</option></select></label></div><label>Meeting date<input type="datetime-local" required value={values.meetingAt} onChange={(event) => set('meetingAt', event.target.value)}/></label>
-            <label>Original meeting notes<textarea required rows="6" maxLength={256000} value={values.text} onChange={(event) => set('text', event.target.value)} placeholder="Paste the original meeting notes or transcript…"/></label>
-            <p className="st-dialog__hint">The meeting mode (Online / In person) is independent from the content input type. Live transcript is reserved for content produced by the Live Meeting Agent.</p>
+            {!clients.length && <p className="st-dialog__hint">Create a client record first. Meeting notes are associated with a client in the Knowledge Sources API.</p>}
+            <div className="st-dialog__row"><label>Client<select required value={values.clientId} onChange={(event) => { set('clientId', event.target.value); set('projectId', ''); }}><option value="">Select a client</option>{clients.map((client) => { const id = client.clientId ?? client.ClientId ?? client.id ?? client.Id; const name = client.clientName ?? client.ClientName ?? client.name ?? client.Name ?? id; return <option key={id} value={id}>{name}</option>; })}</select></label><label>Project <span>Optional</span><select value={values.projectId} onChange={(event) => set('projectId', event.target.value)}><option value="">No project selected</option>{projects.filter((project) => String(project.clientId ?? project.ClientId) === values.clientId).map((project) => { const id = project.projectId ?? project.ProjectId ?? project.id ?? project.Id; const name = project.projectName ?? project.ProjectName ?? project.name ?? project.Name ?? id; return <option key={id} value={id}>{name}</option>; })}</select></label></div>
+            <div className="st-dialog__row"><label>Meeting type<select value={values.meetingMode} onChange={(event) => set('meetingMode', event.target.value)}><option value="Online">Online</option><option value="InPerson">In person</option></select></label><label>Content input type<select value={values.meetingSourceType} onChange={(event) => set('meetingSourceType', event.target.value)}><option value="ManualNotes">Manual notes</option><option value="Transcript">Transcript</option><option value="LiveTranscript" disabled title="Only generated by the Live Meeting Agent">Live transcript · Live Agent only</option></select></label></div>
+            <label>Meeting date and time<input type="datetime-local" required value={values.meetingAt} onChange={(event) => set('meetingAt', event.target.value)}/></label>
+            <label>Participants <span>Optional · separate names with commas</span><input maxLength={2000} value={values.participants} onChange={(event) => set('participants', event.target.value)} placeholder="e.g. Product owner, designer, engineering lead"/></label>
+            <div className="st-dialog__section-heading"><div><strong>Discussion points</strong><span>Add decisions, actions and blockers as separate items.</span></div></div>
+            <div className="st-dialog__row st-dialog__point-entry"><label>Type<select value={values.draftPointType} onChange={(event) => set('draftPointType', event.target.value)}><option value="note">Note</option><option value="decision">Decision</option><option value="action">Action item</option><option value="blocker">Blocker</option></select></label><label>Discussion point<input maxLength={2000} value={values.draftPoint} onChange={(event) => set('draftPoint', event.target.value)} placeholder="Add one clear point"/></label><button type="button" className="st-dialog__add-point" onClick={() => { const text = values.draftPoint.trim(); if (!text) return; setValues((current) => ({ ...current, discussionPoints: [...current.discussionPoints, { type: current.draftPointType, text }], draftPoint: '', draftPointType: 'note' })); }}>Add point</button></div>
+            {!!values.discussionPoints.length && <div className="st-dialog__point-list">{values.discussionPoints.map((point, index) => <div key={`${point.type}-${index}`}><span><em>{point.type === 'action' ? 'ACTION' : point.type.toUpperCase()}</em>{point.text}</span><button type="button" aria-label={`Remove discussion point ${index + 1}`} onClick={() => set('discussionPoints', values.discussionPoints.filter((_, itemIndex) => itemIndex !== index))}>×</button></div>)}</div>}
+            <label>{values.meetingSourceType === 'Transcript' ? 'Original transcript' : 'Original meeting notes'} <span>Optional when discussion points are added</span><textarea rows="6" maxLength={256000} value={values.text} onChange={(event) => set('text', event.target.value)} placeholder="Paste the original meeting notes or transcript…"/></label>
+            <p className="st-dialog__hint">Participants and discussion points are included in the source text saved to the Knowledge Sources API. Meeting mode and content input type remain separate fields. Live transcript is reserved for the Live Meeting Agent.</p>
+          </>}
+          {mode === 'meetingVersion' && <>
+            <div className="st-dialog__hint">Current version: {values.expectedVersion}. Saving creates version {Number(values.expectedVersion) + 1}; the previous source version remains in its history.</div>
+            <label>Meeting title<input required maxLength={200} value={values.title} onChange={(event) => set('title', event.target.value)}/></label>
+            <div className="st-dialog__row"><label>Meeting type<select value={values.meetingMode} onChange={(event) => set('meetingMode', event.target.value)}><option value="Online">Online</option><option value="InPerson">In person</option></select></label><label>Content input type<select value={values.meetingSourceType} onChange={(event) => set('meetingSourceType', event.target.value)}><option value="ManualNotes">Manual notes</option><option value="Transcript">Transcript</option></select></label></div>
+            <label>Meeting date and time<input type="datetime-local" required value={values.meetingAt} onChange={(event) => set('meetingAt', event.target.value)}/></label>
+            <label>Updated source notes<textarea required rows="9" maxLength={256000} value={values.text} onChange={(event) => set('text', event.target.value)} placeholder="Update the original meeting notes or transcript…"/></label>
+            <p className="st-dialog__hint">This creates a new version through the existing Knowledge Sources API. It does not erase the previous version.</p>
           </>}
           {error && <div className="st-dialog__error" role="alert">{error}</div>}
-          <footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="st-dialog__submit" disabled={busy || (mode === 'project' && !clients.length) || (mode === 'meeting' && (!clients.length || !projects.length)) || (mode === 'employee' && !roles.length)}>{busy ? 'Saving…' : mode === 'meeting' ? 'Save meeting note' : mode === 'clientEdit' ? 'Save client' : mode === 'client' ? 'Create client' : mode === 'projectEdit' ? 'Save project' : mode === 'employee' ? 'Create employee' : 'Create project'}</button></footer>
+          <footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="st-dialog__submit" disabled={busy || (mode === 'project' && !clients.length) || (mode === 'meeting' && !clients.length) || (mode === 'employee' && !roles.length)}>{busy ? 'Saving…' : mode === 'meetingVersion' ? 'Save new version' : mode === 'meeting' ? 'Save meeting note' : mode === 'clientEdit' ? 'Save client' : mode === 'client' ? 'Create client' : mode === 'projectEdit' ? 'Save project' : mode === 'employee' ? 'Create employee' : 'Create project'}</button></footer>
         </form>
       </section>
     </div>

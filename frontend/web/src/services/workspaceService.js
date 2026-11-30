@@ -149,6 +149,10 @@ export function updateProject(projectId, payload) {
 export function createMeetingNote(payload) { return request(ENDPOINTS.knowledgeSources, { method: 'POST', body: payload }); }
 // Version updates preserve the same meetingMode / meetingAt / meetingSourceType contract.
 export function addKnowledgeSourceVersion(sourceId, payload) { return request(`${ENDPOINTS.knowledgeSource(sourceId)}/versions`, { method: 'POST', body: payload }); }
+export function deleteKnowledgeSource(sourceId) {
+  if (!sourceId) throw new Error('A meeting note ID is required.');
+  return request(ENDPOINTS.knowledgeSource(sourceId), { method: 'DELETE' });
+}
 export function getKnowledgeSources(filters = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
