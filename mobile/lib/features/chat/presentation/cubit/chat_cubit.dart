@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../utils/chat_composer_policy.dart';
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
@@ -14,7 +15,7 @@ import 'chat_state.dart';
 import 'package:uuid/uuid.dart';
 
 class ChatCubit extends Cubit<ChatState> {
-  ChatCubit() : super(const ChatInitial()) {
+  ChatCubit({Dio? dio}) : _injectedDio = dio, super(const ChatInitial()) {
     final scope = CacheScope.fromCurrentUser();
     if (scope != null) {
       try {
@@ -24,10 +25,15 @@ class ChatCubit extends Cubit<ChatState> {
     _session.userNotifier.addListener(_onSessionChanged);
   }
 
+  final Dio? _injectedDio;
+  Dio get _http => _injectedDio ?? ApiClient.instance.dio;
+
   final _session = CurrentUserService.instance;
   CacheSessionGuard? _guard;
   bool _appendWaiting = false;
+  bool _deletingConversation = false;
   bool _needsHistoryRefresh = false;
+  bool get needsHistoryRefresh => _needsHistoryRefresh;
   bool get _sessionValid => !isClosed && _guard?.isValid == true;
   bool _isCurrent(int generation) => _sessionValid && generation == _generation;
   bool get canSend =>
@@ -183,7 +189,7 @@ class ChatCubit extends Cubit<ChatState> {
     final generation = _generation;
     emit(const ChatLoading());
     try {
-      final response = await ApiClient.instance.get(
+      final response = await _http.get(
         ApiEndpoints.getConversations,
         options: _requestOptions(),
       );
@@ -197,7 +203,7 @@ class ChatCubit extends Cubit<ChatState> {
   }
 
   Future<void> openSession(ChatSession session) async {
-    if (!_sessionValid || state is! ChatLoaded || session.id.isEmpty) return;
+    if (!_sessionValid || _deletingConversation || state is! ChatLoaded || session.id.isEmpty) return;
     _invalidatePendingRequests();
     final generation = _generation;
     _currentConversationId = session.id;
@@ -214,7 +220,7 @@ class ChatCubit extends Cubit<ChatState> {
     );
 
     try {
-      final response = await ApiClient.instance.get(
+      final response = await _http.get(
         ApiEndpoints.getConversationMessages(session.id),
         options: _requestOptions(),
       );
@@ -243,7 +249,7 @@ class ChatCubit extends Cubit<ChatState> {
   }
 
   void newChat() {
-    if (!_sessionValid || state is! ChatLoaded) return;
+    if (!_sessionValid || _deletingConversation || state is! ChatLoaded) return;
     _invalidatePendingRequests();
     _currentConversationId = null;
     _lastFailedMessage = null;
@@ -390,7 +396,7 @@ class ChatCubit extends Cubit<ChatState> {
         data['appendToMessageId'] = appendToMessageId;
       }
 
-      final response = await ApiClient.instance.post(
+      final response = await _http.post(
         ApiEndpoints.askAssistant,
         data: data,
         cancelToken: token,
@@ -492,7 +498,7 @@ class ChatCubit extends Cubit<ChatState> {
     // Server history is authoritative for appended/edited turns and persisted IDs.
     // A refresh failure must not discard the answer that was already received.
     try {
-      final history = await ApiClient.instance.get(
+      final history = await _http.get(
         ApiEndpoints.getConversationMessages(conversationId),
         options: _requestOptions(),
       );
@@ -501,7 +507,7 @@ class ChatCubit extends Cubit<ChatState> {
       final refreshed = _parseHistory(history.data as List);
       final current = state;
       if (current is ChatLoaded) emit(current.copyWith(messages: refreshed));
-      final list = await ApiClient.instance.get(
+      final list = await _http.get(
         ApiEndpoints.getConversations,
         options: _requestOptions(),
       );
@@ -548,6 +554,18 @@ class ChatCubit extends Cubit<ChatState> {
           _emitError(ChatErrorType.unauthorized, failedText: failedText);
         } else if (status == 403) {
           _emitError(ChatErrorType.forbidden, failedText: failedText);
+        } else if (status == 409) {
+          _emitError(
+            ChatErrorType.unknown,
+            failedText: failedText,
+            message: 'The conversation changed while processing your request.',
+          );
+        } else if (status == 429) {
+          _emitError(
+            ChatErrorType.unknown,
+            failedText: failedText,
+            message: 'Too many requests. Wait before sending another question.',
+          );
         } else if (status == 400) {
           _emitError(ChatErrorType.badRequest, failedText: failedText);
         } else if (status != null && status >= 500) {
@@ -561,7 +579,7 @@ class ChatCubit extends Cubit<ChatState> {
     }
   }
 
-  void _emitError(ChatErrorType type, {String? failedText}) {
+  void _emitError(ChatErrorType type, {String? failedText, String? message}) {
     if (!_sessionValid) return;
     if (type == ChatErrorType.unauthorized || type == ChatErrorType.forbidden) {
       _invalidatePendingRequests();
@@ -581,7 +599,13 @@ class ChatCubit extends Cubit<ChatState> {
             ? ChatError(
                 type: type,
                 message:
-                    'Refresh the conversation before trying again. ${ChatError.fromType(type).message}',
+                    '${_currentConversationId == null ? 'Refresh the conversation list and check whether your question was saved.' : 'Refresh the conversation before sending again.'} ${message ?? ChatError.fromType(type).message}',
+              )
+            : message != null
+            ? ChatError(
+                type: type,
+                message: message,
+                failedMessageText: failedText,
               )
             : ChatError.fromType(
                 type,
@@ -653,7 +677,7 @@ class ChatCubit extends Cubit<ChatState> {
         data['conversationId'] = _currentConversationId;
       }
 
-      final response = await ApiClient.instance.post(
+      final response = await _http.post(
         ApiEndpoints.askAssistant,
         data: data,
         cancelToken: token,
@@ -677,31 +701,44 @@ class ChatCubit extends Cubit<ChatState> {
     }
   }
 
-  Future<void> deleteConversation(String id) async {
-    if (!_sessionValid ||
-        state is! ChatLoaded ||
-        (state as ChatLoaded).isBusy) {
-      return;
+  Future<bool> deleteConversation(String id) async {
+    final current = state;
+    if (!_sessionValid || current is! ChatLoaded || current.isBusy ||
+        _needsHistoryRefresh || !current.sessions.any((s) => s.id == id)) {
+      return false;
     }
-    final generation = _generation;
+    final generation = ++_generation;
+    _deletingConversation = true;
+    emit(current.copyWith(isSending: true, clearError: true));
     try {
-      final response = await ApiClient.instance.delete(
+      final response = await _http.delete(
         ApiEndpoints.deleteConversation(id),
         options: _requestOptions(mutation: true),
       );
-      if (!_isCurrent(generation)) return;
+      if (!_isCurrent(generation)) return false;
       _requireStatus(response, 204);
       final latest = state;
-      if (latest is! ChatLoaded) return;
+      if (latest is! ChatLoaded) return false;
       final updated = latest.sessions.where((s) => s.id != id).toList();
+      _deletingConversation = false;
       if (latest.currentSessionId == id) {
         newChat();
       }
-      final current = state;
-      if (current is ChatLoaded) emit(current.copyWith(sessions: updated));
+      final after = state;
+      if (after is ChatLoaded) {
+        emit(after.copyWith(sessions: updated, isSending: false, clearError: true));
+      }
+      return true;
     } catch (e) {
-      if (!_isCurrent(generation)) return;
+      if (!_isCurrent(generation)) return false;
+      _needsHistoryRefresh = true;
       _handleDioError(e, '');
+      return false;
+    } finally {
+      _deletingConversation = false;
+      if (_isCurrent(generation) && state is ChatLoaded) {
+        emit((state as ChatLoaded).copyWith(isSending: false));
+      }
     }
   }
 
@@ -714,7 +751,7 @@ class ChatCubit extends Cubit<ChatState> {
     String accumulated = '';
 
     for (final chunk in chunks) {
-      await Future.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 24));
       if (!_isCurrent(generation)) return;
       accumulated += chunk;
       final latest = state;
@@ -755,43 +792,78 @@ class ChatCubit extends Cubit<ChatState> {
     );
   }
 
-  List<String> _splitIntoChunks(String text) {
-    final points = text.runes.toList();
-    final size = (points.length / 120).ceil().clamp(3, 1000000).toInt();
-    return [
-      for (var i = 0; i < points.length; i += size)
-        String.fromCharCodes(points.skip(i).take(size)),
-    ];
-  }
+  Iterable<String> _splitIntoChunks(String text) => ChatComposerPolicy.chunks(text);
 
   Future<void> retryLastMessage() async {
     if (!_sessionValid ||
+        !_needsHistoryRefresh ||
         state is! ChatLoaded ||
         (state as ChatLoaded).isBusy) {
       return;
     }
     final id = _currentConversationId;
     final current = state as ChatLoaded;
-    if (id == null) {
-      await loadChat();
-      return;
-    }
-    ChatSession? session;
-    for (final item in current.sessions) {
-      if (item.id == id) {
-        session = item;
-        break;
+    final generation = ++_generation;
+    emit(current.copyWith(isSending: true, isStreaming: false));
+    try {
+      // The conversation may not yet be present in the sidebar, even when
+      // an earlier answer returned its authoritative ID.
+      if (id != null) {
+        final history = await _http.get(
+          ApiEndpoints.getConversationMessages(id),
+          options: _requestOptions(),
+        );
+        if (!_isCurrent(generation)) return;
+        _requireStatus(history, 200);
+        final refreshed = _parseHistory(history.data as List);
+        final latest = state as ChatLoaded;
+        emit(latest.copyWith(messages: refreshed));
+      }
+      final list = await _http.get(
+        ApiEndpoints.getConversations,
+        options: _requestOptions(),
+      );
+      if (!_isCurrent(generation)) return;
+      _requireStatus(list, 200);
+      final sessions = _parseSessions(list.data);
+      _needsHistoryRefresh = false;
+      _lastFailedMessage = null;
+      final latest = state as ChatLoaded;
+      if (id == null) {
+        // No known ID: only the user can select the relevant saved chat.
+        emit(ChatLoaded(sessions: sessions));
+      } else {
+        emit(
+          latest.copyWith(
+            sessions: sessions,
+            isSending: false,
+            clearError: true,
+          ),
+        );
+      }
+    } catch (error) {
+      if (!_isCurrent(generation)) return;
+      if (error is DioException &&
+          error.response?.statusCode == 404 &&
+          id != null) {
+        _invalidatePendingRequests();
+        _currentConversationId = null;
+        emit(const ChatErrorState('This conversation is no longer available.'));
+        return;
+      }
+      _needsHistoryRefresh = true;
+      _handleDioError(error, '');
+    } finally {
+      if (_isCurrent(generation) && state is ChatLoaded) {
+        emit(
+          (state as ChatLoaded).copyWith(isSending: false, isStreaming: false),
+        );
       }
     }
-    if (session == null) {
-      await loadChat();
-      return;
-    }
-    await openSession(session);
   }
 
   void deleteFailedMessage() {
-    if (state is! ChatLoaded) return;
+    if (state is! ChatLoaded || _needsHistoryRefresh) return;
     final current = state as ChatLoaded;
     final messages = List<ChatMessage>.from(current.messages);
     if (messages.isNotEmpty && messages.last.hasError) messages.removeLast();

@@ -126,7 +126,9 @@ class ChatSourceCard extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          source.typeLabel,
+          source.type == ChatSourceType.jira
+              ? (source.hasTicketTitle ? 'Jira · ${source.key}' : 'Jira ticket')
+              : source.typeLabel,
           style: theme.textTheme.labelSmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),

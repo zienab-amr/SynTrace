@@ -8,11 +8,15 @@ class ChatSourcesList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    if (sources.isEmpty) return const SizedBox.shrink();
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.link_rounded, size: 19),
+      title: Text('Sources (${sources.length})',
+          style: Theme.of(context).textTheme.titleSmall),
+      subtitle: const Text('View references'),
       children: [
-        Text('Sources', style: Theme.of(context).textTheme.titleSmall),
-        const SizedBox(height: 8),
         for (final source in sources) ChatSourceCard(source: source),
       ],
     );

@@ -43,10 +43,7 @@ class _MessageBubbleState extends State<MessageBubble> {
   Future<void> _copyMessage() async {
     try {
       await Clipboard.setData(ClipboardData(text: widget.message.content));
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Message copied')));
+      // Successful copies are silent; only failures interrupt the conversation.
     } on PlatformException {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -325,6 +322,10 @@ class _MessageBubbleState extends State<MessageBubble> {
         children: [
           if (widget.message.content.isEmpty && widget.message.isStreaming)
             Row(children: [_BlinkingCursor(color: theme.colorScheme.onSurface)])
+          else if (widget.message.isStreaming)
+            Text(widget.message.content,
+                textDirection: _getDirectionality(widget.message.content),
+                style: _markdownStyle(theme).p)
           else if (widget.message.content.isNotEmpty)
             Directionality(
               textDirection: _getDirectionality(widget.message.content),
@@ -370,10 +371,10 @@ class _MessageBubbleState extends State<MessageBubble> {
                 ),
               ),
             ),
-          if (widget.message.sources.isNotEmpty) ...[
+          if (!widget.message.isStreaming && widget.message.sources.isNotEmpty) ...[
             const SizedBox(height: 12),
             ChatSourcesList(sources: widget.message.sources),
-          ] else if (widget.message.jiraCards.isNotEmpty) ...[
+          ] else if (!widget.message.isStreaming && widget.message.jiraCards.isNotEmpty) ...[
             const SizedBox(height: 12),
             JiraCardsList(cards: widget.message.jiraCards),
           ],
