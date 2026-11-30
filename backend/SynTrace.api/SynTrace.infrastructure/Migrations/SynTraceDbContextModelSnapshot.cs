@@ -1452,6 +1452,15 @@ namespace SynTrace.Infrastructure.Migrations
                         .HasMaxLength(450)
                         .HasColumnType("nvarchar(450)");
 
+                    b.Property<Guid?>("ExtractionAttemptId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("ExtractionLeaseUntilUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("ExtractionNotBeforeUtc")
+                        .HasColumnType("datetime2");
+
                     b.Property<string>("FailureCode")
                         .HasMaxLength(30)
                         .HasColumnType("nvarchar(30)");

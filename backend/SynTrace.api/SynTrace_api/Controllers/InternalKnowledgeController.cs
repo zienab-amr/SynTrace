@@ -28,10 +28,18 @@ public sealed class InternalKnowledgeController(KnowledgeSourceService sources, 
         [FromQuery, Range(1, 25)] int take = 5, CancellationToken ct = default) =>
         RunAsync(async () => Ok(await sources.PendingAsync(companyId, take, ct)));
 
+    [HttpPost("claim")]
+    public Task<IActionResult> Claim([FromQuery, Required, StringLength(450)] string companyId, CancellationToken ct) =>
+        RunAsync(async () =>
+        {
+            var job = await sources.ClaimAsync(companyId, ct);
+            return job is null ? NoContent() : Ok(job);
+        });
+
     [HttpGet("sources/{id:guid}/versions/{version:int:min(1)}/pdf")]
     public Task<IActionResult> ReadPdf(Guid id, int version, [FromQuery, Required, StringLength(450)] string companyId,
-        CancellationToken ct) =>
-        RunAsync(async () => File(await sources.ReadPendingPdfAsync(companyId, id, version, ct),
+        CancellationToken ct, [FromQuery] Guid? attemptId = null) =>
+        RunAsync(async () => File(await sources.ReadPendingPdfAsync(companyId, id, version, ct, attemptId),
             "application/octet-stream", "source.pdf"));
 
     [HttpPost("sources/{id:guid}/versions/{version:int:min(1)}/extraction")]

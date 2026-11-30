@@ -38,13 +38,15 @@ public sealed record KnowledgeSourceView(KnowledgeSourceSummary Source, Knowledg
 public sealed record KnowledgeExtractionJob(Guid Id, int Version, string ClientId, string? ProjectId,
     KnowledgeSourceKind Kind, string Title, string MediaType, string? Text, string? FileName,
     KnowledgeMeetingMode? MeetingMode = null, DateTimeOffset? MeetingAt = null,
-    KnowledgeMeetingSourceType? MeetingSourceType = null);
+    KnowledgeMeetingSourceType? MeetingSourceType = null, Guid? AttemptId = null,
+    DateTime? LeaseUntilUtc = null);
 public sealed record KnowledgeEvidenceInput(KnowledgeEvidenceKind Kind,
     [Required, StringLength(2000)] string Text, [Required, StringLength(4000)] string Quote);
 public sealed record KnowledgeExtractionRequest(
     [MaxLength(100)] IReadOnlyList<KnowledgeEvidenceInput>? Items,
     [StringLength(256_000)] string? ExtractedText,
-    [StringLength(30)] string? FailureCode);
+    [StringLength(30)] string? FailureCode, Guid? AttemptId = null,
+    [Range(1, 3600)] int? RetryAfterSeconds = null);
 public sealed record KnowledgeEvidenceReview(Guid Id, bool Approve);
 public sealed record KnowledgeReviewRequest([Required, MaxLength(100)] IReadOnlyList<KnowledgeEvidenceReview> Decisions, bool Publish);
 public sealed record KnowledgeProjectLinkRequest([Required, StringLength(450)] string ProjectId);

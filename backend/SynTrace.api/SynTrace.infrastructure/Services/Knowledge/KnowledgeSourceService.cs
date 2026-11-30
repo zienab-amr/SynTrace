@@ -23,6 +23,7 @@ public sealed class KnowledgeSourceService(
 {
     public const int MaxPdfBytes = 5 * 1024 * 1024;
     public const int MaxTextLength = 256_000;
+    private static readonly TimeSpan ExtractionLease = TimeSpan.FromMinutes(20);
     private DbSet<KnowledgeSource> Sources => db.Set<KnowledgeSource>();
     private DbSet<KnowledgeSourceVersion> Versions => db.Set<KnowledgeSourceVersion>();
     private DbSet<KnowledgePublicationChange> Changes => db.Set<KnowledgePublicationChange>();
@@ -129,7 +130,7 @@ public sealed class KnowledgeSourceService(
         var access = await AccessAsync(id, ct);
         if (!access.CanEdit)
             throw Forbidden();
-        await SubmitExtractionAsync(access.Source, version, request, ct);
+        await SubmitExtractionAsync(access.Source, version, request, ct, isInternal: false);
     }
 
     public async Task SubmitInternalExtractionAsync(string companyId, Guid id, int version,
@@ -137,7 +138,7 @@ public sealed class KnowledgeSourceService(
     {
         var source = await Sources.SingleOrDefaultAsync(x => x.CompanyId == companyId && x.Id == id && !x.Withdrawn, ct)
             ?? throw Missing();
-        await SubmitExtractionAsync(source, version, request, ct);
+        await SubmitExtractionAsync(source, version, request, ct, isInternal: true);
     }
 
     public async Task ReviewAsync(Guid id, int version, KnowledgeReviewRequest request, CancellationToken ct)
@@ -187,6 +188,8 @@ public sealed class KnowledgeSourceService(
             throw Conflict();
         entity.Status = KnowledgeSourceStatus.PendingExtraction;
         entity.FailureCode = null;
+        entity.ExtractionLeaseUntilUtc = null;
+        entity.ExtractionNotBeforeUtc = null;
         Touch(access.Source);
         await SaveAsync(ct);
     }
@@ -213,6 +216,14 @@ public sealed class KnowledgeSourceService(
             foreach (var evidence in reviewed.Evidence)
                 evidence.Decision = KnowledgeEvidenceDecision.Pending;
         }
+        // A claimed extraction used the previous project context. Fence its result.
+        var current = await VersionAsync(id, source.CurrentVersion, ct);
+        if (current.Status == KnowledgeSourceStatus.Processing)
+        {
+            current.Status = KnowledgeSourceStatus.PendingExtraction;
+            current.ExtractionLeaseUntilUtc = null;
+            current.ExtractionNotBeforeUtc = null;
+        }
         source.PublishedVersion = null;
         source.ProjectId = projectId;
         Touch(source);
@@ -237,17 +248,53 @@ public sealed class KnowledgeSourceService(
         await (from s in Sources.AsNoTracking()
                join v in Versions.AsNoTracking() on s.Id equals v.SourceId
                where s.CompanyId == companyId && !s.Withdrawn && s.CurrentVersion == v.Number
-                   && v.Status == KnowledgeSourceStatus.PendingExtraction
+                   && v.Status == KnowledgeSourceStatus.PendingExtraction && v.ExtractionAttemptId == null
                orderby v.CreatedAtUtc, s.Id
                select new KnowledgeExtractionJob(s.Id, v.Number, s.ClientId, s.ProjectId, s.Kind,
                    v.Title, v.MediaType, v.Text, v.FileName, v.MeetingMode, v.MeetingAtUtc,
                     v.MeetingSourceType)).Take(take).ToListAsync(ct);
 
-    public async Task<byte[]> ReadPendingPdfAsync(string companyId, Guid id, int version, CancellationToken ct) =>
+    public async Task<KnowledgeExtractionJob?> ClaimAsync(string companyId, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        var candidate = await (from s in Sources
+                               join v in Versions on s.Id equals v.SourceId
+                               where s.CompanyId == companyId && !s.Withdrawn && s.CurrentVersion == v.Number
+                                 && ((v.Status == KnowledgeSourceStatus.PendingExtraction &&
+                                      (v.ExtractionNotBeforeUtc == null || v.ExtractionNotBeforeUtc <= now)) ||
+                                     (v.Status == KnowledgeSourceStatus.Processing &&
+                                      (v.ExtractionLeaseUntilUtc == null || v.ExtractionLeaseUntilUtc <= now)))
+                               orderby v.CreatedAtUtc, s.Id
+                               select new { Source = s, Version = v }).FirstOrDefaultAsync(ct);
+        if (candidate is null)
+            return null;
+
+        var source = candidate.Source;
+        var version = candidate.Version;
+        var attempt = Guid.NewGuid();
+        var until = now.Add(ExtractionLease);
+        version.Status = KnowledgeSourceStatus.Processing;
+        version.ExtractionAttemptId = attempt;
+        version.ExtractionLeaseUntilUtc = until;
+        version.ExtractionNotBeforeUtc = null;
+        version.FailureCode = null;
+        Touch(source); // shared optimistic concurrency token: only one claimant can commit
+        await SaveAsync(ct);
+        return new KnowledgeExtractionJob(source.Id, version.Number, source.ClientId, source.ProjectId,
+            source.Kind, version.Title, version.MediaType, version.Text, version.FileName, version.MeetingMode,
+            version.MeetingAtUtc, version.MeetingSourceType, attempt, until);
+    }
+
+    public async Task<byte[]> ReadPendingPdfAsync(string companyId, Guid id, int version, CancellationToken ct,
+        Guid? attemptId = null) =>
+
         await (from s in Sources.AsNoTracking()
                join v in Versions.AsNoTracking() on s.Id equals v.SourceId
                where s.CompanyId == companyId && !s.Withdrawn && s.Id == id && s.CurrentVersion == version
-                   && v.Number == version && v.Status == KnowledgeSourceStatus.PendingExtraction
+                   && v.Number == version && ((!attemptId.HasValue && v.ExtractionAttemptId == null &&
+                       v.Status == KnowledgeSourceStatus.PendingExtraction) ||
+                       (attemptId.HasValue && v.ExtractionAttemptId == attemptId &&
+                        v.Status == KnowledgeSourceStatus.Processing && v.ExtractionLeaseUntilUtc > DateTime.UtcNow))
                select v.Pdf).SingleOrDefaultAsync(ct) ?? throw Missing();
 
     public async Task<IReadOnlyList<KnowledgeChange>> ReadChangesAsync(string companyId, long after, int take,
@@ -266,16 +313,51 @@ public sealed class KnowledgeSourceService(
         return View(source, entity, canEdit: false);
     }
 
-    private async Task SubmitExtractionAsync(KnowledgeSource source, int version, KnowledgeExtractionRequest request, CancellationToken ct)
+    private async Task SubmitExtractionAsync(KnowledgeSource source, int version, KnowledgeExtractionRequest request,
+        CancellationToken ct, bool isInternal)
     {
         var entity = await VersionAsync(source.Id, version, ct);
-        if (version != source.CurrentVersion || entity.Status is not
-            (KnowledgeSourceStatus.PendingExtraction or KnowledgeSourceStatus.ExtractionFailed))
+        if (version != source.CurrentVersion)
             throw Conflict();
+        if (isInternal && request.AttemptId.HasValue)
+        {
+            if (entity.Status != KnowledgeSourceStatus.Processing ||
+                entity.ExtractionAttemptId != request.AttemptId ||
+                entity.ExtractionLeaseUntilUtc is not DateTime expiry || expiry <= DateTime.UtcNow)
+                throw Conflict();
+        }
+        else if (isInternal)
+        {
+            // Legacy workers can only submit unclaimed pending versions.
+            if (entity.Status != KnowledgeSourceStatus.PendingExtraction || entity.ExtractionAttemptId.HasValue)
+                throw Conflict();
+        }
+        else
+        {
+            if (request.AttemptId.HasValue || request.RetryAfterSeconds.HasValue)
+                throw Invalid("Attempt metadata is reserved for internal extraction.");
+            if (entity.Status is not (KnowledgeSourceStatus.PendingExtraction or KnowledgeSourceStatus.ExtractionFailed))
+                throw Conflict();
+        }
+
+        if (request.RetryAfterSeconds.HasValue)
+        {
+            if (!isInternal || !request.AttemptId.HasValue || request.FailureCode != "RateLimited" ||
+                request.RetryAfterSeconds.Value is < 1 or > 3600 ||
+                (request.Items?.Count ?? 0) != 0 || request.ExtractedText is not null)
+                throw Invalid("A deferred attempt requires RateLimited and a retry delay of 1 to 3600 seconds.");
+            entity.Status = KnowledgeSourceStatus.PendingExtraction;
+            entity.FailureCode = null;
+            entity.ExtractionLeaseUntilUtc = null;
+            entity.ExtractionNotBeforeUtc = DateTime.UtcNow.AddSeconds(request.RetryAfterSeconds.Value);
+            Touch(source);
+            await SaveAsync(ct);
+            return;
+        }
 
         if (request.FailureCode is string code)
         {
-            if (code is not ("Unreadable" or "ExtractionUnavailable" or "TimedOut") ||
+            if (code is not ("Unreadable" or "ExtractionUnavailable" or "TimedOut" or "RateLimited") ||
                 (request.Items?.Count ?? 0) > 0 || request.ExtractedText is not null)
                 throw Invalid("Use a documented failure code without extracted text or evidence.");
             entity.FailureCode = code;
@@ -312,6 +394,8 @@ public sealed class KnowledgeSourceService(
             entity.Status = KnowledgeSourceStatus.AwaitingReview;
         }
 
+        entity.ExtractionLeaseUntilUtc = null;
+        entity.ExtractionNotBeforeUtc = null;
         Touch(source);
         await SaveAsync(ct);
     }

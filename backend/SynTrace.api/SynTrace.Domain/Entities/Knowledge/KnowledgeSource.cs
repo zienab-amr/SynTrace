@@ -9,7 +9,7 @@ public enum KnowledgeMeetingMode { Online = 1, InPerson = 2 }
 [JsonConverter(typeof(JsonStringEnumConverter<KnowledgeMeetingSourceType>))]
 public enum KnowledgeMeetingSourceType { ManualNotes = 1, Transcript = 2, LiveTranscript = 3 }
 [JsonConverter(typeof(JsonStringEnumConverter<KnowledgeSourceStatus>))]
-public enum KnowledgeSourceStatus { PendingExtraction, ExtractionFailed, AwaitingReview, Published, Rejected }
+public enum KnowledgeSourceStatus { PendingExtraction, ExtractionFailed, AwaitingReview, Published, Rejected, Processing }
 [JsonConverter(typeof(JsonStringEnumConverter<KnowledgeEvidenceKind>))]
 public enum KnowledgeEvidenceKind { Requirement = 1, Decision = 2, ActionItem = 3, OpenQuestion = 4, Blocker = 5 }
 [JsonConverter(typeof(JsonStringEnumConverter<KnowledgeEvidenceDecision>))]
@@ -47,6 +47,9 @@ public sealed class KnowledgeSourceVersion
     public DateTime CreatedAtUtc { get; set; }
     public KnowledgeSourceStatus Status { get; set; }
     public string? FailureCode { get; set; }
+    public Guid? ExtractionAttemptId { get; set; }
+    public DateTime? ExtractionLeaseUntilUtc { get; set; }
+    public DateTime? ExtractionNotBeforeUtc { get; set; }
     public string? ReviewedByEmployeeId { get; set; }
     public DateTime? ReviewedAtUtc { get; set; }
     public List<KnowledgeEvidence> Evidence { get; set; } = [];
