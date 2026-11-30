@@ -127,6 +127,8 @@ namespace SynTrace.Infrastructure
             services.AddGitHubSync(configuration, runWorker: false);
             services.AddGitHubMessaging(configuration, runBackgroundJobs: false);
             services.AddScoped<ProjectIntegrationAccess>();
+            services.AddScoped<SynTrace.Application.Contracts.Authorization.IEffectivePermissionService,
+                SynTrace.Infrastructure.Services.Authorization.EffectivePermissionService>();
 
 
             services.AddScoped<IUnitOfWork, UnitOfWork>();
