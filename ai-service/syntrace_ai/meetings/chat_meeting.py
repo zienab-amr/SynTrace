@@ -88,8 +88,9 @@ class ChatMeetings:
     (Jira projects and the SynTrace projects the backend allows), `open_questions(ctx, project)` the
     questions earlier meetings left open."""
 
-    def __init__(self, run_query, live, projects, open_questions):
+    def __init__(self, run_query, live, projects, open_questions, check_cancel=None):
         self.run_query, self.live, self.projects, self.open_questions = run_query, live, projects, open_questions
+        self.check_cancel = check_cancel or (lambda: None)
 
     def _state(self, uid):
         rows = self.run_query("MATCH (c:ChatMeeting {uid: $uid}) RETURN c {.*} AS c", uid=uid)
@@ -131,8 +132,7 @@ class ChatMeetings:
             elif len(projects) == 1 and not NEW.search(message or ""):
                 project = next(iter(projects))
             else:
-                from syntrace_ai.assistant import cancel
-                cancel.check()
+                self.check_cancel()
                 self._save(uid, ctx, status=PENDING, transcript=stored, project_key=None, conversation_id=conversation,
                            arabic=ar)
                 return self._ask_project(named or sorted(projects), projects, NEW.search(message or ""), ar)
@@ -143,11 +143,9 @@ class ChatMeetings:
         else:   # a new meeting in this chat: its own live session
             count = ((state or {}).get("count") or 0) + 1
             session_id = f"chat-{uid.rsplit(':', 1)[-1]}-{count}"
-            from syntrace_ai.assistant import cancel
-            cancel.check()
+            self.check_cancel()
             self.live.start(ctx, session_id, project, title="Chat meeting", started_by=employee)
-        from syntrace_ai.assistant import cancel
-        cancel.check()
+        self.check_cancel()
         self._save(uid, ctx, status=LIVE, transcript=stored, project_key=project, session_id=session_id,
                    conversation_id=conversation, count=count, arabic=ar)
 
@@ -200,8 +198,7 @@ class ChatMeetings:
             wrap = self.live.wrap_up(ctx, session_id, stored)["suggestions"] if stored.strip() else []
         except MeetingError:
             wrap = []
-        from syntrace_ai.assistant import cancel
-        cancel.check()
+        self.check_cancel()
         ended = self.live.end(ctx, session_id, stored or None, meeting_date, employee)
         self._save(uid, ctx, status=ENDED, ended_at=_now(), source_id=ended.get("source_id"))
         lines = []
