@@ -8,6 +8,7 @@ import 'package:syntrace/core/theme/app_theme_extension.dart';
 import 'package:syntrace/features/settings/presentation/cubit/settings_cubit.dart';
 
 import 'profile_edit_dialog.dart';
+import 'workspace_access_summary.dart';
 
 class ProfileTab extends StatefulWidget {
   const ProfileTab({super.key});
@@ -131,7 +132,9 @@ class _ProfileTabState extends State<ProfileTab> {
                 const SizedBox(height: 18),
                 _ProfileField(
                   label: 'Organization',
-                  value: user.companyName ?? '',
+                  value: user.companyName?.trim().isNotEmpty == true
+                      ? user.companyName!
+                      : 'Organization name not provided by server',
                 ),
               ],
             ),
@@ -147,11 +150,17 @@ class _ProfileTabState extends State<ProfileTab> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (final role in user.roleNames) Chip(label: Text(role)),
+                    for (final role in user.roleNames)
+                      Chip(label: Text(workspaceRoleLabel(role))),
                   ],
                 ),
                 if (user.roleNames.isEmpty)
                   const Text('No verified roles available.'),
+                const SizedBox(height: 20),
+                WorkspaceAccessSummary(
+                  key: ValueKey((user.tenantId, user.id, user.roleNames.join('|'))),
+                  user: user,
+                ),
               ],
             ),
             const SizedBox(height: 24),
