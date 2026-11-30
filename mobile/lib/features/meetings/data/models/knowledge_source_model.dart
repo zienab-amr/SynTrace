@@ -49,8 +49,26 @@ enum KnowledgeMeetingMode {
 // Processing Status
 // ═══════════════════════════════════════════
 
+enum KnowledgeMeetingSourceType {
+  manualNotes('ManualNotes', 'Manual notes'),
+  transcript('Transcript', 'Transcript'),
+  liveTranscript('LiveTranscript', 'Live transcript');
+
+  final String value;
+  final String label;
+  const KnowledgeMeetingSourceType(this.value, this.label);
+
+  static KnowledgeMeetingSourceType? fromJson(dynamic value) {
+    for (final item in values) {
+      if (item.value.toLowerCase() == value?.toString().toLowerCase()) return item;
+    }
+    return null;
+  }
+}
+
 enum KnowledgeSourceStatus {
   pendingExtraction('PendingExtraction'),
+  processing('Processing'),
   extractionFailed('ExtractionFailed'),
   awaitingReview('AwaitingReview'),
   published('Published'),
@@ -71,7 +89,9 @@ enum KnowledgeSourceStatus {
   String get label {
     switch (this) {
       case pendingExtraction:
-        return 'Processing';
+        return 'Waiting for processing';
+      case processing:
+        return 'AI is analyzing';
       case extractionFailed:
         return 'Processing Failed';
       case awaitingReview:
@@ -85,7 +105,7 @@ enum KnowledgeSourceStatus {
     }
   }
 
-  bool get isProcessing => this == pendingExtraction;
+  bool get isProcessing => this == pendingExtraction || this == processing;
 
   bool get canRetry => this == extractionFailed;
 
@@ -168,6 +188,9 @@ class KnowledgeSourceSummary extends Equatable {
   final int version;
   final int? publishedVersion;
   final KnowledgeSourceStatus status;
+  final KnowledgeMeetingMode? meetingMode;
+  final DateTime? meetingAt;
+  final KnowledgeMeetingSourceType? meetingSourceType;
 
   const KnowledgeSourceSummary({
     required this.id,
@@ -178,6 +201,9 @@ class KnowledgeSourceSummary extends Equatable {
     required this.version,
     this.publishedVersion,
     required this.status,
+    this.meetingMode,
+    this.meetingAt,
+    this.meetingSourceType,
   });
 
   factory KnowledgeSourceSummary.fromJson(Map<String, dynamic> json) {
@@ -190,6 +216,9 @@ class KnowledgeSourceSummary extends Equatable {
       version: (json['version'] as num).toInt(),
       publishedVersion: (json['publishedVersion'] as num?)?.toInt(),
       status: KnowledgeSourceStatus.fromJson(json['status']),
+      meetingMode: KnowledgeMeetingMode.fromJson(json['meetingMode']),
+      meetingAt: DateTime.tryParse(json['meetingAt']?.toString() ?? ''),
+      meetingSourceType: KnowledgeMeetingSourceType.fromJson(json['meetingSourceType']),
     );
   }
 
@@ -211,6 +240,9 @@ class KnowledgeSourceSummary extends Equatable {
     version,
     publishedVersion,
     status,
+    meetingMode,
+    meetingAt,
+    meetingSourceType,
   ];
 }
 
@@ -286,6 +318,7 @@ class KnowledgeSourceDetails extends Equatable {
   final String? sourceText;
   final List<KnowledgeEvidenceModel> evidence;
   final String? failureCode;
+  final KnowledgeMeetingSourceType? meetingSourceType;
 
   const KnowledgeSourceDetails({
     required this.source,
@@ -295,17 +328,18 @@ class KnowledgeSourceDetails extends Equatable {
     this.sourceText,
     this.evidence = const [],
     this.failureCode,
+    this.meetingSourceType,
   });
 
   factory KnowledgeSourceDetails.fromJson(Map<String, dynamic> json) {
+    final source = KnowledgeSourceSummary.fromJson(
+      Map<String, dynamic>.from(json['source'] as Map),
+    );
     return KnowledgeSourceDetails(
-      source: KnowledgeSourceSummary.fromJson(
-        Map<String, dynamic>.from(json['source'] as Map),
-      ),
-      meetingMode: KnowledgeMeetingMode.fromJson(json['meetingMode']),
-      meetingAt: json['meetingAt'] == null
-          ? null
-          : DateTime.tryParse(json['meetingAt'] as String),
+      source: source,
+      meetingMode: KnowledgeMeetingMode.fromJson(json['meetingMode']) ?? source.meetingMode,
+      meetingAt: DateTime.tryParse(json['meetingAt']?.toString() ?? '') ?? source.meetingAt,
+      meetingSourceType: KnowledgeMeetingSourceType.fromJson(json['meetingSourceType']) ?? source.meetingSourceType,
       fileName: json['fileName'] as String?,
       sourceText: json['sourceText'] as String?,
       evidence: (json['evidence'] as List? ?? [])
@@ -345,6 +379,9 @@ class KnowledgeSourceDetails extends Equatable {
       case 'ExtractionUnavailable':
         return 'AI extraction is temporarily unavailable. '
             'Please try again later.';
+
+      case 'RateLimited':
+        return 'AI processing is temporarily rate limited. Please try again later.';
 
       case 'TimedOut':
         return 'AI processing took too long. '
@@ -391,12 +428,77 @@ class KnowledgeSourceDetails extends Equatable {
     sourceText,
     evidence,
     failureCode,
+    meetingSourceType,
   ];
 }
 
 // ═══════════════════════════════════════════
 // Create Knowledge Source Request
 // ═══════════════════════════════════════════
+
+class MeetingListFilters extends Equatable {
+  final KnowledgeSourceStatus? status;
+  final KnowledgeMeetingMode? mode;
+  final KnowledgeMeetingSourceType? sourceType;
+  final DateTime? from;
+  final DateTime? toExclusive;
+
+  const MeetingListFilters({
+    this.status,
+    this.mode,
+    this.sourceType,
+    this.from,
+    this.toExclusive,
+  });
+
+  bool get isActive => status != null || mode != null || sourceType != null ||
+      from != null || toExclusive != null;
+
+  bool matches(KnowledgeSourceSummary meeting) {
+    if (!meeting.isMeeting || (status != null && meeting.status != status) ||
+        (mode != null && meeting.meetingMode != mode) ||
+        (sourceType != null && meeting.meetingSourceType != sourceType)) {
+      return false;
+    }
+    final date = meeting.meetingAt;
+    if (from != null && (date == null || date.isBefore(from!))) return false;
+    if (toExclusive != null && (date == null || !date.isBefore(toExclusive!))) {
+      return false;
+    }
+    return true;
+  }
+
+  @override
+  List<Object?> get props => [status, mode, sourceType, from, toExclusive];
+}
+
+// Separate from creation: a version inherits its source scope on the server.
+class AddKnowledgeVersionRequest {
+  final int expectedVersion;
+  final String title;
+  final String? text;
+  final KnowledgeMeetingMode? meetingMode;
+  final DateTime? meetingAt;
+  final KnowledgeMeetingSourceType? meetingSourceType;
+
+  const AddKnowledgeVersionRequest({
+    required this.expectedVersion,
+    required this.title,
+    this.text,
+    this.meetingMode,
+    this.meetingAt,
+    this.meetingSourceType,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'expectedVersion': expectedVersion,
+    'title': title.trim(),
+    'text': text?.trim(),
+    'meetingMode': meetingMode?.value,
+    'meetingAt': meetingAt?.toUtc().toIso8601String(),
+    'meetingSourceType': meetingSourceType?.value,
+  };
+}
 
 class CreateKnowledgeSourceRequest {
   final String clientId;
@@ -406,6 +508,7 @@ class CreateKnowledgeSourceRequest {
   final String? text;
   final KnowledgeMeetingMode? meetingMode;
   final DateTime? meetingAt;
+  final KnowledgeMeetingSourceType? meetingSourceType;
 
   const CreateKnowledgeSourceRequest({
     required this.clientId,
@@ -415,6 +518,7 @@ class CreateKnowledgeSourceRequest {
     this.text,
     this.meetingMode,
     this.meetingAt,
+    this.meetingSourceType,
   });
 
   Map<String, dynamic> toJson() {
@@ -426,6 +530,7 @@ class CreateKnowledgeSourceRequest {
       'text': text?.trim(),
       'meetingMode': meetingMode?.value,
       'meetingAt': meetingAt?.toUtc().toIso8601String(),
+      if (meetingSourceType != null) 'meetingSourceType': meetingSourceType!.value,
     };
   }
 }

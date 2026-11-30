@@ -42,6 +42,7 @@ class _CreateMeetingScreenState extends State<CreateMeetingScreen> {
   MeetingPointType _selectedType = MeetingPointType.note;
 
   KnowledgeMeetingMode _meetingMode = KnowledgeMeetingMode.online;
+  KnowledgeMeetingSourceType _meetingSourceType = KnowledgeMeetingSourceType.manualNotes;
 
   String? _selectedClientId;
 
@@ -133,7 +134,8 @@ class _CreateMeetingScreenState extends State<CreateMeetingScreen> {
     final transcript = _contentController.text.trim();
 
     if (transcript.isNotEmpty) {
-      buffer.writeln('Meeting Transcript:');
+      buffer.writeln(_meetingSourceType == KnowledgeMeetingSourceType.transcript
+          ? 'Meeting Transcript:' : 'Meeting Notes:');
       buffer.writeln(transcript);
     }
 
@@ -181,6 +183,7 @@ class _CreateMeetingScreenState extends State<CreateMeetingScreen> {
       text: sourceText,
       meetingMode: _meetingMode,
       meetingAt: _meetingDate,
+      meetingSourceType: _meetingSourceType,
     );
 
     final result = await cubit.createMeeting(request);
@@ -301,6 +304,24 @@ class _CreateMeetingScreenState extends State<CreateMeetingScreen> {
 
                     const SizedBox(height: 16),
 
+                    DropdownButtonFormField<KnowledgeMeetingSourceType>(
+                      initialValue: _meetingSourceType,
+                      decoration: const InputDecoration(
+                        labelText: 'Content source',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        for (final type in const [
+                          KnowledgeMeetingSourceType.manualNotes,
+                          KnowledgeMeetingSourceType.transcript,
+                        ])
+                          DropdownMenuItem(value: type, child: Text(type.label)),
+                      ],
+                      onChanged: isSaving ? null : (value) {
+                        if (value != null) setState(() => _meetingSourceType = value);
+                      },
+                    ),
+                    const SizedBox(height: 16),
                     MeetingDateSelector(
                       value: _meetingDate,
                       enabled: !isSaving,

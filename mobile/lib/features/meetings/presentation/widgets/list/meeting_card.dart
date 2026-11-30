@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:syntrace/core/theme/app_colors.dart';
 import '../../../data/models/knowledge_source_model.dart';
 import '../meeting_status_badge.dart';
@@ -128,6 +129,21 @@ class MeetingCard extends StatelessWidget {
 
               const SizedBox(height: 12),
 
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  Text(meeting.meetingMode == null ? 'Mode unspecified' :
+                      meeting.meetingMode == KnowledgeMeetingMode.online ? 'Online' : 'In person',
+                      style: theme.textTheme.bodySmall),
+                  Text(meeting.meetingSourceType?.label ?? 'Source unspecified',
+                      style: theme.textTheme.bodySmall),
+                  if (meeting.meetingAt != null)
+                    Text(DateFormat.yMMMd().add_jm().format(meeting.meetingAt!.toLocal()),
+                        style: theme.textTheme.bodySmall),
+                ],
+              ),
+              const SizedBox(height: 12),
               MeetingStatusBadge(status: meeting.status),
             ],
           ),
