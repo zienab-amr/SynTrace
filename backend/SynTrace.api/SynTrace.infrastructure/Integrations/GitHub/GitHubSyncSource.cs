@@ -29,12 +29,12 @@ internal sealed class GitHubSyncSource(GitHubApiClient client, IOptions<GitHubSy
     internal sealed record SourcePage(IReadOnlyList<SourceItem> Items, bool HasNextPage);
     internal sealed record CodeSnapshot(IReadOnlyList<SourceItem> Items, int SkippedFiles, string[] PartialReasons);
 
-    public async Task<Repository?> OpenAsync(GitHubRepositoryBinding binding, CancellationToken ct)
+    public async Task<Repository?> OpenAsync(GitHubRepositoryBinding binding, CancellationToken ct, long? expectedAccountId = null)
     {
         // The wide installation token is used only to check membership, not to read repository content.
         var installationToken = await client.GetInstallationTokenAsync(binding.InstallationId, null, ct);
         var grant = await FindGrantedRepositoryAsync(binding.RepositoryId, installationToken, ct);
-        if (grant is null)
+        if (grant is null || (expectedAccountId is long accountId && grant.Value.Child("owner").Number("id") != accountId))
             return null;
 
         var token = await client.GetInstallationTokenAsync(binding.InstallationId, binding.RepositoryId, ct);

@@ -13,9 +13,15 @@ public sealed record GitHubCallbackResponse(string Status, string? CompletionId,
 public sealed record GitHubInstallationOption(long InstallationId, long AccountId, string AccountLogin, string AccountType, int? RepositoryCount);
 public sealed record GitHubPendingConnection(string Kind, string GitHubLogin, IReadOnlyList<GitHubInstallationOption> Installations);
 public sealed record GitHubRepositoryOption(long RepositoryId, string Owner, string Name, string FullName, string? DefaultBranch, bool IsPrivate);
-public sealed record GitHubCompanyStatus(bool Connected, long? InstallationId, string? AccountLogin, bool Suspended);
+public sealed record GitHubCompanyStatus(bool Connected, long? InstallationId, string? AccountLogin, bool Suspended)
+{
+    public string? CleanupStatus { get; init; }
+}
 public sealed record GitHubEmployeeStatus(bool Connected, long? GitHubUserId, string? GitHubLogin);
-public sealed record GitHubProjectStatus(string ProjectId, string? BindingId, long? RepositoryId, string? FullName, string? DefaultBranch, string SyncStatus, DateTime? LastSuccessAtUtc);
+public sealed record GitHubProjectStatus(string ProjectId, string? BindingId, long? RepositoryId, string? FullName, string? DefaultBranch, string SyncStatus, DateTime? LastSuccessAtUtc)
+{
+    public string? CleanupStatus { get; init; }
+}
 
 public interface IGitHubOAuthService
 {

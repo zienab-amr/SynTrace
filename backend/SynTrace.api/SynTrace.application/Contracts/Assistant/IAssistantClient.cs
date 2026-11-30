@@ -18,6 +18,7 @@ public sealed record AssistantProjectScope(IReadOnlyList<string> JiraKeys, IRead
     public string? EmployeeDisplayName { get; init; }
     public long? GitHubUserId { get; init; }
     public string? GitHubLogin { get; init; }
+    public IReadOnlyList<string> AllowedGitHubBindingIds { get; init; } = [];
     public MeetingAssistantPermissions? MeetingPermissions { get; init; }
     public IReadOnlyList<string> MeetingProjectIds => JiraKeys.Concat(SynTraceProjectIds)
         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();

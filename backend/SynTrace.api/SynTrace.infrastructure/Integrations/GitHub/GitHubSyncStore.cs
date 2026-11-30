@@ -10,7 +10,7 @@ namespace SynTrace.Infrastructure.Integrations.GitHub;
 
 internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationReconciler installations) : IGitHubSyncTrigger
 {
-    private const string RevokedEvent = "github.repository.revoked";
+    private const string RevokedEvent = GitHubRevocation.EventType;
 
     internal sealed record Work(string BindingId, string Token);
     internal sealed record Job(GitHubRepositoryBinding Binding, GitHubRepositorySync State, GitHubConnection? Connection);
@@ -24,12 +24,13 @@ internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationRe
     public async Task RequestSyncAsync(
         string companyId, long installationId, long? repositoryId, string eventName, string? action, CancellationToken ct)
     {
-        if (eventName == "installation")
+        if (eventName is "installation" or "installation_repositories")
         {
             var connection = await Connections.IgnoreQueryFilters().AsNoTracking().SingleOrDefaultAsync(c =>
                 c.CompanyId == companyId && c.InstallationId == installationId && c.IsActive, ct);
-            if (connection is not null)
-                await installations.ReconcileAsync(connection, ct);
+            if (connection is not null && await installations.ReconcileAsync(connection, ct) &&
+                eventName == "installation_repositories")
+                await installations.ReconcileRepositoriesAsync(companyId, installationId, ct);
         }
         var now = DateTime.UtcNow;
         var bindingIds = Bindings.IgnoreQueryFilters()
@@ -218,19 +219,7 @@ internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationRe
         if (state is null || binding is null)
             return;
 
-        await Items.Where(x => x.BindingId == binding.Id).ExecuteDeleteAsync(ct);
-        await Outbox.Where(x => x.BindingId == binding.Id).ExecuteDeleteAsync(ct);
-
-        var now = DateTime.UtcNow;
-        binding.IsActive = false;
-        binding.UpdatedAt = now;
-        state.Revoked = true;
-        state.Phase = "revoked";
-        state.CompletedVersion = state.RequestedVersion;
-        state.LastFailure = null;
-        ClearLease(state);
-        AddOutbox(state, binding, RevokedEvent, binding.Id, "{}", now);
-        await db.SaveChangesAsync(ct);
+        await GitHubRevocation.RevokeAsync(db, Bindings.IgnoreQueryFilters().Where(b => b.Id == work.BindingId), ct);
         await transaction.CommitAsync(ct);
     }
 

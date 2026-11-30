@@ -155,7 +155,11 @@ public sealed class GitHubOAuthService(
         var connection = await db.Set<GitHubConnection>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.CompanyId == tenant.CompanyId, ct);
         return new GitHubCompanyStatus(connection is { IsActive: true, IsSuspended: false },
-            connection?.InstallationId, connection?.GitHubAccountLogin, connection?.IsSuspended == true);
+            connection?.InstallationId, connection?.GitHubAccountLogin, connection?.IsSuspended == true)
+        {
+            CleanupStatus = await GitHubRevocation.StatusAsync(db,
+                db.Set<GitHubRepositoryBinding>().Where(x => x.CompanyId == tenant.CompanyId), ct)
+        };
     }
 
     public async Task<GitHubEmployeeStatus> EmployeeStatusAsync(CancellationToken ct)
@@ -172,16 +176,22 @@ public sealed class GitHubOAuthService(
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         await EnsureActorAsync(company, employee.EmployeeId, OAuthStatePurpose.Company, ct);
         var connection = await db.Set<GitHubConnection>().SingleOrDefaultAsync(x => x.CompanyId == company, ct);
-        if (connection is null)
-            return;
-
         var now = DateTime.UtcNow;
-        connection.IsActive = false;
-        connection.IsSuspended = false;
-        connection.UpdatedAt = now;
-        await db.Set<GitHubRepositoryBinding>()
-            .Where(x => x.CompanyId == company && x.InstallationId == connection.InstallationId && x.IsActive)
-            .ExecuteUpdateAsync(set => set.SetProperty(x => x.IsActive, false).SetProperty(x => x.UpdatedAt, now), ct);
+        // A confirmation opened before disconnect must not silently reconnect the company.
+        await db.OAuthStates.Where(x => x.CompanyId == company && x.Provider == IntegrationProvider.GitHub &&
+                x.Purpose == OAuthStatePurpose.Company && x.ConsumedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.ConsumedAt, now)
+                .SetProperty(x => x.EncryptedCodeVerifier, (string?)null), ct);
+        await db.Set<GitHubOAuthCompletion>().Where(x => x.CompanyId == company &&
+                x.Purpose == OAuthStatePurpose.Company).ExecuteDeleteAsync(ct);
+        if (connection is not null)
+        {
+            connection.IsActive = false;
+            connection.IsSuspended = false;
+            connection.UpdatedAt = now;
+        }
+        await GitHubRevocation.RevokeAsync(db, db.Set<GitHubRepositoryBinding>()
+            .Where(x => x.CompanyId == company && x.IsActive), ct);
         await SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
     }
@@ -218,12 +228,14 @@ public sealed class GitHubOAuthService(
 
         var binding = await db.Set<GitHubRepositoryBinding>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.CompanyId == company && x.ProjectId == projectId && x.IsActive, ct);
+        var cleanup = await GitHubRevocation.StatusAsync(db, db.Set<GitHubRepositoryBinding>()
+            .Where(x => x.CompanyId == company && x.ProjectId == projectId), ct);
         if (binding is null)
-            return new GitHubProjectStatus(projectId, null, null, null, null, "not-mapped", null);
+            return new GitHubProjectStatus(projectId, null, null, null, null, "not-mapped", null) { CleanupStatus = cleanup };
         var activeConnection = await db.Set<GitHubConnection>().AnyAsync(x =>
             x.CompanyId == company && x.InstallationId == binding.InstallationId && x.IsActive && !x.IsSuspended, ct);
         if (!activeConnection)
-            return new GitHubProjectStatus(projectId, null, null, null, null, "unavailable", null);
+            return new GitHubProjectStatus(projectId, null, null, null, null, "unavailable", null) { CleanupStatus = cleanup };
 
         var status = await db.Set<GitHubRepositorySync>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.BindingId == binding.Id, ct);
@@ -233,7 +245,7 @@ public sealed class GitHubOAuthService(
             : status.LastSuccessAtUtc is not null ? "synced"
             : "pending";
         return new GitHubProjectStatus(projectId, binding.Id, binding.RepositoryId, binding.FullName,
-            binding.DefaultBranch, state, status?.LastSuccessAtUtc);
+            binding.DefaultBranch, state, status?.LastSuccessAtUtc) { CleanupStatus = cleanup };
     }
 
     public async Task<GitHubProjectStatus> MapRepositoryAsync(string projectId, long repositoryId, CancellationToken ct)
@@ -297,10 +309,11 @@ public sealed class GitHubOAuthService(
         if (await access.ReadProjectAsync(company, employee.EmployeeId, projectId, ct) is null)
             throw new GitHubIntegrationException("Project was not found.", 404);
 
-        var now = DateTime.UtcNow;
-        await db.Set<GitHubRepositoryBinding>()
-            .Where(x => x.CompanyId == company && x.ProjectId == projectId && x.IsActive)
-            .ExecuteUpdateAsync(set => set.SetProperty(x => x.IsActive, false).SetProperty(x => x.UpdatedAt, now), ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await EnsureActorAsync(company, employee.EmployeeId, OAuthStatePurpose.Company, ct);
+        await GitHubRevocation.RevokeAsync(db, db.Set<GitHubRepositoryBinding>()
+            .Where(x => x.CompanyId == company && x.ProjectId == projectId && x.IsActive), ct);
+        await transaction.CommitAsync(ct);
     }
 
     public async Task RequestProjectSyncAsync(string projectId, CancellationToken ct)
@@ -374,10 +387,9 @@ public sealed class GitHubOAuthService(
 
         if (choice.VerifiedRepositoryIds is { } repositoryIds)
         {
-            await db.Set<GitHubRepositoryBinding>()
+            await GitHubRevocation.RevokeAsync(db, db.Set<GitHubRepositoryBinding>()
                 .Where(x => x.CompanyId == pending.CompanyId && x.InstallationId == choice.Id &&
-                    x.IsActive && !repositoryIds.Contains(x.RepositoryId))
-                .ExecuteUpdateAsync(set => set.SetProperty(x => x.IsActive, false).SetProperty(x => x.UpdatedAt, now), ct);
+                    x.IsActive && !repositoryIds.Contains(x.RepositoryId)), ct);
         }
     }
 

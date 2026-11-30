@@ -57,7 +57,7 @@ internal sealed class GitHubSyncWorkStep(GitHubSyncStore store, GitHubSyncSource
                 await store.RevokeAsync(work, ct);
                 return true;
             }
-            var repository = await source.OpenAsync(job.Binding, ct);
+            var repository = await source.OpenAsync(job.Binding, ct, job.Connection!.GitHubAccountId);
             if (repository is null)
             {
                 await store.RevokeAsync(work, ct);
@@ -154,7 +154,7 @@ internal sealed class GitHubSyncWorkStep(GitHubSyncStore store, GitHubSyncSource
 
                 var previous = await store.GetCodeAsync(work.BindingId, ct);
                 var snapshot = await source.ReadCodeSnapshotAsync(repo, previous, ct);
-                var current = await source.OpenAsync(job.Binding, ct);
+                var current = await source.OpenAsync(job.Binding, ct, job.Connection!.GitHubAccountId);
                 if (current is null)
                 {
                     await store.RevokeAsync(work, ct);

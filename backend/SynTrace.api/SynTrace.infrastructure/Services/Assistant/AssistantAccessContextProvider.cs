@@ -4,6 +4,7 @@ using SynTrace.Application.Contracts.Assistant;
 using SynTrace.Application.Contracts.Meetings;
 using SynTrace.Application.Contracts.Repositories;
 using SynTrace.Infrastructure.Options;
+using SynTrace.Domain.Entities.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
 
 namespace SynTrace.Infrastructure.Services.Assistant;
@@ -40,7 +41,16 @@ public sealed class AssistantAccessContextProvider(
             return new AssistantAccessContext(new([], []), null, false);
 
         var jiraAccountId = identity.JiraAccountId;
-        scope = scope with { GitHubUserId = identity.GitHubUserId, GitHubLogin = identity.GitHubLogin };
+        var githubBindings = await (from binding in db.Set<GitHubRepositoryBinding>().AsNoTracking()
+            join connection in db.Set<GitHubConnection>().AsNoTracking() on binding.CompanyId equals connection.CompanyId
+            join state in db.Set<GitHubRepositorySync>().AsNoTracking() on binding.Id equals state.BindingId
+            where binding.CompanyId == companyId && scope.SynTraceProjectIds.Contains(binding.ProjectId) &&
+                binding.IsActive && connection.InstallationId == binding.InstallationId &&
+                connection.IsActive && !connection.IsSuspended && !state.Revoked
+            orderby binding.Id
+            select binding.Id).ToArrayAsync(ct);
+        scope = scope with { GitHubUserId = identity.GitHubUserId, GitHubLogin = identity.GitHubLogin,
+            AllowedGitHubBindingIds = githubBindings };
 
         if (!options.Value.EnableMeetingContract)
             return new AssistantAccessContext(scope, jiraAccountId, true);
