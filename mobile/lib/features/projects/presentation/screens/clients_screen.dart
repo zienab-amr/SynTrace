@@ -205,25 +205,30 @@ class _ClientsViewState extends State<_ClientsView>
                     )
                   : items.isEmpty
                   ? const Center(child: Text('No matching clients'))
-                  : ListView.builder(
-                      itemCount: items.length,
-                      itemBuilder: (context, i) {
+                   : LayoutBuilder(builder: (context, constraints) {
+                      Widget tile(int i) {
                         final item = items[i];
                         return Card(
                           child: ListTile(
                             leading: const Icon(Icons.business_outlined),
-                            title: Text(item.name),
-                            subtitle: Text(
-                              item.email ??
-                                  item.phoneNumber ??
-                                  'No contact information',
-                            ),
+                            title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(item.email ?? item.phoneNumber ?? 'No contact information',
+                                maxLines: 2, overflow: TextOverflow.ellipsis),
                             trailing: Text(item.status.name),
-                            onTap: () =>
-                                _open(item, state.cached || state.loading),
+                            onTap: () => _open(item, state.cached || state.loading),
                           ),
                         );
-                      },
+                      }
+                      if (constraints.maxWidth >= 760 && MediaQuery.textScalerOf(context).scale(14) <= 18) {
+                        return GridView.builder(
+                          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 460, mainAxisExtent: 100,
+                            mainAxisSpacing: 8, crossAxisSpacing: 8),
+                          itemCount: items.length, itemBuilder: (_, i) => tile(i),
+                        );
+                      }
+                      return ListView.builder(itemCount: items.length, itemBuilder: (_, i) => tile(i));
+                    }
                     ),
             ),
           ],
