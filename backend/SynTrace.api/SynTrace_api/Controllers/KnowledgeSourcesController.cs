@@ -10,6 +10,7 @@ namespace SynTrace.Api.Controllers;
 
 [ApiController]
 [Authorize]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Route("api/knowledge/sources")]
 public sealed class KnowledgeSourcesController(KnowledgeSourceService sources) : ControllerBase
 {
@@ -49,9 +50,10 @@ public sealed class KnowledgeSourcesController(KnowledgeSourceService sources) :
         [FromQuery, StringLength(450)] string? projectId, [FromQuery, Range(0, int.MaxValue)] int skip = 0,
         [FromQuery, Range(1, 100)] int take = 20, CancellationToken ct = default,
         [FromQuery] KnowledgeSourceKind? kind = null, [FromQuery] KnowledgeSourceStatus? status = null,
-        [FromQuery] DateTimeOffset? meetingFrom = null, [FromQuery] DateTimeOffset? meetingTo = null) =>
+        [FromQuery] DateTimeOffset? meetingFrom = null, [FromQuery] DateTimeOffset? meetingTo = null,
+        [FromQuery] KnowledgeMeetingMode? meetingMode = null, [FromQuery] KnowledgeMeetingSourceType? meetingSourceType = null) =>
         RunAsync(async () => Ok(await sources.ListAsync(clientId, projectId, skip, take, ct,
-            kind, status, meetingFrom, meetingTo)));
+            kind, status, meetingFrom, meetingTo, meetingMode, meetingSourceType)));
 
     [HttpGet("{id:guid}")]
     public Task<IActionResult> Read(Guid id, [FromQuery, Range(1, int.MaxValue)] int? version, CancellationToken ct) =>

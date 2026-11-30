@@ -27,7 +27,9 @@ public sealed class AddKnowledgeVersionRequest
 
 public sealed record KnowledgeContent(string MediaType, string? Text, byte[]? Pdf, string? FileName);
 public sealed record KnowledgeSourceSummary(Guid Id, string ClientId, string? ProjectId, KnowledgeSourceKind Kind,
-    string Title, int Version, int? PublishedVersion, KnowledgeSourceStatus Status);
+    string Title, int Version, int? PublishedVersion, KnowledgeSourceStatus Status,
+    KnowledgeMeetingMode? MeetingMode = null, DateTimeOffset? MeetingAt = null,
+    KnowledgeMeetingSourceType? MeetingSourceType = null);
 public sealed record KnowledgeEvidenceView(Guid Id, KnowledgeEvidenceKind Kind, string Text, string Quote,
     int QuoteOffset, KnowledgeEvidenceDecision Decision);
 public sealed record KnowledgeSourceView(KnowledgeSourceSummary Source, KnowledgeMeetingMode? MeetingMode,

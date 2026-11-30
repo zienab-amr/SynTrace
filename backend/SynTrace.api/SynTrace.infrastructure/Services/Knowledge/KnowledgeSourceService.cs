@@ -75,11 +75,14 @@ public sealed class KnowledgeSourceService(
 
     public async Task<IReadOnlyList<KnowledgeSourceSummary>> ListAsync(string? clientId, string? projectId,
         int skip, int take, CancellationToken ct, KnowledgeSourceKind? kind = null,
-        KnowledgeSourceStatus? status = null, DateTimeOffset? meetingFrom = null, DateTimeOffset? meetingTo = null)
+        KnowledgeSourceStatus? status = null, DateTimeOffset? meetingFrom = null, DateTimeOffset? meetingTo = null,
+        KnowledgeMeetingMode? meetingMode = null, KnowledgeMeetingSourceType? meetingSourceType = null)
     {
         var actor = await GetActorAsync(ct);
-        if (kind.HasValue && !Enum.IsDefined(kind.Value) || status.HasValue && !Enum.IsDefined(status.Value))
-            throw Invalid("Invalid knowledge source kind or status.");
+        if ((kind.HasValue && !Enum.IsDefined(kind.Value)) || (status.HasValue && !Enum.IsDefined(status.Value)) ||
+            (meetingMode.HasValue && !Enum.IsDefined(meetingMode.Value)) ||
+            (meetingSourceType.HasValue && !Enum.IsDefined(meetingSourceType.Value)))
+            throw Invalid("Invalid knowledge source kind, status, meeting mode or meeting source type.");
         var fromUtc = meetingFrom?.ToUniversalTime();
         var toUtc = meetingTo?.ToUniversalTime();
         if (fromUtc.HasValue && toUtc.HasValue && fromUtc.Value >= toUtc.Value)
@@ -95,6 +98,8 @@ public sealed class KnowledgeSourceService(
                     && (projectId == null || s.ProjectId == projectId)
                     && (!kind.HasValue || s.Kind == kind.Value)
                     && (!status.HasValue || v.Status == status.Value)
+                    && (!meetingMode.HasValue || v.MeetingMode == meetingMode.Value)
+                    && (!meetingSourceType.HasValue || v.MeetingSourceType == meetingSourceType.Value)
                     && (!fromUtc.HasValue || v.MeetingAtUtc >= fromUtc.Value)
                     && (!toUtc.HasValue || v.MeetingAtUtc < toUtc.Value)
                     && (actor.Admin || (actor.CanReviewClient && s.ProjectId == null)
@@ -104,7 +109,8 @@ public sealed class KnowledgeSourceService(
                             ? s.CurrentVersion : s.PublishedVersion)
                   orderby s.UpdatedAtUtc descending, s.Id
                   select new KnowledgeSourceSummary(s.Id, s.ClientId, s.ProjectId, s.Kind, v.Title, v.Number,
-                      s.PublishedVersion, v.Status)).Skip(skip).Take(take).ToListAsync(ct);
+                      s.PublishedVersion, v.Status, v.MeetingMode, v.MeetingAtUtc, v.MeetingSourceType))
+                  .Skip(skip).Take(take).ToListAsync(ct);
     }
 
     public async Task<KnowledgeSourceView> ReadAsync(Guid id, int? version, CancellationToken ct)
@@ -441,7 +447,8 @@ public sealed class KnowledgeSourceService(
     }
 
     private static KnowledgeSourceSummary Summary(KnowledgeSource s, KnowledgeSourceVersion v) =>
-        new(s.Id, s.ClientId, s.ProjectId, s.Kind, v.Title, v.Number, s.PublishedVersion, v.Status);
+        new(s.Id, s.ClientId, s.ProjectId, s.Kind, v.Title, v.Number, s.PublishedVersion, v.Status,
+            v.MeetingMode, v.MeetingAtUtc, v.MeetingSourceType);
 
     private static KnowledgeSourceView View(KnowledgeSource s, KnowledgeSourceVersion v, bool canEdit) =>
         new(Summary(s, v), v.MeetingMode, v.MeetingAtUtc, v.FileName, canEdit ? v.Text : null,
