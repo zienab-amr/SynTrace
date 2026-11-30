@@ -2,60 +2,48 @@ import './integrations.css';
 
 function Status({ state, detail }) {
   const normalized = String(state || 'Unknown').toLowerCase();
-  const tone = normalized.includes('connected') && !normalized.includes('not connected') ? 'connected'
-    : normalized.includes('ready') || normalized.includes('available') ? 'ready'
-      : normalized.includes('required') || normalized.includes('unavailable') || normalized.includes('restricted') ? 'attention' : 'neutral';
-  return <span className={`st-integration-status st-integration-status--${tone}`} title={detail || state}>
-    <i aria-hidden="true" />{state || 'Status unavailable'}
-  </span>;
+  const tone = normalized.includes('failed') || normalized.includes('suspended') || normalized.includes('error') || normalized.includes('unavailable') ? 'attention' : normalized.includes('connected') && !normalized.includes('not connected') ? 'connected' : normalized.includes('running') || normalized.includes('available') || normalized.includes('registered') || normalized.includes('completed') ? 'ready' : 'neutral';
+  return <span className={`st-integration-status st-integration-status--${tone}`} title={detail || state}><i aria-hidden="true" />{state || 'Status unavailable'}</span>;
 }
-
 function BrandMark({ type }) {
-  if (type === 'github') return <span className="st-integration-brand st-integration-brand--github" aria-hidden="true"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.56.1.76-.24.76-.54v-2.08c-3.1.68-3.76-1.32-3.76-1.32-.5-1.29-1.24-1.63-1.24-1.63-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15 1 .1.76 2.16 3.2 1.62.1-.72.39-1.21.7-1.49-2.48-.28-5.09-1.24-5.09-5.53 0-1.22.44-2.22 1.15-3-.12-.28-.5-1.42.11-2.96 0 0 .94-.3 3.06 1.15a10.65 10.65 0 0 1 5.57 0c2.12-1.44 3.06-1.15 3.06-1.15.61 1.54.23 2.68.11 2.96.72.78 1.15 1.78 1.15 3 0 4.3-2.62 5.24-5.11 5.52.4.35.75 1.03.75 2.08v3.09c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z"/></svg></span>;
-  if (type === 'slack') return <span className="st-integration-brand st-integration-brand--slack" aria-hidden="true"><svg viewBox="0 0 24 24"><path fill="#36C5F0" d="M9.1 1.5a2 2 0 1 0 0 4h2v-2a2 2 0 0 0-2-2Z"/><path fill="#2EB67D" d="M14.9 1.5a2 2 0 1 0-4 0v2h2a2 2 0 0 0 2-2Z"/><path fill="#E01E5A" d="M22.5 9.1a2 2 0 1 0-4 0v2h2a2 2 0 0 0 2-2Z"/><path fill="#ECB22E" d="M22.5 14.9a2 2 0 1 0 0-4h-2v2a2 2 0 0 0 2 2Z"/><path fill="#36C5F0" d="M14.9 22.5a2 2 0 1 0 0-4h-2v2a2 2 0 0 0 2 2Z"/><path fill="#2EB67D" d="M9.1 22.5a2 2 0 1 0 4 0v-2h-2a2 2 0 0 0-2 2Z"/><path fill="#E01E5A" d="M1.5 14.9a2 2 0 1 0 4 0v-2h-2a2 2 0 0 0-2 2Z"/><path fill="#ECB22E" d="M1.5 9.1a2 2 0 1 0 0 4h2v-2a2 2 0 0 0-2-2Z"/></svg></span>;
-  if (type === 'jira') return <span className="st-integration-brand st-integration-brand--jira" aria-hidden="true"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M11.8 2 3 10.8a1.7 1.7 0 0 0 0 2.4l8.8 8.8 8.8-8.8a1.7 1.7 0 0 0 0-2.4L11.8 2Zm0 5.1 4.9 4.9-4.9 4.9-4.9-4.9 4.9-4.9Z"/></svg></span>;
-  return <span className="st-integration-brand st-integration-brand--notes" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 3.5h9l5 5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V3.5Z"/><path d="M14 3.5V9h5M8 13h8M8 17h8"/></svg></span>;
+  const paths = { github: 'M12 .9a11.1 11.1 0 0 0-3.51 21.63c.56.1.76-.24.76-.54v-2.08c-3.1.68-3.76-1.32-3.76-1.32-.5-1.29-1.24-1.63-1.24-1.63-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15 1 .1.76 2.16 3.2 1.62.1-.72.39-1.21.7-1.49-2.48-.28-5.09-1.24-5.09-5.53 0-1.22.44-2.22 1.15-3-.12-.28-.5-1.42.11-2.96 0 0 .94-.3 3.06 1.15a10.65 10.65 0 0 1 5.57 0c2.12-1.44 3.06-1.15 3.06-1.15.61 1.54.23 2.68.11 2.96.72.78 1.15 1.78 1.15 3 0 4.3-2.62 5.24-5.11 5.52.4.35.75 1.03.75 2.08v3.09c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z', jira: 'M11.8 2 3 10.8a1.7 1.7 0 0 0 0 2.4l8.8 8.8 8.8-8.8a1.7 1.7 0 0 0 0-2.4L11.8 2Zm0 5.1 4.9 4.9-4.9 4.9-4.9-4.9 4.9-4.9Z' };
+  return <span className={`st-integration-brand st-integration-brand--${type}`} aria-hidden="true"><svg viewBox="0 0 24 24"><path fill="currentColor" d={paths[type]}/></svg></span>;
 }
-
-function IntegrationCard({ type, eyebrow, title, description, state, detail, action, actionLabel, busy, secondary, secondaryLabel, disabled, note }) {
-  return <article className={`st-integration-card st-integration-card--${type}`}>
-    <div className="st-integration-card__top"><BrandMark type={type}/><Status state={state} detail={detail}/></div>
-    <div className="st-integration-card__copy"><span className="st-section-label">{eyebrow}</span><h2>{title}</h2><p>{description}</p></div>
-    {note && <div className="st-integration-note">{note}</div>}
-    <div className="st-integration-card__footer">
-      <button type="button" className="st-integration-primary" onClick={action} disabled={disabled || busy}>{busy ? 'Please wait…' : actionLabel}</button>
-      {secondary && <button type="button" className="st-integration-secondary" onClick={secondary} disabled={disabled}>{secondaryLabel}</button>}
-    </div>
-  </article>;
+function Card({ type, title, description, state, detail, action, actionLabel, busy, secondary, secondaryLabel, disabled, note }) {
+  return <article className={`st-integration-card st-integration-card--${type}`}><div className="st-integration-card__top"><BrandMark type={type}/><Status state={state} detail={detail}/></div><div className="st-integration-card__copy"><span className="st-section-label">{type === 'github' ? 'GITHUB' : 'ATLASSIAN JIRA'}</span><h2>{title}</h2><p>{description}</p></div>{note && <div className="st-integration-note">{note}</div>}<div className="st-integration-card__footer"><button type="button" className="st-integration-primary" onClick={action} disabled={disabled || busy}>{busy ? 'Please wait…' : actionLabel}</button>{secondary && <button type="button" className="st-integration-secondary" onClick={secondary} disabled={busy}>{secondaryLabel}</button>}</div></article>;
 }
-
-export default function IntegrationHub({ githubStatus, jiraStatus, githubBusy, jiraBusy, isAdmin, meetingCount, onConnectGitHub, onManageGitHub, onConnectJira, onSyncJira, onCreateMeeting, onViewMeetings, onSlackConnect }) {
-  const githubConnected = githubStatus?.connected === true && !githubStatus?.suspended;
-  const jiraConnected = jiraStatus?.connected === true;
-  const githubState = githubStatus?.suspended ? 'Installation suspended' : githubConnected ? 'Connected' : githubStatus?.connected === null ? 'Status unavailable' : 'Not connected';
-  const jiraState = jiraConnected ? 'Connected' : jiraStatus?.connected === null ? 'Status unavailable' : 'Not connected';
-
+function companyHealth(jira) {
+  if (!jira?.connected) return [{ label: 'Company Jira', value: jira?.connected === false ? 'Not connected' : 'Unavailable' }];
+  const sync = String(jira.syncStatus || '').toLowerCase();
+  const failed = Boolean(jira.lastSyncError) || sync.includes('fail') || sync.includes('error');
+  return [
+    { label: 'Jira account / site', value: 'Connected' },
+    { label: 'OAuth webhook', value: jira.webhookRegistered ? 'Registered' : 'Not registered' },
+    { label: 'Jira synchronization', value: failed ? `Error · ${jira.lastSyncError || jira.syncStatus}` : sync.includes('running') || sync.includes('pending') || sync.includes('progress') ? 'Running' : sync.includes('complete') || sync.includes('success') || jira.lastSyncedAt ? 'Completed' : 'Not started' },
+    { label: 'AI import', value: jira.aiImportPublishedAt ? `Queued · ${new Date(jira.aiImportPublishedAt).toLocaleString()}` : 'Not queued' },
+  ];
+}
+export default function IntegrationHub({ githubStatus, jiraStatus, githubBusy, jiraBusy, isAdmin, personalIdentities, personalBusy, onConnectPersonal, onDisconnectPersonal, meetingCount, onConnectGitHub, onAuthorizeCompanyGitHub, onManageGitHub, onConnectJira, onSyncJira, onCreateMeeting, onViewMeetings, onSlackConnect }) {
+  const personalGithub = personalIdentities?.github || null;
+  const personalJira = personalIdentities?.jira || null;
+  const jiraHealth = companyHealth(jiraStatus);
   return <div className="st-integrations-view st-view-enter">
-    <header className="st-integrations-heading">
-      <div><div className="st-breadcrumb"><span>Workspace</span><b>/</b><strong>Integrations</strong></div><span className="st-eyebrow">CONNECTED WORKFLOW</span><h1>Integrations</h1><p>Connect the tools your team already uses and bring project context into SynTrace.</p></div>
-      <div className="st-integrations-summary"><span className="st-integrations-summary__icon"><svg viewBox="0 0 24 24"><path d="M8 7V3m8 4V3M6 7h12v4a6 6 0 0 1-12 0V7Zm6 10v4"/></svg></span><span><strong>Workspace connections</strong><small>Secure, company-scoped integrations</small></span></div>
-    </header>
-
-    <section className="st-integrations-intro">
-      <div><span className="st-section-label">INTEGRATION DIRECTORY</span><h2>Bring your workflow together</h2><p>Authorize a service, choose what SynTrace can access, then manage synchronization from one place.</p></div>
-      <div className="st-integrations-intro__meta"><span><i/> OAuth-based connections</span><span><i/> Project-level access controls</span></div>
+    <header className="st-integrations-heading"><div><div className="st-breadcrumb"><span>Workspace</span><b>/</b><strong>Integrations</strong></div><span className="st-eyebrow">CONNECTED WORKFLOW</span><h1>Integrations</h1><p>Manage your own identities separately from organization-wide connections.</p></div><div className="st-integrations-summary"><span className="st-integrations-summary__icon">↗</span><span><strong>Identity & organization access</strong><small>Separate personal and company authorization</small></span></div></header>
+    <section className="st-integration-section"><div className="st-integration-section-heading"><div><span className="st-section-label">PERSONAL IDENTITY</span><h2>My Connected Accounts</h2><p>Link your own Jira and GitHub identity so SynTrace can resolve your personal activity.</p></div><Status state={personalIdentities ? 'Identity status loaded' : 'Identity status unavailable'}/></div>
+      <div className="st-integrations-grid">
+        <Card type="github" title="My GitHub Account" description="Connect your personal GitHub identity. Your organization installation and repository grants remain separate." state={personalGithub ? 'Connected' : personalIdentities ? 'Not connected' : 'Status unavailable'} detail={personalGithub?.login || ''} note={personalGithub ? `GitHub account · @${personalGithub.login || 'Connected'} · ID ${personalGithub.userId ?? '—'}` : 'Personal OAuth identity only; this does not grant repository or company installation access.'} action={() => onConnectPersonal('github')} actionLabel={personalGithub ? 'Account connected' : 'Connect GitHub'} secondary={personalGithub ? () => onDisconnectPersonal('github') : null} secondaryLabel="Disconnect" busy={personalBusy === 'github'} disabled={Boolean(personalGithub)}/>
+        <Card type="jira" title="My Jira Account" description="Connect your personal Atlassian identity to the Jira site already connected by your company." state={personalJira ? 'Connected' : personalIdentities ? 'Not connected' : 'Status unavailable'} detail={personalJira?.cloudId || ''} note={personalJira ? `Account ID · ${personalJira.accountId || '—'} · Site ${personalJira.cloudId || '—'}` : 'Uses the company Jira Cloud site; no second site-selection step is required.'} action={() => onConnectPersonal('jira')} actionLabel={personalJira ? 'Account connected' : 'Connect Jira'} secondary={personalJira ? () => onDisconnectPersonal('jira') : null} secondaryLabel="Disconnect" busy={personalBusy === 'jira'} disabled={Boolean(personalJira)}/>
+      </div>
+      {personalIdentities?.linkedTogether !== undefined && <p className="st-integration-footnote">Jira and GitHub identities {personalIdentities.linkedTogether ? 'are linked together.' : 'are not linked together yet.'}{personalIdentities.jiraIdentityAmbiguous ? ' Jira identity is ambiguous; check your account connection.' : ''}</p>}
     </section>
-
-    <div className="st-integrations-grid">
-      <IntegrationCard type="github" eyebrow="SOURCE CONTROL" title="GitHub" description="Connect your GitHub organization, select repositories for each project, and sync commits and pull requests into project context." state={githubState} detail={githubStatus?.accountLogin || githubStatus?.error} action={githubConnected ? onManageGitHub : onConnectGitHub} actionLabel={githubConnected ? 'Manage repositories' : 'Connect GitHub'} busy={githubBusy} disabled={!isAdmin || githubStatus?.suspended} note={githubStatus?.accountLogin ? `Connected account · ${githubStatus.accountLogin}` : 'GitHub App authorization · repository permissions are selected during installation'} />
-
-      <IntegrationCard type="slack" eyebrow="TEAM COMMUNICATION" title="Slack" description="Bring project conversations, decisions and team updates into a shared workspace context." state="Backend setup required" detail="Slack OAuth endpoints are not currently available" action={onSlackConnect} actionLabel="Unavailable" disabled note="Slack cannot be connected yet: the backend does not expose Slack OAuth, secure token storage, callbacks or event endpoints. This control will become active when that service is deployed." />
-
-      <IntegrationCard type="jira" eyebrow="PROJECT DELIVERY" title="Jira" description="Connect your Jira Cloud site and keep your SynTrace workspace aligned with delivery activity." state={jiraState} detail={jiraStatus?.error} action={jiraConnected ? onSyncJira : onConnectJira} actionLabel={jiraConnected ? 'Sync Jira' : 'Connect Jira'} busy={jiraBusy} disabled={!isAdmin} note={jiraStatus?.siteUrl || jiraStatus?.cloudName || 'Atlassian OAuth · company-level Jira site connection'} />
-
-      <IntegrationCard type="notes" eyebrow="AI KNOWLEDGE CAPTURE" title="Meeting Notes" description="Save original meeting notes, let the AI extract decisions and action items, then review and publish approved evidence." state={`${meetingCount} available`} detail="Knowledge Sources API" action={onCreateMeeting} actionLabel="New meeting note" secondary={onViewMeetings} secondaryLabel="View notes" note="AI extraction is processed by the knowledge worker. Review and publication follow your workspace permissions." />
-    </div>
-
-    <footer className="st-integrations-footnote"><span className="st-integrations-footnote__lock"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><p><strong>Your connections stay under your control.</strong> SynTrace uses backend-managed authorization and project permissions. Tokens are never stored in browser code.</p></footer>
+    {isAdmin && <section className="st-integration-section"><div className="st-integration-section-heading"><div><span className="st-section-label">ORGANIZATION ACCESS</span><h2>Organization Integrations</h2><p>Company-level OAuth connections and project repository mappings. These do not imply personal identity access.</p></div><Status state="Admin controls"/></div>
+      <div className="st-integrations-grid">
+        <Card type="github" title="Company GitHub App" description="Install SynTrace for the organization, then explicitly map approved repositories to projects." state={githubStatus?.suspended ? 'Installation suspended' : githubStatus?.connected ? 'Connected' : githubStatus?.connected === false ? 'Not connected' : 'Status unavailable'} detail={githubStatus?.error || githubStatus?.accountLogin} note={`${githubStatus?.accountLogin ? `Organization · ${githubStatus.accountLogin}. ` : ''}Company installation does not automatically authorize every repository or project.${githubStatus?.cleanupStatus ? ` Repository cleanup: ${githubStatus.cleanupStatus}.` : ''}`} action={githubStatus?.connected === true ? onManageGitHub : onConnectGitHub} actionLabel={githubStatus?.connected === true ? 'Manage repositories' : githubStatus?.connected === false ? 'Connect organization' : 'Status unavailable'} secondary={githubStatus?.connected === false ? onAuthorizeCompanyGitHub : null} secondaryLabel="Use existing installation" busy={githubBusy} disabled={githubStatus?.suspended || githubStatus?.connected == null}/>
+        <Card type="jira" title="Company Jira Site" description="Connect the organization Jira Cloud site and monitor webhook registration, synchronization and AI import separately." state={jiraStatus?.lastSyncError ? 'Connected · Sync error' : jiraStatus?.connected ? 'Connected' : jiraStatus?.connected === false ? 'Not connected' : 'Status unavailable'} detail={jiraStatus?.lastSyncError || jiraStatus?.error} note={jiraStatus?.siteUrl || jiraStatus?.site || jiraStatus?.cloudName || 'Company-scoped Atlassian OAuth'} action={jiraStatus?.connected === true ? onSyncJira : onConnectJira} actionLabel={jiraStatus?.connected === true ? 'Run Jira sync' : jiraStatus?.connected === false ? 'Connect company Jira' : 'Status unavailable'} busy={jiraBusy} disabled={jiraStatus?.connected == null}/>
+      </div>
+      {jiraHealth.length > 1 && <div className="st-integration-health">{jiraHealth.map((item) => <div key={item.label}><span>{item.label}</span><strong>{item.value}</strong></div>)}</div>}
+    </section>}
+    <section className="st-integration-section"><div className="st-integration-section-heading"><div><span className="st-section-label">KNOWLEDGE CAPTURE</span><h2>Meeting Notes</h2><p>Knowledge sources are processed and published according to backend permissions.</p></div><Status state={`${meetingCount} sources`}/></div><div className="st-integration-actions"><button className="st-integration-secondary" type="button" onClick={onCreateMeeting}>New meeting note</button><button className="st-integration-secondary" type="button" onClick={onViewMeetings}>Open Meeting AI</button></div></section>
+    <footer className="st-integrations-footnote"><p><strong>Security boundary:</strong> SynTrace's backend remains authoritative for authorization, repository visibility, personal identity matching and publishing permissions.</p></footer>
   </div>;
 }

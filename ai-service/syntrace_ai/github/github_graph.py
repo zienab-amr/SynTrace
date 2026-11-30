@@ -162,16 +162,41 @@ def _follow_project(tx, tenant, binding, repo, e, base):
     tx.run("MATCH (r:GitHubRepository {uid: $uid}) SET r.scope_version = $v", uid=repo, v=v)
 
 
+def ensure_binding_schema(session):
+    """One durable lock node per tenant and binding."""
+    session.run(
+        "CREATE CONSTRAINT github_binding_state_uid IF NOT EXISTS "
+        "FOR (s:GitHubBindingState) REQUIRE s.uid IS UNIQUE"
+    ).consume()
+
+
+def _lock_binding(tx, tenant, binding):
+    """Serialize events for the same binding across consumers."""
+    tx.run(
+        "MERGE (s:GitHubBindingState {uid: $uid}) "
+        "ON CREATE SET s.tenant_id = $t, s.binding_id = $b "
+        "SET s.lock_version = coalesce(s.lock_version, 0) + 1",
+        uid=uid(tenant, binding, "state"),
+        t=tenant,
+        b=binding,
+    ).consume()
+
+
 def apply_event(tx, raw):
     """Apply one event in one transaction. -> what happened: upserted, removed, stale, completed,
     revoked or ignored."""
     e = parse_event(raw)
     kind, tenant, binding, v = e["eventType"], e["companyId"], e["bindingId"], e["sourceVersion"]
     base = _base(e)
+
+    _lock_binding(tx, tenant, binding)
+
     revoked = tx.run("MATCH (m:GitHubRevoked {uid: $uid}) RETURN m.source_version AS v",
                      uid=uid(tenant, binding, "revoked")).single()
-    if revoked and revoked["v"] is not None and revoked["v"] >= v:
-        return "stale"            # older than the revocation: its data is already gone
+    if revoked is not None:
+        # Revocation is terminal for this binding generation.
+        # A higher sourceVersion cannot reactivate an old binding.
+        return "stale"
 
     if kind == "github.repository.revoked":
         tx.run("MATCH (n) WHERE n.tenant_id = $t AND n.binding_id = $b AND any(l IN labels(n) WHERE l IN $labels) "
@@ -292,13 +317,13 @@ def indexing_status(ctx, run_query):
     and how much is still waiting for embeddings. -> [{repo, status, ...}] where status is one of
     not_synced, embedding (still being indexed), partial (synced, some files skipped), ready."""
     projects = _projects(ctx)
-    if not projects:
+    if not projects or not _bindings(ctx):
         return []
     repos = run_query(
-        "MATCH (r:GitHubRepository) WHERE r.tenant_id = $t AND r.syntrace_project_id IN $projects "
+        "MATCH (r:GitHubRepository) WHERE r.tenant_id = $t AND r.syntrace_project_id IN $projects AND r.binding_id IN $bindings "
         "RETURN r.binding_id AS binding, r.full_name AS repo, r.last_sync_at AS last_sync, r.head_sha AS head, "
         "r.prepared_files AS prepared, r.skipped_files AS skipped, r.partial_reasons AS reasons ORDER BY r.full_name",
-        t=ctx.tenant_id, projects=projects)
+        t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx))
     if not repos:
         return []
     bindings = [r["binding"] for r in repos]
@@ -386,6 +411,11 @@ def _projects(ctx):
     return list(getattr(ctx, "syntrace_projects", ()) or ())
 
 
+def _bindings(ctx):
+    """Only repository bindings authorized by the backend."""
+    return sorted(set(ctx.allowed_github_binding_ids or ()))
+
+
 def _since(days):
     if not days:
         return None
@@ -418,13 +448,17 @@ def _number(value):
 
 
 def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=None, since_days=None, limit=10,
-             number=None, sha=None, repository=None, idle_days=None, from_date=None, to_date=None):
+             number=None, sha=None, repository=None, idle_days=None, from_date=None, to_date=None, author_id=None):
     """Pull requests and commits, newest first, in the asker's allowed SynTrace projects.
     -> {"pull_requests": [...], "commits": [...], "pr_total", "commit_total", "repos": [...]}"""
     projects = _projects(ctx)
     empty = {"pull_requests": [], "commits": [], "pr_total": 0, "commit_total": 0, "repos": []}
-    if not projects:
+    if not projects or not _bindings(ctx):
         return empty
+    if author_id is not None:
+        author_id = github_identity_id(author_id)
+        if author_id is None:
+            return empty
     key = (key or "").strip().upper() or None
     keys = None
     if key:
@@ -439,9 +473,10 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
               "number": _number(number),
               "sha": (sha or "").strip().lower() or None, "repo": (repository or "").strip().lower() or None,
               "idle_before": _since(idle_days), "from": _day(from_date), "to": _day(to_date, end=True)}
+    params["author_id"] = author_id
     if (from_date and not params["from"]) or (to_date and not params["to"]):
         return empty                              # a date it can't read: nothing rather than everything
-    params["bindings"] = None
+    params["bindings"] = _bindings(ctx)
     if not params["repo"] and params["text"] and params["text"].upper() in ctx.allowed_projects:
         # "DAEMON pull requests merged in September": the model put the Jira project in the text search,
         # where "be" would match any title containing those letters. It names the project, not words.
@@ -466,7 +501,7 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
     common = ("n.tenant_id = $t AND n.syntrace_project_id IN $projects "
               "AND ($key IS NULL OR any(k IN $keys WHERE k IN n.jira_keys)) "
               "AND ($repo IS NULL OR toLower(coalesce(r.full_name, '')) CONTAINS $repo) "
-              "AND ($bindings IS NULL OR n.binding_id IN $bindings) ")
+              "AND n.binding_id IN $bindings ")
     # The author's Jira name when they linked their GitHub account in SynTrace; the filter matches either name.
     who = ("OPTIONAL MATCH (g:GitHubUser {tenant_id: $t, github_id: n.author_id}) "
            "OPTIONAL MATCH (p:Person {uid: $t + ':person:' + g.jira_account_id}) "
@@ -478,6 +513,7 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
     if kind in (None, "", "pull_request", "pr"):
         rows = run_query(
             "MATCH (n:PullRequest)-[:IN_REPO]->(r:GitHubRepository) WHERE " + common +
+            "AND ($author_id IS NULL OR n.author_id = $author_id) "
             "AND ($number IS NULL OR n.number = $number) "
             "AND ($idle_before IS NULL OR coalesce(n.pr_updated_at, n.created_at) <= $idle_before) "
             "AND ($text IS NULL OR toLower(n.title + ' ' + coalesce(n.body, '') + ' ' + coalesce(n.head_ref, '')) CONTAINS $text) "
@@ -499,6 +535,7 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
     if kind in (None, "", "commit") and state in (None, "merged"):
         rows = run_query(
             "MATCH (n:Commit)-[:IN_REPO]->(r:GitHubRepository) WHERE " + common +
+            "AND ($author_id IS NULL OR n.author_id = $author_id) "
             "AND ($sha IS NULL OR n.sha STARTS WITH $sha) "
             "AND ($text IS NULL OR toLower(n.message) CONTAINS $text) "
             "AND ($since IS NULL OR n.committed_at >= $since) "
@@ -519,13 +556,15 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
 
 def project_repositories(ctx, run_query, project):
     """Binding ids of the repositories whose pull requests or commits name tickets of this Jira project."""
+    if not _projects(ctx) or not _bindings(ctx):
+        return []
     prefix = project + "-"
     found = set()
     for label in ("PullRequest", "Commit"):
         found |= {r["b"] for r in run_query(
             f"MATCH (n:{label}) WHERE n.tenant_id = $t AND n.syntrace_project_id IN $projects "
-            "AND any(k IN n.jira_keys WHERE k STARTS WITH $prefix) RETURN DISTINCT n.binding_id AS b",
-            t=ctx.tenant_id, projects=_projects(ctx), prefix=prefix)}
+            "AND n.binding_id IN $bindings AND any(k IN n.jira_keys WHERE k STARTS WITH $prefix) RETURN DISTINCT n.binding_id AS b",
+            t=ctx.tenant_id, projects=_projects(ctx), bindings=_bindings(ctx), prefix=prefix)}
     return sorted(found)
 
 
@@ -596,7 +635,7 @@ def code_progress(ctx, run_query, key, limit=25):
     ticket is not one the asker may see."""
     projects = _projects(ctx)
     key = (key or "").strip().upper()
-    if not projects or not _KEY.match(key):
+    if not projects or not _bindings(ctx) or not _KEY.match(key):
         return None
     rows = run_query(
         "MATCH (w:WorkItem {tenant_id: $t}) WHERE w.key = $key OR $key IN coalesce(w.key_aliases, []) "
@@ -619,14 +658,14 @@ def code_progress(ctx, run_query, key, limit=25):
             owner[k] = t["key"]
     prs = run_query(
         "MATCH (p:PullRequest)-[:IN_REPO]->(r:GitHubRepository) WHERE p.tenant_id = $t "
-        "AND p.syntrace_project_id IN $projects AND any(k IN p.jira_keys WHERE k IN $keys) "
+        "AND p.syntrace_project_id IN $projects AND p.binding_id IN $bindings AND any(k IN p.jira_keys WHERE k IN $keys) "
         "RETURN p.number AS number, p.title AS title, p.state AS state, p.merged AS merged, p.merged_at AS merged_at, "
         "p.url AS url, p.jira_keys AS keys, r.full_name AS repo ORDER BY p.number",
-        t=ctx.tenant_id, projects=projects, keys=list(owner))
+        t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), keys=list(owner))
     commits = run_query(
-        "MATCH (c:Commit) WHERE c.tenant_id = $t AND c.syntrace_project_id IN $projects "
+        "MATCH (c:Commit) WHERE c.tenant_id = $t AND c.syntrace_project_id IN $projects AND c.binding_id IN $bindings "
         "UNWIND c.jira_keys AS k WITH c, k WHERE k IN $keys RETURN k, count(DISTINCT c) AS n",
-        t=ctx.tenant_id, projects=projects, keys=list(owner))
+        t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), keys=list(owner))
     by_ticket = {t["key"]: dict(t, prs=[], commits=0) for t in tickets}
     for p in prs:
         for k in {owner[k] for k in p["keys"] or [] if k in owner}:
@@ -675,7 +714,7 @@ def jira_vs_github(ctx, run_query, project=None, limit=15):
     projects = _projects(ctx)
     empty = {"counts": {"done_unmerged": 0, "merged_open": 0, "open_pr_done": 0},
              "items": {"done_unmerged": [], "merged_open": [], "open_pr_done": []}}
-    if not projects:
+    if not projects or not _bindings(ctx):
         return empty
     project = (project or "").strip().upper() or None
     if project and project not in ctx.allowed_projects:
@@ -684,7 +723,7 @@ def jira_vs_github(ctx, run_query, project=None, limit=15):
         "MATCH (w:WorkItem {tenant_id: $t}) WHERE w.key_aliases IS NOT NULL RETURN w.key AS key, w.key_aliases AS aliases",
         t=ctx.tenant_id) for a in (r["aliases"] or []) if a != r["key"]}
     rows = run_query(
-        "MATCH (p:PullRequest) WHERE p.tenant_id = $t AND p.syntrace_project_id IN $projects "
+        "MATCH (p:PullRequest) WHERE p.tenant_id = $t AND p.syntrace_project_id IN $projects AND p.binding_id IN $bindings "
         "UNWIND [k IN p.jira_keys | coalesce($aliases[k], k)] AS k WITH k, collect(DISTINCT p) AS prs "
         "MATCH (w:WorkItem {tenant_id: $t, key: k}) WHERE w.project_key IN $allowed "
         "AND ($project IS NULL OR w.project_key = $project) "
@@ -694,12 +733,12 @@ def jira_vs_github(ctx, run_query, project=None, limit=15):
         "RETURN w.key AS key, w.summary AS summary, w.status AS status, w.url AS url, done, merged, open_pr, "
         "[p IN prs | {number: p.number, state: p.state, merged: p.merged, merged_at: p.merged_at, url: p.url}] AS prs "
         "ORDER BY w.key",
-        t=ctx.tenant_id, projects=projects, allowed=list(ctx.allowed_projects), project=project, aliases=aliases)
+        t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), allowed=list(ctx.allowed_projects), project=project, aliases=aliases)
     keys = [r["key"] for r in rows]
     commits = {r["k"]: r["c"] for r in run_query(
-        "MATCH (c:Commit) WHERE c.tenant_id = $t AND c.syntrace_project_id IN $projects "
+        "MATCH (c:Commit) WHERE c.tenant_id = $t AND c.syntrace_project_id IN $projects AND c.binding_id IN $bindings "
         "UNWIND c.jira_keys AS k WITH k WHERE k IN $keys RETURN k, count(*) AS c",
-        t=ctx.tenant_id, projects=projects, keys=keys)} if keys else {}
+        t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), keys=keys)} if keys else {}
     out = {"counts": dict(empty["counts"]), "items": {k: [] for k in empty["items"]}}
     for r in rows:
         item = {k: r[k] for k in ("key", "summary", "status", "url")}
@@ -740,14 +779,14 @@ def name_hits(question, ctx, run_query, limit=3):
     """Files named like an identifier in the question (StatementBuilder, user_service, app.js): the
     first lines of each, ahead of anything found by meaning."""
     names = sorted({m.lower().rsplit(".", 1)[0] for m in _IDENT.findall(question)})[:5]
-    if not names:
+    if not names or not _projects(ctx) or not _bindings(ctx):
         return []
     rows = run_query(
-        "MATCH (f:CodeFile)-[:HAS_CHUNK]->(c:CodeChunk) WHERE f.tenant_id = $t AND f.syntrace_project_id IN $projects "
+        "MATCH (f:CodeFile)-[:HAS_CHUNK]->(c:CodeChunk) WHERE f.tenant_id = $t AND f.syntrace_project_id IN $projects AND f.binding_id IN $bindings AND c.tenant_id = $t AND c.syntrace_project_id IN $projects AND c.binding_id = f.binding_id "
         "AND f.removed IS NULL AND any(n IN $names WHERE toLower(f.name) STARTS WITH n + '.') "
         "WITH f, c ORDER BY c.start_line WITH f, collect(c)[0] AS c "
         "RETURN f.path AS path, c.start_line AS start_line, c.end_line AS end_line, c.text AS text, c.url AS url "
-        "LIMIT $limit", t=ctx.tenant_id, projects=_projects(ctx), names=names, limit=limit)
+        "LIMIT $limit", t=ctx.tenant_id, projects=_projects(ctx), bindings=_bindings(ctx), names=names, limit=limit)
     return [dict({k: r[k] for k in r.keys()}, kind="code", number=None, title=None, sha=None, keys=None,
                  author=None, date=None, score=1.0) for r in rows]
 
@@ -756,7 +795,7 @@ def search_code(question, ctx, run_query, embed, k=5, min_score=SEARCH_MIN_SCORE
     """Code chunks, pull requests and commits closest to the question, in the allowed projects.
     Files named in the question come first."""
     projects = _projects(ctx)
-    if not projects:
+    if not projects or not _bindings(ctx):
         return []
     named = name_hits(question, ctx, run_query)
     try:
@@ -783,7 +822,13 @@ def _vectors(ctx, run_query):
     One query per label, so each uses its (tenant_id, syntrace_project_id) index. Cached for a minute,
     like ticket vectors; a node deleted meanwhile is dropped by _live before it is shown."""
     import time
-    key = (ctx.tenant_id, tuple(sorted(_projects(ctx))))
+    if not _projects(ctx) or not _bindings(ctx):
+        return []
+    key = (
+        ctx.tenant_id,
+        tuple(sorted(_projects(ctx))),
+        tuple(_bindings(ctx)),
+    )
     hit = _VECTORS.get(key)
     if hit and time.time() - hit[0] < VECTOR_CACHE_SECONDS:
         return hit[1]
@@ -791,11 +836,11 @@ def _vectors(ctx, run_query):
     for label, kind in _KIND_OF.items():
         rows = run_query(
             f"MATCH (n:{label}) WHERE n.tenant_id = $t AND n.syntrace_project_id IN $projects "
-            "AND n.embedding IS NOT NULL AND n.removed IS NULL "
+            "AND n.binding_id IN $bindings AND n.embedding IS NOT NULL AND n.removed IS NULL "
             "RETURN n.uid AS uid, n.path AS path, n.start_line AS start_line, n.end_line AS end_line, n.text AS text, "
             "n.number AS number, n.title AS title, n.short_sha AS sha, n.url AS url, n.jira_keys AS keys, "
             "n.author_login AS author, coalesce(n.merged_at, n.committed_at, n.created_at) AS date, n.embedding AS emb",
-            t=ctx.tenant_id, projects=list(key[1]))
+            t=ctx.tenant_id, projects=list(key[1]), bindings=list(key[2]))
         for r in rows:
             v = r["emb"]
             items.append((kind, {f: r[f] for f in _FIELDS}, v, math.sqrt(sum(x * x for x in v)) or 1.0))
@@ -806,12 +851,14 @@ def _vectors(ctx, run_query):
 def _live(hits, ctx, run_query):
     """uids of hits still in the graph, checked per label so the uid index is used."""
     alive = set()
+    if not _projects(ctx) or not _bindings(ctx):
+        return alive
     for label, kind in _KIND_OF.items():
         uids = [row["uid"] for k, row in hits if k == kind]
         if uids:
             alive |= {r["uid"] for r in run_query(
-                f"UNWIND $uids AS u MATCH (n:{label} {{uid: u}}) WHERE n.tenant_id = $t AND n.removed IS NULL "
-                "RETURN n.uid AS uid", uids=uids, t=ctx.tenant_id)}
+                f"UNWIND $uids AS u MATCH (n:{label} {{uid: u}}) WHERE n.tenant_id = $t AND n.removed IS NULL AND n.syntrace_project_id IN $projects AND n.binding_id IN $bindings "
+                "RETURN n.uid AS uid", uids=uids, t=ctx.tenant_id, projects=_projects(ctx), bindings=_bindings(ctx))}
     return alive
 
 
@@ -842,6 +889,35 @@ _CLAIM_PR = re.compile(r"(?:\bPR|pull request)\s*(?:#|number\s*|رقم\s*)?(\d+)
 _CLAIM_SHA = re.compile(r"\bcommit\s+`?([0-9a-f]{7,40})\b", re.I)
 
 
+def unverified_urls(urls, ctx, run_query):
+    """Verify exact citation URLs against the authorized repository scope."""
+    requested = set(urls or ())
+    if not requested:
+        return []
+
+    if not _projects(ctx) or not _bindings(ctx):
+        return sorted(requested)
+
+    verified = set()
+
+    for label in ("Commit", "PullRequest", "CodeChunk", "CodeFile"):
+        rows = run_query(
+            f"MATCH (n:{label}) WHERE n.tenant_id = $t "
+            "AND n.syntrace_project_id IN $projects "
+            "AND n.binding_id IN $bindings "
+            "AND n.removed IS NULL "
+            "AND n.url IN $urls "
+            "RETURN DISTINCT n.url AS url",
+            t=ctx.tenant_id,
+            projects=_projects(ctx),
+            bindings=_bindings(ctx),
+            urls=sorted(requested),
+        )
+        verified.update(row["url"] for row in rows)
+
+    return sorted(requested - verified)
+
+
 def unverified_claims(answer, ctx, run_query):
     """GitHub facts an answer states (pull request links or numbers, commits) that are not in the graph
     for this asker. A model can recall real pull requests of public projects from its training; only
@@ -852,13 +928,13 @@ def unverified_claims(answer, ctx, run_query):
     if not numbers and not shas:
         return []
     projects = _projects(ctx)
-    if not projects:
+    if not projects or not _bindings(ctx):
         return [f"#{n}" for n in sorted(numbers)] + sorted(shas)
     known_prs = {}   # repository -> pull request numbers it holds
     rows = run_query("MATCH (n:PullRequest)-[:IN_REPO]->(r:GitHubRepository) WHERE n.tenant_id = $t "
-                     "AND n.syntrace_project_id IN $projects AND n.number IN $numbers "
+                     "AND n.syntrace_project_id IN $projects AND n.binding_id IN $bindings AND n.number IN $numbers "
                      "RETURN n.number AS number, toLower(coalesce(r.full_name, '')) AS repo",
-                     t=ctx.tenant_id, projects=projects, numbers=sorted(numbers)) if numbers else []
+                     t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), numbers=sorted(numbers)) if numbers else []
     for r in rows:
         known_prs.setdefault(r["repo"], set()).add(r["number"])
     found_numbers = {n for nums in known_prs.values() for n in nums}
@@ -868,7 +944,7 @@ def unverified_claims(answer, ctx, run_query):
                 if kind == "pull" and int(i) in found_numbers and int(i) not in known_prs.get(repo, set())]
     for sha in sorted(shas):
         hit = run_query("MATCH (n:Commit) WHERE n.tenant_id = $t AND n.syntrace_project_id IN $projects "
-                        "AND n.sha STARTS WITH $sha RETURN count(n) AS c", t=ctx.tenant_id, projects=projects, sha=sha)
+                        "AND n.binding_id IN $bindings AND n.sha STARTS WITH $sha RETURN count(n) AS c", t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), sha=sha)
         if not hit or not hit[0]["c"]:
             missing.append(sha)
     return missing
@@ -916,19 +992,43 @@ def code_context(hits):
 
 # ---------- 4. Who is who: SynTrace employee, Jira account, GitHub account ----------
 
+def github_identity_id(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(str(value))
+    except (TypeError, ValueError):
+        return None
+    return number if 0 < number <= 9223372036854775807 else None
+
+
+def identity_rows(tenant, rows):
+    from collections import Counter
+    candidates = {}
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        gid = github_identity_id(r.get("gitHubUserId", r.get("githubUserId")))
+        employee = str(r.get("employeeId") or "").strip()
+        jira = str(r.get("jiraAccountId") or "").strip() or None
+        if gid is None or not employee:
+            continue
+        key = (employee, gid, jira)
+        candidates[key] = {"uid": f"{tenant}:github-user:{gid}", "github_id": gid,
+                           "employee_id": employee, "jira_account_id": jira,
+                           "login": _str(r.get("gitHubLogin", r.get("githubLogin")), 256)}
+    employees = Counter(x[0] for x in candidates)
+    github = Counter(x[1] for x in candidates)
+    jira_accounts = Counter(x[2] for x in candidates if x[2] is not None)
+    return [r for (eid, gid, jira), r in candidates.items()
+            if employees[eid] == github[gid] == 1 and (jira is None or jira_accounts[jira] == 1)]
+
+
 def link_identities(tx, tenant, rows):
     """Replace the company's GitHub-to-Jira links with the backend's list (each employee linked both
     accounts themselves, through OAuth). rows: [{employeeId, jiraAccountId, gitHubUserId, gitHubLogin}].
     The Jira person is matched at query time, so a person who appears later is still found."""
-    clean = []
-    for r in rows or []:
-        try:
-            gid = int(r.get("gitHubUserId"))
-        except (TypeError, ValueError):
-            continue
-        clean.append({"uid": f"{tenant}:github-user:{gid}", "github_id": gid,
-                      "login": _str(r.get("gitHubLogin"), 256), "employee_id": _str(r.get("employeeId"), 200),
-                      "jira_account_id": _str(r.get("jiraAccountId"), 200) or None})
+    clean = identity_rows(tenant, rows)
     tx.run("MATCH (g:GitHubUser {tenant_id: $t}) WHERE NOT g.github_id IN $ids DETACH DELETE g",
            t=tenant, ids=[c["github_id"] for c in clean])
     tx.run("MATCH (:Person)-[s:SAME_AS]->(g:GitHubUser {tenant_id: $t}) DELETE s", t=tenant)

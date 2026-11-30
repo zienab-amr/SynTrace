@@ -28,6 +28,7 @@ import os
 import re
 import signal
 import time
+from datetime import datetime, timezone
 
 import requests
 
@@ -36,7 +37,7 @@ log = logging.getLogger("syntrace.knowledge")
 API_URL = os.getenv("KNOWLEDGE_API_URL", "").rstrip("/")
 POLL_SECONDS = float(os.getenv("KNOWLEDGE_POLL_SECONDS", "15"))
 HTTP_TIMEOUT = float(os.getenv("KNOWLEDGE_HTTP_TIMEOUT_SECONDS", "30"))
-PENDING_TAKE = 5
+MAX_CLAIMS_PER_PASS = max(1, int(os.getenv("KNOWLEDGE_MAX_CLAIMS_PER_PASS", "5")))
 CHANGES_TAKE = 20
 MAX_ITEMS = 100          # the backend's limit per submission
 MAX_TEXT = 256_000       # the backend's limit for source text
@@ -44,7 +45,24 @@ MAX_QUOTE = 4000
 SEARCH_MIN_SCORE = float(os.getenv("KNOWLEDGE_SEARCH_MIN_SCORE", "0.35"))
 EVIDENCE_KINDS = {"requirement": "Requirement", "decision": "Decision", "action_item": "ActionItem",
                   "open_question": "OpenQuestion", "blocker": "Blocker"}
-SOURCE_TYPES = {"MeetingNotes": "online", "Requirements": "note", "Documentation": "note"}
+SOURCE_TYPES = {"Requirements": "note", "Documentation": "note"}
+
+
+def extraction_kind(job):
+    if job.get("kind") != "MeetingNotes":
+        return SOURCE_TYPES.get(str(job.get("kind")), "note")
+    mode = str(job.get("meetingMode") or "").casefold()
+    source = str(job.get("meetingSourceType") or "").casefold()
+    mode = mode if mode in ("online", "inperson") else "unknown"
+    source = source if source in ("manualnotes", "transcript", "livetranscript") else "unknown"
+    return f"knowledge_{mode}_{source}"
+
+
+def metadata(view, source=None):
+    source = source or {}
+    return {key: view.get(key, source.get(key)) for key in
+            ("meetingMode", "meetingAt", "meetingSourceType", "mediaType")}
+
 
 
 class BackendError(Exception):
@@ -73,11 +91,25 @@ class Backend:
             return response            # superseded or gone: the caller decides
         raise BackendError(f"{method} {path.split('?')[0]} -> {response.status_code}")
 
-    def pending(self, company, take=PENDING_TAKE):
-        return self._call("GET", "/pending", company, params={"take": take}).json()
+    def claim(self, company):
+        for _ in range(3):
+            response = self._call("POST", "/claim", company, ok=(200, 204))
+            if response.status_code == 204:
+                return None
+            if response.status_code == 409:
+                continue
+            if response.status_code != 200:
+                raise BackendError(f"POST /claim -> {response.status_code}")
+            job = response.json()
+            if not isinstance(job, dict) or not job.get("attemptId") or not job.get("leaseUntilUtc"):
+                raise BackendError("claim returned an invalid job or lease")
+            return job
+        # Another worker won repeatedly. Retry on the next poll, not in a busy loop.
+        return None
 
-    def pdf(self, company, source_id, version):
-        response = self._call("GET", f"/sources/{source_id}/versions/{version}/pdf", company)
+    def pdf(self, company, source_id, version, attempt_id):
+        response = self._call("GET", f"/sources/{source_id}/versions/{version}/pdf", company,
+                              params={"attemptId": attempt_id})
         return response.content if response.status_code == 200 else None
 
     def submit(self, company, source_id, version, body):
@@ -170,8 +202,8 @@ def verbatim_quote(evidence, text, folded=None):
 
 def _text_of(job, backend, company):
     """The source text, and for a PDF the text to send back as extractedText. -> (text, extracted)."""
-    if job.get("mediaType") == "application/pdf" or (job.get("fileName") or "").lower().endswith(".pdf"):
-        data = backend.pdf(company, job["id"], job["version"])
+    if str(job.get("mediaType") or "").casefold() in ("pdf", "application/pdf") or (job.get("fileName") or "").lower().endswith(".pdf"):
+        data = backend.pdf(company, job["id"], job["version"], job["attemptId"])
         if not data:
             return None, None
         import base64
@@ -188,9 +220,9 @@ def extraction_body(job, text, extracted, llm=None):
     if not text or not text.strip() or len(text) > MAX_TEXT:
         return {"failureCode": "Unreadable"}
     masked = mn.mask_sensitive(text)
-    kind = SOURCE_TYPES.get(str(job.get("kind")), "note")
+    kind = extraction_kind(job)
     items, _rejected = mn.extract_items(masked, job.get("projectId") or "the client's project", kind,
-                                        job.get("title"), "unknown date", llm=llm)
+                                        job.get("title"), job.get("meetingAt") or "unknown date", llm=llm)
     folded = _folded(text)
     out, seen = [], set()
     for item in items:
@@ -210,25 +242,63 @@ def extraction_body(job, text, extracted, llm=None):
     return body
 
 
+def lease_valid(job):
+    try:
+        until = datetime.fromisoformat(str(job["leaseUntilUtc"]).replace("Z", "+00:00"))
+        return until.tzinfo is not None and until > datetime.now(timezone.utc)
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+def retry_seconds(value):
+    try:
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError
+        return max(1, min(3600, math.ceil(value)))
+    except (TypeError, ValueError):
+        return 60
+
+
 def process_pending(backend, company, llm=None):
-    """Extract every pending version of one company. -> how many were submitted."""
+    """Claim and process exactly one job at a time; no GET /pending fallback."""
     from syntrace_ai.meetings import meeting_notes as mn
+    from syntrace_ai.assistant import llm_client
     done = 0
-    for job in backend.pending(company):
+    for _ in range(MAX_CLAIMS_PER_PASS):
+        job = backend.claim(company)
+        if job is None:
+            break
+        if not job.get("attemptId") or not lease_valid(job):
+            continue
+        token = llm_client.reset_retry_hint()
+        limited = False
         try:
-            text, extracted = _text_of(job, backend, company)
-            if text is None:
-                continue                      # the version changed or is gone
-            body = extraction_body(job, text, extracted, llm=llm)
-        except mn.MeetingError as exc:
-            if isinstance(exc, mn.ExtractionUnavailable) and "rate limit" in str(exc):
-                log.info("knowledge extraction waits for the rate limit")
-                return done                   # stays pending; the next poll tries again
-            body = {"failureCode": "Unreadable" if exc.status in (413, 422) else "ExtractionUnavailable"}
-        status = backend.submit(company, job["id"], job["version"], body)
-        log.info("knowledge extraction submitted status=%s items=%d failure=%s", status,
-                 len(body.get("items") or []), body.get("failureCode"))
-        done += status in (200, 204)
+            try:
+                text, extracted = _text_of(job, backend, company)
+                if text is None or not lease_valid(job):
+                    continue
+                body = extraction_body(job, text, extracted, llm=llm)
+            except mn.MeetingError as exc:
+                limited = isinstance(exc, mn.ExtractionUnavailable) and "rate limit" in str(exc).lower()
+                if limited:
+                    hint = getattr(exc, "retry_after_seconds", None) or llm_client.retry_hint()
+                    body = {"failureCode": "RateLimited", "retryAfterSeconds": retry_seconds(hint)}
+                else:
+                    body = {"failureCode": "Unreadable" if exc.status in (413, 422) else "ExtractionUnavailable"}
+            if not lease_valid(job):
+                continue
+            body["attemptId"] = job["attemptId"]
+            status = backend.submit(company, job["id"], job["version"], body)
+            log.info("knowledge extraction submitted status=%s items=%d failure=%s", status,
+                     len(body.get("items") or []), body.get("failureCode"))
+            # 404/409 are terminal for this attempt; never replay its result.
+            if status in (200, 204) and not limited:
+                done += 1
+            if limited:
+                break
+        finally:
+            llm_client.restore_retry_hint(token)
     return done
 
 
@@ -263,10 +333,12 @@ def index_published(tenant, project_id, view, embed=None):
     evidence = [e for e in view.get("evidence") or [] if str(e.get("decision")) in ("Approved", "1")]
     vectors = (embed or embed_texts)([f"{e['text']}\n{e['quote']}" for e in evidence]) if evidence else []
     uid = source_uid(tenant, source["id"])
+    meta = metadata(view, source)
     props = {"uid": uid, "tenant_id": tenant, "syntrace_project_id": project_id, "source_id": source["id"],
              "client_id": source.get("clientId"), "version": source.get("publishedVersion") or source.get("version"),
-             "kind": str(source.get("kind")), "title": source.get("title"), "meeting_at": view.get("meetingAt"),
-             "meeting_mode": view.get("meetingMode") and str(view.get("meetingMode")), "indexed_at": time.time()}
+             "kind": str(source.get("kind")), "title": source.get("title"), "meeting_at": meta["meetingAt"],
+             "meeting_mode": meta["meetingMode"], "meeting_source_type": meta["meetingSourceType"],
+             "media_type": meta["mediaType"], "indexed_at": time.time()}
     from syntrace_ai.meetings import meeting_notes as mn
     source_text = view.get("sourceText") or ""
     rows = [{"uid": f"{uid}:evidence:{e['id']}", "evidence_id": e["id"], "kind": str(e["kind"]), "text": e["text"],
@@ -324,6 +396,7 @@ def search_knowledge(question, ctx, k=5, min_score=SEARCH_MIN_SCORE, embed=None)
         WHERE s.syntrace_project_id IN $projects AND e.embedding IS NOT NULL
         RETURN s.title AS title, s.kind AS source_kind, s.meeting_at AS meeting_at, s.version AS version,
                s.indexed_at AS indexed_at, s.source_id AS source_id, e.evidence_id AS evidence_id,
+               s.meeting_mode AS meeting_mode, s.meeting_source_type AS meeting_source_type, s.media_type AS media_type,
                e.kind AS kind, e.text AS text, e.quote AS quote, e.page AS page, e.embedding AS emb
         """, t=ctx.tenant_id, projects=projects)
     if not rows:
@@ -361,8 +434,9 @@ def knowledge_context(hits):
         kind = SOURCE_KINDS.get(str(h.get("source_kind")), str(h.get("source_kind") or "source"))
         when = (f", {h['date']}" if h.get("meeting_at") else f", approved {h['date']}") if h.get("date") else ""
         page = f", page {h['page']}" if h.get("page") else ""
+        details = "".join(f", {h[key]}" for key in ("meeting_mode", "meeting_source_type", "media_type") if h.get(key))
         lines.append(f"- {h['kind']}: {h['text']} | quote: \"{h['quote'][:300]}\" | source: \"{h['title']}\""
-                     f" ({kind}{when}{page}, version {h['version']})")
+                     f" ({kind}{when}{details}{page}, version {h['version']})")
     return "\n".join(lines)
 
 

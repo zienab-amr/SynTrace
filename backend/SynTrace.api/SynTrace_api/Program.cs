@@ -8,6 +8,7 @@ using SynTrace.Infrastructure.Services.Knowledge;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authorization;
+using SynTrace.Api.Authorization;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Api.Controllers;
 using Scalar.AspNetCore;
@@ -64,6 +65,8 @@ builder.Services.AddSingleton<ProjectStatusSubscriptions>();
 builder.Services.AddHostedService<ProjectStatusNotifier>();
 builder.Services.AddHostedService<PendingAssistantCleanupHostedService>();
 builder.Services.AddScoped<IAuthorizationHandler, CurrentCompanyAdminHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
+builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
 builder.Services.AddAuthorizationBuilder().AddPolicy(CurrentCompanyAdminHandler.Policy, policy =>
     policy.RequireAuthenticatedUser().AddRequirements(new CurrentCompanyAdminRequirement()));
 

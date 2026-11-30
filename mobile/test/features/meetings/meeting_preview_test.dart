@@ -10,8 +10,7 @@ void main() {
   ) async {
     preview.showPreview();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Online meeting'));
-    await tester.pumpAndSettle();
+    expect(find.text('Client follow-up: export changes'), findsOneWidget);
     await tester.tap(find.text('Start live meeting'));
     await tester.pumpAndSettle();
     expect(find.text('Sample project'), findsOneWidget);

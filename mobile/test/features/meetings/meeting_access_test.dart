@@ -30,7 +30,7 @@ void main() {
       api.grants = {'Meetings.Create', 'Meetings.ReadPending'};
       await tester.tap(find.text('Refresh access'));
       await tester.pumpAndSettle();
-      expect(find.text('Offline meeting'), findsOneWidget);
+      expect(find.text('New meeting'), findsOneWidget);
       expect(find.text('Meeting analysis access'), findsNothing);
     },
   );

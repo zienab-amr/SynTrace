@@ -5,3 +5,6 @@ public sealed record EmployeeResponseDTO(
     string? PhoneNumber, string CompanyId, IReadOnlyList<EmployeeRoleResponseDTO> Roles);
 
 public sealed record EmployeeRoleResponseDTO(string Id, string? Name);
+
+public sealed record EmployeeRoleSetResponseDTO(
+    string EmployeeId, IReadOnlyList<EmployeeRoleResponseDTO> Roles, string Revision);

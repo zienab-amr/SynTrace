@@ -163,7 +163,8 @@ Rules:
   whose ticket is still open, status that does not match the code), call jira_vs_github. Give the
   counts first, then up to ten tickets with their pull requests.
 - For commits, pull requests, branches, merges, code reviews waiting, or who changed code, call
-  github_activity, with the ticket key when the question names one. Name every pull request by its
+  github_activity, with the ticket key when the question names one. For the signed-in user's own GitHub work,
+  set mine=true; never guess their GitHub identity from a Jira name or display name. Name every pull request by its
   number ("PR #65") and every commit by its short sha, as the tool wrote them, in Arabic replies too and
   even when the question only asks who made it ("PR #65 عمله mp911de"). Never name a pull
   request, commit or link that no tool returned in this conversation. Whether a ticket's work was
@@ -309,7 +310,7 @@ TOOLS = [
                                                   "that many days: stuck reviews). To learn about the ticket a pull request or "
                                                   "commit mentions, then call get_ticket with that key.",
         "parameters": {"type": "object", "properties": {"key": TEXT, "number": {"type": "integer"}, "sha": TEXT,
-                                                        "repository": TEXT, "author": TEXT, "state": TEXT, "kind": TEXT,
+                                                        "repository": TEXT, "author": TEXT, "mine": {"type": "boolean"}, "state": TEXT, "kind": TEXT,
                                                         "text": TEXT, "since_days": {"type": "integer"},
                                                         "idle_days": {"type": "integer"}, "from_date": TEXT,
                                                         "to_date": TEXT}}}},
@@ -847,9 +848,11 @@ class Walk:
         try:
             from syntrace_ai.github import github_graph
             from syntrace_ai.graph.query_engine import run_query as _rq
-            prs = github_graph.activity(self.ctx, _rq, author=found["me"], kind="pull_request", state="open", limit=5)
-            for pr in prs.get("pull_requests") or []:
-                lines.append(f"Open pull request #{pr.get('number')}: {pr.get('title')} ({', '.join(pr.get('jira_keys') or [])})")
+            own_id = github_graph.github_identity_id(getattr(self.ctx, "github_user_id", None))
+            if own_id is not None:
+                prs = github_graph.activity(self.ctx, _rq, author_id=own_id, kind="pull_request", state="open", limit=5)
+                for pr in prs.get("pull_requests") or []:
+                    lines.append(f"Open pull request #{pr.get('number')}: {pr.get('title')} ({', '.join(pr.get('keys') or [])})")
         except Exception as error:
             log.warning("pull requests for my tasks failed: %s", type(error).__name__)
         return "\n".join(lines)
@@ -925,7 +928,8 @@ class Walk:
     def github_activity(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if not getattr(self.ctx, "syntrace_projects", ()):
+        if (not getattr(self.ctx, "syntrace_projects", ()) or
+                not getattr(self.ctx, "allowed_github_binding_ids", ())):
             return "No GitHub repository is available to this user."
         key = arguments.get("key")
         if key and not _key(arguments):
@@ -937,8 +941,14 @@ class Walk:
             named = _named_projects(self.question, self.ctx)
             if len(named) == 1:
                 arguments = dict(arguments, repository=named[0])
+        mine = arguments.get("mine") is True
+        own_id = github_graph.github_identity_id(getattr(self.ctx, "github_user_id", None)) if mine else None
+        if mine and own_id is None:
+            return "No GitHub account is linked to this user. Link it in SynTrace first."
+        identity_filter = {"author_id": own_id} if mine else {}
         result = github_graph.activity(
-            self.ctx, run_query, key=_key(arguments) if key else None, author=arguments.get("author"),
+            self.ctx, run_query, key=_key(arguments) if key else None,
+            author=None if mine else arguments.get("author"), **identity_filter,
             state=arguments.get("state"), kind=arguments.get("kind"), text=arguments.get("text"),
             since_days=since if isinstance(since, int) and since > 0 else None, number=arguments.get("number"),
             sha=arguments.get("sha"), repository=arguments.get("repository"),
@@ -965,7 +975,8 @@ class Walk:
     def code_progress(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if not getattr(self.ctx, "syntrace_projects", ()):
+        if (not getattr(self.ctx, "syntrace_projects", ()) or
+                not getattr(self.ctx, "allowed_github_binding_ids", ())):
             return "No GitHub repository is available to this user."
         key = _key(arguments)
         result = github_graph.code_progress(self.ctx, run_query, key) if key else None
@@ -979,7 +990,8 @@ class Walk:
     def github_status(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if not getattr(self.ctx, "syntrace_projects", ()):
+        if (not getattr(self.ctx, "syntrace_projects", ()) or
+                not getattr(self.ctx, "allowed_github_binding_ids", ())):
             return "No GitHub repository is available to this user."
         self.github = True
         return github_graph.indexing_status_context(github_graph.indexing_status(self.ctx, run_query))
@@ -987,19 +999,21 @@ class Walk:
     def jira_vs_github(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if not getattr(self.ctx, "syntrace_projects", ()):
+        if (not getattr(self.ctx, "syntrace_projects", ()) or
+                not getattr(self.ctx, "allowed_github_binding_ids", ())):
             return "No GitHub repository is available to this user."
         result = github_graph.jira_vs_github(self.ctx, run_query, project=arguments.get("project"))
         self.github = True
         if not any(result["counts"].values()):
-            return "Jira and GitHub agree: every ticket with a pull request matches its Jira status."
+            return "No Jira/GitHub discrepancies were found in the authorized evidence."
         return github_graph.jira_vs_github_context(result)
 
     def search_code(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.embeddings import embed_texts
         from syntrace_ai.graph.query_engine import run_query
-        if not getattr(self.ctx, "syntrace_projects", ()):
+        if (not getattr(self.ctx, "syntrace_projects", ()) or
+                not getattr(self.ctx, "allowed_github_binding_ids", ())):
             return "No GitHub repository is available to this user."
         query = str(arguments.get("query") or "")[:300]
         try:
@@ -1121,9 +1135,15 @@ def _ask(messages, last_step):
     from syntrace_ai.assistant import timing
     models = ag.routes()
     retried = waited = False
+    retried_limits = set()
     if last_step:   # asked in words: tool_choice stays "auto", so Groq's cached prefix still matches
         messages = messages + [{"role": "user", "content": FINAL_NUDGE}]
     while models:
+        selected = ag.pick_ready_route(models)
+        if selected is None:
+            return None
+        models.remove(selected)
+        models.insert(0, selected)
         cancel.check()   # a cancelled or timed-out question must not spend more tokens
         try:
             client, model = ag.client_for(models[0])
@@ -1142,10 +1162,25 @@ def _ask(messages, last_step):
             log.warning("LLM call failed: %s", label)
             if type(error).__name__ == "RateLimitError":
                 ag.note_limit(error, models[0])
+                route = models[0]
+                if ag.cooldown_remaining(route) > 0:
+                    if route in retried_limits:
+                        models.pop(0)
+                    else:
+                        retried_limits.add(route)
+                    continue
+
+
                 wait = _short_wait(error)
-                if wait is not None and not waited:   # a per-minute limit: the same model is free in seconds
+                remaining = cancel.left()
+                if (
+                    wait is not None
+                    and not waited
+                    and (remaining is None or wait + 2 < remaining)
+                ):
                     waited = True
                     time.sleep(wait)
+                    cancel.check()
                     continue
                 models.pop(0)
                 if models:
@@ -1186,7 +1221,12 @@ def answer(question, ctx):
             if not message.tool_calls:
                 # An answer that fails the check after a search would only be repeated by the normal path.
                 if not walk.github and GITHUB_CLAIM.search(message.content or ""):
-                    return _no_github_answer(question)   # PR numbers or commits no tool returned
+                    log.warning(
+                        "Agent answer rejected: unsupported GitHub claim"
+                    )
+                    if GITHUB_WORDS.search(question):
+                        return _no_github_answer(question)
+                    return None  # recover through the normal grounded answer path
                 return _checked(message.content, walk) or (_not_found(question) if walk.searches else None)
             messages.append({"role": "assistant", "content": message.content or "", "tool_calls": [
                 {"id": c.id, "type": "function",

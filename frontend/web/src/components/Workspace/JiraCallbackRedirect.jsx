@@ -14,11 +14,11 @@ export default function JiraCallbackRedirect() {
     const pendingId = source.get('pendingId');
     const params = new URLSearchParams();
 
-    if (status === 'success' || status === 'select-site' || status === 'cancelled') params.set('status', status);
+    if (status === 'success' || status === 'select-site') params.set('status', status);
     if (status === 'select-site' && pendingId) params.set('pendingId', pendingId);
 
     navigate(params.size ? `/app?${params.toString()}` : '/app', { replace: true });
   }, [search]);
 
-  return <StatusPage title="Returning from Jira…" message="Completing the company Jira connection." />;
+  return <StatusPage title="Returning from Jira…" message="Completing your Jira account authorization." />;
 }

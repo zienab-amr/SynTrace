@@ -54,7 +54,11 @@ class ChatContractTests(unittest.TestCase):
     def test_status_and_latest_commit_read_both_scoped_sources(self):
         from syntrace_ai.graph import query_engine as graph
         from syntrace_ai.github import github_graph
-        ctx = graph.AccessContext("test", ("ABC",), syntrace_projects=("p1",))
+        ctx = graph.AccessContext(
+            "test", ("ABC",),
+            syntrace_projects=("p1",),
+            allowed_github_binding_ids=("b1",),
+        )
         card = {"key": "ABC-12", "status": "In Progress", "url": "https://example.test/ABC-12"}
         commit = {"sha": "abc1234", "date": "2026-11-01", "url": "https://example.test/abc1234"}
         with patch.object(graph, "get_workitem_card", return_value=card), \
@@ -158,6 +162,10 @@ class AssistantFollowupTests(unittest.TestCase):
             "tell me about syntrace", "Can you tell me about SynTrace?",
             "Give me an overview of SynTrace", "What does SynTrace do?",
             "كلمني عن SynTrace", "ممكن تشرحلي SynTrace؟",
+"Summarize SynTrace",
+"Can you summarize SynTrace?",
+"Summarise SynTrace",
+"Give me a summary of SynTrace",
         ):
             with self.subTest(question=question):
                 response = case.ask(recorder, {
@@ -176,6 +184,9 @@ class AssistantFollowupTests(unittest.TestCase):
 
         self.assertIsNone(product_overview("Tell me about SynTrace sprint 4"))
         self.assertIsNone(product_overview("Tell me about SYNT-103"))
+        self.assertIsNone(product_overview("Summarize SynTrace sprint 4"))
+        self.assertIsNone(product_overview("Summarize SynTrace project progress"))
+        self.assertIsNone(product_overview("Summarize SYNT-103"))
 
 
     def test_followup_paraphrases_for_commits_and_corrections(self):

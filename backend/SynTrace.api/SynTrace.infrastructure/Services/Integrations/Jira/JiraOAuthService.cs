@@ -219,7 +219,7 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
 
             if (companyConnection is null)
             {
-                throw new InvalidOperationException(
+                throw new RequestFailureException(409,
                     "The company administrator must connect Jira first.");
             }
 

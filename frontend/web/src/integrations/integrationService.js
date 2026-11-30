@@ -2,6 +2,12 @@
 // so the existing API client, authentication and error handling are reused.
 export {
   connectGitHub,
+  authorizeCompanyGitHub,
+  connectPersonalGitHub,
+  disconnectPersonalGitHub,
+  connectPersonalJira,
+  disconnectPersonalJira,
+  getPersonalIdentities,
   getGitHubPending,
   completeGitHubConnection,
   getGitHubRepositories,

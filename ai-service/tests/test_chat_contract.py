@@ -93,7 +93,13 @@ class ChatContractTests(unittest.TestCase):
         self.assertEqual(rec.asked, ["Who fixed the login bug in SYNTECH-7?"])
         prompt = rec.prompts[0]
         self.assertIn(conversation.QUOTED_LABEL, prompt)
-        self.assertGreater(prompt.index("the login bug"), prompt.index("Many things"))
+        self.assertGreater(
+            prompt.index(conversation.QUOTED_LABEL),
+            prompt.index("What happened this sprint?")
+        )
+        self.assertIn("SYNTECH-7", prompt)
+        self.assertNotIn("Many things", prompt)
+        self.assertNotIn("the login bug was fixed last week", prompt)
 
     def test_quoted_excerpts_alone_without_history(self):
         rec = Recorder(reply="Who owns SYNTECH-7?")

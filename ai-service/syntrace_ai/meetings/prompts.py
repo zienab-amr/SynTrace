@@ -13,6 +13,16 @@ KIND_NAMES = {"online": "meeting transcript", "offline": "meeting notes written 
               "note": "project note", "pdf": "client document"}
 
 
+# Knowledge sources carry independent meeting mode and source type. These keys are
+# only used by the existing extractor, not by the Live Meeting Agent API.
+for _mode, _mode_text in (("online", "online"), ("inperson", "in-person"), ("unknown", "mode unspecified")):
+    for _source, _source_text in (("manualnotes", "manual meeting notes; do not infer speaker turns"),
+                                  ("transcript", "meeting transcript"),
+                                  ("livetranscript", "live-captured meeting transcript"),
+                                  ("unknown", "meeting content of unspecified source type; do not assume a transcript")):
+        KIND_NAMES[f"knowledge_{_mode}_{_source}"] = f"{_source_text} ({_mode_text})"
+
+
 CONTEXT_RULE = """"context": two or three sentences in English: what this part discussed, naming each thing
 talked about (features, reports, screens, tools) so a later part can tell what "it" or "the first thing"
 means. Only what this part says.

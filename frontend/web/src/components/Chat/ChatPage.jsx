@@ -5,7 +5,8 @@ import ChatHeader from './components/ChatHeader.jsx';
 import MessageThread from './components/MessageThread.jsx';
 import ChatComposer from './components/ChatComposer.jsx';
 import ContextPanel from './components/ContextPanel.jsx';
-import { listConversations, getConversationMessages, askAssistant, deleteConversation } from '../../services/workspaceService.js';
+import { listConversations, getConversationMessages, deleteConversation } from '../../services/workspaceService.js';
+import { chatService } from '../../services/chatService.js';
 import { getMeetingPermissions } from '../../services/meetingAIService.js';
 import { suggestedPrompts } from './data/chatDemoData.js';
 import './chat.css';
@@ -106,7 +107,8 @@ function errorText(error) {
   if (typeof data?.message === 'string') return data.message;
   if (typeof data?.title === 'string') return data.title;
   if (error?.status === 403) return 'Your account does not currently have any accessible projects for the assistant. Ask your company administrator to assign you to a project.';
-  if (error?.status === 503) return 'The AI service is currently unavailable. Check the backend and AI worker services, then try again.';
+  if (error?.status === 503) return 'The AI service is currently unavailable. Your request was not automatically replayed; refresh the conversation before deciding whether to send it again.';
+  if (error?.status === 409) return 'The conversation changed while this request was being processed. Refresh the conversation history before sending another edit.';
   if (error?.status === 429) return 'The assistant request limit has been reached. Please wait a moment and try again.';
   if (error?.name === 'TypeError') return 'Could not reach the SynTrace API. Check that the backend is running and VITE_API_URL points to it.';
   return error?.message || 'The request could not be completed. Please try again.';
@@ -172,7 +174,7 @@ function mapServerMessages(items) {
     const createdAt = read(raw, 'createdAt', 'CreatedAt');
     const links = mapLinks(read(raw, 'links', 'Links'), id);
     links.forEach((source) => { sourceMap[source.id] = source; });
-    messages.push({ id: `${id}-question`, role: 'user', text: question, time: formatTime(createdAt), replyTo: decodedQuestion.replies });
+    messages.push({ id: `${id}-question`, persistedMessageId: id, role: 'user', text: question, time: formatTime(createdAt), replyTo: decodedQuestion.replies });
     const meeting = read(raw, 'meeting', 'Meeting') || null;
     const choices = read(raw, 'choices', 'Choices') || read(meeting, 'choices', 'Choices') || [];
     messages.push({
@@ -222,6 +224,9 @@ export default function ChatPage({ currentUser }) {
   const [composerFocusKey, setComposerFocusKey] = useState(0);
   const shouldStickToBottomRef = useRef(true);
   const threadRef = useRef(null);
+  const pendingRequestRef = useRef({ firstClientMessageId: null, controller: null, version: 0 });
+
+  useEffect(() => () => pendingRequestRef.current.controller?.abort(), []);
 
   // Keep the sources drawer mounted briefly after closing so it can animate out.
   useEffect(() => {
@@ -381,6 +386,9 @@ export default function ChatPage({ currentUser }) {
   }, [visibleSources, selectedSourceId]);
 
   const selectConversation = (id) => {
+    pendingRequestRef.current.controller?.abort();
+    pendingRequestRef.current = { firstClientMessageId: null, controller: null, version: pendingRequestRef.current.version + 1 };
+    setSending(false);
     shouldStickToBottomRef.current = true;
     setShowLatestButton(false);
     setMeetingTranscript(''); setMeetingMode(false);
@@ -392,6 +400,9 @@ export default function ChatPage({ currentUser }) {
   };
 
   const createConversation = () => {
+    pendingRequestRef.current.controller?.abort();
+    pendingRequestRef.current = { firstClientMessageId: null, controller: null, version: pendingRequestRef.current.version + 1 };
+    setSending(false);
     setComposerFocusKey((key) => key + 1);
     shouldStickToBottomRef.current = true;
     setShowLatestButton(false);
@@ -405,11 +416,11 @@ export default function ChatPage({ currentUser }) {
     setLoadError('');
   };
 
-  const sendMessage = async (text, replyOverride = null) => {
+  const sendMessage = async (text, replyOverride = null, requestOptions = {}) => {
     const question = text.trim();
     const selectedReplies = Array.isArray(replyOverride) ? replyOverride : replyTargets;
     const apiQuestion = encodeReplyPrompt(question, selectedReplies);
-    if (!question || sending) return;
+    if (!question) return;
     const transcriptPart = meetingMode ? meetingTranscript.trim() : '';
     if (transcriptPart && !canUseMeetingAgent) {
       setLoadError(meetingPermissionError || 'Your role does not have Meetings.UseAgent. The transcript was not sent.');
@@ -427,6 +438,12 @@ export default function ChatPage({ currentUser }) {
 
     const tempId = `pending-${uuid()}`;
     const clientMessageId = uuid();
+    const pendingState = pendingRequestRef.current;
+    const appendToMessageId = requestOptions.editedMessageId ? undefined : (requestOptions.appendToMessageId || (pendingState.controller ? pendingState.firstClientMessageId : undefined));
+    if (pendingState.controller) pendingState.controller.abort();
+    const controller = new AbortController();
+    const requestVersion = pendingState.version + 1;
+    pendingRequestRef.current = { firstClientMessageId: appendToMessageId || clientMessageId, controller, version: requestVersion };
     const userMessage = { id: `question-${tempId}`, role: 'user', text: question, time: 'Just now', replyTo: selectedReplies.map((item) => ({ role: item.role, label: item.role === 'user' ? 'your message' : 'Jarvis', text: String(item.text || '').slice(0, 220) })) };
     const pendingMessage = { id: tempId, role: 'assistant', kind: 'pending', text: 'Investigating the records available to your account…', sourceIds: [] };
     const draftId = conversation.id;
@@ -442,13 +459,17 @@ export default function ChatPage({ currentUser }) {
     setContextOpen(false);
 
     try {
-      const rawResult = await askAssistant({
+      const rawResult = await chatService.ask({
         question: apiQuestion,
         conversationId: conversation.isDraft ? undefined : conversation.id,
         clientMessageId,
+        ...(appendToMessageId ? { appendToMessageId } : {}),
+        ...(requestOptions.editedMessageId ? { editedMessageId: requestOptions.editedMessageId } : {}),
+        quotedExcerpts: selectedReplies.map((item) => String(item.text || '').slice(0, 1000)).filter(Boolean).slice(0, 5),
         transcript: transcriptPart || null,
         meetingDate: transcriptPart ? meetingDate : null,
-      });
+      }, { signal: controller.signal });
+      if (pendingRequestRef.current.version !== requestVersion) return;
       const result = unwrapPayload(rawResult);
       const nestedConversation = read(result, 'conversation', 'Conversation');
       const serverId = read(result, 'conversationId', 'ConversationId') || read(nestedConversation, 'conversationId', 'ConversationId') || read(nestedConversation, 'id', 'Id');
@@ -492,23 +513,32 @@ export default function ChatPage({ currentUser }) {
           messages: (target?.messages || []).filter((message) => message.id !== tempId).map((message) => message),
         };
         const withoutOld = items.filter((item) => item.id !== draftId && item.id !== serverId);
-        const baseMessages = (target?.messages || []).filter((message) => message.id !== tempId);
+        const baseMessages = (target?.messages || []).filter((message) => message.id !== tempId && message.kind !== 'pending');
         // Keep the optimistic user question and replace only the temporary assistant bubble.
-        updated.messages = [...baseMessages, assistantMessage];
+        updated.messages = [...baseMessages.map((message) => message.id === `question-${tempId}` ? { ...message, persistedMessageId: messageId } : message), assistantMessage];
         return [updated, ...withoutOld];
       });
       if (serverId) setActiveId(serverId);
       setSelectedSourceId(links[0]?.id || '');
       if (transcriptPart) setMeetingTranscript('');
-      try { await refreshHistory(); } catch { /* The completed turn remains visible even if history refresh fails. */ }
+      try {
+        await refreshHistory();
+        const persisted = await getConversationMessages(serverId);
+        const mappedHistory = mapServerMessages(persisted);
+        if (pendingRequestRef.current.version === requestVersion) {
+          setSourceMap((current) => ({ ...current, ...mappedHistory.sourceMap }));
+          setConversations((items) => items.map((item) => item.id === serverId ? { ...item, messages: mappedHistory.messages } : item));
+        }
+      } catch { /* The completed turn remains visible if history refresh fails. */ }
     } catch (error) {
+      if (pendingRequestRef.current.version !== requestVersion || error?.name === 'AbortError') return;
       const message = errorText(error);
       setLoadError(message);
       setConversations((items) => items.map((item) => item.id === draftId ? {
         ...item,
         messages: [...(item.messages || []).filter((entry) => entry.id !== tempId), { ...pendingMessage, kind: 'error', text: message }],
       } : item));
-    } finally { setSending(false); }
+    } finally { if (pendingRequestRef.current.version === requestVersion) { pendingRequestRef.current = { firstClientMessageId: null, controller: null, version: requestVersion }; setSending(false); } }
   };
 
   const replyToMessage = (message) => {
@@ -521,8 +551,8 @@ export default function ChatPage({ currentUser }) {
   // The current assistant API has no message-update endpoint. Editing resends the revised
   // prompt as a new turn in the same conversation, preserving server history.
   const editAndResendMessage = (message, revisedText) => {
-    if (message?.role !== 'user' || !revisedText?.trim() || sending) return;
-    sendMessage(revisedText.trim(), message.replyTo || []);
+    if (message?.role !== 'user' || !revisedText?.trim() || !message.persistedMessageId) return;
+    sendMessage(revisedText.trim(), message.replyTo || [], { editedMessageId: message.persistedMessageId });
   };
 
   const toggleConversationPin = (id) => {
@@ -708,7 +738,7 @@ export default function ChatPage({ currentUser }) {
               </div>
             </div>}
           </div>}
-          <ChatComposer onSend={sendMessage} disabled={sending} sending={sending} scope={projectName} focusKey={composerFocusKey} replyTargets={replyTargets} onRemoveReply={removeReplyTarget} onClearReplies={() => setReplyTargets([])}/>
+          <ChatComposer onSend={sendMessage} disabled={false} sending={false} scope={projectName} focusKey={composerFocusKey} replyTargets={replyTargets} onRemoveReply={removeReplyTarget} onClearReplies={() => setReplyTargets([])}/>
           <div className="st-chat-service-note"><span className="st-chat-status-dot"/> Company-scoped context <i/> Answers use the access granted by your backend role</div>
         </div>
       </main>
