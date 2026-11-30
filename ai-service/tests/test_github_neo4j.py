@@ -27,6 +27,9 @@ def embed(texts):
 @unittest.skipUnless(READY, "set NEO4J_INTEGRATION=1 and NEO4J_URI")
 class GitHubNeo4jTests(unittest.TestCase):
     def setUp(self):
+        with get_driver().session() as session:
+            gg.ensure_binding_schema(session)
+
         self.tenant = f"test-github-{uuid.uuid4().hex[:8]}"
         self.ctx = AccessContext(self.tenant, ("SYNT",), None, ("p1",), allowed_github_binding_ids=("b1",))
         self.addCleanup(lambda: run_query("MATCH (n) WHERE n.tenant_id = $t DETACH DELETE n", t=self.tenant))
@@ -408,7 +411,80 @@ class GitHubNeo4jTests(unittest.TestCase):
             self.assertEqual(self.count(label), 0, label)
         self.assertEqual(self.count("Commit"), 1)                    # the other repository stays
         self.assertEqual(self.apply(commit(3)), "stale")            # a late retry can't bring it back
-        self.assertEqual(self.apply(commit(5)), "upserted")         # bound again later
+        # The old generation can never return.
+        self.assertEqual(self.apply(commit(5)), "stale")
+        self.assertEqual(self.apply(commit(999)), "stale")
+        self.assertEqual(self.apply(pull_request(999)), "stale")
+        self.assertEqual(self.apply(code_file(999)), "stale")
+        self.assertEqual(self.apply(sync_completed(999)), "stale")
+        self.assertEqual(self.apply(revoked(999)), "stale")
+
+        # A new binding is a new generation, even with a lower version.
+        self.assertEqual(
+            self.apply(commit(1, binding="b3", sha=SHA2)),
+            "upserted",
+        )
+        self.assertEqual(self.count("Commit", "AND n.binding_id = 'b1'"), 0)
+        self.assertEqual(self.count("Commit", "AND n.binding_id = 'b3'"), 1)
+        self.assertEqual(self.count("GitHubRevoked"), 1)
+
+    def test_revocation_concurrent_with_upserts(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        self.apply(commit(1))
+        barrier = Barrier(2)
+
+        def apply_concurrently(event):
+            barrier.wait(timeout=10)
+            return self.apply(event)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(apply_concurrently, revoked(2))
+            second = pool.submit(apply_concurrently, commit(999))
+
+            self.assertEqual(first.result(timeout=30), "revoked")
+            self.assertIn(
+                second.result(timeout=30),
+                ("upserted", "stale"),
+            )
+
+        self.assertEqual(self.count("Commit"), 0)
+        self.assertEqual(self.count("GitHubRepository"), 0)
+        self.assertEqual(self.count("GitHubRevoked"), 1)
+        self.assertEqual(self.apply(commit(1000)), "stale")
+
+
+    def test_revocation_does_not_cross_tenant_boundary(self):
+        other_tenant = self.tenant + "-other"
+
+        self.addCleanup(
+            lambda: run_query(
+                "MATCH (n) WHERE n.tenant_id = $t DETACH DELETE n",
+                t=other_tenant,
+            )
+        )
+
+        event = commit(1)
+        event["companyId"] = other_tenant
+
+        with get_driver().session() as session:
+            session.execute_write(
+                lambda tx: gg.apply_event(tx, event)
+            )
+
+        self.apply(commit(1))
+        self.apply(revoked(2))
+
+        rows = run_query(
+            "MATCH (n:Commit) WHERE n.tenant_id = $t "
+            "RETURN count(n) AS total",
+            t=other_tenant,
+        )
+
+        self.assertEqual(rows[0]["total"], 1)
+        self.assertEqual(self.count("Commit"), 0)
+
 
     def test_identity_gives_the_jira_name(self):
         self.apply(pull_request(1))

@@ -116,6 +116,10 @@ class ApplyTests(unittest.TestCase):
 
     def test_events_after_revocation_and_bad_commit(self):
         self.assertEqual(gg.apply_event(FakeTx(revoked=9), commit(3)), "stale")
+        self.assertEqual(gg.apply_event(FakeTx(revoked=9), commit(9)), "stale")
+        self.assertEqual(gg.apply_event(FakeTx(revoked=9), commit(999)), "stale")
+        self.assertEqual(gg.apply_event(FakeTx(revoked=9), pull_request(999)), "stale")
+        self.assertEqual(gg.apply_event(FakeTx(revoked=9), code_file(999)), "stale")
         with self.assertRaises(gg.BadEvent):
             gg.apply_event(FakeTx(), commit(3, sha="nope"))
 

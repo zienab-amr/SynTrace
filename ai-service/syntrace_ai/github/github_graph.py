@@ -162,16 +162,41 @@ def _follow_project(tx, tenant, binding, repo, e, base):
     tx.run("MATCH (r:GitHubRepository {uid: $uid}) SET r.scope_version = $v", uid=repo, v=v)
 
 
+def ensure_binding_schema(session):
+    """One durable lock node per tenant and binding."""
+    session.run(
+        "CREATE CONSTRAINT github_binding_state_uid IF NOT EXISTS "
+        "FOR (s:GitHubBindingState) REQUIRE s.uid IS UNIQUE"
+    ).consume()
+
+
+def _lock_binding(tx, tenant, binding):
+    """Serialize events for the same binding across consumers."""
+    tx.run(
+        "MERGE (s:GitHubBindingState {uid: $uid}) "
+        "ON CREATE SET s.tenant_id = $t, s.binding_id = $b "
+        "SET s.lock_version = coalesce(s.lock_version, 0) + 1",
+        uid=uid(tenant, binding, "state"),
+        t=tenant,
+        b=binding,
+    ).consume()
+
+
 def apply_event(tx, raw):
     """Apply one event in one transaction. -> what happened: upserted, removed, stale, completed,
     revoked or ignored."""
     e = parse_event(raw)
     kind, tenant, binding, v = e["eventType"], e["companyId"], e["bindingId"], e["sourceVersion"]
     base = _base(e)
+
+    _lock_binding(tx, tenant, binding)
+
     revoked = tx.run("MATCH (m:GitHubRevoked {uid: $uid}) RETURN m.source_version AS v",
                      uid=uid(tenant, binding, "revoked")).single()
-    if revoked and revoked["v"] is not None and revoked["v"] >= v:
-        return "stale"            # older than the revocation: its data is already gone
+    if revoked is not None:
+        # Revocation is terminal for this binding generation.
+        # A higher sourceVersion cannot reactivate an old binding.
+        return "stale"
 
     if kind == "github.repository.revoked":
         tx.run("MATCH (n) WHERE n.tenant_id = $t AND n.binding_id = $b AND any(l IN labels(n) WHERE l IN $labels) "
