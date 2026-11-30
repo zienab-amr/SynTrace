@@ -74,9 +74,16 @@ public sealed class KnowledgeSourceService(
     }
 
     public async Task<IReadOnlyList<KnowledgeSourceSummary>> ListAsync(string? clientId, string? projectId,
-        int skip, int take, CancellationToken ct)
+        int skip, int take, CancellationToken ct, KnowledgeSourceKind? kind = null,
+        KnowledgeSourceStatus? status = null, DateTimeOffset? meetingFrom = null, DateTimeOffset? meetingTo = null)
     {
         var actor = await GetActorAsync(ct);
+        if (kind.HasValue && !Enum.IsDefined(kind.Value) || status.HasValue && !Enum.IsDefined(status.Value))
+            throw Invalid("Invalid knowledge source kind or status.");
+        var fromUtc = meetingFrom?.ToUniversalTime();
+        var toUtc = meetingTo?.ToUniversalTime();
+        if (fromUtc.HasValue && toUtc.HasValue && fromUtc.Value >= toUtc.Value)
+            throw Invalid("meetingFrom must be earlier than meetingTo.");
         var memberships = db.EmployeeProjects.AsNoTracking()
             .Where(x => x.CompanyId == actor.Company && x.EmployeeId == actor.Employee);
         var reviewerProjects = memberships.Where(x => x.Role.ToUpper() == "PO" || x.Role.ToUpper() == "PM" ||
@@ -86,6 +93,10 @@ public sealed class KnowledgeSourceService(
                   where s.CompanyId == actor.Company && !s.Withdrawn
                     && (clientId == null || s.ClientId == clientId)
                     && (projectId == null || s.ProjectId == projectId)
+                    && (!kind.HasValue || s.Kind == kind.Value)
+                    && (!status.HasValue || v.Status == status.Value)
+                    && (!fromUtc.HasValue || v.MeetingAtUtc >= fromUtc.Value)
+                    && (!toUtc.HasValue || v.MeetingAtUtc < toUtc.Value)
                     && (actor.Admin || (actor.CanReviewClient && s.ProjectId == null)
                         || (s.ProjectId != null && memberships.Any(m => m.ProjectId == s.ProjectId)))
                     && v.Number == (actor.Admin || (actor.CanReviewClient && s.ProjectId == null) || s.CreatedByEmployeeId == actor.Employee ||

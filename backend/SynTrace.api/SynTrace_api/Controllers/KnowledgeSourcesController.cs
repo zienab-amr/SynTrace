@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SynTrace.Application.Contracts.Knowledge;
+using SynTrace.Domain.Entities.Knowledge;
 using SynTrace.Infrastructure.Services.Knowledge;
 
 namespace SynTrace.Api.Controllers;
@@ -46,8 +47,11 @@ public sealed class KnowledgeSourcesController(KnowledgeSourceService sources) :
     [HttpGet]
     public Task<IActionResult> List([FromQuery, StringLength(450)] string? clientId,
         [FromQuery, StringLength(450)] string? projectId, [FromQuery, Range(0, int.MaxValue)] int skip = 0,
-        [FromQuery, Range(1, 100)] int take = 20, CancellationToken ct = default) =>
-        RunAsync(async () => Ok(await sources.ListAsync(clientId, projectId, skip, take, ct)));
+        [FromQuery, Range(1, 100)] int take = 20, CancellationToken ct = default,
+        [FromQuery] KnowledgeSourceKind? kind = null, [FromQuery] KnowledgeSourceStatus? status = null,
+        [FromQuery] DateTimeOffset? meetingFrom = null, [FromQuery] DateTimeOffset? meetingTo = null) =>
+        RunAsync(async () => Ok(await sources.ListAsync(clientId, projectId, skip, take, ct,
+            kind, status, meetingFrom, meetingTo)));
 
     [HttpGet("{id:guid}")]
     public Task<IActionResult> Read(Guid id, [FromQuery, Range(1, int.MaxValue)] int? version, CancellationToken ct) =>
