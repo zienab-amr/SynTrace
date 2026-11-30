@@ -7,7 +7,9 @@ import 'package:syntrace/shared/widgets/design_system/design_system.dart';
 class ProjectInformationSection extends StatelessWidget {
   final ProjectApiModel project;
 
-  const ProjectInformationSection({super.key, required this.project});
+  final VoidCallback? onChangeStatus;
+
+  const ProjectInformationSection({super.key, required this.project, this.onChangeStatus});
 
   @override
   Widget build(BuildContext context) {
@@ -27,10 +29,21 @@ class ProjectInformationSection extends StatelessWidget {
                   style: theme.textTheme.titleSmall,
                 ),
               ),
-              AppStatusBadge(
-                label: project.status?.label ?? 'Unknown',
-                tone: _statusTone(project.status),
-              ),
+              if (onChangeStatus == null)
+                AppStatusBadge(
+                  label: project.status?.label ?? 'Unknown',
+                  tone: _statusTone(project.status),
+                )
+              else
+                InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: onChangeStatus,
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    AppStatusBadge(label: project.status?.label ?? 'Unknown',
+                        tone: _statusTone(project.status)),
+                    const Icon(Icons.expand_more_rounded, size: 18),
+                  ]),
+                ),
             ],
           ),
 

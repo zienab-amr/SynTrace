@@ -58,13 +58,16 @@ class GitHubStatusSyncService {
     try {
       guard.ensureValid();
 
-      final response = await repository.getGitHubEmployeeStatus();
+      final response = await repository.getEmployeeIdentity();
 
       guard.ensureValid();
 
-      final data = _readResponse(response);
+      final data = _readResponse(response, requireConnected: false);
 
-      final status = GitHubEmployeeStatus.fromJson(data);
+      final status = GitHubEmployeeStatus.fromIdentityResponse(
+        data,
+        employeeId: scope.userId,
+      );
 
       try {
         await local.saveEmployee(guard: guard, status: status);
@@ -84,7 +87,10 @@ class GitHubStatusSyncService {
     }
   }
 
-  Map<String, dynamic> _readResponse(Response response) {
+  Map<String, dynamic> _readResponse(
+    Response response, {
+    bool requireConnected = true,
+  }) {
     final code = response.statusCode;
 
     if (code == null || code < 200 || code >= 300) {
@@ -101,7 +107,7 @@ class GitHubStatusSyncService {
 
     final data = Map<String, dynamic>.from(response.data as Map);
 
-    if (data['connected'] is! bool) {
+    if (requireConnected && data['connected'] is! bool) {
       throw const FormatException('Missing GitHub connection status.');
     }
 

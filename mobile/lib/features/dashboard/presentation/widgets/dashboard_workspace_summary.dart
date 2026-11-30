@@ -1,8 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:syntrace/features/employees/presentation/cubit/employees_cubit.dart';
-import 'package:syntrace/features/employees/presentation/screens/employees_screen.dart';
 
 import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
@@ -30,7 +27,14 @@ class DashboardWorkspaceSummary extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
+        Container(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            border: Border.all(color: colors.border),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
@@ -54,18 +58,12 @@ class DashboardWorkspaceSummary extends StatelessWidget {
                 child: _Metric(
                   label: 'Members',
                   value: data.teamMembersCount,
-                  onTap: () => Navigator.of(context).push<void>(
-                    MaterialPageRoute<void>(
-                      builder: (_) => BlocProvider(
-                        create: (_) => EmployeesCubit(),
-                        child: const AllEmployeesScreen(),
-                      ),
-                    ),
-                  ),
+                  onTap: () => context.push(AppRoutes.employees),
                 ),
               ),
             ],
           ],
+          ),
         ),
         if (data.hasProjectsError || (isAdmin && data.hasTeamError)) ...[
           const SizedBox(height: 10),

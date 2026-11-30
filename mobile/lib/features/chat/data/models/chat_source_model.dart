@@ -13,16 +13,27 @@ class ChatSourceModel extends Equatable {
   final String key;
   final String url;
 
-  const ChatSourceModel({required this.key, required this.url});
+  final String? title;
+
+  const ChatSourceModel({required this.key, required this.url, this.title});
+
+  static String? _readTitle(dynamic value) =>
+      value is String && value.trim().isNotEmpty ? value.trim() : null;
+
+  bool get hasTicketTitle => type == ChatSourceType.jira &&
+      title != null && title!.trim().isNotEmpty && title!.trim() != key;
 
   factory ChatSourceModel.fromJson(Map<String, dynamic> json) {
     return ChatSourceModel(
       key: json['key'] is String ? (json['key'] as String).trim() : '',
       url: json['url'] is String ? (json['url'] as String).trim() : '',
+      title: _readTitle(json['title']) ?? _readTitle(json['summary']),
     );
   }
 
-  Map<String, dynamic> toJson() => {'key': key, 'url': url};
+  Map<String, dynamic> toJson() => {
+    'key': key, 'url': url, if (title != null) 'title': title,
+  };
 
   static List<ChatSourceModel> parseList(dynamic raw) {
     if (raw is! List) return const [];
@@ -35,6 +46,8 @@ class ChatSourceModel extends Equatable {
       final source = ChatSourceModel.fromJson({
         'key': item['key'],
         'url': item['url'],
+        'title': item['title'],
+        'summary': item['summary'],
       });
 
       if (source.key.isEmpty && source.url.isEmpty) {
@@ -249,7 +262,8 @@ class ChatSourceModel extends Equatable {
         return repository ?? 'Repository';
 
       case ChatSourceType.jira:
-        return key.isNotEmpty ? key : safeUri!.pathSegments.last;
+        return hasTicketTitle ? title!.trim() :
+            (key.isNotEmpty ? key : safeUri!.pathSegments.last);
 
       case ChatSourceType.unknown:
         return 'Source unavailable';
@@ -261,5 +275,5 @@ class ChatSourceModel extends Equatable {
   }
 
   @override
-  List<Object?> get props => [key, url];
+  List<Object?> get props => [key, url, title];
 }

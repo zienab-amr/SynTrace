@@ -275,6 +275,15 @@ class _ProjectGitHubIntegrationViewState
           const SizedBox(height: 12),
         ],
 
+        if (integration.cleanupStatus case final cleanup?) ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              cleanup.label,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ],
         if (integration.isMapped) ...[
           GitHubLinkedRepositoryCard(integration: integration),
 

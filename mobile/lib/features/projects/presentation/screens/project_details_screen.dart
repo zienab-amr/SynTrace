@@ -16,6 +16,7 @@ import '../widgets/details/project_cache_indicator.dart';
 import '../widgets/details/members/project_members_section.dart';
 
 import '../widgets/details/overview/project_overview.dart';
+import '../widgets/details/overview/project_edit_dialog.dart';
 import '../widgets/details/overview/project_unavailable_tab.dart';
 import '../widgets/details/overview/project_details_error.dart';
 
@@ -128,6 +129,12 @@ class _ProjectDetailsViewState extends State<_ProjectDetailsView>
           showBackButton: true,
           scrollable: false,
           actions: [
+            if (CurrentUserService.instance.user?.isAdmin == true)
+              IconButton(
+                tooltip: 'Edit project',
+                onPressed: cubit.canChangeStatus ? () => _editProject(project) : null,
+                icon: const Icon(Icons.edit_outlined),
+              ),
             IconButton(
               tooltip: 'Refresh project',
               onPressed: state.isRefreshing ? null : cubit.refresh,
@@ -150,6 +157,9 @@ class _ProjectDetailsViewState extends State<_ProjectDetailsView>
                   children: [
                     ProjectOverview(
                       project: project,
+                      onChangeStatus: !state.isFromCache && !state.isRefreshing &&
+                          CurrentUserService.instance.user?.isAdmin == true
+                          ? () => _chooseStatus(project) : null,
                       githubIntegration: _buildGitHubIntegration(project),
                       teamSection: _buildProjectMembers(project),
                     ),
@@ -197,6 +207,50 @@ class _ProjectDetailsViewState extends State<_ProjectDetailsView>
         );
       },
     );
+  }
+
+  Future<void> _editProject(ProjectApiModel project) async {
+    final cubit = context.read<ProjectDetailsCubit>();
+    if (!cubit.canChangeStatus) return;
+    final result = await showDialog<({String name, String? description, ProjectApiStatus status})>(
+      context: context,
+      builder: (_) => ProjectEditDialog(project: project),
+    );
+    if (!mounted || result == null) return;
+    final message = await cubit.editProject(project, name: result.name,
+        description: result.description, status: result.status);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(message ?? 'Project updated.'),
+    ));
+  }
+
+  Future<void> _chooseStatus(ProjectApiModel project) async {
+    final cubit = context.read<ProjectDetailsCubit>();
+    if (!cubit.canChangeStatus) return;
+    final selected = await showModalBottomSheet<ProjectApiStatus>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const ListTile(title: Text('Change project status'), subtitle: Text('Choose the new status for this project.')),
+            for (final status in ProjectApiStatus.values.where((s) => s != ProjectApiStatus.unknown))
+              ListTile(
+                title: Text(status.label),
+                trailing: status == project.status ? const Icon(Icons.check_rounded) : null,
+                onTap: () => Navigator.pop(sheetContext, status),
+              ),
+          ]),
+        ),
+      ),
+    );
+    if (!mounted || selected == null || selected == project.status) return;
+    final message = await cubit.changeStatus(project, selected);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(message ?? 'Project status updated.'),
+    ));
   }
 
   Widget _buildGitHubIntegration(ProjectApiModel project) {

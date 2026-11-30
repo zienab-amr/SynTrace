@@ -54,9 +54,13 @@ class ProjectsRepository {
   Future<ProjectApiModel> getProjectById(
     String projectId, {
     CancelToken? cancelToken,
+    int? authGeneration,
   }) async {
     final response = await _apiClient.get(
       ApiEndpoints.projectById(projectId),
+      options: authGeneration == null ? null : Options(extra: {
+        'auth_generation': authGeneration, 'allow_retry': false,
+      }),
       cancelToken: cancelToken,
     );
 
@@ -104,9 +108,14 @@ class ProjectsRepository {
     required String name,
     required ProjectApiStatus status,
     String? description,
+    int? authGeneration,
   }) async {
     final response = await _apiClient.put(
       ApiEndpoints.projectById(projectId),
+      options: Options(extra: {
+        'allow_retry': false,
+        if (authGeneration != null) 'auth_generation': authGeneration,
+      }),
       data: {
         'name': name.trim(),
         'description': description?.trim(),

@@ -30,10 +30,18 @@ class SessionNavigationService {
       return AppRoutes.login;
     }
 
-    if (onboardingCompleted != true) {
-      return AppRoutes.onboarding;
-    }
+    return destinationFor(
+      isOrganizationManager: user.isAdmin,
+      onboardingCompleted: onboardingCompleted,
+    );
+  }
 
-    return AppRoutes.dashboard;
+  static String destinationFor({
+    required bool isOrganizationManager,
+    required bool? onboardingCompleted,
+  }) {
+    return isOrganizationManager && onboardingCompleted != true
+        ? AppRoutes.onboarding
+        : AppRoutes.dashboard;
   }
 }

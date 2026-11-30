@@ -17,7 +17,9 @@ class JiraRepository {
   Future<Response> connectJira({bool employee = false}) {
     return _apiClient.get(
       employee ? ApiEndpoints.jiraConnectEmployee : ApiEndpoints.jiraConnect,
+      queryParameters: const {'platform': 'flutter'},
       options: Options(
+        extra: {'allow_retry': false},
         followRedirects: false,
         validateStatus: (status) => status != null && status < 400,
       ),
@@ -26,6 +28,11 @@ class JiraRepository {
 
   Future<Response> disconnectJira() => _apiClient.delete(
     ApiEndpoints.jiraDisconnect,
+    options: Options(extra: {'allow_retry': false}),
+  );
+
+  Future<Response> disconnectEmployeeJira() => _apiClient.delete(
+    ApiEndpoints.jiraDisconnectEmployee,
     options: Options(extra: {'allow_retry': false}),
   );
 

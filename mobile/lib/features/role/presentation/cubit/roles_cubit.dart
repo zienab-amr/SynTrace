@@ -72,6 +72,11 @@ class RolesCubit extends Cubit<RolesState> {
         await _load();
       } else {
         emit(RolesError(response.message));
+        // Display the actual error, then reload the authoritative role list.
+        // Never replay the mutation; access failures must not reveal stale data.
+        if (response.statusCode != 401 && response.statusCode != 403 && canManage) {
+          await _load();
+        }
       }
     } finally {
       _busy = false;

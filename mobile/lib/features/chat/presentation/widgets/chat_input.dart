@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../utils/chat_composer_policy.dart';
 import 'package:syntrace/core/theme/app_colors.dart';
 
 class ChatInput extends StatefulWidget {
@@ -21,6 +22,7 @@ class ChatInput extends StatefulWidget {
 class ChatInputState extends State<ChatInput> {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
+  final _inputScroll = ScrollController();
   bool _hasText = false;
   bool _submitting = false;
   List<String> _quotedTexts = [];
@@ -43,6 +45,7 @@ class ChatInputState extends State<ChatInput> {
   void dispose() {
     _controller.dispose();
     _focusNode.dispose();
+    _inputScroll.dispose();
     super.dispose();
   }
 
@@ -108,18 +111,55 @@ class ChatInputState extends State<ChatInput> {
     }
   }
 
-  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.enter) {
-      if (!HardwareKeyboard.instance.isShiftPressed &&
-          widget.enabled &&
-          !_submitting &&
-          _hasText &&
-          !_controller.value.isComposingRangeValid) {
-        _handleSend();
-        return KeyEventResult.handled;
+  bool get _composing => _controller.value.isComposingRangeValid &&
+      !_controller.value.composing.isCollapsed;
+
+  void _insertText(String text) {
+    _controller.value = ChatComposerPolicy.insert(_controller.value, text);
+  }
+
+  bool _pasting = false;
+
+  Future<void> _pasteText() async {
+    if (_pasting) return;
+    _pasting = true;
+    // Start clipboard read directly in the user's gesture (required on web).
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      if (!mounted) return;
+      final text = data?.text;
+      if (text == null || text.isEmpty) {
+        _focusNode.requestFocus();
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Device clipboard is empty. Copy text on this device first, or use long-press Paste.'),
+        ));
+        return;
       }
+      _insertText(text);
+      _focusNode.requestFocus();
+    } catch (_) {
+      if (!mounted) return;
+      _focusNode.requestFocus();
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Clipboard access unavailable. Use Ctrl/Cmd+V or long-press Paste.'),
+      ));
+    } finally {
+      _pasting = false;
     }
-    return KeyEventResult.ignored;
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    final enter = event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!enter || _composing) return KeyEventResult.ignored;
+    if (event is KeyRepeatEvent) return KeyEventResult.handled;
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      _insertText('\n');
+    } else if (widget.enabled && !_submitting && _hasText) {
+      _handleSend();
+    }
+    return KeyEventResult.handled;
   }
 
   @override
@@ -213,13 +253,18 @@ class ChatInputState extends State<ChatInput> {
                   Expanded(
                     child: Focus(
                       onKeyEvent: _handleKeyEvent,
-                      child: TextField(
+                      child: Scrollbar(
+                        controller: _inputScroll,
+                        thumbVisibility: true,
+                        child: TextField(
                         controller: _controller,
                         focusNode: _focusNode,
-                        maxLines: null,
+                        scrollController: _inputScroll,
+                        maxLines: 6,
                         minLines: 1,
                         keyboardType: TextInputType.multiline,
-                        textInputAction: TextInputAction.newline,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) { if (!_composing) _handleSend(); },
                         style: TextStyle(
                           color: theme.colorScheme.onSurface,
                           fontSize: 14,
@@ -238,9 +283,18 @@ class ChatInputState extends State<ChatInput> {
                           ),
                           border: InputBorder.none,
                           isDense: true,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                        ),
                         ),
                       ),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: 'Paste text',
+                    onPressed: _pasteText,
+                    icon: const Icon(Icons.content_paste_rounded, size: 19),
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
                   const SizedBox(width: 4),
                   _buildSendButton(canSend, theme),

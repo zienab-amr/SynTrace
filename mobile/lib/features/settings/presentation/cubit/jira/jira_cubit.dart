@@ -12,12 +12,14 @@ import 'package:syntrace/core/sync/services/connectivity_service.dart';
 
 import '../../../data/repositories/jira_repository.dart';
 import '../../../data/models/integration_model.dart';
+import '../../../data/models/jira_sync_snapshot.dart';
 
 import 'jira_state.dart';
 import '../integration_support.dart';
 
 class JiraCubit extends Cubit<JiraState> {
   final JiraRepository repository;
+  final bool personalOnly;
 
   final _connectivity = ConnectivityService();
   final _session = CurrentUserService.instance;
@@ -34,8 +36,17 @@ class JiraCubit extends Cubit<JiraState> {
   bool _loading = false;
   bool _mutating = false;
   bool _awaitingSelection = false;
+  bool _jiraIdentityAmbiguous = false;
+  JiraSyncSnapshot? _companySyncSnapshot;
 
-  JiraCubit({JiraRepository? repository})
+  JiraSyncSnapshot? get companySyncSnapshot =>
+      usesCompanyConnection && _guard?.isValid == true
+          ? _companySyncSnapshot
+          : null;
+
+  bool get jiraIdentityAmbiguous => _jiraIdentityAmbiguous;
+
+  JiraCubit({JiraRepository? repository, this.personalOnly = false})
     : repository = repository ?? JiraRepository(),
       super(const JiraInitial()) {
     _session.userNotifier.addListener(_onSessionChanged);
@@ -76,6 +87,8 @@ class JiraCubit extends Cubit<JiraState> {
 
   bool get isAdmin => _session.user?.role == UserRole.admin;
 
+  bool get usesCompanyConnection => isAdmin && !personalOnly;
+
   bool _canPublish(CacheSessionGuard guard) {
     return !isClosed &&
         identical(_guard, guard) &&
@@ -100,6 +113,7 @@ class JiraCubit extends Cubit<JiraState> {
       final guard = CacheSessionGuard.capture(scope);
 
       _guard = guard;
+      _companySyncSnapshot = null;
       _adminAtCapture = isAdmin;
 
       _initializeIntegrations();
@@ -117,6 +131,8 @@ class JiraCubit extends Cubit<JiraState> {
     _adminAtCapture = null;
 
     _current = [];
+    _companySyncSnapshot = null;
+    _jiraIdentityAmbiguous = false;
     _loading = false;
     _mutating = false;
     _awaitingSelection = false;
@@ -129,11 +145,13 @@ class JiraCubit extends Cubit<JiraState> {
 
   void _initializeIntegrations() {
     if (_current.isNotEmpty) return;
-    _current = const [
+    _current = [
       IntegrationModel(
         type: IntegrationType.jira,
-        name: 'Jira',
-        description: 'Sync issues, sprints, and backlogs',
+        name: usesCompanyConnection ? 'Company Jira' : 'My Jira Account',
+        description: usesCompanyConnection
+            ? 'Sync issues, sprints, and backlogs'
+            : 'Link your personal Jira identity',
       ),
     ];
   }
@@ -154,6 +172,7 @@ class JiraCubit extends Cubit<JiraState> {
     }
 
     _loading = true;
+    _jiraIdentityAmbiguous = false;
 
     try {
       if (!publishIntermediate || state is JiraInitial) {
@@ -164,6 +183,7 @@ class JiraCubit extends Cubit<JiraState> {
 
       if (!_canPublish(guard)) return;
 
+      _companySyncSnapshot = null;
       _updateStatus(
         IntegrationType.jira,
         IntegrationStatus.unknown,
@@ -223,7 +243,7 @@ class JiraCubit extends Cubit<JiraState> {
   }
 
   Future<void> _checkJiraStatus(CacheSessionGuard guard) async {
-    final admin = isAdmin;
+    final admin = usesCompanyConnection;
     try {
       final response = admin
           ? await repository.checkJiraStatus()
@@ -245,6 +265,8 @@ class JiraCubit extends Cubit<JiraState> {
       }
       final data = Map<String, dynamic>.from(response.data as Map);
       if (!admin) {
+        _jiraIdentityAmbiguous = data['employeeId'] == guard.scope.userId &&
+            data['jiraIdentityAmbiguous'] == true;
         if (data['employeeId'] != guard.scope.userId ||
             !data.containsKey('jira') ||
             data['jiraIdentityAmbiguous'] != false) {
@@ -274,6 +296,7 @@ class JiraCubit extends Cubit<JiraState> {
       if (site == null || site.isEmpty) {
         throw const FormatException('Missing Jira site.');
       }
+      _companySyncSnapshot = JiraSyncSnapshot.fromJson(data);
       _updateStatus(
         IntegrationType.jira,
         IntegrationStatus.connected,
@@ -365,7 +388,7 @@ class JiraCubit extends Cubit<JiraState> {
     await _openConnectUrl(
       type: IntegrationType.jira,
       provider: 'Jira',
-      request: () => repository.connectJira(employee: !isAdmin),
+      request: () => repository.connectJira(employee: !usesCompanyConnection),
     );
   }
 
@@ -384,7 +407,7 @@ class JiraCubit extends Cubit<JiraState> {
       return;
     }
 
-    if (isAdmin &&
+    if (usesCompanyConnection &&
         status == 'select-site' &&
         pendingId != null &&
         pendingId.isNotEmpty) {
@@ -452,7 +475,9 @@ class JiraCubit extends Cubit<JiraState> {
   }
 
   Future<void> completeJiraConnection(String pendingId, String cloudId) async {
-    if (!isAdmin || pendingId.trim().isEmpty || cloudId.trim().isEmpty) {
+    if (!usesCompanyConnection ||
+        pendingId.trim().isEmpty ||
+        cloudId.trim().isEmpty) {
       _emitError('Jira connection information is missing.');
 
       return;
@@ -550,14 +575,12 @@ class JiraCubit extends Cubit<JiraState> {
   }
 
   Future<void> disconnectJira() async {
-    if (!isAdmin) {
-      _emitError('Only company administrators can disconnect Jira.');
-      return;
-    }
     await _disconnect(
       type: IntegrationType.jira,
       provider: 'Jira',
-      request: repository.disconnectJira,
+      request: usesCompanyConnection
+          ? repository.disconnectJira
+          : repository.disconnectEmployeeJira,
     );
   }
 
@@ -618,6 +641,10 @@ class JiraCubit extends Cubit<JiraState> {
     bool clearLastSyncedAt = false,
   }) {
     if (isClosed) return;
+
+    if (status != IntegrationStatus.connected) {
+      _companySyncSnapshot = null;
+    }
 
     _current = _current.map((item) {
       if (item.type != type) return item;

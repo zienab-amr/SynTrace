@@ -23,8 +23,8 @@ class WorkspaceScreen extends StatelessWidget {
         final isAdmin = user?.isAdmin ?? false;
 
         return AppPageScaffold(
-          title: 'Workspace',
-          subtitle: 'Manage your engineering workspace',
+          title: 'More',
+          subtitle: 'Your team, tools and account settings',
           scrollable: true,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -40,8 +40,8 @@ class WorkspaceScreen extends StatelessWidget {
                   WorkspaceMenuItem(
                     icon: AppIcons.employees,
                     title: 'Team members',
-                    subtitle: 'Explore your engineering team',
-                    onTap: () => context.push(AppRoutes.developers),
+                    subtitle: isAdmin ? 'Add and manage team members' : 'View your team',
+                    onTap: () => context.push(AppRoutes.employees),
                   ),
                   WorkspaceMenuItem(
                     icon: AppIcons.tasks,
@@ -70,12 +70,6 @@ class WorkspaceScreen extends StatelessWidget {
                       subtitle: 'Manage workspace access',
                       onTap: () => context.push(AppRoutes.roles),
                     ),
-                  WorkspaceMenuItem(
-                    icon: AppIcons.activity,
-                    title: 'Activity',
-                    subtitle: 'Review Jira activity',
-                    onTap: () => context.push(AppRoutes.jiraActivity),
-                  ),
                   WorkspaceMenuItem(
                     icon: AppIcons.settings,
                     title: 'Settings',

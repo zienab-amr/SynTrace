@@ -31,7 +31,7 @@ class DashboardHeader extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Text(
-          company != null && company.isNotEmpty ? company : 'Workspace',
+          company != null && company.isNotEmpty ? company : 'Dashboard',
           style: text.headlineSmall?.copyWith(
             fontSize: 25,
             fontWeight: FontWeight.w700,

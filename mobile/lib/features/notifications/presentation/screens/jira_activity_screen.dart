@@ -36,7 +36,7 @@ class JiraActivityScreen extends StatelessWidget {
           if (state is JiraEventsUnavailable) {
             return const ActivityFeedback(
               title: 'Activity unavailable',
-              message: 'Workspace updates are not available yet.',
+              message: 'The workspace activity feed is not available from the server yet.',
             );
           }
 

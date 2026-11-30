@@ -40,17 +40,22 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
+  bool _scrollScheduled = false;
+
   void _scrollToBottom({bool instant = false}) {
-    Future.delayed(const Duration(milliseconds: 50), () {
+    if (_scrollScheduled) return;
+    if (instant && _scrollController.hasClients &&
+        _scrollController.position.extentAfter > 160) return;
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
       if (!mounted || !_scrollController.hasClients) return;
-      if (instant) {
-        _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+      final position = _scrollController.position;
+      if (instant || MediaQuery.disableAnimationsOf(context)) {
+        position.jumpTo(position.maxScrollExtent);
       } else {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
+        position.animateTo(position.maxScrollExtent,
+            duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
       }
     });
   }
@@ -75,7 +80,7 @@ class _ChatScreenState extends State<ChatScreen> {
       builder: (context, state) {
         return LayoutBuilder(
           builder: (context, constraints) {
-            final isWide = constraints.maxWidth >= 900;
+            final isWide = constraints.maxWidth >= 760;
             if (isWide) return _buildWebLayout(context, state);
             return _buildMobileLayout(context, state);
           },
@@ -105,6 +110,8 @@ class _ChatScreenState extends State<ChatScreen> {
                     ? ChatHistoryPanel(
                         sessions: sessions,
                         selectedId: selectedId,
+                        onDelete: state is ChatLoaded && !state.isBusy
+                            ? _confirmDelete : null,
                         onNewChat: () => context.read<ChatCubit>().newChat(),
                         onSessionTap: (session) =>
                             context.read<ChatCubit>().openSession(session),
@@ -138,6 +145,8 @@ class _ChatScreenState extends State<ChatScreen> {
         child: ChatHistoryPanel(
           sessions: sessions,
           selectedId: selectedId,
+          onDelete: state is ChatLoaded && !state.isBusy
+              ? _confirmDelete : null,
           onNewChat: () {
             context.read<ChatCubit>().newChat();
             Navigator.of(context).pop();
@@ -183,8 +192,13 @@ class _ChatScreenState extends State<ChatScreen> {
         if (state.hasError)
           ChatErrorBanner(
             error: state.error!,
-            onRetry: () => context.read<ChatCubit>().retryLastMessage(),
-            onDismiss: () => context.read<ChatCubit>().dismissError(),
+            onRetry:
+                context.read<ChatCubit>().needsHistoryRefresh && !state.isBusy
+                ? () => context.read<ChatCubit>().retryLastMessage()
+                : null,
+            onDismiss: context.read<ChatCubit>().needsHistoryRefresh
+                ? null
+                : () => context.read<ChatCubit>().dismissError(),
           ),
         Expanded(child: _buildMessages(context, state)),
         if (MeetingContractRepository.enabled &&
@@ -232,6 +246,33 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ],
     );
+  }
+
+  Future<void> _confirmDelete(ChatSession session) async {
+    final cubit = context.read<ChatCubit>();
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete conversation?'),
+        content: Text('Delete "${session.title}" and its saved messages? This cannot be undone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(dialogContext).colorScheme.error,
+                foregroundColor: Theme.of(dialogContext).colorScheme.onError),
+            onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || accepted != true || cubit.isClosed) return;
+    final removed = await cubit.deleteConversation(session.id);
+    if (!mounted) return;
+    if (removed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Conversation deleted.')),
+      );
+    }
   }
 
   Future<void> _addTranscript(BuildContext context) async {
@@ -310,7 +351,10 @@ class _ChatScreenState extends State<ChatScreen> {
               message: message,
               onRetry: null,
               onDelete: null,
-              onChoice: !state.isBusy && index == state.messages.length - 1
+              onChoice:
+                  context.read<ChatCubit>().canSend &&
+                      !state.isBusy &&
+                      index == state.messages.length - 1
                   ? (choice) {
                       context.read<ChatCubit>().selectChoice(
                         message.id,
@@ -319,7 +363,8 @@ class _ChatScreenState extends State<ChatScreen> {
                     }
                   : null,
               onEdit:
-                  !state.isBusy &&
+                  context.read<ChatCubit>().canSend &&
+                      !state.isBusy &&
                       message.role == ChatRole.user &&
                       state.messages.any((m) => m.id == 'ai-${message.id}')
                   ? (newText) => context.read<ChatCubit>().editMessage(
@@ -354,9 +399,7 @@ class _ChatScreenState extends State<ChatScreen> {
         .join('\n\n');
     try {
       await Clipboard.setData(ClipboardData(text: transcript));
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Conversation copied')));
+      // Successful copies do not show a toast.
     } on PlatformException {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -418,9 +461,10 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           if (state.messages.isNotEmpty)
             IconButton(
+              tooltip: 'New chat',
               onPressed: () => context.read<ChatCubit>().clearChat(),
               icon: Icon(
-                Icons.refresh,
+                Icons.add_comment_outlined,
                 color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
                 size: 20,
               ),

@@ -35,6 +35,7 @@ class _TasksScreenState extends State<TasksScreen> {
   Widget build(BuildContext context) {
     return AppPageScaffold(
       title: 'Tasks',
+      showBackButton: true,
       subtitle: 'Manage all tasks across your projects',
       searchBar: context.watch<TasksCubit>().state is TasksLoaded
           ? _buildSearchBar()

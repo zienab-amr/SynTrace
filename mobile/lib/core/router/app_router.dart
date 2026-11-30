@@ -13,8 +13,9 @@ import 'package:syntrace/features/chat/presentation/cubit/chat_cubit.dart';
 import 'package:syntrace/features/chat/presentation/screens/chat_screen.dart';
 import 'package:syntrace/features/dashboard/presentation/cubit/dashboard_cubit.dart';
 import 'package:syntrace/features/dashboard/presentation/screens/dashboard_screen.dart';
-import 'package:syntrace/features/developers/presentation/cubit/developers_cubit.dart';
-import 'package:syntrace/features/developers/presentation/screens/developers_screen.dart';
+import 'package:syntrace/features/employees/presentation/cubit/employees_cubit.dart';
+import 'package:syntrace/features/employees/presentation/screens/employees_screen.dart';
+import 'package:syntrace/core/services/session_navigation_service.dart';
 import 'package:syntrace/features/graph/presentation/screens/graph_screen.dart';
 import 'package:syntrace/features/intro/presentation/screens/intro_screen.dart';
 import 'package:syntrace/features/meetings/presentation/cubit/meeting_notes_cubit.dart';
@@ -110,6 +111,10 @@ final appRouter = GoRouter(
     // ═══ Onboarding ═══
     GoRoute(
       path: AppRoutes.onboarding,
+      redirect: (context, state) async {
+        final destination = await SessionNavigationService.resolveDestination();
+        return destination == AppRoutes.onboarding ? null : destination;
+      },
       builder: (context, state) => BlocProvider(
         create: (context) => OnboardingCubit(),
         child: const OnboardingWizardScreen(),
@@ -217,9 +222,13 @@ final appRouter = GoRouter(
 
         GoRoute(
           path: AppRoutes.developers,
+          redirect: (context, state) => AppRoutes.employees,
+        ),
+        GoRoute(
+          path: AppRoutes.employees,
           builder: (context, state) => BlocProvider(
-            create: (context) => DevelopersCubit(),
-            child: const DevelopersScreen(),
+            create: (context) => EmployeesCubit(),
+            child: const AllEmployeesScreen(),
           ),
         ),
         GoRoute(
@@ -267,7 +276,9 @@ final appRouter = GoRouter(
               BlocProvider(create: (context) => JiraCubit()),
               BlocProvider(create: (context) => GitHubCubit()),
             ],
-            child: const SettingsScreen(),
+            child: SettingsScreen(
+              openIntegrations: state.uri.queryParameters['tab'] == 'integrations',
+            ),
           ),
         ),
       ],

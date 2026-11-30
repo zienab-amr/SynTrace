@@ -10,12 +10,14 @@ class ProjectOverview extends StatelessWidget {
   final ProjectApiModel project;
   final Widget githubIntegration;
   final Widget? teamSection;
+  final VoidCallback? onChangeStatus;
 
   const ProjectOverview({
     super.key,
     required this.project,
     required this.githubIntegration,
     this.teamSection,
+    this.onChangeStatus,
   });
 
   @override
@@ -25,7 +27,7 @@ class ProjectOverview extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ProjectInformationSection(project: project),
+          ProjectInformationSection(project: project, onChangeStatus: onChangeStatus),
 
           const SizedBox(height: 16),
 

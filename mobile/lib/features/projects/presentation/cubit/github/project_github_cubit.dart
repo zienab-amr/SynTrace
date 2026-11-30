@@ -130,8 +130,9 @@ class ProjectGitHubCubit extends Cubit<ProjectGitHubState> {
 
       _accessLost = false;
 
-      final bindingChanged =
-          state.integration?.bindingId != integration.bindingId;
+      final previous = state.integration;
+      final bindingChanged = previous == null ||
+          !integration.hasSameActivityRevision(previous);
 
       emit(
         state.copyWith(
@@ -498,7 +499,8 @@ class ProjectGitHubCubit extends Cubit<ProjectGitHubState> {
         !_isActive ||
         _accessLost ||
         state.isBusy ||
-        !state.isProcessing) {
+        !(state.isProcessing ||
+            state.integration?.cleanupStatus?.isPending == true)) {
       stopPolling();
 
       return;

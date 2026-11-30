@@ -109,7 +109,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
               projects: state.projects,
               onRefresh: context.read<ProjectsCubit>().refresh,
               onProjectTap: (project) {
-                context.go(AppRoutes.projectDetailsById(project.id));
+                context.push(AppRoutes.projectDetailsById(Uri.encodeComponent(project.id)));
               },
             ),
           ),

@@ -116,7 +116,10 @@ class SelfProfileService {
       role: user.role,
       roleNames: user.roleNames,
       tenantId: user.tenantId,
-      companyName: user.companyName,
+      companyName: raw['companyName'] is String &&
+              (raw['companyName'] as String).trim().isNotEmpty
+          ? (raw['companyName'] as String).trim()
+          : user.companyName,
       avatarUrl: user.avatarUrl,
       phoneNumber: phone as String?,
       createdAt: user.createdAt,

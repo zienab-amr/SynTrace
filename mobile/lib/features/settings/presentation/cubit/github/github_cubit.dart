@@ -20,12 +20,17 @@ import '../integration_support.dart';
 
 class GitHubCubit extends Cubit<GitHubState> {
   final GitHubRepository repository;
+  final bool personalOnly;
 
   final _githubSync = GitHubStatusSyncService.instance;
   final _connectivity = ConnectivityService();
   final _session = CurrentUserService.instance;
 
   List<IntegrationModel> _current = [];
+  GitHubCleanupStatus? _companyCleanupStatus;
+
+  GitHubCleanupStatus? get companyCleanupStatus =>
+      usesCompanyConnection ? _companyCleanupStatus : null;
 
   CacheSessionGuard? _guard;
   bool? _adminAtCapture;
@@ -39,7 +44,7 @@ class GitHubCubit extends Cubit<GitHubState> {
   bool _mutating = false;
   bool _awaitingSelection = false;
 
-  GitHubCubit({GitHubRepository? repository})
+  GitHubCubit({GitHubRepository? repository, this.personalOnly = false})
     : repository = repository ?? GitHubRepository(),
       super(const GitHubInitial()) {
     _session.userNotifier.addListener(_onSessionChanged);
@@ -79,6 +84,8 @@ class GitHubCubit extends Cubit<GitHubState> {
   bool get isBusy => _loading || _mutating || _awaitingSelection;
 
   bool get isAdmin => _session.user?.role == UserRole.admin;
+
+  bool get usesCompanyConnection => isAdmin && !personalOnly;
 
   bool _canPublish(CacheSessionGuard guard) {
     return !isClosed &&
@@ -123,6 +130,7 @@ class GitHubCubit extends Cubit<GitHubState> {
     _githubExpiryTimer?.cancel();
 
     _current = [];
+    _companyCleanupStatus = null;
     _loading = false;
     _mutating = false;
     _awaitingSelection = false;
@@ -135,11 +143,13 @@ class GitHubCubit extends Cubit<GitHubState> {
 
   void _initializeIntegrations() {
     if (_current.isNotEmpty) return;
-    _current = const [
+    _current = [
       IntegrationModel(
         type: IntegrationType.github,
-        name: 'GitHub',
-        description: 'Connect commits, pull requests, and branches',
+        name: usesCompanyConnection ? 'Company GitHub' : 'My GitHub Account',
+        description: usesCompanyConnection
+            ? 'Connect commits, pull requests, and branches'
+            : 'Link your personal GitHub identity',
       ),
     ];
   }
@@ -153,6 +163,7 @@ class GitHubCubit extends Cubit<GitHubState> {
 
     if (guard == null) {
       _current = [];
+      _companyCleanupStatus = null;
 
       emit(const GitHubError('Your session is unavailable.'));
 
@@ -233,7 +244,7 @@ class GitHubCubit extends Cubit<GitHubState> {
 
   Future<void> _restoreGitHubCache(CacheSessionGuard guard) async {
     try {
-      if (isAdmin) {
+      if (usesCompanyConnection) {
         final entry = await _githubSync.local.readCompany(guard.scope);
 
         if (!_canPublish(guard)) return;
@@ -275,16 +286,21 @@ class GitHubCubit extends Cubit<GitHubState> {
     }
   }
 
-  Future<void> _invalidateGitHubCache(CacheSessionGuard guard) async {
+  Future<void> _invalidateGitHubCache(
+    CacheSessionGuard guard, {
+    bool? personal,
+    bool both = false,
+  }) async {
     guard.ensureValid();
-
-    if (isAdmin) {
+    final invalidatePersonal = personal ?? !usesCompanyConnection;
+    if (both || !invalidatePersonal) {
       await _githubSync.local.invalidateCompany(guard.scope);
-    } else {
-      await _githubSync.local.invalidateEmployee(guard.scope);
+      guard.ensureValid();
     }
-
-    guard.ensureValid();
+    if (both || invalidatePersonal) {
+      await _githubSync.local.invalidateEmployee(guard.scope);
+      guard.ensureValid();
+    }
   }
 
   void _scheduleGitHubExpiry(CacheSessionGuard guard, DateTime? expiresAt) {
@@ -314,7 +330,7 @@ class GitHubCubit extends Cubit<GitHubState> {
 
   Future<void> _checkGitHubStatus(CacheSessionGuard guard) async {
     try {
-      if (isAdmin) {
+      if (usesCompanyConnection) {
         final status = await _githubSync.refreshCompany(
           scope: guard.scope,
           repository: repository,
@@ -354,6 +370,7 @@ class GitHubCubit extends Cubit<GitHubState> {
     bool isFromCache = false,
     required DateTime syncedAt,
   }) {
+    _companyCleanupStatus = status.cleanupStatus;
     _updateStatus(
       IntegrationType.github,
       status.connected
@@ -386,6 +403,7 @@ class GitHubCubit extends Cubit<GitHubState> {
   }
 
   void _setGitHubUnknown() {
+    _companyCleanupStatus = null;
     _githubExpiryTimer?.cancel();
 
     _updateStatus(
@@ -465,7 +483,7 @@ class GitHubCubit extends Cubit<GitHubState> {
       type: IntegrationType.github,
       provider: 'GitHub',
       request: () {
-        return isAdmin
+        return usesCompanyConnection
             ? repository.startGitHubCompanyConnection(
                 authorizeExisting: authorizeExisting,
               )
@@ -505,7 +523,9 @@ class GitHubCubit extends Cubit<GitHubState> {
 
       case 'success':
         try {
-          await _invalidateGitHubCache(guard);
+          // The callback URL does not identify the connection scope.
+          // Refresh both server-backed views after returning to Settings.
+          await _invalidateGitHubCache(guard, both: true);
         } catch (_) {
           if (_canPublish(guard)) {
             _setGitHubUnknown();
@@ -557,6 +577,8 @@ class GitHubCubit extends Cubit<GitHubState> {
 
       if (pending.kind == 'employee') {
         shouldComplete = true;
+      } else if (pending.kind != 'company' || !usesCompanyConnection) {
+        _emitError('This GitHub connection cannot be completed here.');
       } else if (pending.installations.isEmpty) {
         _emitError('No eligible GitHub installations were found.');
       } else if (pending.installations.length == 1) {
@@ -594,7 +616,8 @@ class GitHubCubit extends Cubit<GitHubState> {
     String completionId,
     int? installationId,
   ) async {
-    if (completionId.trim().isEmpty) {
+    if (completionId.trim().isEmpty ||
+        (installationId != null && !usesCompanyConnection)) {
       _emitError('GitHub completion information is missing.');
 
       return;
@@ -611,7 +634,9 @@ class GitHubCubit extends Cubit<GitHubState> {
     bool completed = false;
 
     try {
-      await _invalidateGitHubCache(guard);
+      // The server's pending kind determines whether installationId is null.
+      // Never invalidate the company cache for a personal completion.
+      await _invalidateGitHubCache(guard, personal: installationId == null);
 
       if (!_canPublish(guard)) return;
 
@@ -704,7 +729,7 @@ class GitHubCubit extends Cubit<GitHubState> {
       type: IntegrationType.github,
       provider: 'GitHub',
       request: () {
-        return isAdmin
+        return usesCompanyConnection
             ? repository.disconnectGitHubCompany()
             : repository.disconnectGitHubEmployee();
       },

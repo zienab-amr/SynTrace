@@ -10,6 +10,7 @@ import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/sync/services/connectivity_service.dart';
 
 import '../../../data/models/project_api_model.dart';
+import '../../../data/projects_repository.dart';
 import '../../../data/services/project_details_sync_service.dart';
 
 import 'project_details_state.dart';
@@ -267,6 +268,81 @@ class ProjectDetailsCubit extends Cubit<ProjectDetailsState> {
     }
 
     return 'Unable to load project details.';
+  }
+
+  bool get canChangeStatus => !isClosed && !_running &&
+      _guard?.isValid == true && _session.user?.isAdmin == true &&
+      state.hasData && !state.isFromCache && !state.isRefreshing;
+
+  Future<String?> changeStatus(ProjectApiModel expected, ProjectApiStatus status) =>
+      editProject(expected, status: status, name: expected.name,
+          description: expected.description);
+
+  Future<String?> editProject(ProjectApiModel expected, {
+    required ProjectApiStatus status,
+    required String name,
+    required String? description,
+  }) async {
+    final nextName = name.trim();
+    final nextDescription = description?.trim();
+    if (nextName.isEmpty || nextName.length > 200 ||
+        (nextDescription?.length ?? 0) > 4000) {
+      return 'Enter a valid project name and description.';
+    }
+    final guard = _guard;
+    if (!canChangeStatus || guard == null || expected.id != projectId ||
+        state.project != expected || status == ProjectApiStatus.unknown) {
+      return 'Refresh the project before changing its status.';
+    }
+    if (expected.status == status && expected.name == nextName &&
+        (expected.description ?? '') == (nextDescription ?? '')) return null;
+    _running = true;
+    emit(ProjectDetailsState(project: expected, isRefreshing: true,
+        lastSyncedAt: state.lastSyncedAt));
+    String? failure;
+    bool mutationStarted = false;
+    try {
+      final repository = ProjectsRepository();
+      final fresh = await repository.getProjectById(projectId,
+          authGeneration: guard.generation);
+      guard.ensureValid();
+      if (isClosed || _session.user?.isAdmin != true) return 'Access changed.';
+      // PUT updates name/description too; refuse to overwrite a changed snapshot.
+      if (fresh != expected) {
+        failure = 'Project details changed. Review the refreshed project first.';
+      } else {
+        mutationStarted = true;
+        await repository.updateProject(projectId: fresh.id, name: nextName,
+            description: nextDescription, status: status,
+            authGeneration: guard.generation);
+        guard.ensureValid();
+      }
+    } catch (error) {
+      failure = mutationStarted
+          ? 'Status update not confirmed. Check the refreshed project before retrying.'
+          : _getErrorMessage(error);
+    } finally {
+      if (!isClosed && identical(_guard, guard) && guard.isValid) {
+        if (mutationStarted) {
+          try {
+            await _service.local.invalidateProjectDetails(scope: guard.scope, projectId: projectId);
+          } catch (_) {
+            failure ??= 'Could not refresh saved data. Check the server status.';
+          }
+        }
+        if (!isClosed && identical(_guard, guard) && guard.isValid) {
+          _running = false;
+          await loadProject();
+        }
+      }
+    }
+    if (isClosed || !guard.isValid) return 'Access changed.';
+    if (state.isFromCache || state.project?.status != status ||
+        state.project?.name != nextName ||
+        (state.project?.description ?? '') != (nextDescription ?? '')) {
+      return failure ?? 'Project update could not be verified. Refresh to check.';
+    }
+    return failure;
   }
 
   Future<void> refresh() => loadProject();

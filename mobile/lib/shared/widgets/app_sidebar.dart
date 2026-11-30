@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:syntrace/core/router/routes.dart';
-import 'package:syntrace/core/theme/app_colors.dart';
 import 'package:syntrace/shared/widgets/logo_mark.dart';
 import 'package:syntrace/shared/widgets/side_bar_item.dart';
 
@@ -36,12 +35,12 @@ class _AppSidebarState extends State<AppSidebar> {
                 const LogoMark(),
                 if (!_isCollapsed) ...[
                   const SizedBox(width: 10),
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'SynTrace',
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: Colors.white,
+                        color: theme.colorScheme.onSurface,
                         fontWeight: FontWeight.bold,
                         fontSize: 16,
                       ),
@@ -99,6 +98,12 @@ class _AppSidebarState extends State<AppSidebar> {
                   isCollapsed: _isCollapsed,
                 ),
                 SidebarItem(
+                  icon: Icons.grid_view_rounded,
+                  label: 'Workspace',
+                  route: AppRoutes.workspace,
+                  isCollapsed: _isCollapsed,
+                ),
+                SidebarItem(
                   icon: CupertinoIcons.settings,
                   label: 'Settings',
                   route: AppRoutes.settings,
@@ -114,7 +119,7 @@ class _AppSidebarState extends State<AppSidebar> {
               onPressed: () => setState(() => _isCollapsed = !_isCollapsed),
               icon: Icon(
                 _isCollapsed ? Icons.chevron_right : Icons.chevron_left,
-                color: AppColors.textSecondaryDark,
+                color: theme.colorScheme.onSurfaceVariant,
               ),
               tooltip: _isCollapsed ? 'Expand' : 'Collapse',
             ),

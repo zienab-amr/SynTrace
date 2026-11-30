@@ -34,7 +34,7 @@ class _JiraCallbackScreenState extends State<JiraCallbackScreen> {
   void _goToSettings() {
     if (_navigated || !mounted) return;
     _navigated = true;
-    context.go(AppRoutes.settings);
+    context.go('${AppRoutes.settings}?tab=integrations');
   }
 
   String _siteName(Map<String, dynamic> s) =>

@@ -49,7 +49,7 @@ class ChatErrorBanner extends StatelessWidget {
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
               child: const Text(
-                'Retry',
+                'Refresh history',
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
               ),
             ),

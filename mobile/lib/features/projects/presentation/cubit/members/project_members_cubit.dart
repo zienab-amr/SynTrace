@@ -210,8 +210,7 @@ class ProjectMembersCubit extends Cubit<ProjectMembersState> {
               'to access project members.';
 
         case 404:
-          return 'Project or member information '
-              'is unavailable.';
+          return 'Project team could not be loaded (404). Project access or the team endpoint may be unavailable.';
 
         case 405:
         case 501:

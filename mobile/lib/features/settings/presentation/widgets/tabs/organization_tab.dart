@@ -46,7 +46,7 @@ class OrganizationTab extends StatelessWidget {
                     ? 'Manage members and workspace access'
                     : 'View your organization members',
                 onTap: () {
-                  context.push(AppRoutes.developers);
+                  context.push(AppRoutes.employees);
                 },
               ),
               if (isAdmin) ...[
@@ -109,7 +109,7 @@ class _OrganizationCard extends StatelessWidget {
                     Text(
                       companyName.isNotEmpty
                           ? companyName
-                          : 'Organization unavailable',
+                          : 'Organization name not provided',
                       style: theme.textTheme.titleLarge,
                     ),
                   ],
@@ -124,7 +124,10 @@ class _OrganizationCard extends StatelessWidget {
           const SizedBox(height: 14),
           _DetailRow(label: 'Email', value: user.email),
           const SizedBox(height: 14),
-          _DetailRow(label: 'Workspace role', value: user.role.name),
+          _DetailRow(
+            label: 'Workspace role',
+            value: user.isAdmin ? 'Organization Manager' : user.roleNames.join(', '),
+          ),
         ],
       ),
     );

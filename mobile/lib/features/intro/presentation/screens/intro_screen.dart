@@ -58,9 +58,6 @@ class IntroScreen extends StatelessWidget {
                             _IntroReveal(
                               child: IntroActions(
                                 onGetStarted: () {
-                                  context.push(AppRoutes.signup);
-                                },
-                                onSignIn: () {
                                   context.push(AppRoutes.login);
                                 },
                               ),

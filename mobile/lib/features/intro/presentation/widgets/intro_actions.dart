@@ -6,12 +6,12 @@ import 'package:syntrace/shared/widgets/app_icon.dart';
 
 class IntroActions extends StatelessWidget {
   final VoidCallback onGetStarted;
-  final VoidCallback onSignIn;
+  final VoidCallback? onSignIn;
 
   const IntroActions({
     super.key,
     required this.onGetStarted,
-    required this.onSignIn,
+    this.onSignIn,
   });
 
   @override
@@ -65,23 +65,25 @@ class IntroActions extends StatelessWidget {
           ),
         ),
 
-        const SizedBox(height: 5),
+        if (onSignIn != null) ...[
+          const SizedBox(height: 5),
 
-        TextButton(
-          onPressed: onSignIn,
-          style: TextButton.styleFrom(
-            foregroundColor: colors.textPrimary,
-            minimumSize: const Size(100, 48),
-          ),
-          child: Text(
-            'Sign in',
-            style: context.appText.labelLarge?.copyWith(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: colors.textPrimary,
+          TextButton(
+            onPressed: onSignIn,
+            style: TextButton.styleFrom(
+              foregroundColor: colors.textPrimary,
+              minimumSize: const Size(100, 48),
+            ),
+            child: Text(
+              'Sign in',
+              style: context.appText.labelLarge?.copyWith(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: colors.textPrimary,
+              ),
             ),
           ),
-        ),
+        ],
       ],
     );
   }

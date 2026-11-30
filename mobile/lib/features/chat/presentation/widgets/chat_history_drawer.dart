@@ -7,6 +7,7 @@ class ChatHistoryPanel extends StatelessWidget {
   final String? selectedId;
   final VoidCallback onNewChat;
   final Function(ChatSession) onSessionTap;
+  final ValueChanged<ChatSession>? onDelete;
 
   const ChatHistoryPanel({
     super.key,
@@ -14,6 +15,7 @@ class ChatHistoryPanel extends StatelessWidget {
     this.selectedId,
     required this.onNewChat,
     required this.onSessionTap,
+    this.onDelete,
   });
 
   @override
@@ -85,7 +87,9 @@ class ChatHistoryPanel extends StatelessWidget {
                           horizontal: 12,
                           vertical: 10,
                         ),
-                        child: Column(
+                        child: Row(
+                          children: [
+                            Expanded(child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
@@ -114,6 +118,14 @@ class ChatHistoryPanel extends StatelessWidget {
                                 fontSize: 11,
                               ),
                             ),
+                          ],
+                            )),
+                            if (onDelete != null)
+                              IconButton(
+                                tooltip: 'Delete chat',
+                                icon: const Icon(Icons.delete_outline, size: 19),
+                                onPressed: () => onDelete!(session),
+                              ),
                           ],
                         ),
                       ),
