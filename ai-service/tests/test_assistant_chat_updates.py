@@ -54,7 +54,11 @@ class ChatContractTests(unittest.TestCase):
     def test_status_and_latest_commit_read_both_scoped_sources(self):
         from syntrace_ai.graph import query_engine as graph
         from syntrace_ai.github import github_graph
-        ctx = graph.AccessContext("test", ("ABC",), syntrace_projects=("p1",))
+        ctx = graph.AccessContext(
+            "test", ("ABC",),
+            syntrace_projects=("p1",),
+            allowed_github_binding_ids=("b1",),
+        )
         card = {"key": "ABC-12", "status": "In Progress", "url": "https://example.test/ABC-12"}
         commit = {"sha": "abc1234", "date": "2026-11-01", "url": "https://example.test/abc1234"}
         with patch.object(graph, "get_workitem_card", return_value=card), \

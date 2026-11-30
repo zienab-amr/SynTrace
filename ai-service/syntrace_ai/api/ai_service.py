@@ -24,7 +24,7 @@ from typing import Annotated, Dict, List, Literal, Optional, Union
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 load_dotenv()
@@ -91,6 +91,20 @@ class AskRequest(CamelModel):
     # approved knowledge sources. Without them no knowledge source is searched.
     allowed_syntrace_project_ids: List[str] = Field(default_factory=list, max_length=5000,
                                                    alias="allowedSynTraceProjectIds")  # the backend's casing
+    allowed_github_binding_ids: List[str] = Field(
+        default_factory=list,
+        max_length=5000,
+        alias="allowedGitHubBindingIds",
+    )
+    github_user_id: Optional[Union[str, int]] = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "githubUserId",
+            "gitHubUserId",
+            "github_user_id",
+        ),
+        serialization_alias="gitHubUserId",
+    )
     jira_account_id: Optional[str] = Field(default=None, max_length=200)
     # One chat in the app. Follow-up questions are read in the context of the same chat only.
     conversation_id: Optional[str] = Field(default=None, max_length=200)
@@ -168,7 +182,8 @@ _answers = {}
 
 
 def _cached_answer(question, ctx):
-    if CACHE_SECONDS <= 0:
+    from copy import deepcopy
+    if CACHE_SECONDS <= 0 or ctx.allowed_github_binding_ids:
         return generate_answer_result(question, ctx)
     version = cache_version.token(ctx.tenant_id, run_query)
     if version is None:   # Neo4j can't say whether data changed, so don't trust saved answers
@@ -176,17 +191,21 @@ def _cached_answer(question, ctx):
     # Today's date is in the key because "overdue" and "this week" change at midnight.
     key = (ctx.tenant_id, version, datetime.now(timezone.utc).date(), ctx.allowed_projects, ctx.syntrace_projects,
            ctx.jira_account_id, ctx.can_read_meetings,
+           ctx.allowed_github_binding_ids,
+           ctx.github_user_id,
+           ctx.employee_id,
+           ctx.permission_fingerprint,
            " ".join(question.lower().split()))
     now = time.monotonic()
     cached = _answers.get(key)
     if cached and now - cached[0] < CACHE_SECONDS:
-        return cached[1]
+        return deepcopy(cached[1])
     result = generate_answer_result(question, ctx)
     cancel.check()   # a cancelled request's answer is not saved
     if result["status"] == "ok":
         if len(_answers) >= CACHE_SIZE:
             _answers.pop(next(iter(_answers)))
-        _answers[key] = (now, result)
+        _answers[key] = (now, deepcopy(result))
     return result
 
 
@@ -216,17 +235,45 @@ def _authorize(key):
 
 
 @app.post("/ask", response_model=Union[AskMeetingResponse, AskResponse], response_model_by_alias=True)
-def ask(request: AskRequest, x_internal_api_key: Optional[str] = Header(default=None),
-        x_correlation_id: Optional[str] = Header(default=None)):
+def ask(
+    request: AskRequest,
+    x_internal_api_key: Annotated[Optional[str], Header()] = None,
+    x_correlation_id: Annotated[Optional[str], Header()] = None,
+):
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     question = request.question.strip()
     if not question:
         raise HTTPException(400, "question is empty")
-    ctx = AccessContext(request.company_id, tuple(p.strip().upper() for p in request.allowed_projects if p.strip()),
-                        request.jira_account_id,
-                        tuple(sorted({p.strip() for p in request.allowed_syntrace_project_ids if p.strip()})),
-                        can_read_meetings=request.permissions.can_read_approved_meetings)
+    ctx = AccessContext(
+        tenant_id=request.company_id,
+        allowed_projects=tuple(sorted({
+            p.strip().upper()
+            for p in request.allowed_projects
+            if p.strip()
+        })),
+        jira_account_id=request.jira_account_id,
+        syntrace_projects=tuple(sorted({
+            p.strip()
+            for p in request.allowed_syntrace_project_ids
+            if p.strip()
+        })),
+        can_read_meetings=request.permissions.can_read_approved_meetings,
+        allowed_github_binding_ids=tuple(sorted({
+            b.strip()
+            for b in request.allowed_github_binding_ids
+            if b.strip()
+        })),
+        github_user_id=(
+            str(request.github_user_id)
+            if request.github_user_id is not None
+            else None
+        ),
+        employee_id=request.employee_id,
+        permission_fingerprint=tuple(sorted(
+            request.permissions.model_dump().items()
+        )),
+    )
     history_sent = "history" in request.model_fields_set
     if history_sent:
         turns = conversation.from_history([(t.question, t.answer) for t in request.history])
@@ -235,6 +282,7 @@ def ask(request: AskRequest, x_internal_api_key: Optional[str] = Header(default=
                                request.edited_turns)
         turns = conversation.recent(request.company_id, request.employee_id, request.conversation_id)
     from syntrace_ai.assistant import timing
+    turns = conversation.authorized_references(turns, ctx)
     timer = timing.begin()
     started = cancel.start(correlation, ASK_DEADLINE)
     def local_reply(text, source):
@@ -300,7 +348,9 @@ def ask(request: AskRequest, x_internal_api_key: Optional[str] = Header(default=
                                                for c in info.get("choices") or []][:4]
                                       if info.get("needsProject") else [])
         if request.quoted_excerpts:   # what the user replied to is the newest context
-            turns = turns + conversation.quoted(request.quoted_excerpts)
+            turns = turns + conversation.authorized_references(
+                conversation.quoted(request.quoted_excerpts), ctx
+            )
         commit_keys = conversation.commit_followup_keys(question, turns) if not request.added_to else []
         if len(commit_keys) > 1:   # "commits?" after several tickets: ask which one first
             timing.end(timer)
@@ -337,7 +387,7 @@ def ask(request: AskRequest, x_internal_api_key: Optional[str] = Header(default=
         log.warning("name check failed: %s", type(exc).__name__)
     if result["status"] == "ok" and not history_sent:
         conversation.remember(request.company_id, request.employee_id, request.conversation_id,
-                              asked, result["answer"], result["links"])
+                              question, result["answer"], result["links"])
     _record_unanswered(question, request.company_id, result["status"], correlation)
     if result["status"] == "search_unavailable":
         log.error("search unavailable correlation=%s", correlation)

@@ -11,7 +11,10 @@ from syntrace_ai.github import github_graph as gg
 from github_fixtures import body, code_file, commit, pull_request, revoked, SHA1
 from syntrace_ai.graph.query_engine import AccessContext
 
-CTX = AccessContext("c1", ("SYNT",), None, ("p1",))
+CTX = AccessContext(
+    "c1", ("SYNT",), None, ("p1",),
+    allowed_github_binding_ids=("b1",),
+)
 
 
 class ParseTests(unittest.TestCase):
@@ -181,13 +184,20 @@ class QueryScopeTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)                 # only the ticket lookup, no GitHub query
 
     def test_activity_passes_scope(self):
-        run = mock.Mock(side_effect=lambda q, **p: [] if "WorkItem" in q else [{"total": 0, "items": []}])
-        gg.activity(CTX, run, key="synt-12", author="Zienab", state="merged")
-        for call in run.call_args_list[1:]:
+        run = mock.Mock(return_value=[{"total": 0, "items": []}])
+
+        gg.activity(
+            CTX, run, author="Zienab", state="merged"
+        )
+
+        self.assertGreater(run.call_count, 0)
+
+        for call in run.call_args_list:
             self.assertEqual(call.kwargs["t"], "c1")
             self.assertEqual(call.kwargs["projects"], ["p1"])
-            self.assertEqual(call.kwargs["key"], "SYNT-12")
+            self.assertEqual(call.kwargs["bindings"], ["b1"])
             self.assertEqual(call.kwargs["author"], "zienab")
+            self.assertIn("n.binding_id IN $bindings", call.args[0])
 
     def test_search_ranks_and_labels_kinds(self):
         def row(uid, emb, **kw):
@@ -513,7 +523,7 @@ class JiraVsGitHubTests(unittest.TestCase):
         with mock.patch("syntrace_ai.github.github_graph.jira_vs_github", return_value={"counts": {"done_unmerged": 0, "merged_open": 0,
                                                                                 "open_pr_done": 0}, "items": {}}), \
                 mock.patch("syntrace_ai.graph.query_engine.run_query"):
-            self.assertIn("agree", walk.jira_vs_github({}))
+            self.assertIn("No Jira/GitHub discrepancies", walk.jira_vs_github({}))
         self.assertIn("jira_vs_github", {t["function"]["name"] for t in graph_agent.TOOLS})
 
 
@@ -769,7 +779,7 @@ class ProjectAsRepositoryTests(unittest.TestCase):
         run = mock.Mock(return_value=[{"total": 0, "items": []}])
         gg.activity(CTX, run, repository="spring-data-cassandra", kind="pull_request")
         self.assertEqual(run.call_args.kwargs["repo"], "spring-data-cassandra")
-        self.assertIsNone(run.call_args.kwargs["bindings"])
+        self.assertEqual(run.call_args.kwargs["bindings"], ["b1"])
 
     def test_jira_project_in_text_means_its_repositories(self):
         # the model wrote "DAEMON pull requests" as text="DAEMON": that would match titles, not the project
@@ -788,7 +798,7 @@ class ProjectAsRepositoryTests(unittest.TestCase):
         run = mock.Mock(return_value=[{"total": 0, "items": []}])
         gg.activity(CTX, run, text="optimistic locking", kind="pull_request")
         self.assertEqual(run.call_args.kwargs["text"], "optimistic locking")
-        self.assertIsNone(run.call_args.kwargs["bindings"])
+        self.assertEqual(run.call_args.kwargs["bindings"], ["b1"])
 
     def test_project_without_repositories_finds_nothing(self):
         run = mock.Mock(return_value=[])
@@ -813,7 +823,12 @@ class IndexingStatusTests(unittest.TestCase):
                  self.repo("b3", "o/indexing"), self.repo("b4", "o/new", last_sync=None)]
         counts = {("b1", "Commit"): (380, 0), ("b1", "CodeChunk"): (900, 0), ("b2", "CodeFile"): (500, 0),
                   ("b3", "CodeChunk"): (10, 4)}
-        rows = gg.indexing_status(CTX, self.runner(repos, counts))
+        from dataclasses import replace
+        ctx = replace(
+            CTX,
+            allowed_github_binding_ids=("b1", "b2", "b3", "b4"),
+        )
+        rows = gg.indexing_status(ctx, self.runner(repos, counts))
         self.assertEqual([r["status"] for r in rows], ["ready", "partial", "embedding", "not_synced"])
         self.assertEqual(rows[0]["commits"], 380)
         text = gg.indexing_status_context(rows)
@@ -870,7 +885,10 @@ class NamedProjectTests(unittest.TestCase):
 
     def _call(self, question, arguments):
         from syntrace_ai.assistant import graph_agent as ga
-        ctx = AccessContext("c1", ("BE", "DAEMON"), None, ("p1",))
+        ctx = AccessContext(
+            "c1", ("BE", "DAEMON"), None, ("p1",),
+            allowed_github_binding_ids=("b1",),
+        )
         walk = ga.Walk(ctx, question)
         empty = {"pull_requests": [], "commits": [], "pr_total": 0, "commit_total": 0, "repos": []}
         with mock.patch("syntrace_ai.github.github_graph.activity", return_value=empty) as act:

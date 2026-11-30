@@ -925,7 +925,8 @@ class Walk:
     def github_activity(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if not getattr(self.ctx, "syntrace_projects", ()):
+        if (not getattr(self.ctx, "syntrace_projects", ()) or
+                not getattr(self.ctx, "allowed_github_binding_ids", ())):
             return "No GitHub repository is available to this user."
         key = arguments.get("key")
         if key and not _key(arguments):
@@ -965,7 +966,8 @@ class Walk:
     def code_progress(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if not getattr(self.ctx, "syntrace_projects", ()):
+        if (not getattr(self.ctx, "syntrace_projects", ()) or
+                not getattr(self.ctx, "allowed_github_binding_ids", ())):
             return "No GitHub repository is available to this user."
         key = _key(arguments)
         result = github_graph.code_progress(self.ctx, run_query, key) if key else None
@@ -979,7 +981,8 @@ class Walk:
     def github_status(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if not getattr(self.ctx, "syntrace_projects", ()):
+        if (not getattr(self.ctx, "syntrace_projects", ()) or
+                not getattr(self.ctx, "allowed_github_binding_ids", ())):
             return "No GitHub repository is available to this user."
         self.github = True
         return github_graph.indexing_status_context(github_graph.indexing_status(self.ctx, run_query))
@@ -987,19 +990,21 @@ class Walk:
     def jira_vs_github(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if not getattr(self.ctx, "syntrace_projects", ()):
+        if (not getattr(self.ctx, "syntrace_projects", ()) or
+                not getattr(self.ctx, "allowed_github_binding_ids", ())):
             return "No GitHub repository is available to this user."
         result = github_graph.jira_vs_github(self.ctx, run_query, project=arguments.get("project"))
         self.github = True
         if not any(result["counts"].values()):
-            return "Jira and GitHub agree: every ticket with a pull request matches its Jira status."
+            return "No Jira/GitHub discrepancies were found in the authorized evidence."
         return github_graph.jira_vs_github_context(result)
 
     def search_code(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.embeddings import embed_texts
         from syntrace_ai.graph.query_engine import run_query
-        if not getattr(self.ctx, "syntrace_projects", ()):
+        if (not getattr(self.ctx, "syntrace_projects", ()) or
+                not getattr(self.ctx, "allowed_github_binding_ids", ())):
             return "No GitHub repository is available to this user."
         query = str(arguments.get("query") or "")[:300]
         try:

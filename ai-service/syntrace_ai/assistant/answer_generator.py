@@ -958,25 +958,67 @@ def generate_answer_result(question, ctx):
 
 
 def _github_checked(result, question, ctx):
-    """An answer naming a pull request or commit that this asker's repositories don't hold (the model
-    remembered it from public GitHub) is replaced: that fact did not come from SynTrace."""
+    """Reject GitHub claims and citations outside the authorized scope."""
     answer = (result or {}).get("answer") or ""
-    if "github" not in answer.lower() and not re.search(r"\b(PR|pull request|commit)\b", answer, re.I):
+
+    github_url = re.compile(
+        r"https?://(?:www\.)?github\.com(?:/[^\s<>\"'`\])}]+)?",
+        re.I,
+    )
+
+    urls = {
+        url.rstrip(".,;:!?")
+        for url in github_url.findall(answer)
+    }
+
+    for link in (result or {}).get("links") or []:
+        url = link.get("url") or ""
+        if github_url.fullmatch(url):
+            urls.add(url)
+
+    if not urls and "github" not in answer.lower() and not re.search(
+        r"\b(PR|pull request|commit)\b", answer, re.I
+    ):
         return result
+
     try:
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
+
         missing = github_graph.unverified_claims(answer, ctx, run_query)
-    except Exception as error:   # the check failing must not hide a correct answer
-        log.warning("github fact check failed: %s", type(error).__name__)
+        missing_urls = github_graph.unverified_urls(urls, ctx, run_query)
+
+    except Exception as error:
+        log.warning(
+            "github authorization check failed: %s",
+            type(error).__name__,
+        )
+        return {
+            "status": "search_unavailable",
+            "answer": (
+                "???? ?????? ?? ??????? ???????."
+                if _is_arabic(question)
+                else "Source authorization could not be verified."
+            ),
+            "source": "github",
+            "links": [],
+        }
+
+    if not missing and not missing_urls:
         return result
-    if not missing:
-        return result
-    log.warning("answer named GitHub items not in the graph (%d); replaced", len(missing))
-    text = ("مفيش pull request ولا commit متسجل للموضوع ده في الـ GitHub repositories اللي متاحة ليك."
-            if _is_arabic(question) else
-            "There is no pull request or commit recorded for this in the GitHub repositories you can access.")
-    return {"status": "no_results", "answer": text, "source": "github", "links": []}
+
+    log.warning("Answer rejected: unverified GitHub evidence")
+
+    return {
+        "status": "no_results",
+        "answer": (
+            "?????? ????? ?? ????????? ?? ?? ????? GitHub ??????? ???."
+            if _is_arabic(question)
+            else "I could not verify this information in your authorized GitHub sources."
+        ),
+        "source": "github",
+        "links": [],
+    }
 
 
 def _ticket_field_answer(question, ctx):
@@ -1011,7 +1053,7 @@ def _ticket_field_answer(question, ctx):
     links = [{"key": key, "url": card["url"]}] if card.get("url") else []
     if latest:
         from syntrace_ai.github import github_graph
-        if not ctx.syntrace_projects:
+        if not ctx.syntrace_projects or not ctx.allowed_github_binding_ids:
             extra = "مفيش نطاق GitHub متاح أراجع فيه آخر commit." if ar else "I have no GitHub project scope to verify the latest commit."
         else:
             commits = github_graph.activity(ctx, graph.run_query, key=key, kind="commit", limit=1)["commits"]
