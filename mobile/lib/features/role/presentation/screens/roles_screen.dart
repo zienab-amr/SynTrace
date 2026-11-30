@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:syntrace/core/router/routes.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../data/models/role_model.dart';
 import '../../data/roles_repository.dart';
@@ -40,10 +42,45 @@ class _RolesScreenState extends State<RolesScreen> {
       return;
     }
     if (role == null) {
+      final previous = (cubit.state as RolesLoaded).roles.map((r) => r.id).toSet();
       await cubit.createRole(name, '');
+      if (!mounted || !cubit.canManage) return;
+      final loaded = cubit.state;
+      if (loaded is RolesLoaded) {
+        final matches = loaded.roles.where((r) =>
+            !previous.contains(r.id) &&
+            r.name.trim().toLowerCase() == name.trim().toLowerCase()).toList();
+        if (matches.length == 1) {
+          await _openMeetingAccess(matches.single);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Refresh roles and configure access for the new role.'),
+          ));
+        }
+      }
     } else if (name != role.name) {
       await cubit.updateRole(role.id, name);
     }
+  }
+
+  Future<void> _openMeetingAccess(RoleModel role) async {
+    final cubit = context.read<RolesCubit>();
+    if (!cubit.canManage || cubit.state is! RolesLoaded) return;
+    final repository = RolesRepository();
+    await showDialog<void>(
+      context: context,
+      builder: (_) => MeetingAccessDialog(
+        roleName: _reserved(role) ? 'Organization Manager' : role.name,
+        load: () => repository.meetingAccess(role.id),
+        save: (grants) async {
+          if (!cubit.canManage) {
+            return 'Your session has changed. Reopen Roles.';
+          }
+          final response = await repository.saveMeetingAccess(role.id, grants);
+          return response.success ? null : response.message;
+        },
+      ),
+    );
   }
 
   Future<void> _delete(RoleModel role) async {
@@ -97,7 +134,15 @@ class _RolesScreenState extends State<RolesScreen> {
         final ready = cubit.canManage && state is RolesLoaded;
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Roles Management'),
+            leading: IconButton(
+              tooltip: 'Back',
+              icon: const Icon(Icons.arrow_back_rounded),
+              onPressed: () {
+                if (context.canPop()) { context.pop(); }
+                else { context.go(AppRoutes.workspace); }
+              },
+            ),
+            title: const Text('Roles'),
             actions: [
               IconButton(
                 tooltip: 'Refresh roles',
@@ -108,7 +153,10 @@ class _RolesScreenState extends State<RolesScreen> {
               ),
             ],
           ),
-          body: _body(state, cubit),
+          body: Center(child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 900),
+            child: _body(state, cubit),
+          )),
           floatingActionButton: ready
               ? FloatingActionButton(
                   tooltip: 'Create role',
@@ -157,35 +205,20 @@ class _RolesScreenState extends State<RolesScreen> {
     return RefreshIndicator(
       onRefresh: cubit.fetchRoles,
       child: ListView.builder(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
         physics: const AlwaysScrollableScrollPhysics(),
         itemCount: state.roles.length,
         itemBuilder: (context, index) {
           final role = state.roles[index];
-          return ListTile(
-            title: Text(role.name),
+          return Card(
+            margin: const EdgeInsets.only(bottom: 10),
+            child: ListTile(
+            title: Text(_reserved(role) ? 'Organization Manager' : role.name,
+                maxLines: 2, overflow: TextOverflow.ellipsis),
             leading: IconButton(
               tooltip: 'Meeting access for ${role.name}',
               icon: const Icon(Icons.meeting_room_outlined),
-              onPressed: () {
-                final repository = RolesRepository();
-                showDialog<void>(
-                  context: context,
-                  builder: (_) => MeetingAccessDialog(
-                    roleName: role.name,
-                    load: () => repository.meetingAccess(role.id),
-                    save: (grants) async {
-                      if (!cubit.canManage) {
-                        return 'Your session has changed. Reopen Roles.';
-                      }
-                      final response = await repository.saveMeetingAccess(
-                        role.id,
-                        grants,
-                      );
-                      return response.success ? null : response.message;
-                    },
-                  ),
-                );
-              },
+              onPressed: () => _openMeetingAccess(role),
             ),
             subtitle: _reserved(role)
                 ? const Text('Reserved company administrator role')
@@ -210,6 +243,7 @@ class _RolesScreenState extends State<RolesScreen> {
                       ),
                     ],
                   ),
+            ),
           );
         },
       ),
@@ -270,7 +304,10 @@ class _RoleNameDialogState extends State<_RoleNameDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        FilledButton(onPressed: _submit, child: const Text('Save')),
+        FilledButton(
+          onPressed: _submit,
+          child: Text(widget.initialName == null ? 'Create & set access' : 'Save'),
+        ),
       ],
     );
   }

@@ -30,7 +30,7 @@ class RolesRepository {
       final status = response.statusCode ?? 0;
       if (status < 200 || status >= 300) {
         return ApiResponse.failure(
-          message: 'Role operation failed.',
+          message: _statusMessage(status, response.data),
           statusCode: status,
         );
       }
@@ -61,8 +61,11 @@ class RolesRepository {
     extra: {'auth_generation': guard.generation, 'allow_retry': false},
   );
 
-  String _errorMessage(DioException error) {
-    switch (error.response?.statusCode) {
+  String _errorMessage(DioException error) =>
+      _statusMessage(error.response?.statusCode, error.response?.data);
+
+  String _statusMessage(int? status, [Object? body]) {
+    switch (status) {
       case 400:
         return 'Invalid role information.';
       case 401:
@@ -72,9 +75,20 @@ class RolesRepository {
       case 404:
         return 'Role not found. Refresh the list.';
       case 409:
-        return 'Role conflict: duplicate name, reserved role, or assigned employees.';
+        final raw = body is Map ? (body['message'] ?? body['detail'] ?? body['title']) : body;
+        final reason = raw is String ? raw.toLowerCase() : '';
+        if (reason.contains('reassign employees')) {
+          return 'This role is assigned to employees. Remove or replace their assignments first.';
+        }
+        if (reason.contains('reserved')) {
+          return 'The Organization Manager role is reserved and cannot be deleted.';
+        }
+        if (reason.contains('already exists')) {
+          return 'A role with this name already exists.';
+        }
+        return 'Role change conflicts with server rules (409). Refresh and check role assignments.';
       default:
-        return 'Request not confirmed. Refresh before retrying.';
+        return 'Role request not confirmed (HTTP ${status ?? 'unknown'}). Refresh before retrying.';
     }
   }
 
