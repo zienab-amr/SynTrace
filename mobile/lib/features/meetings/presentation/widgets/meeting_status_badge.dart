@@ -12,6 +12,7 @@ class MeetingStatusBadge extends StatelessWidget {
 
     switch (status) {
       case KnowledgeSourceStatus.pendingExtraction:
+      case KnowledgeSourceStatus.processing:
         return isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309);
 
       case KnowledgeSourceStatus.extractionFailed:
@@ -33,6 +34,8 @@ class MeetingStatusBadge extends StatelessWidget {
     switch (status) {
       case KnowledgeSourceStatus.pendingExtraction:
         return Icons.hourglass_top_rounded;
+      case KnowledgeSourceStatus.processing:
+        return Icons.autorenew_rounded;
 
       case KnowledgeSourceStatus.extractionFailed:
         return Icons.error_outline_rounded;

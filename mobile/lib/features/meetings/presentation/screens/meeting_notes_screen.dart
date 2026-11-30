@@ -4,7 +4,9 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/theme/app_colors.dart';
 import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 
+import '../../data/models/knowledge_source_model.dart';
 import '../../data/repositories/meeting_contract_repository.dart';
+import '../widgets/list/meeting_filters_button.dart';
 import '../cubit/meeting_notes_cubit.dart';
 import '../cubit/meeting_notes_state.dart';
 import '../widgets/list/meetings_toolbar.dart';
@@ -100,6 +102,7 @@ class _SavedNotesState extends State<_SavedNotes> {
         subtitle: 'Manage your meeting notes and transcripts',
         child: BlocBuilder<MeetingNotesCubit, MeetingNotesState>(
           builder: (context, state) {
+            final cubit = context.read<MeetingNotesCubit>();
             if (state.isLoading ||
                 state.listStatus == MeetingRequestStatus.initial) {
               return const Center(
@@ -109,17 +112,35 @@ class _SavedNotesState extends State<_SavedNotes> {
 
             if (state.listStatus == MeetingRequestStatus.failure &&
                 state.meetings.isEmpty) {
-              return MeetingErrorView(
-                message:
-                    state.listRefreshError ??
-                    state.errorMessage ??
-                    'Please check your connection.',
-                onRetry: () => context.read<MeetingNotesCubit>().loadMeetings(),
+              return Column(
+                children: [
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: MeetingFiltersButton(
+                      filters: cubit.filters,
+                      onChanged: state.isMutating || state.isRefreshing
+                          ? null : (filters) => cubit.applyFilters(filters),
+                    ),
+                  ),
+                  Expanded(child: MeetingErrorView(
+                    message: state.listRefreshError ?? state.errorMessage ??
+                        'Please check your connection.',
+                    onRetry: _refresh,
+                  )),
+                ],
               );
             }
 
             return Column(
               children: [
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: MeetingFiltersButton(
+                    filters: cubit.filters,
+                    onChanged: state.isRefreshing || state.isMutating
+                        ? null : (filters) => cubit.applyFilters(filters),
+                  ),
+                ),
                 MeetingsToolbar(
                   meetingCount: state.meetings.length,
                   processingCount: state.meetings
@@ -146,7 +167,19 @@ class _SavedNotesState extends State<_SavedNotes> {
 
                 Expanded(
                   child: state.meetings.isEmpty
-                      ? MeetingEmptyView(
+                      ? cubit.filters.isActive
+                          ? Center(child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text('No meeting notes match these filters.'),
+                                TextButton(
+                                  onPressed: state.isMutating || state.isRefreshing
+                                      ? null : () => cubit.applyFilters(const MeetingListFilters()),
+                                  child: const Text('Clear filters'),
+                                ),
+                              ],
+                            ))
+                          : MeetingEmptyView(
                           onRefresh: _refresh,
                           onCreate: state.isMutating
                               ? null

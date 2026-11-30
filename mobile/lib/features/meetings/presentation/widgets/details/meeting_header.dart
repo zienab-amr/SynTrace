@@ -82,6 +82,13 @@ class MeetingHeader extends StatelessWidget {
 
           _buildInfoRow(
             context,
+            icon: Icons.description_outlined,
+            label: 'Content source',
+            value: details.meetingSourceType?.label ?? 'Unspecified',
+          ),
+
+          _buildInfoRow(
+            context,
             icon: Icons.layers_outlined,
             label: 'Current Version',
             value: '${details.source.version}',
