@@ -198,7 +198,7 @@ public sealed class JiraWebhookRegistrationService : IJiraWebhookRegistrationSer
             !await _db.JiraConnections.IgnoreQueryFilters().AnyAsync(c => c.Id == connectionId && c.status, ct))
             return false;
 
-        using var _ = await SendRegistrationRequestAsync(connectionId, HttpMethod.Delete,
+        using var deleteResponse = await SendRegistrationRequestAsync(connectionId, HttpMethod.Delete,
             "/rest/api/3/webhook", new { webhookIds = ids.ToArray() }, ct);
         _logger.LogInformation("Removed {Count} orphaned Jira OAuth webhooks for missing connection {OldConnectionId}.",
             ids.Count, oldConnectionId);
