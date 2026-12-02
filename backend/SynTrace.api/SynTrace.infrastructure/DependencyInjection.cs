@@ -129,6 +129,8 @@ namespace SynTrace.Infrastructure
             services.AddScoped<ProjectIntegrationAccess>();
             services.AddScoped<SynTrace.Application.Contracts.Authorization.IEffectivePermissionService,
                 SynTrace.Infrastructure.Services.Authorization.EffectivePermissionService>();
+            services.AddScoped<SynTrace.Application.Contracts.Authorization.IRolePermissionService,
+                SynTrace.Infrastructure.Services.Authorization.RolePermissionService>();
 
 
             services.AddScoped<IUnitOfWork, UnitOfWork>();
