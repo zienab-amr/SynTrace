@@ -20,8 +20,11 @@ public sealed record AssistantProjectScope(IReadOnlyList<string> JiraKeys, IRead
     public string? GitHubLogin { get; init; }
     public IReadOnlyList<string> AllowedGitHubBindingIds { get; init; } = [];
     public MeetingAssistantPermissions? MeetingPermissions { get; init; }
-    public IReadOnlyList<string> MeetingProjectIds => JiraKeys.Concat(SynTraceProjectIds)
-        .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    // The legacy AI contract shares SynTrace project IDs between GitHub and all approved
+    // knowledge kinds. Keep the independently authorized meeting scope separate from it.
+    public IReadOnlyList<string>? AuthorizedMeetingProjectIds { get; init; }
+    public IReadOnlyList<string> MeetingProjectIds => AuthorizedMeetingProjectIds ??
+        JiraKeys.Concat(SynTraceProjectIds).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 }
 
 public interface IAssistantClient
