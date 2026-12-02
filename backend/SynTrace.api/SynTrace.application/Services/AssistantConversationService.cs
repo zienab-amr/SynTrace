@@ -1,4 +1,3 @@
-using System.Text.Json;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Assistant;
 using SynTrace.Application.Contracts.Authorization;
@@ -82,6 +81,13 @@ public sealed class AssistantConversationService(
 
         var companyId = tenant.CompanyId;
         var employeeId = employee.EmployeeId;
+        var access = await accessProvider.GetForCurrentEmployeeAsync(companyId, employeeId, ct);
+        var fingerprint = AssistantHistoryAuthorization.Fingerprint(access);
+        if (!access.HasAccessibleProjects || fingerprint is null)
+            throw new RequestFailureException(403, "No accessible projects are available for this assistant.");
+        if (transcript is not null && access.Scope.MeetingPermissions?.CanUseMeetingAgent != true)
+            throw new RequestFailureException(403, "Meeting agent access is restricted.");
+
         PendingAssistantTurn? pending = null;
         ConversationMessage? message = null;
         Conversation? conversation = null;
@@ -111,6 +117,8 @@ public sealed class AssistantConversationService(
                         if (conversation is null ||
                             (conversationId is not null && conversation.Id != conversationId))
                             throw new RequestFailureException(404, "Conversation not found.");
+                        if (!AssistantHistoryAuthorization.CanRead(message, fingerprint))
+                            throw new RequestFailureException(403, "The referenced message is restricted.");
                         if (message.Status == "pending" && !pending.Completed && !pending.Failed)
                         {
                             if (pending.Questions.Count >= MaxPendingQuestions)
@@ -155,6 +163,8 @@ public sealed class AssistantConversationService(
                     if (conversation is null ||
                         (conversationId is not null && conversation.Id != conversationId))
                         throw new RequestFailureException(404, "Conversation not found.");
+                    if (!AssistantHistoryAuthorization.CanRead(message, fingerprint))
+                        throw new RequestFailureException(403, "The referenced message is restricted.");
                     if (message.Status == "pending")
                     {
                         var original = message.Question;
@@ -208,6 +218,8 @@ public sealed class AssistantConversationService(
             {
                 edited = await repository.GetMessageByIdAsync(conversation!.Id, editedMessageId, persistCt)
                     ?? throw new RequestFailureException(404, "Message not found.");
+                if (!AssistantHistoryAuthorization.CanRead(edited, fingerprint))
+                    throw new RequestFailureException(403, "The referenced message is restricted.");
                 if (edited.Status != "answered")
                     throw new RequestFailureException(409, "Only answered messages can be edited.");
             }
@@ -251,6 +263,7 @@ public sealed class AssistantConversationService(
                     Question = question,
                     Answer = string.Empty, // NOT NULL; populated after the AI responds
                     Status = "pending",
+                    LinksJson = AssistantHistoryAuthorization.Store(fingerprint, []),
                     SequenceNumber = sequence,
                     CreatedAt = now
                 };
@@ -285,11 +298,8 @@ public sealed class AssistantConversationService(
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, currentGenerationToken);
         try
         {
-            var access = await accessProvider.GetForCurrentEmployeeAsync(companyId, employeeId, linked.Token);
-            if (!access.HasAccessibleProjects)
-                throw new RequestFailureException(403, "No accessible projects are available for this assistant.");
-            if (transcript is not null && access.Scope.MeetingPermissions?.CanUseMeetingAgent != true)
-                throw new RequestFailureException(403, "Meeting agent access is restricted.");
+            if (edited is not null && !AssistantHistoryAuthorization.CanRead(edited, fingerprint))
+                throw new RequestFailureException(403, "The referenced message is restricted.");
 
             AssistantHistoryTurn[] turns = [];
             if (authority.Allows(PermissionKeys.Assistant.ReadHistory))
@@ -297,8 +307,24 @@ public sealed class AssistantConversationService(
                 var history = edited is null
                     ? await repository.GetLastMessagesAsync(chat.Id, access.HistoryCount, linked.Token)
                     : await repository.GetLastMessagesBeforeSequenceAsync(chat.Id, edited.SequenceNumber, access.HistoryCount, linked.Token);
-                turns = history.Select(m => new AssistantHistoryTurn(
+                turns = history.Where(m => AssistantHistoryAuthorization.CanRead(m, fingerprint)).Select(m => new AssistantHistoryTurn(
                     Truncate(m.Question, MaxQuestionLength), Truncate(m.Answer, 8000))).ToArray();
+            }
+
+            if (quotes.Count > 0)
+            {
+                // Quoted excerpts must come from currently readable, answered turns in
+                // this conversation. Raw client text is never trusted as history provenance.
+                if (!authority.Allows(PermissionKeys.Assistant.ReadHistory))
+                    throw new RequestFailureException(403, "Conversation history access is restricted.");
+                var readable = (await repository.GetConversationMessagesAsync(chat.Id, linked.Token))
+                    .Where(m => m.Status == "answered" &&
+                        (edited is null || m.SequenceNumber < edited.SequenceNumber) &&
+                        AssistantHistoryAuthorization.CanRead(m, fingerprint)).ToArray();
+                if (quotes.Any(quote => !readable.Any(m =>
+                    m.Question.Contains(quote, StringComparison.Ordinal) ||
+                    m.Answer.Contains(quote, StringComparison.Ordinal))))
+                    throw new RequestFailureException(403, "A quoted excerpt is unavailable under current permissions.");
             }
 
             var result = await assistant.AskAsync(questions[^1], companyId, employeeId, access.Scope,
@@ -326,7 +352,7 @@ public sealed class AssistantConversationService(
                 var now = DateTime.UtcNow;
                 root.Answer = result.Answer.Answer;
                 root.Status = "answered";
-                root.LinksJson = JsonSerializer.Serialize(result.Answer.Links ?? []);
+                root.LinksJson = AssistantHistoryAuthorization.Store(fingerprint, result.Answer.Links ?? []);
                 // If editing, delete the old tail ONLY with the successful replacement,
                 // within the same SaveChanges transaction. Never delete the pending root.
                 if (edited is not null)
