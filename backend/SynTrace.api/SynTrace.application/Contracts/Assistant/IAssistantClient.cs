@@ -13,8 +13,28 @@ public sealed record AssistantAnswer(string Status, string Answer, IReadOnlyList
 }
 public enum AssistantFailure { None, BadRequest, Misconfigured, Unavailable, Cancelled }
 public sealed record AssistantResult(AssistantAnswer? Answer, AssistantFailure Failure);
+// Versioned internal authorization contract. Every source scope is deny-by-default;
+// the receiving service must enforce both the matching grant and the resource scope.
+public sealed record AssistantSourceScopes(
+    IReadOnlyList<string> JiraProjectKeys,
+    IReadOnlyList<string> DocumentationProjectIds,
+    IReadOnlyList<string> RequirementsProjectIds,
+    IReadOnlyList<string> MeetingKnowledgeProjectIds,
+    IReadOnlyList<string> MeetingProjectIds,
+    IReadOnlyList<string> GitHubProjectIds,
+    IReadOnlyList<string> GitHubBindingIds,
+    long? GitHubUserId,
+    string? GitHubLogin);
+
+public sealed record AssistantFeatureAuthorization(
+    int ContractVersion,
+    string AuthorizationRevision,
+    IReadOnlyList<string> EffectivePermissions,
+    AssistantSourceScopes SourceScopes);
+
 public sealed record AssistantProjectScope(IReadOnlyList<string> JiraKeys, IReadOnlyList<string> SynTraceProjectIds)
 {
+    public AssistantFeatureAuthorization? FeatureAuthorization { get; init; }
     public string? EmployeeDisplayName { get; init; }
     public long? GitHubUserId { get; init; }
     public string? GitHubLogin { get; init; }
