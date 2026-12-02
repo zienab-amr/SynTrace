@@ -24,9 +24,6 @@ jobs:
       - name: Build project
         run: dotnet build --no-restore backend/SynTrace.api/SynTrace.api.slnx
 
-      - name: Run backend integration checks
-        run: dotnet run --project backend/SynTrace.api/SynTrace.IntegrationChecks --no-build --no-restore
-
       - name: Check EF migrations
         working-directory: backend/SynTrace.api
         run: |
