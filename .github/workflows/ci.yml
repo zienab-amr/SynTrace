@@ -119,4 +119,5 @@ jobs:
           NEO4J_PASSWORD: ${{ secrets.NEO4J_PASSWORD }}
           SYNTRACE_SMTP_EMAIL: ${{ secrets.SYNTRACE_SMTP_EMAIL }}
           SYNTRACE_SMTP_APP_PASSWORD: ${{ secrets.SYNTRACE_SMTP_APP_PASSWORD }}
+          SYNTRACE_GITHUB_PRIVATE_KEY_FILE: /tmp/github-app.pem
         run: docker compose --profile ai --profile web config --quiet
