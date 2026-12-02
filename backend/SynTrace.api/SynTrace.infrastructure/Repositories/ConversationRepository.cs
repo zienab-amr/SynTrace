@@ -24,22 +24,22 @@ public sealed class ConversationRepository(
             .OrderByDescending(c => c.UpdatedAt).ThenByDescending(c => c.Id)
             .ToListAsync(ct);
 
-    public Task<Dictionary<string, string?>> GetEmployeeConversationPreviewsAsync(CancellationToken ct)
-        => GetPreviewsAsync(ct);
-
-    private async Task<Dictionary<string, string?>> GetPreviewsAsync(CancellationToken ct)
+    public async Task<Dictionary<string, ConversationPreview>> GetEmployeeConversationPreviewsAsync(CancellationToken ct)
     {
-        // Correlated subquery, one roundtrip. Avoid loading every message for the drawer.
+        // Fetch only first question and latest answered turn, with matching metadata.
         var rows = await db.Conversations.AsNoTracking()
             .Where(c => c.CompanyId == tenant.CompanyId && c.EmployeeId == employee.EmployeeId)
             .Select(c => new
             {
                 c.Id,
-                Preview = c.Messages.Where(m => m.Status == "answered")
+                First = c.Messages.OrderBy(m => m.SequenceNumber)
+                    .Select(m => new { m.Question, m.LinksJson }).FirstOrDefault(),
+                Last = c.Messages.Where(m => m.Status == "answered")
                     .OrderByDescending(m => m.SequenceNumber)
-                    .Select(m => m.Answer).FirstOrDefault()
+                    .Select(m => new { m.Answer, m.LinksJson }).FirstOrDefault()
             }).ToListAsync(ct);
-        return rows.ToDictionary(r => r.Id, r => r.Preview);
+        return rows.ToDictionary(r => r.Id, r => new ConversationPreview(
+            r.First?.Question, r.First?.LinksJson, r.Last?.Answer, r.Last?.LinksJson));
     }
 
     private IQueryable<ConversationMessage> OwnedMessages(string conversationId) =>
