@@ -22,16 +22,12 @@ class ChatErrorBanner extends StatelessWidget {
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: AppColors.error.withOpacity(0.12),
+        color: AppColors.error.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
         children: [
-          Icon(
-            _getIcon(),
-            color: AppColors.error,
-            size: 18,
-          ),
+          Icon(_getIcon(), color: AppColors.error, size: 18),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
@@ -53,11 +49,8 @@ class ChatErrorBanner extends StatelessWidget {
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
               child: const Text(
-                'Retry',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
+                'Refresh history',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
               ),
             ),
           if (onDismiss != null)
@@ -65,7 +58,7 @@ class ChatErrorBanner extends StatelessWidget {
               onPressed: onDismiss,
               icon: Icon(
                 Icons.close,
-                color: theme.colorScheme.onSurface.withOpacity(0.5),
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
                 size: 18,
               ),
               padding: EdgeInsets.zero,
@@ -89,6 +82,10 @@ class ChatErrorBanner extends StatelessWidget {
         return Icons.chat_bubble_outline;
       case ChatErrorType.unauthorized:
         return Icons.lock_outline;
+      case ChatErrorType.forbidden:
+        return Icons.block;
+      case ChatErrorType.badRequest:
+        return Icons.warning_amber_rounded;
       case ChatErrorType.unknown:
         return Icons.error_outline;
     }

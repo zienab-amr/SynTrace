@@ -1,0 +1,23 @@
+.st-graph-view { display: grid; gap: 14px; width: 100%; max-width: 1560px; margin: 0 auto; }.st-graph-view .st-view-heading { align-items: flex-end; }.st-graph-view .st-view-heading h1 { margin: 0; font-size: clamp(26px,2.2vw,34px); font-weight: 680; }.st-graph-view .st-view-heading p { margin-top: 6px; font-size: 12px; }.st-graph-view .st-breadcrumb { margin-bottom: 7px; }
+.st-graph-view .st-graph-toolbar { gap: 10px; }.st-graph-view .st-graph-summary { padding: 10px 12px; }.st-graph-view .st-graph-layout { grid-template-columns: minmax(0,1fr) minmax(245px,290px); gap: 12px; }.st-graph-view .st-graph-canvas-wrap, .st-graph-view .st-graph-inspector { border-radius: 12px; }.st-graph-view .st-graph-canvas-scroll { max-height: calc(100vh - 360px); min-height: 440px; }.st-graph-view .st-graph-canvas-inner { min-width: 890px; }.st-graph-view .st-graph-inspector { padding: 15px; }
+@media (max-width: 1000px) { .st-graph-view .st-graph-layout { grid-template-columns: minmax(0,1fr); }.st-graph-view .st-graph-inspector { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }.st-graph-view .st-inspector-heading, .st-graph-view .st-inspector-relations, .st-graph-view .st-inspector-note { grid-column: 1/-1; } }
+
+/* Graph controls and nodes feel responsive without animating the large canvas. */
+.st-graph-toolbar,
+.st-graph-summary,
+.st-graph-canvas-wrap,
+.st-graph-inspector { transition: background-color .42s ease, border-color .32s ease, box-shadow .3s ease; }
+.st-graph-node { transition: border-color .24s ease, box-shadow .28s ease, opacity .22s ease,
+  background-color .28s ease, transform .28s cubic-bezier(.16,1,.3,1); }
+.st-graph-node:hover { transform: translate(-50%, -50%) scale(1.025); }
+.st-inspector-relations button { transition: background-color .22s ease, color .22s ease,
+  border-color .22s ease, transform .24s cubic-bezier(.16,1,.3,1); }
+.st-inspector-relations button:hover { transform: translateX(3px); }
+.st-graph-categories button,
+.st-graph-zoom button { transition: background-color .22s ease, color .22s ease, border-color .22s ease,
+  box-shadow .22s ease, transform .22s cubic-bezier(.16,1,.3,1); }
+.st-graph-categories button:hover,
+.st-graph-zoom button:hover { transform: translateY(-1px); }
+.st-graph-node { transition: border-color .24s ease, box-shadow .28s ease, opacity .22s ease,
+  background-color .28s ease, filter .22s ease, transform .28s cubic-bezier(.16,1,.3,1);
+  animation-delay: calc(var(--node-order, 0) * 25ms); }

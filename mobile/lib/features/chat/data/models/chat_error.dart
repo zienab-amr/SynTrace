@@ -3,20 +3,21 @@ import 'package:equatable/equatable.dart';
 /// ═══════════════════════════════════════════════════════════
 /// Chat Error Types
 /// ═══════════════════════════════════════════════════════════
-enum ChatErrorType
- {
-  network,       
-  server,        
-  timeout,       
-  emptyResponse, 
-  unauthorized,  
-  unknown,      
+enum ChatErrorType {
+  network,
+  server,
+  timeout,
+  emptyResponse,
+  unauthorized,
+  forbidden,
+  badRequest,
+  unknown,
 }
 
 class ChatError extends Equatable {
   final ChatErrorType type;
   final String message;
-  final String? failedMessageText; 
+  final String? failedMessageText;
 
   const ChatError({
     required this.type,
@@ -35,13 +36,13 @@ class ChatError extends Equatable {
       case ChatErrorType.server:
         return ChatError(
           type: type,
-          message: 'Server is temporarily unavailable',
+          message: 'AI Service is temporarily unavailable',
           failedMessageText: failedText,
         );
       case ChatErrorType.timeout:
         return ChatError(
           type: type,
-          message: 'AI took too long to respond',
+          message: 'AI request took too long. Please try again.',
           failedMessageText: failedText,
         );
       case ChatErrorType.emptyResponse:
@@ -55,6 +56,18 @@ class ChatError extends Equatable {
           type: type,
           message: 'Session expired. Please log in again.',
         );
+      case ChatErrorType.forbidden:
+        return ChatError(
+          type: type,
+          message: 'Access denied. You do not have permission.',
+          failedMessageText: failedText,
+        );
+      case ChatErrorType.badRequest:
+        return ChatError(
+          type: type,
+          message: 'Invalid request. Please check your input.',
+          failedMessageText: failedText,
+        );
       case ChatErrorType.unknown:
         return ChatError(
           type: type,
@@ -63,25 +76,9 @@ class ChatError extends Equatable {
         );
     }
   }
-  bool get canRetry =>
-      type != ChatErrorType.unauthorized;
 
-  String get iconName {
-    switch (type) {
-      case ChatErrorType.network:
-        return 'wifi_off';
-      case ChatErrorType.server:
-        return 'cloud_off';
-      case ChatErrorType.timeout:
-        return 'schedule';
-      case ChatErrorType.emptyResponse:
-        return 'chat_bubble_outline';
-      case ChatErrorType.unauthorized:
-        return 'lock_outline';
-      case ChatErrorType.unknown:
-        return 'error_outline';
-    }
-  }
+  bool get canRetry =>
+      type != ChatErrorType.unauthorized && type != ChatErrorType.forbidden;
 
   @override
   List<Object?> get props => [type, message, failedMessageText];

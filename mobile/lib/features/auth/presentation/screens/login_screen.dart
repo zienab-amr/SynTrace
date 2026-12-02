@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
-import 'package:syntrace/core/models/user_model.dart';
+
 import 'package:syntrace/core/router/routes.dart';
-import 'package:syntrace/core/services/current_user_service.dart';
-import 'package:syntrace/core/services/secure_storage_service.dart';
 import 'package:syntrace/core/theme/app_colors.dart';
+import 'package:syntrace/core/services/session_navigation_service.dart';
 import 'package:syntrace/features/auth/presentation/cubit/login_cubit.dart';
 import 'package:syntrace/features/auth/presentation/cubit/login_state.dart';
 import 'package:syntrace/features/auth/presentation/widgets/auth_button.dart';
@@ -13,6 +12,7 @@ import 'package:syntrace/features/auth/presentation/widgets/auth_demo_hint.dart'
 import 'package:syntrace/features/auth/presentation/widgets/auth_footer.dart';
 import 'package:syntrace/features/auth/presentation/widgets/auth_screen_layout.dart';
 import 'package:syntrace/features/auth/presentation/widgets/auth_text_field.dart';
+import 'package:syntrace/features/auth/presentation/validators/auth_validators.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -26,6 +26,8 @@ class _LoginScreenState extends State<LoginScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
 
+  bool _isNavigating = false;
+
   @override
   void dispose() {
     _emailController.dispose();
@@ -34,29 +36,49 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _onLogin() {
-    if (!_formKey.currentState!.validate()) return;
+    if (_isNavigating) return;
+    if (!(_formKey.currentState?.validate() ?? false)) {
+      return;
+    }
 
-    final currentState = context.read<LoginCubit>().state;
-    if (currentState is LoginLoading) return;
+    final cubit = context.read<LoginCubit>();
 
-    context.read<LoginCubit>().login(
+    if (cubit.state is LoginLoading) return;
+
+    FocusScope.of(context).unfocus();
+
+    cubit.login(
       email: _emailController.text.trim(),
       password: _passwordController.text,
     );
   }
 
-  Future<void> _handleLoginSuccess(BuildContext context) async {
-    final user = CurrentUserService.instance.user;
-    final isAdmin = user?.role == UserRole.admin;
-    final completed = await SecureStorageService.instance
-        .isOnboardingCompleted();
+  Future<void> _handleLoginSuccess() async {
+    if (_isNavigating || !mounted) return;
 
-    if (!context.mounted) return;
+    setState(() => _isNavigating = true);
 
-    if (isAdmin && !completed) {
-      context.go(AppRoutes.onboarding);
-    } else {
-      context.go(AppRoutes.dashboard);
+    try {
+      final destination = await SessionNavigationService.resolveDestination();
+
+      if (!mounted) return;
+
+      if (destination == AppRoutes.login) {
+        _showErrorMessage(context, 'Unable to restore your session.');
+        return;
+      }
+
+      _passwordController.clear();
+
+      context.go(destination);
+    } catch (_) {
+      if (!mounted) return;
+
+      _showErrorMessage(context, 'Unable to restore your session.');
+    } finally {
+      if (mounted) {
+        setState(() => _isNavigating = false);
+      }
     }
   }
 
@@ -65,12 +87,9 @@ class _LoginScreenState extends State<LoginScreen> {
     return BlocListener<LoginCubit, LoginState>(
       listener: (context, state) {
         if (state is LoginSuccess) {
-          _showSuccessMessage(context, state);
-          Future.delayed(
-            const Duration(milliseconds: 600),
-            () => _handleLoginSuccess(context),
-          );
+          _handleLoginSuccess();
         }
+
         if (state is LoginError) {
           _showErrorMessage(context, state.message);
         }
@@ -90,15 +109,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   icon: Icons.email_outlined,
                   controller: _emailController,
                   keyboardType: TextInputType.emailAddress,
-                  validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Email is required';
-                    }
-                    if (!RegExp(r'^[\w\.-]+@[\w\.-]+\.\w+$').hasMatch(value)) {
-                      return 'Enter a valid email';
-                    }
-                    return null;
-                  },
+                  validator: AuthValidators.email,
                 ),
                 const SizedBox(height: 16),
                 AuthTextField(
@@ -108,33 +119,33 @@ class _LoginScreenState extends State<LoginScreen> {
                   controller: _passwordController,
                   isPassword: true,
                   textInputAction: TextInputAction.done,
-                  validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Password is required';
-                    }
-                    if (value.length < 6) {
-                      return 'Password must be at least 6 characters';
-                    }
-                    return null;
-                  },
+                  validator: AuthValidators.loginPassword,
+                ),
+                BlocBuilder<LoginCubit, LoginState>(
+                  builder: (context, state) => Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: TextButton(
+                      onPressed: state is LoginLoading || _isNavigating
+                          ? null
+                          : () {
+                              _passwordController.clear();
+                              context.go(
+                                AppRoutes.forgotPassword,
+                                extra: _emailController.text.trim(),
+                              );
+                            },
+                      child: const Text('Forgot password?'),
+                    ),
+                  ),
                 ),
               ],
-            ),
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              onPressed: () {},
-              child: const Text(
-                'Forgot password?',
-                style: TextStyle(color: AppColors.primary, fontSize: 13),
-              ),
             ),
           ),
         ],
         submitButton: BlocBuilder<LoginCubit, LoginState>(
           builder: (context, state) {
-            final isLoading = state is LoginLoading;
+            final isLoading = state is LoginLoading || _isNavigating;
+
             return AuthButton(
               label: 'Sign in to SynTrace',
               isLoading: isLoading,
@@ -143,49 +154,42 @@ class _LoginScreenState extends State<LoginScreen> {
           },
         ),
         demoHint: const AuthDemoHint(
-          message: 'Click "Sign in" with any credentials.',
+          message: 'Sign in with your registered email and password.',
         ),
         footer: AuthFooter(
           question: "Don't have an account?",
           actionLabel: 'Sign Up',
-          onAction: () => context.go(AppRoutes.signup),
-        ),
-      ),
-    );
-  }
+          onAction: () {
+            if (_isNavigating ||
+                context.read<LoginCubit>().state is LoginLoading) {
+              return;
+            }
 
-  void _showSuccessMessage(BuildContext context, LoginSuccess state) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: const Row(
-          children: [
-            Icon(Icons.check_circle, color: Colors.white),
-            SizedBox(width: 12),
-            Expanded(child: Text('Welcome back!')),
-          ],
+            context.go(AppRoutes.signup);
+          },
         ),
-        backgroundColor: AppColors.secondary,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 2),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
     );
   }
 
   void _showErrorMessage(BuildContext context, String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(Icons.error_outline, color: Colors.white),
-            const SizedBox(width: 12),
-            Expanded(child: Text(message)),
-          ],
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Icons.error_outline, color: Colors.white),
+              const SizedBox(width: 12),
+              Expanded(child: Text(message)),
+            ],
+          ),
+          backgroundColor: AppColors.error,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
         ),
-        backgroundColor: AppColors.error,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
-    );
+      );
   }
 }

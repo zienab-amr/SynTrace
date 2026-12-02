@@ -1,0 +1,704 @@
+import { assetUrl } from '../../lib/assetUrl.js';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import ThemeToggle from '../common/ThemeToggle.jsx';
+import { useAuth } from '../../context/AuthContext.jsx';
+import { navigate } from '../../router/router.jsx';
+import ChatPage from '../Chat/ChatPage.jsx';
+import MeetingAI from './MeetingAI.jsx';
+import MeetingNotesPage from './pages/MeetingNotesPage.jsx';
+import { getWorkspaceSnapshot, getKnowledgeSources, createProject, updateProject, createClient, updateClient, createEmployee, getCompanyRoles, createMeetingNote, addKnowledgeSourceVersion, deleteKnowledgeSource, getKnowledgeSource, retryKnowledgeExtraction, reviewKnowledgeSource } from '../../services/workspaceService.js';
+import { connectPersonalJira, disconnectPersonalJira, connectPersonalGitHub, disconnectPersonalGitHub, getPersonalIdentities, authorizeCompanyGitHub, connectJira, getPendingJiraSites, completeJiraConnection, startJiraSync, connectGitHub, getGitHubPending, completeGitHubConnection, getGitHubRepositories, getGitHubProjectStatus, mapGitHubRepository, unmapGitHubRepository, syncGitHubProject } from '../../integrations/integrationService.js';
+import WorkspaceCreateDialog from './WorkspaceCreateDialog.jsx';
+import IntegrationHub from '../../integrations/IntegrationHub.jsx';
+import './workspace-dashboard.css';
+import './pages/workspace-pages.css';
+import WorkspaceIcon from './common/WorkspaceIcon.jsx';
+import buildGraphData from './pages/KnowledgeGraph/buildGraphData.js';
+import KnowledgeGraphPage from './pages/KnowledgeGraph/KnowledgeGraphPage.jsx';
+import DashboardPage from './pages/Dashboard/DashboardPage.jsx';
+import ProjectsPage from './pages/Projects/ProjectsPage.jsx';
+import ClientsPage from './pages/Clients/ClientsPage.jsx';
+import TeamPage from './pages/Team/TeamPage.jsx';
+import KnowledgePage from './pages/Knowledge/KnowledgePage.jsx';
+import KnowledgeSourceDetailDialog from './pages/Knowledge/Details/KnowledgeSourceDetailDialog.jsx';
+const Icon = WorkspaceIcon;
+
+
+function initialsFor(user) {
+  const value = user?.name || user?.email?.split('@')[0] || 'ST';
+  return value.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
+}
+
+function read(value, camel, pascal) { return value?.[camel] ?? value?.[pascal]; }
+function projectIdOf(project) { return String(read(project, 'projectId', 'ProjectId') ?? read(project, 'id', 'Id') ?? ''); }
+function clientIdOf(client) { return String(read(client, 'clientId', 'ClientId') ?? read(client, 'id', 'Id') ?? ''); }
+function sourceIdOf(source) { return String(read(source, 'id', 'Id') ?? ''); }
+function sourceKind(source) { return String(read(source, 'kind', 'Kind') ?? 'Knowledge source'); }
+function sourceStatus(source) { return String(read(source, 'status', 'Status') ?? 'Unknown'); }
+function projectLabel(project) { return read(project, 'projectName', 'ProjectName') || read(project, 'name', 'Name') || projectIdOf(project); }
+function clientLabel(client) { return read(client, 'clientName', 'ClientName') || read(client, 'name', 'Name') || clientIdOf(client); }
+function toneForIndex(index) { return ['blue', 'mint', 'amber'][index % 3]; }
+function formatDate(value) {
+  if (!value) return 'Date not supplied';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Date not supplied' : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+function statusText(value) {
+  if (!value) return 'Unknown';
+  return String(value).replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('_', ' ');
+}
+
+export default function WorkspacePlaceholder() {
+  const { user, logout } = useAuth();
+  const [activeView, setActiveView] = useState('overview');
+  const [activeNav, setActiveNav] = useState('overview');
+  const [sidebarVisible, setSidebarVisible] = useState(true);
+  const [query, setQuery] = useState('');
+  const [graphQuery, setGraphQuery] = useState('');
+  const [graphCategory, setGraphCategory] = useState('All');
+  const [selectedNodeId, setSelectedNodeId] = useState('');
+  const [graphZoom, setGraphZoom] = useState(1);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileMounted, setProfileMounted] = useState(false);
+  const [profileClosing, setProfileClosing] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createMode, setCreateMode] = useState('');
+  const [editingRecord, setEditingRecord] = useState(null);
+  const [companyRoles, setCompanyRoles] = useState([]);
+  const [creating, setCreating] = useState(false);
+  const [jiraSyncing, setJiraSyncing] = useState(false);
+  const [jiraPending, setJiraPending] = useState(null);
+  const [githubPending, setGithubPending] = useState(null);
+  const [personalBusy, setPersonalBusy] = useState('');
+  const [knowledgeFilters, setKnowledgeFilters] = useState({ kind: '', status: '', meetingMode: '', meetingSourceType: '', meetingFrom: '', meetingTo: '' });
+  const [githubMapOpen, setGithubMapOpen] = useState(false);
+  const [githubRepositories, setGithubRepositories] = useState([]);
+  const [githubProjectId, setGithubProjectId] = useState('');
+  const [githubRepositoryId, setGithubRepositoryId] = useState('');
+  const [githubProjectStatus, setGithubProjectStatus] = useState(null);
+  const [githubBusy, setGithubBusy] = useState(false);
+  const [githubLoading, setGithubLoading] = useState(false);
+  const [meetingDetail, setMeetingDetail] = useState(null);
+  const [meetingDetailLoading, setMeetingDetailLoading] = useState(false);
+  const [meetingDetailError, setMeetingDetailError] = useState('');
+  const [meetingRetrying, setMeetingRetrying] = useState(false);
+  const [meetingDeleting, setMeetingDeleting] = useState(false);
+  const [meetingReviewing, setMeetingReviewing] = useState(false);
+  const [meetingEvidenceDecisions, setMeetingEvidenceDecisions] = useState({});
+  const [toast, setToast] = useState('');
+  const [knowledgePageSources, setKnowledgePageSources] = useState([]);
+  const [meetingNoteSources, setMeetingNoteSources] = useState([]);
+  const [meetingNotesLoading, setMeetingNotesLoading] = useState(false);
+  const [meetingNotesError, setMeetingNotesError] = useState('');
+  const [snapshot, setSnapshot] = useState({ projects: [], clients: [], employees: [], knowledgeSources: [], jiraStatus: { connected: null }, githubStatus: { connected: null }, personalIdentities: null, resourceStates: {}, resourceErrors: {}, failures: [] });
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const searchRef = useRef(null);
+  const graphSearchRef = useRef(null);
+  const workspaceScrollRef = useRef(null);
+
+  useEffect(() => {
+    if (profileOpen) {
+      setProfileMounted(true);
+      setProfileClosing(false);
+      return undefined;
+    }
+    if (!profileMounted) return undefined;
+    setProfileClosing(true);
+    const timer = window.setTimeout(() => {
+      setProfileMounted(false);
+      setProfileClosing(false);
+    }, 190);
+    return () => window.clearTimeout(timer);
+  }, [profileOpen, profileMounted]);
+
+  const projects = snapshot.projects;
+  const clients = snapshot.clients;
+  const employees = snapshot.employees;
+  const knowledgeSources = snapshot.knowledgeSources;
+  const jiraStatus = snapshot.jiraStatus;
+  const githubStatus = snapshot.githubStatus || { connected: null };
+  const personalIdentities = snapshot.personalIdentities || null;
+  const resourceStates = snapshot.resourceStates || {};
+  const resourceErrors = snapshot.resourceErrors || {};
+  const projectById = useMemo(() => new Map(projects.map((project) => [projectIdOf(project), project])), [projects]);
+  const clientById = useMemo(() => new Map(clients.map((client) => [clientIdOf(client), client])), [clients]);
+  const graph = useMemo(() => buildGraphData(projects, clients, knowledgeSources), [projects, clients, knowledgeSources]);
+  const meetingNotes = useMemo(() => knowledgeSources.filter((source) => sourceKind(source).replace(/[_\s-]/g, '').toLowerCase() === 'meetingnotes'), [knowledgeSources]);
+  const projectSourceCounts = useMemo(() => {
+    const map = new Map();
+    knowledgeSources.forEach((source) => {
+      const id = String(read(source, 'projectId', 'ProjectId') || '');
+      if (id) map.set(id, (map.get(id) || 0) + 1);
+    });
+    return map;
+  }, [knowledgeSources]);
+
+  const displayName = user?.name || user?.email?.split('@')[0] || 'Workspace member';
+  const initials = initialsFor(user);
+  const roleNames = user?.roles || (user?.role ? [user.role] : []);
+  const isAdmin = roleNames.some((role) => String(role).toLowerCase() === 'admin');
+  // Review/retry controls are offered by the source lifecycle state; the API enforces permissions and returns 403 when disallowed.
+  const canReviewMeetingNotes = true;
+
+  const loadAllMeetingNotes = useCallback(async () => {
+    setMeetingNotesLoading(true);
+    setMeetingNotesError('');
+    try {
+      const allNotes = [];
+      const pageSize = 100;
+      let skip = 0;
+      while (true) {
+        const result = await getKnowledgeSources({ kind: 'MeetingNotes', skip, take: pageSize });
+        const payload = result?.data ?? result?.result ?? result;
+        const page = Array.isArray(payload) ? payload : payload?.items || payload?.sources || payload?.knowledgeSources || [];
+        const noteRows = page.filter((source) => sourceKind(source).replace(/[\s_-]/g, '').toLowerCase() === 'meetingnotes');
+        allNotes.push(...noteRows);
+        if (page.length < pageSize) break;
+        skip += page.length;
+      }
+      setMeetingNoteSources(allNotes);
+    } catch (error) {
+      setMeetingNotesError(error?.data?.detail || error?.data?.message || error?.message || 'Meeting notes could not be loaded.');
+    } finally { setMeetingNotesLoading(false); }
+  }, []);
+
+  const reloadWorkspace = async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const next = await getWorkspaceSnapshot();
+      setSnapshot(next);
+      setKnowledgePageSources(next.knowledgeSources);
+      if (next.failures.length) setLoadError(next.failures.join(' · '));
+    } catch (error) {
+      setLoadError(error?.message || 'Could not load workspace data.');
+    } finally { setLoading(false); }
+  };
+
+  useEffect(() => { reloadWorkspace(); }, []);
+
+  useEffect(() => { if (activeView === 'meeting-notes') loadAllMeetingNotes(); }, [activeView, loadAllMeetingNotes]);
+
+  // Refresh Knowledge Sources while the backend lifecycle is still processing.
+  useEffect(() => {
+    const hasActiveExtraction = knowledgePageSources.some((source) => ['pendingextraction', 'processing'].includes(sourceStatus(source).toLowerCase()));
+    if (!hasActiveExtraction) return undefined;
+    let alive = true;
+    const timer = window.setInterval(async () => {
+      try { const pollFilters = Object.fromEntries(Object.entries(knowledgeFilters).filter(([key, value]) => !['meetingToDate', 'meetingFromDate'].includes(key) && value)); const result = await getKnowledgeSources({ skip: 0, take: 100, ...pollFilters }); const payload = result?.data ?? result?.result ?? result; const rows = Array.isArray(payload) ? payload : payload?.items || payload?.sources || payload?.knowledgeSources || []; if (alive) setKnowledgePageSources(rows); } catch { /* Keep the last known state; manual refresh remains available. */ }
+    }, 4000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [knowledgePageSources, knowledgeFilters]);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        if (activeView === 'graph') graphSearchRef.current?.focus();
+        else searchRef.current?.focus();
+      }
+      if (event.key === 'Escape') { setProfileOpen(false); setCreateOpen(false); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeView]);
+
+  useEffect(() => {
+    if (activeView !== 'overview') return undefined;
+    const root = workspaceScrollRef.current;
+    if (!root) return undefined;
+    const targets = [...root.querySelectorAll('[data-st-reveal]')];
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced || !('IntersectionObserver' in window)) { targets.forEach((item) => item.classList.add('is-visible')); return undefined; }
+    const observer = new IntersectionObserver((entries) => entries.forEach((entry) => { if (entry.isIntersecting) { entry.target.classList.add('is-visible'); observer.unobserve(entry.target); } }), { threshold: .12, rootMargin: '0px 0px -24px 0px' });
+    targets.forEach((item) => observer.observe(item));
+    return () => observer.disconnect();
+  }, [activeView, loading, projects.length, knowledgeSources.length]);
+
+  useEffect(() => {
+    if (graph.nodes.length && !graph.nodes.some((node) => node.id === selectedNodeId)) setSelectedNodeId(graph.nodes[0].id);
+  }, [graph, selectedNodeId]);
+
+
+  const handleSignOut = async () => { try { await logout(); } catch { /* Local credentials are cleared even when the API cannot confirm revocation. */ } finally { navigate('/login', { replace: true }); } };
+  const navItems = [
+    { id: 'overview', icon: 'grid', label: 'Dashboard', group: 'WORKSPACE' },
+    { id: 'projects', icon: 'folder', label: 'Projects', group: 'WORKSPACE' },
+    { id: 'clients', icon: 'users', label: 'Clients', group: 'WORKSPACE' },
+    { id: 'team', icon: 'users', label: 'Team', group: 'WORKSPACE' },
+    { id: 'knowledge', icon: 'book', label: 'Knowledge sources', group: 'WORKSPACE' },
+    { id: 'meeting-notes', icon: 'calendar', label: 'Meeting notes', group: 'WORKSPACE' },
+    { id: 'graph', icon: 'graph', label: 'Knowledge Graph', group: 'WORKSPACE' },
+    { id: 'meetings', icon: 'calendar', label: 'Meeting AI', group: 'AI TOOLS' },
+    { id: 'assistant', icon: 'chat', label: 'AI Assistant', group: 'AI TOOLS' },
+    { id: 'integrations', icon: 'plug', label: 'Integrations', group: 'MANAGE' },
+  ];
+  const openNav = (item) => {
+    setActiveNav(item.id); setActiveView(item.id); setProfileOpen(false); setCreateOpen(false);
+    setGraphZoom(1);
+    setQuery('');
+    if (item.id === 'overview') workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  const openOAuthUrl = (response, provider) => {
+    const findUrl = (value, depth = 0) => {
+      if (depth > 5 || value == null) return '';
+      if (typeof value === 'string') {
+        const candidate = value.trim();
+        return /^https:\/\//i.test(candidate) ? candidate : '';
+      }
+      if (Array.isArray(value) || typeof value !== 'object') return '';
+      const urlKeys = [
+        'url', 'Url', 'authorizationUrl', 'AuthorizationUrl',
+        'authorizeUrl', 'AuthorizeUrl', 'authUrl', 'AuthUrl',
+        'authorization_url', 'authorize_url', 'redirectUrl', 'RedirectUrl',
+      ];
+      for (const key of urlKeys) {
+        const found = findUrl(value[key], depth + 1);
+        if (found) return found;
+      }
+      for (const key of ['data', 'Data', 'result', 'Result', 'payload', 'Payload', 'value', 'Value']) {
+        const found = findUrl(value[key], depth + 1);
+        if (found) return found;
+      }
+      return '';
+    };
+    const url = findUrl(response);
+    if (!url) throw new Error(`The backend did not return a valid ${provider} authorization URL.`);
+    window.location.assign(url);
+  };
+
+  const handlePersonalConnect = async (provider) => {
+    setPersonalBusy(provider);
+    try { const response = provider === 'jira' ? await connectPersonalJira() : await connectPersonalGitHub(); openOAuthUrl(response, provider === 'jira' ? 'Jira' : 'GitHub'); }
+    catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || `Personal ${provider} connection could not start.`); setPersonalBusy(''); }
+  };
+  const handlePersonalDisconnect = async (provider) => {
+    setPersonalBusy(provider);
+    try { if (provider === 'jira') await disconnectPersonalJira(); else await disconnectPersonalGitHub(); const identities = await getPersonalIdentities(); setSnapshot((current) => ({ ...current, personalIdentities: identities })); setToast(`Personal ${provider} account disconnected.`); }
+    catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || `Personal ${provider} account could not be disconnected.`); }
+    finally { setPersonalBusy(''); }
+  };
+
+  const handleJiraConnect = async () => {
+    try {
+      const response = await connectJira();
+      openOAuthUrl(response, 'Jira');
+    } catch (error) { setToast(error?.data?.detail || error?.data?.message || error.message || 'Jira connection could not start.'); }
+  };
+
+  const handleJiraSync = async () => {
+    setJiraSyncing(true);
+    try {
+      await startJiraSync();
+      setToast('Jira sync has been queued by the backend.');
+      await reloadWorkspace();
+    } catch (error) { setToast(error?.data?.detail || error?.data?.message || error.message || 'Jira sync could not be started.'); }
+    finally { setJiraSyncing(false); }
+  };
+
+  const handleGitHubAuthorizeExisting = async () => {
+    setGithubBusy(true);
+    try { openOAuthUrl(await authorizeCompanyGitHub(), 'GitHub'); }
+    catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Existing GitHub installation authorization could not start.'); setGithubBusy(false); }
+  };
+
+  const handleGitHubConnect = async () => {
+    setGithubBusy(true);
+    try {
+      const response = await connectGitHub();
+      openOAuthUrl(response, 'GitHub');
+    } catch (error) { setToast(error?.data?.message || error?.message || 'GitHub connection could not start.'); }
+    finally { setGithubBusy(false); }
+  };
+
+  const openGitHubMapping = async () => {
+    setGithubMapOpen(true);
+    setGithubLoading(true);
+    setGithubProjectStatus(null);
+    try {
+      const repos = await getGitHubRepositories();
+      setGithubRepositories(repos);
+      const initialProject = githubProjectId || projects[0]?.projectId || projects[0]?.ProjectId || projects[0]?.id || projects[0]?.Id || '';
+      setGithubProjectId(String(initialProject));
+      if (initialProject) {
+        const status = await getGitHubProjectStatus(String(initialProject));
+        setGithubProjectStatus(status);
+        setGithubRepositoryId(status?.repositoryId ? String(status.repositoryId) : '');
+      }
+    } catch (error) {
+      setGithubRepositories([]);
+      setToast(error?.data?.message || error?.message || 'GitHub repositories could not be loaded.');
+    } finally { setGithubLoading(false); }
+  };
+
+  const handleGitHubProjectChange = async (projectId) => {
+    setGithubProjectId(projectId);
+    setGithubProjectStatus(null);
+    setGithubRepositoryId('');
+    if (!projectId) return;
+    setGithubLoading(true);
+    try {
+      const status = await getGitHubProjectStatus(projectId);
+      setGithubProjectStatus(status);
+      setGithubRepositoryId(status?.repositoryId ? String(status.repositoryId) : '');
+    } catch (error) { setToast(error?.data?.message || error?.message || 'Project GitHub status could not be loaded.'); }
+    finally { setGithubLoading(false); }
+  };
+
+  const handleGitHubMap = async () => {
+    if (!githubProjectId || !githubRepositoryId) return;
+    setGithubBusy(true);
+    try {
+      await mapGitHubRepository(githubProjectId, Number(githubRepositoryId));
+      setToast('GitHub repository mapped to the project. Use Sync now to request the first index.');
+      setGithubProjectStatus(await getGitHubProjectStatus(githubProjectId));
+      await reloadWorkspace();
+    } catch (error) { setToast(error?.data?.message || error?.message || 'GitHub repository could not be mapped.'); }
+    finally { setGithubBusy(false); }
+  };
+
+  const handleGitHubSync = async () => {
+    if (!githubProjectId) return;
+    setGithubBusy(true);
+    try {
+      await syncGitHubProject(githubProjectId);
+      setToast('GitHub project synchronization has been queued.');
+      setGithubProjectStatus(await getGitHubProjectStatus(githubProjectId));
+    } catch (error) { setToast(error?.data?.message || error?.message || 'GitHub synchronization could not be started.'); }
+    finally { setGithubBusy(false); }
+  };
+
+  const handleGitHubUnmap = async () => {
+    if (!githubProjectId) return;
+    setGithubBusy(true);
+    try {
+      await unmapGitHubRepository(githubProjectId);
+      setGithubRepositoryId('');
+      setGithubProjectStatus(await getGitHubProjectStatus(githubProjectId));
+      setToast('GitHub repository unlinked from the project.');
+      await reloadWorkspace();
+    } catch (error) { setToast(error?.data?.message || error?.message || 'GitHub repository could not be unlinked.'); }
+    finally { setGithubBusy(false); }
+  };
+
+  const handleGitHubComplete = async () => {
+    if (!githubPending?.completionId || (githubPending.kind !== 'employee' && !githubPending.selectedInstallationId)) return;
+    setGithubPending((current) => ({ ...current, submitting: true, error: '' }));
+    try {
+      await completeGitHubConnection({ completionId: githubPending.completionId, installationId: githubPending.kind === 'employee' ? null : Number(githubPending.selectedInstallationId) });
+      setGithubPending(null);
+      setToast(githubPending.kind === 'employee' ? 'Personal GitHub account connected.' : 'GitHub App connected successfully. You can now map repositories to projects.');
+      await reloadWorkspace();
+    } catch (error) {
+      setGithubPending((current) => current ? { ...current, submitting: false, error: error?.data?.message || error?.message || 'GitHub installation could not be completed.' } : current);
+    }
+  };
+
+  const handleOpenMeetingNote = async (note) => {
+    const id = sourceIdOf(note);
+    if (!id) return;
+    setMeetingDetail({ source: note, sourceText: '', evidence: [] });
+    setMeetingDetailError('');
+    setMeetingDetailLoading(true);
+    try {
+      const detail = await getKnowledgeSource(id, read(note, 'version', 'Version'));
+      setMeetingDetail(detail);
+      const evidence = detail?.evidence || detail?.Evidence || [];
+      setMeetingEvidenceDecisions(Object.fromEntries(evidence.map((item) => [item.id || item.Id, String(item.decision || item.Decision).toLowerCase() === 'approved'])));
+    } catch (error) { setMeetingDetailError(error?.data?.detail || error?.data?.message || error?.message || 'Meeting note could not be loaded.'); }
+    finally { setMeetingDetailLoading(false); }
+  };
+
+  const handleRefreshMeetingNote = async () => {
+    const source = meetingDetail?.source || meetingDetail?.Source || meetingDetail;
+    const id = read(source, 'id', 'Id');
+    if (!id) return;
+    setMeetingDetailLoading(true);
+    setMeetingDetailError('');
+    try {
+      const detail = await getKnowledgeSource(id);
+      setMeetingDetail(detail);
+      const evidence = detail?.evidence || detail?.Evidence || [];
+      setMeetingEvidenceDecisions(Object.fromEntries(evidence.map((item) => [item.id || item.Id, String(item.decision || item.Decision).toLowerCase() === 'approved'])));
+      await loadAllMeetingNotes();
+    } catch (error) { setMeetingDetailError(error?.data?.detail || error?.data?.message || error?.message || 'Meeting note could not be refreshed.'); }
+    finally { setMeetingDetailLoading(false); }
+  };
+
+  const handleDeleteMeetingNote = async () => {
+    const source = meetingDetail?.source || meetingDetail?.Source || meetingDetail;
+    const id = read(source, 'id', 'Id');
+    const title = read(source, 'title', 'Title') || 'this meeting note';
+    if (!id || meetingDeleting) return;
+    if (!window.confirm(`Withdraw \"${title}\" and its published results? This action cannot be undone from this screen.`)) return;
+    setMeetingDeleting(true);
+    setMeetingDetailError('');
+    try {
+      await deleteKnowledgeSource(id);
+      setMeetingDetail(null);
+      setToast('Meeting note withdrawn successfully.');
+      await reloadWorkspace();
+      await loadAllMeetingNotes();
+    } catch (error) { setMeetingDetailError(error?.data?.detail || error?.data?.message || error?.message || 'Meeting note could not be deleted.'); }
+    finally { setMeetingDeleting(false); }
+  };
+
+  const startMeetingVersion = () => {
+    if (!meetingDetail) return;
+    setEditingRecord(meetingDetail);
+    setMeetingDetail(null);
+    setCreateMode('meetingVersion');
+  };
+
+  const handleRetryMeetingNote = async () => {
+    const source = meetingDetail?.source || meetingDetail?.Source || meetingDetail;
+    const id = read(source, 'id', 'Id');
+    const version = read(source, 'version', 'Version');
+    if (!id || !version) return;
+    setMeetingRetrying(true);
+    try {
+      await retryKnowledgeExtraction(id, version);
+      setToast('AI extraction retry has been queued for this meeting note.');
+      const detail = await getKnowledgeSource(id, version);
+      setMeetingDetail(detail);
+      await reloadWorkspace();
+      await loadAllMeetingNotes();
+    } catch (error) { setMeetingDetailError(error?.data?.detail || error?.data?.message || error?.message || 'AI extraction could not be retried.'); }
+    finally { setMeetingRetrying(false); }
+  };
+
+  const handleReviewMeetingNote = async () => {
+    const source = meetingDetail?.source || meetingDetail?.Source || meetingDetail;
+    const id = read(source, 'id', 'Id');
+    const version = read(source, 'version', 'Version');
+    const evidence = meetingDetail?.evidence || meetingDetail?.Evidence || [];
+    if (!id || !version || !evidence.length) return;
+    const decisions = evidence.map((item) => ({ id: item.id || item.Id, approve: Boolean(meetingEvidenceDecisions[item.id || item.Id]) }));
+    if (!decisions.some((item) => item.approve)) {
+      setMeetingDetailError('Approve at least one extracted item before publishing.');
+      return;
+    }
+    setMeetingReviewing(true);
+    setMeetingDetailError('');
+    try {
+      await reviewKnowledgeSource(id, version, decisions, true);
+      const detail = await getKnowledgeSource(id, version);
+      setMeetingDetail(detail);
+      setToast('Meeting evidence reviewed and published to the project knowledge base.');
+      await reloadWorkspace();
+      await loadAllMeetingNotes();
+    } catch (error) { setMeetingDetailError(error?.data?.detail || error?.data?.message || error?.message || 'Meeting review could not be saved.'); }
+    finally { setMeetingReviewing(false); }
+  };
+
+  const handleCreateResource = async (values) => {
+    setCreating(true);
+    try {
+      if (createMode === 'client' || createMode === 'clientEdit') {
+        const payload = { clientName: values.clientName.trim(), email: values.email.trim() || null, phoneNumber: values.phoneNumber.trim() || null, status: Number(values.clientStatus) };
+        if (createMode === 'clientEdit') {
+          const clientId = String(read(editingRecord, 'clientId', 'ClientId') || read(editingRecord, 'id', 'Id') || '');
+          await updateClient(clientId, payload);
+          setToast('Client updated successfully.');
+        } else {
+          await createClient(payload);
+          setToast('Client created successfully.');
+        }
+      } else if (createMode === 'employee') {
+        await createEmployee({ firstName: values.firstName.trim(), lastName: values.lastName.trim(), email: values.employeeEmail.trim().toLowerCase(), phoneNumber: values.employeePhone.trim() || null, password: values.password, roleId: values.roleId });
+        setToast('Employee created successfully.');
+      } else if (createMode === 'project') {
+        await createProject({ clientId: values.clientId, name: values.name.trim(), description: values.description.trim() || null });
+        setToast('Project created successfully.');
+      } else if (createMode === 'projectEdit') {
+        const projectId = projectIdOf(editingRecord);
+        await updateProject(projectId, { name: values.name.trim(), description: values.description.trim() || null, status: Number(values.projectStatus) });
+        setToast('Project updated successfully.');
+      } else if (createMode === 'meetingVersion') {
+        const source = editingRecord?.source || editingRecord?.Source || editingRecord;
+        const sourceId = read(source, 'id', 'Id');
+        if (!sourceId) throw new Error('The meeting note ID is missing. Refresh the note and try again.');
+        await addKnowledgeSourceVersion(sourceId, {
+          expectedVersion: Number(values.expectedVersion), title: values.title.trim(), text: values.text.trim(),
+          meetingMode: values.meetingMode, meetingAt: new Date(values.meetingAt).toISOString(), meetingSourceType: values.meetingSourceType,
+        });
+        setToast('A new meeting source version was saved.');
+      } else if (createMode === 'meeting') {
+        await createMeetingNote({
+          clientId: values.clientId, projectId: values.projectId || null, kind: 'MeetingNotes', title: values.title.trim(),
+          text: values.text.trim(), meetingMode: values.meetingMode, meetingAt: new Date(values.meetingAt).toISOString(), meetingSourceType: values.meetingSourceType,
+        });
+        setToast('Meeting note saved. Knowledge extraction is now handled by the backend workflow.');
+      }
+      const meetingListChanged = ['meeting', 'meetingVersion'].includes(createMode);
+      const reopenMeetingId = createMode === 'meetingVersion' ? read(editingRecord?.source || editingRecord?.Source || editingRecord, 'id', 'Id') : '';
+      setCreateMode(''); setEditingRecord(null); setCreateOpen(false);
+      await reloadWorkspace();
+      if (meetingListChanged) await loadAllMeetingNotes();
+      if (reopenMeetingId) {
+        try { setMeetingDetail(await getKnowledgeSource(reopenMeetingId)); }
+        catch (error) { setToast(error?.data?.detail || error?.message || 'The new version was saved, but the latest details could not be loaded.'); }
+      }
+    } finally { setCreating(false); }
+  };
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const status = params.get('status');
+    const pendingId = params.get('pendingId');
+    if (status === 'success') {
+      setToast('Jira authorization completed. Refreshing the company connection status…');
+      reloadWorkspace();
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (status === 'select-site' && pendingId) {
+      setJiraPending({ pendingId, sites: [], selectedCloudId: '', loading: true, error: '' });
+      getPendingJiraSites(pendingId).then((sites) => {
+        const list = Array.isArray(sites) ? sites : [];
+        setJiraPending((current) => current ? { ...current, sites: list, selectedCloudId: list[0]?.cloudId || list[0]?.CloudId || '', loading: false } : current);
+      }).catch((error) => setJiraPending((current) => current ? { ...current, loading: false, error: error?.data?.detail || error?.data?.message || error.message } : current));
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (status === 'confirm' && params.get('completionId')) {
+      const completionId = params.get('completionId');
+      setGithubPending({ completionId, kind: '', githubLogin: '', installations: [], selectedInstallationId: '', loading: true, submitting: false, error: '' });
+      getGitHubPending(completionId).then(async (pending) => {
+        const installations = Array.isArray(pending?.installations) ? pending.installations : [];
+        const kind = String(pending?.kind || pending?.purpose || '').toLowerCase();
+        setGithubPending((current) => current ? { ...current, kind, githubLogin: pending?.login || pending?.githubLogin || '', installations, selectedInstallationId: installations.length === 1 ? String(installations[0].installationId) : '', loading: false } : current);
+      }).catch((error) => setGithubPending((current) => current ? { ...current, loading: false, error: error?.data?.message || error?.message || 'GitHub confirmation could not be loaded.' } : current));
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (status === 'cancelled') {
+      setToast('OAuth authorization was cancelled. No connection was changed.');
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (status === 'awaiting-approval') {
+      setToast('GitHub installation is waiting for an organization owner approval.');
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (status === 'no-eligible-installations') {
+      setToast('No eligible GitHub App installation was found for this account. Install the SynTrace GitHub App and try again.');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
+  const finishJiraSiteSelection = async () => {
+    if (!jiraPending?.pendingId || !jiraPending.selectedCloudId) return;
+    setJiraPending((current) => ({ ...current, submitting: true, error: '' }));
+    try {
+      await completeJiraConnection(jiraPending.pendingId, jiraPending.selectedCloudId);
+      setJiraPending(null); setToast('Jira site connected successfully.'); await reloadWorkspace();
+    } catch (error) { setJiraPending((current) => current ? { ...current, submitting: false, error: error?.data?.detail || error?.data?.message || error.message } : current); }
+  };
+
+  const loadKnowledgeWithFilters = async (filters) => {
+    setKnowledgeFilters(filters);
+    try { const params = { skip: 0, take: 100, ...Object.fromEntries(Object.entries(filters).filter(([key, value]) => key !== 'meetingToDate' && key !== 'meetingFromDate' && value)) }; const result = await getKnowledgeSources(params); const payload = result?.data ?? result?.result ?? result; const rows = Array.isArray(payload) ? payload : payload?.items || payload?.sources || payload?.knowledgeSources || []; setKnowledgePageSources(rows); }
+    catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Knowledge sources could not be filtered.'); }
+  };
+
+  const jiraConnectionLabel = jiraStatus.connected === true ? 'Connected' : jiraStatus.connected === false ? 'Not connected' : (jiraStatus.error?.includes('restricted') ? 'Restricted' : 'Unavailable');
+  const jiraSite = jiraStatus.site || jiraStatus.siteUrl || jiraStatus.jiraSiteUrl;
+  const jiraLastSync = jiraStatus.lastSyncedAt ? `Last sync ${formatDate(jiraStatus.lastSyncedAt)}` : 'No successful sync timestamp returned';
+  const githubConnectionLabel = githubStatus.suspended ? 'Suspended' : githubStatus.connected === true ? 'Connected' : githubStatus.connected === false ? 'Not connected' : (githubStatus.error?.includes('restricted') ? 'Restricted' : 'Unavailable');
+
+  return (
+    <main className="st-stage st-executive-shell">
+      <div className="st-frame">
+        {toast && <div className="st-toast" role="status"><Icon name="info" size={15}/><span>{toast}</span><button type="button" aria-label="Dismiss notification" onClick={() => setToast('')}><Icon name="close" size={14}/></button></div>}
+        {createMode && <WorkspaceCreateDialog key={`${createMode}-${editingRecord ? (editingRecord.clientId || editingRecord.ClientId || editingRecord.projectId || editingRecord.ProjectId || '') : 'new'}`} mode={createMode} initialRecord={editingRecord} clients={clients} projects={projects} roles={companyRoles} busy={creating} onClose={() => { if (!creating) { setCreateMode(''); setEditingRecord(null); } }} onSubmit={handleCreateResource}/>}
+        {jiraPending && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog st-jira-site-dialog" role="dialog" aria-modal="true" aria-labelledby="st-jira-site-title"><header className="st-dialog__header"><div><span className="st-section-label">ATLASSIAN AUTHORIZATION</span><h2 id="st-jira-site-title">Choose your Jira site</h2><p>Select the company Jira Cloud site to finish linking this workspace.</p></div><button type="button" className="st-dialog__close" onClick={() => setJiraPending(null)} aria-label="Close">×</button></header><div className="st-dialog__form">{jiraPending.loading ? <div className="st-chat-loading">Loading available Jira sites…</div> : jiraPending.sites.length ? <label>Jira Cloud site<select value={jiraPending.selectedCloudId} onChange={(event) => setJiraPending((current) => ({ ...current, selectedCloudId: event.target.value }))}>{jiraPending.sites.map((site) => <option key={site.cloudId || site.CloudId} value={site.cloudId || site.CloudId}>{site.siteUrl || site.SiteUrl}</option>)}</select></label> : <p className="st-dialog__hint">No Jira sites were returned for this authorization.</p>}{jiraPending.error && <div className="st-dialog__error" role="alert">{jiraPending.error}</div>}<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setJiraPending(null)}>Cancel</button><button type="button" className="st-dialog__submit" disabled={jiraPending.loading || jiraPending.submitting || !jiraPending.selectedCloudId} onClick={finishJiraSiteSelection}>{jiraPending.submitting ? 'Connecting…' : 'Connect site'}</button></footer></div></section></div>}
+        {githubPending && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="st-github-confirm-title"><header className="st-dialog__header"><div><span className="st-section-label">GITHUB AUTHORIZATION</span><h2 id="st-github-confirm-title">{githubPending.kind === 'employee' ? 'Confirm personal GitHub account' : 'Choose GitHub installation'}</h2><p>{githubPending.kind === 'employee' ? 'Link this GitHub identity to your SynTrace employee account' : 'Confirm the organization installation SynTrace may access'}{githubPending.githubLogin ? ` · @${githubPending.githubLogin}` : ''}.</p></div><button type="button" className="st-dialog__close" onClick={() => setGithubPending(null)} aria-label="Close">×</button></header><div className="st-dialog__form">{githubPending.loading ? <div className="st-chat-loading">Loading GitHub authorization…</div> : githubPending.kind === 'employee' ? <p className="st-dialog__hint">Only your personal GitHub identity will be linked. No organization installation or repository access is being selected here.</p> : githubPending.installations.length ? <label>GitHub installation<select value={githubPending.selectedInstallationId} onChange={(event) => setGithubPending((current) => ({ ...current, selectedInstallationId: event.target.value }))}><option value="">Choose an installation</option>{githubPending.installations.map((item) => <option key={item.installationId} value={item.installationId}>{item.accountLogin} · {item.accountType}{item.repositoryCount != null ? ` · ${item.repositoryCount} repositories` : ''}</option>)}</select></label> : <p className="st-dialog__hint">No eligible installation was returned. Install the SynTrace GitHub App for the organization, then restart the connection.</p>}{githubPending.error && <div className="st-dialog__error" role="alert">{githubPending.error}</div>}<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setGithubPending(null)}>Cancel</button><button type="button" className="st-dialog__submit" disabled={githubPending.loading || githubPending.submitting || (githubPending.kind !== 'employee' && !githubPending.selectedInstallationId)} onClick={handleGitHubComplete}>{githubPending.submitting ? 'Connecting…' : githubPending.kind === 'employee' ? 'Confirm personal account' : 'Confirm installation'}</button></footer></div></section></div>}
+        {githubMapOpen && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="st-github-map-title"><header className="st-dialog__header"><div><span className="st-section-label">PROJECT REPOSITORY</span><h2 id="st-github-map-title">Map a GitHub repository</h2><p>Connect one repository to a project. SynTrace will index commits, pull requests and permitted code context.</p></div><button type="button" className="st-dialog__close" onClick={() => setGithubMapOpen(false)} aria-label="Close">×</button></header><div className="st-dialog__form">{!projects.length ? <p className="st-dialog__hint">Create a project before mapping a repository.</p> : <><label>Project<select value={githubProjectId} onChange={(event) => handleGitHubProjectChange(event.target.value)}>{projects.map((project) => { const id = projectIdOf(project); return <option key={id} value={id}>{projectLabel(project)}</option>; })}</select></label><label>GitHub repository<select value={githubRepositoryId} onChange={(event) => setGithubRepositoryId(event.target.value)} disabled={githubLoading || !githubRepositories.length}><option value="">Choose a repository</option>{githubRepositories.map((repo) => <option key={repo.repositoryId} value={repo.repositoryId}>{repo.fullName}{repo.isPrivate ? ' · Private' : ''}</option>)}</select></label>{githubLoading && <div className="st-chat-loading">Loading repository access…</div>}{githubProjectStatus?.fullName && <p className="st-dialog__hint">Current mapping: {githubProjectStatus.fullName} · Sync: {statusText(githubProjectStatus.syncStatus)} · Access: {statusText(githubProjectStatus.accessStatus || githubProjectStatus.repositoryStatus || (String(githubProjectStatus.syncStatus || '').toLowerCase() === 'unavailable' ? 'Unavailable' : 'Backend verified'))} · Cleanup: {statusText(githubProjectStatus.cleanupStatus || 'Not required')}. Cached activity is not considered valid after access revocation or while cleanup is pending.</p>}{!githubLoading && !githubRepositories.length && <p className="st-dialog__hint">No repositories were returned. Check the GitHub App installation and repository permissions.</p>}</> }<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setGithubMapOpen(false)}>Close</button>{githubProjectStatus?.repositoryId && <button type="button" className="st-dialog__cancel" disabled={githubBusy || githubLoading} onClick={handleGitHubUnmap}>Unlink</button>}{githubProjectStatus?.repositoryId && <button type="button" className="st-dialog__cancel" disabled={githubBusy || githubLoading || ['pending','running','inprogress'].includes(String(githubProjectStatus.cleanupStatus || '').toLowerCase()) || ['unavailable','revoked','suspended'].includes(String(githubProjectStatus.accessStatus || githubProjectStatus.repositoryStatus || githubProjectStatus.syncStatus || '').toLowerCase())} onClick={handleGitHubSync}>Sync now</button>}<button type="button" className="st-dialog__submit" disabled={githubBusy || githubLoading || !githubProjectId || !githubRepositoryId || !projects.length || (githubProjectStatus?.repositoryId && String(githubProjectStatus.repositoryId) !== githubRepositoryId)} onClick={handleGitHubMap}>{githubBusy ? 'Working…' : githubProjectStatus?.repositoryId ? 'Repository mapped' : 'Map repository'}</button></footer></div></section></div>}
+        {meetingDetail && <KnowledgeSourceDetailDialog meetingDetail={meetingDetail} meetingDetailLoading={meetingDetailLoading} meetingDetailError={meetingDetailError} canReviewMeetingNotes={canReviewMeetingNotes} meetingEvidenceDecisions={meetingEvidenceDecisions} setMeetingEvidenceDecisions={setMeetingEvidenceDecisions} meetingReviewing={meetingReviewing} meetingRetrying={meetingRetrying} meetingDeleting={meetingDeleting} onClose={() => setMeetingDetail(null)} onRefresh={handleRefreshMeetingNote} onNewVersion={startMeetingVersion} onDelete={handleDeleteMeetingNote} onReview={handleReviewMeetingNote} onRetry={handleRetryMeetingNote}/>}
+        <header className="st-topbar">
+          <div className="st-topbar__brand-area">
+            <button
+              type="button"
+              className="st-sidebar-visibility-toggle"
+              onClick={() => setSidebarVisible((visible) => !visible)}
+              aria-label={sidebarVisible ? 'Hide navigation sidebar' : 'Show navigation sidebar'}
+              aria-expanded={sidebarVisible}
+              aria-controls="st-workspace-navigation"
+              title={sidebarVisible ? 'Hide navigation sidebar' : 'Show navigation sidebar'}
+            >
+              <Icon name="panel" size={19}/>
+            </button>
+            <a className="st-brand" href="#workspace" onClick={(event) => { event.preventDefault(); openNav({ id: 'overview' }); workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); }} aria-label="SynTrace home"><img src={assetUrl('assets/syntrace-mark.webp')} alt="SynTrace"/></a>
+            <div className="st-workspace-switcher"><span className="st-workspace-symbol">S</span><span><strong>SynTrace</strong><small>{loading ? 'Loading workspace…' : 'Company workspace'}</small></span></div>
+          </div>
+          <label className="st-search"><Icon name="search" size={17}/><input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => { const target = ['knowledge', 'clients', 'team', 'meeting-notes'].includes(activeView) ? activeView : 'projects'; if (activeView !== target) openNav({ id: target }); }} placeholder={activeView === 'knowledge' ? 'Search knowledge…' : activeView === 'clients' ? 'Search clients…' : activeView === 'team' ? 'Search team…' : activeView === 'meeting-notes' ? 'Search meeting notes…' : 'Search projects…'} aria-label={activeView === 'knowledge' ? 'Search knowledge sources' : activeView === 'clients' ? 'Search clients' : activeView === 'team' ? 'Search team members' : activeView === 'meeting-notes' ? 'Search meeting notes' : 'Search accessible projects'}/><kbd>⌘ K</kbd></label>
+          <div className="st-topbar__tools">
+            <ThemeToggle className="st-theme-toggle"/>
+            <div className="st-dropdown-anchor"><button type="button" className="st-profile-button" onClick={() => setProfileOpen((open) => !open)} aria-label="Open profile menu" aria-expanded={profileOpen}><span>{initials}</span></button>
+              {profileMounted && <div className={`st-popover st-profile-popover ${profileClosing ? 'is-closing' : ''}`} aria-hidden={profileClosing} inert={profileClosing}><strong>{displayName}</strong><small>{user?.email}</small><span className="st-profile-role">{roleNames.join(', ') || 'Workspace member'}</span><button type="button" onClick={handleSignOut}><Icon name="logout" size={15}/>Sign out</button></div>}
+            </div>
+          </div>
+        </header>
+
+        <div className={`st-frame__body ${sidebarVisible ? '' : 'is-sidebar-hidden'}`}>
+          <aside id="st-workspace-navigation" className="st-rail" aria-label="Workspace navigation" aria-hidden={!sidebarVisible} inert={!sidebarVisible}>
+            <div className="st-rail__primary">
+              {['WORKSPACE', 'AI TOOLS', 'MANAGE'].map((group) => <div className="st-rail__group" key={group}>
+                <span className="st-rail__group-label">{group}</span>
+                {navItems.filter((item) => item.group === group).map((item) => <button key={item.id} type="button" title={item.label} aria-label={item.label} aria-current={activeNav === item.id ? 'page' : undefined} className={`st-rail__item ${activeNav === item.id ? 'is-active' : ''}`} onClick={() => openNav(item)}><Icon name={item.icon} size={18}/><span>{item.label}</span><Icon name="arrow" size={13} className="st-rail__item-arrow"/></button>)}
+              </div>)}
+            </div>
+            <div className="st-rail__bottom"><button type="button" className="st-rail__item st-rail__refresh" title="Reload workspace data" aria-label="Reload workspace data" onClick={reloadWorkspace}><Icon name="refresh" size={18}/><span>Refresh data</span></button></div>
+          </aside>
+
+          <section className="st-workspace" aria-label="SynTrace workspace">
+            <div className="st-workspace__scroll" ref={workspaceScrollRef} key={activeView}>
+              {activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'meeting-notes' ? (
+                <MeetingNotesPage sources={meetingNoteSources} projects={projects} clients={clients} loading={meetingNotesLoading} error={meetingNotesError} query={query} onCreate={() => { setEditingRecord(null); setCreateMode('meeting'); }} onRefresh={loadAllMeetingNotes} onOpenSource={handleOpenMeetingNote}/>
+              ) : activeView === 'clients' ? (
+                <ClientsPage clients={clients} projects={projects} loading={loading} error={resourceErrors.clients} query={query} isAdmin={isAdmin} onCreate={() => { setEditingRecord(null); setCreateMode('client'); }} onEdit={(client) => { setEditingRecord(client); setCreateMode('clientEdit'); }} onRefresh={reloadWorkspace}/>
+              ) : activeView === 'meetings' ? <MeetingAI projects={projects} onBack={() => openNav({ id: 'overview' })}/> : activeView === 'integrations' ? (
+                <IntegrationHub
+                  githubStatus={githubStatus}
+                  jiraStatus={jiraStatus}
+                  githubBusy={githubBusy}
+                  jiraBusy={jiraSyncing}
+                  isAdmin={isAdmin}
+                  meetingCount={meetingNotes.length}
+                  onConnectGitHub={handleGitHubConnect}
+                  onAuthorizeCompanyGitHub={handleGitHubAuthorizeExisting}
+                  onManageGitHub={openGitHubMapping}
+                  onConnectJira={handleJiraConnect}
+                  onSyncJira={handleJiraSync}
+                  onCreateMeeting={() => openNav({ id: 'meetings' })}
+                  onViewMeetings={() => openNav({ id: 'meetings' })}
+                  onSlackConnect={() => setToast('Slack connection requires backend OAuth, secure token storage, callback and event/webhook endpoints. No Slack integration API is currently available.')}
+                  personalIdentities={personalIdentities}
+                  personalBusy={personalBusy}
+                  onConnectPersonal={handlePersonalConnect}
+                  onDisconnectPersonal={handlePersonalDisconnect}
+                />
+              ) : activeView === 'graph' ? (
+                <KnowledgeGraphPage nodes={graph.nodes} edges={graph.edges} graphHeight={graph.graphHeight} totals={graph.totals} query={graphQuery} setQuery={setGraphQuery} searchRef={graphSearchRef} selectedId={selectedNodeId} setSelectedId={setSelectedNodeId} category={graphCategory} setCategory={setGraphCategory} zoom={graphZoom} setZoom={setGraphZoom}/>
+              ) : activeView === 'team' ? (
+                <TeamPage employees={employees} loading={loading} error={resourceErrors.employees} query={query} isAdmin={isAdmin} onAddEmployee={async () => { try { const roles = await getCompanyRoles(); setCompanyRoles(roles); if (!roles.length) { setToast('No company roles were returned. Check Admin access and create a role before adding an employee.'); return; } setEditingRecord(null); setCreateMode('employee'); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } }}/>
+              ) : activeView === 'projects' ? (
+                <ProjectsPage projects={projects} clients={clients} sourceCounts={projectSourceCounts} loading={loading} query={query} isAdmin={isAdmin} onCreate={() => { setEditingRecord(null); setCreateMode('project'); }} onCreateClient={() => { setEditingRecord(null); setCreateMode('client'); }} onEditProject={(project) => { setEditingRecord(project); setCreateMode('projectEdit'); }} onRefresh={reloadWorkspace} onOpenProject={(project) => { setGraphQuery(projectLabel(project)); openNav({ id: 'graph' }); }}/>
+              ) : activeView === 'knowledge' ? (
+                <KnowledgePage sources={knowledgePageSources} projects={projects} clients={clients} loading={loading} query={query} filters={knowledgeFilters} onFiltersChange={loadKnowledgeWithFilters} knowledgeAvailable={resourceStates.knowledge === 'Available'} onOpenSource={handleOpenMeetingNote} onOpenGraph={() => openNav({ id: 'graph' })} onStartMeeting={() => openNav({ id: 'meetings' })}/>
+              ) : (
+                <DashboardPage
+                  displayName={displayName}
+                  projects={projects}
+                  loading={loading}
+                  failures={snapshot.failures}
+                  onNavigate={(id) => openNav({ id })}
+                  onRefresh={reloadWorkspace}
+                  metrics={[
+                    { id: 'projects', label: 'ACCESSIBLE PROJECTS', value: loading || resourceStates.projects !== 'Available' ? '—' : projects.length, caption: 'Projects you can access', icon: 'folder', tone: 'blue' },
+                    { id: 'clients', label: 'CLIENTS', value: loading || resourceStates.clients !== 'Available' ? '—' : clients.length, caption: 'Company client records', icon: 'link', tone: 'mint' },
+                    { id: 'team', label: 'TEAM MEMBERS', value: loading || resourceStates.employees !== 'Available' ? '—' : employees.length, caption: 'Workspace members', icon: 'users', tone: 'navy' },
+                    { id: 'knowledge', label: 'KNOWLEDGE SOURCES', value: loading || resourceStates.knowledge !== 'Available' ? '—' : knowledgeSources.length, caption: 'Available knowledge records', icon: 'database', tone: 'teal' },
+                  ]}
+                />
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  );
+}

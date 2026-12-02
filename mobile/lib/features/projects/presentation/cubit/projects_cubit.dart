@@ -1,104 +1,399 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:syntrace/core/models/project_model.dart';
-import 'package:syntrace/features/projects/data/mock_projects.dart';
+
+import 'package:syntrace/core/cache/cache_entry.dart';
+import 'package:syntrace/core/cache/cache_scope.dart';
+import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/core/services/current_user_service.dart';
+
+import '../../data/models/project_api_model.dart';
+import '../../data/projects_repository.dart';
+import '../../data/services/projects_sync_service.dart';
+
 import 'projects_state.dart';
 
 class ProjectsCubit extends Cubit<ProjectsState> {
-  ProjectsCubit() : super(const ProjectsInitial());
+  final ProjectsRepository? _repository;
 
-  List<ProjectModel> _allProjects = [];
+  final _sync = ProjectsSyncService.instance;
+  final _session = CurrentUserService.instance;
+
+  ProjectsCubit({ProjectsRepository? repository})
+    : _repository = repository,
+      super(const ProjectsInitial()) {
+    _session.userNotifier.addListener(_onSessionChanged);
+  }
+
+  List<ProjectApiModel> _allProjects = [];
+
   String _searchQuery = '';
-  ProjectStatus? _statusFilter;
-  String? _riskFilter;
+  ProjectApiStatus? _selectedStatus;
+
+  CacheSessionGuard? _guard;
+
+  StreamSubscription<CacheEntry<List<ProjectApiModel>>?>? _subscription;
+
+  Timer? _expiryTimer;
+
+  bool _isLoading = false;
+  bool _hasData = false;
+  bool _isFromCache = false;
+  bool _isStale = false;
+
+  DateTime? _lastSyncedAt;
+  String? _syncError;
+
+  bool _canPublish(CacheSessionGuard guard) {
+    return !isClosed && identical(_guard, guard) && guard.isValid;
+  }
+
+  void _onSessionChanged() {
+    if (_guard?.isValid == true) return;
+
+    _reset();
+
+    if (!isClosed) {
+      emit(const ProjectsInitial());
+    }
+  }
+
+  void _reset() {
+    _guard = null;
+
+    _expiryTimer?.cancel();
+    _expiryTimer = null;
+
+    final subscription = _subscription;
+    _subscription = null;
+
+    if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
+
+    _allProjects = [];
+    _searchQuery = '';
+    _selectedStatus = null;
+
+    _isLoading = false;
+    _hasData = false;
+    _isFromCache = false;
+    _isStale = false;
+
+    _lastSyncedAt = null;
+    _syncError = null;
+  }
 
   Future<void> loadProjects() async {
-    emit(const ProjectsLoading());
-    try {
-      await Future.delayed(const Duration(milliseconds: 300));
-      _allProjects = MockProjects.projects;
+    if (isClosed || _isLoading) return;
+
+    final scope = CacheScope.fromCurrentUser();
+
+    if (scope == null) {
+      emit(const ProjectsError('Your session is unavailable.'));
+      return;
+    }
+
+    if (_guard?.isValid != true) {
+      _reset();
+
+      try {
+        _guard = CacheSessionGuard.capture(scope);
+      } catch (_) {
+        emit(const ProjectsError('Your session is unavailable.'));
+        return;
+      }
+    }
+
+    final guard = _guard!;
+
+    _isLoading = true;
+    _syncError = null;
+
+    if (_hasData) {
       _emitFiltered();
-    } catch (e) {
-      emit(ProjectsError('Failed to load projects: $e'));
+    } else {
+      emit(const ProjectsLoading());
+    }
+
+    try {
+      if (!_hasData && _repository == null) {
+        final cached = await _sync.local.readProjects(scope);
+
+        if (!_canPublish(guard)) return;
+
+        if (cached != null) {
+          _applyCache(cached, guard);
+        }
+      }
+
+      if (_repository == null) {
+        _subscription ??= _sync.local
+            .watchProjects(scope)
+            .listen(
+              (entry) {
+                if (!_canPublish(guard)) return;
+
+                if (entry == null) {
+                  _clearVisibleData();
+
+                  if (!_isLoading) {
+                    emit(
+                      const ProjectsError('Saved project data is unavailable.'),
+                    );
+                  }
+
+                  return;
+                }
+
+                _applyCache(entry, guard);
+              },
+              onError: (Object error) {
+                if (!_canPublish(guard)) return;
+
+                _syncError = 'Local project storage is unavailable.';
+
+                if (_hasData) {
+                  _emitFiltered();
+                }
+              },
+            );
+      }
+
+      final projects = _repository != null
+          ? await _repository.getProjects()
+          : await _sync.refresh(scope: scope);
+
+      if (!_canPublish(guard)) return;
+
+      _allProjects = List.unmodifiable(projects);
+      _hasData = true;
+      _isFromCache = false;
+      _isStale = false;
+      _lastSyncedAt = DateTime.now().toUtc();
+      _syncError = null;
+
+      _scheduleExpiry(guard, _lastSyncedAt!.add(const Duration(hours: 24)));
+
+      _emitFiltered();
+    } catch (error) {
+      if (!_canPublish(guard)) return;
+
+      final status = error is DioException ? error.response?.statusCode : null;
+
+      if (status == 401 || status == 403) {
+        _clearVisibleData();
+
+        emit(ProjectsError(_getErrorMessage(error)));
+        return;
+      }
+
+      if (_hasData && _canUseCachedData(error)) {
+        _isFromCache = true;
+        _isStale = true;
+        _syncError = _getErrorMessage(error);
+
+        _emitFiltered();
+      } else {
+        _clearVisibleData();
+
+        emit(ProjectsError(_getErrorMessage(error)));
+      }
+    } finally {
+      if (_canPublish(guard)) {
+        _isLoading = false;
+
+        if (_hasData) {
+          _emitFiltered();
+        }
+      }
     }
   }
 
-  // ═══════════════════════════════════════════════════════
-  // Search
-  // ═══════════════════════════════════════════════════════
+  void _applyCache(
+    CacheEntry<List<ProjectApiModel>> entry,
+    CacheSessionGuard guard,
+  ) {
+    if (!_canPublish(guard)) return;
+
+    if (_lastSyncedAt != null && entry.syncedAt.isBefore(_lastSyncedAt!)) {
+      return;
+    }
+
+    _allProjects = List.unmodifiable(entry.data);
+    _hasData = true;
+
+    _isFromCache = true;
+    _isStale = entry.isStale;
+
+    _lastSyncedAt = entry.syncedAt;
+
+    if (!entry.isStale) {
+      _syncError = null;
+    }
+
+    _scheduleExpiry(guard, entry.expiresAt);
+
+    _emitFiltered();
+  }
+
+  void _scheduleExpiry(CacheSessionGuard guard, DateTime? expiresAt) {
+    _expiryTimer?.cancel();
+
+    if (expiresAt == null) return;
+
+    final remaining = expiresAt.difference(DateTime.now().toUtc());
+
+    _expiryTimer = Timer(remaining.isNegative ? Duration.zero : remaining, () {
+      if (!_canPublish(guard)) return;
+
+      _clearVisibleData();
+
+      emit(
+        const ProjectsError(
+          'Saved projects have expired. '
+          'Connect to refresh your workspace.',
+        ),
+      );
+    });
+  }
+
+  void _clearVisibleData() {
+    _expiryTimer?.cancel();
+
+    _allProjects = [];
+    _hasData = false;
+    _isFromCache = false;
+    _isStale = false;
+    _lastSyncedAt = null;
+    _syncError = null;
+  }
+
+  bool _canUseCachedData(Object error) {
+    if (error is! DioException) return false;
+
+    final status = error.response?.statusCode;
+
+    if (status != null && status >= 500) {
+      return true;
+    }
+
+    return error.type == DioExceptionType.connectionError ||
+        error.type == DioExceptionType.connectionTimeout ||
+        error.type == DioExceptionType.receiveTimeout ||
+        error.type == DioExceptionType.sendTimeout;
+  }
+
   void search(String query) {
+    if (isClosed) return;
+
     _searchQuery = query;
-    _emitFiltered();
+
+    if (_hasData) {
+      _emitFiltered();
+    }
   }
 
-  // ═══════════════════════════════════════════════════════
-  // Status Filter
-  // ═══════════════════════════════════════════════════════
-  void setStatusFilter(ProjectStatus? status) {
-    _statusFilter = status;
-    _emitFiltered();
+  void filterByStatus(ProjectApiStatus? status) {
+    if (isClosed) return;
+
+    _selectedStatus = status;
+
+    if (_hasData) {
+      _emitFiltered();
+    }
   }
 
-  // ═══════════════════════════════════════════════════════
-  // Risk Filter
-  // ═══════════════════════════════════════════════════════
-  void setRiskFilter(String? risk) {
-    _riskFilter = risk;
-    _emitFiltered();
-  }
-
-  // ═══════════════════════════════════════════════════════
-  // Clear All
-  // ═══════════════════════════════════════════════════════
   void clearFilters() {
+    if (isClosed) return;
+
     _searchQuery = '';
-    _statusFilter = null;
-    _riskFilter = null;
-    _emitFiltered();
+    _selectedStatus = null;
+
+    if (_hasData) {
+      _emitFiltered();
+    }
   }
 
-  // ═══════════════════════════════════════════════════════
-  // Refresh
-  // ═══════════════════════════════════════════════════════
-  Future<void> refresh() async {
-    await loadProjects();
-  }
+  Future<void> refresh() => loadProjects();
 
-  // ═══════════════════════════════════════════════════════
-  // Internal
-  // ═══════════════════════════════════════════════════════
   void _emitFiltered() {
-    var filtered = List<ProjectModel>.from(_allProjects);
-
-    // ─── Search ───
-    if (_searchQuery.isNotEmpty) {
-      final q = _searchQuery.toLowerCase();
-      filtered = filtered.where((p) {
-        return p.name.toLowerCase().contains(q) ||
-            (p.description?.toLowerCase().contains(q) ?? false);
-      }).toList();
+    if (isClosed || !_hasData || _guard?.isValid != true) {
+      return;
     }
 
-    // ─── Status ───
-    if (_statusFilter != null) {
-      filtered = filtered.where((p) => p.status == _statusFilter).toList();
-    }
+    final query = _searchQuery.trim().toLowerCase();
 
-    // ─── Risk ───
-    if (_riskFilter != null) {
-      filtered = filtered.where((p) {
-        final stats = MockProjectStats.forProject(p.id);
-        final riskName = stats.risk.name; // high, medium, low
-        return riskName == _riskFilter;
-      }).toList();
-    }
+    final filtered = _allProjects.where((project) {
+      final matchesStatus =
+          _selectedStatus == null || project.status == _selectedStatus;
+
+      final matchesSearch =
+          query.isEmpty ||
+          project.name.toLowerCase().contains(query) ||
+          (project.description ?? '').toLowerCase().contains(query);
+
+      return matchesStatus && matchesSearch;
+    }).toList();
 
     emit(
       ProjectsLoaded(
-        projects: filtered,
+        projects: List.unmodifiable(filtered),
         searchQuery: _searchQuery,
-        statusFilter: _statusFilter,
-        riskFilter: _riskFilter,
+        selectedStatus: _selectedStatus,
+        totalCount: _allProjects.length,
+        isRefreshing: _isLoading,
+        isFromCache: _isFromCache,
+        isStale: _isStale,
+        lastSyncedAt: _lastSyncedAt,
+        syncError: _syncError,
       ),
     );
+  }
+
+  String _getErrorMessage(Object error) {
+    if (error is DioException) {
+      switch (error.response?.statusCode) {
+        case 401:
+          return 'Your session has expired.';
+        case 403:
+          return 'You do not have access to these projects.';
+        case 503:
+          return 'The server is temporarily unavailable.';
+      }
+
+      if (error.type == DioExceptionType.connectionError) {
+        return 'No connection to the server.';
+      }
+
+      if (error.type == DioExceptionType.connectionTimeout ||
+          error.type == DioExceptionType.receiveTimeout ||
+          error.type == DioExceptionType.sendTimeout) {
+        return 'The connection timed out.';
+      }
+    }
+
+    if (error is FormatException) {
+      return 'Invalid project data received.';
+    }
+
+    return 'Unable to load projects. Please try again.';
+  }
+
+  @override
+  Future<void> close() async {
+    _session.userNotifier.removeListener(_onSessionChanged);
+
+    final subscription = _subscription;
+
+    _subscription = null;
+    _guard = null;
+
+    _expiryTimer?.cancel();
+
+    await subscription?.cancel();
+
+    await super.close();
   }
 }

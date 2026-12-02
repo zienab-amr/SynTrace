@@ -28,5 +28,14 @@ public sealed class RabbitMqTopologyOptions
     public string AiDeadLetterQueueName { get; set; } = "syntrace.ai.jira.dead-letter";
     public string AiDeadLetterRoutingKey { get; set; } = "dead";
 
+    // Both backend and worker must use the same value. Keep legacy routing until the
+    // AI has independent consumers and can safely process concurrent graph writes.
+    public bool AiSplitQueuesEnabled { get; set; } = false;
+    public string AiRealtimeQueueName => AiQueueName + ".realtime";
+    public string AiBackfillQueueName => AiQueueName + ".backfill";
+
+    public const string AiImportBindingPattern = "ai.import.#";
+    public const string AiLifecycleBindingPattern = "ai.company.#";
+
     public ushort PrefetchCount { get; set; } = 10;
 }

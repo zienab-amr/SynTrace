@@ -1,21 +1,76 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using SynTrace.Api.Audit;
+using SynTrace.Api.Errors;
+using SynTrace.Api.Health;
+using SynTrace.Api.Realtime;
+using SynTrace.Infrastructure.Services.Assistant;
+using SynTrace.Infrastructure.Services.Knowledge;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
-using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Authorization;
+using SynTrace.Api.Authorization;
+using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Api.Controllers;
 using Scalar.AspNetCore;
 using SynTrace.Application;
 using SynTrace.Infrastructure;
 using SynTrace.Infrastructure.Identity;
-using SynTrace.Domain.Entities;
+using Microsoft.AspNetCore.HttpOverrides;
+using System.Net;
 
 
 var builder = WebApplication.CreateBuilder(args);
 
+var trustedProxy =
+    builder.Configuration["ReverseProxy:KnownProxy"];
+
+if (!string.IsNullOrWhiteSpace(trustedProxy))
+{
+    if (!IPAddress.TryParse(trustedProxy, out var proxyAddress))
+    {
+        throw new InvalidOperationException(
+            "ReverseProxy:KnownProxy must contain a valid IP address.");
+    }
+
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders =
+            ForwardedHeaders.XForwardedFor |
+            ForwardedHeaders.XForwardedProto;
+
+        options.ForwardLimit = 1;
+
+        options.KnownProxies.Clear();
+        options.KnownIPNetworks.Clear();
+
+        options.KnownProxies.Add(proxyAddress);
+    });
+}
+
 // Add services to the container.
 builder.Services.AddApplicationDI();
 builder.Services.AddInfrastructureDI(builder.Configuration);
+builder.Services.AddKnowledgeSources();
 builder.Services.AddControllers();
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+builder.Services.AddScoped<AssistantProjectAccess>();
+builder.Services.AddHttpClient(AssistantClient.HttpClientName)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHealthChecks()
+    .AddCheck<SqlServerHealthCheck>("sql", tags: ["ready"], timeout: TimeSpan.FromSeconds(4))
+    .AddCheck<RabbitMqHealthCheck>("rabbitmq", tags: ["ready"], timeout: TimeSpan.FromSeconds(4));
+builder.Services.AddSignalR();
+builder.Services.AddSingleton<ProjectStatusSubscriptions>();
+builder.Services.AddHostedService<ProjectStatusNotifier>();
+builder.Services.AddHostedService<PendingAssistantCleanupHostedService>();
+builder.Services.AddScoped<IAuthorizationHandler, CurrentCompanyAdminHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
+builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
+builder.Services.AddAuthorizationBuilder().AddPolicy(CurrentCompanyAdminHandler.Policy, policy =>
+    policy.RequireAuthenticatedUser().AddRequirements(new CurrentCompanyAdminRequirement()));
 
+var frontendOrigins = builder.Configuration.GetSection("Cors:FrontendOrigins").Get<string[]>() ?? [];
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("JiraOAuthTest", policy =>
@@ -23,6 +78,11 @@ builder.Services.AddCors(options =>
         policy.AllowAnyOrigin()
               .AllowAnyMethod()
               .AllowAnyHeader();
+    });
+    options.AddPolicy("ProjectStatusFrontend", policy =>
+    {
+        if (frontendOrigins.Length > 0)
+            policy.WithOrigins(frontendOrigins).AllowAnyHeader().AllowAnyMethod().AllowCredentials();
     });
 });
 
@@ -45,6 +105,10 @@ builder.Services.AddOpenApi(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("auth-sensitive", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) }));
     // Each question costs an LLM call, so the limit is per employee.
     options.AddPolicy(AssistantController.RateLimitPolicy, context =>
         RateLimitPartition.GetFixedWindowLimiter(
@@ -54,14 +118,12 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 
-//using (var scope = app.Services.CreateScope())
-//{
-//    var roleManager =
-//        scope.ServiceProvider
-//            .GetRequiredService<RoleManager<Role>>();
+if (!string.IsNullOrWhiteSpace(trustedProxy))
+{
+    app.UseForwardedHeaders();
+}
 
-//    await RoleSeeder.SeedRolesAsync(roleManager);
-//}
+app.UseExceptionHandler();
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
@@ -77,10 +139,15 @@ app.UseRouting();
 app.UseCors("JiraOAuthTest");
 
 app.UseAuthentication();
+app.UseMiddleware<ApiAuditMiddleware>();
 app.UseAuthorization();
 
 app.UseRateLimiter();
 
 app.MapControllers();
+app.MapHub<ProjectStatusHub>(ProjectStatusHub.Path, options => options.CloseOnAuthenticationExpiration = true)
+    .RequireCors("ProjectStatusFrontend");
+app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
+app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") }).AllowAnonymous();
 
 app.Run();

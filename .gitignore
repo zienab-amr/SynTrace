@@ -14,3 +14,6 @@ calibrate_out.txt
 test_out.txt
 eval_out.txt
 unanswered*.jsonl
+
+# Local backend integration tests (not tracked)
+/backend/SynTrace.api/SynTrace.IntegrationChecks/
