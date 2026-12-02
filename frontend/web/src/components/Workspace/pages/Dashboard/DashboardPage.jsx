@@ -12,25 +12,30 @@ const shortcuts = [
 ];
 
 
+const LIFECYCLE = [
+  { id: 'inProgress', label: 'In progress', color: '#36b9ff' },
+  { id: 'notStarted', label: 'Not started', color: '#8798ad' },
+  { id: 'onHold', label: 'On hold', color: '#f0ad55' },
+  { id: 'completed', label: 'Completed', color: '#20dda8' },
+  { id: 'cancelled', label: 'Cancelled', color: '#ef7180' },
+  { id: 'archived', label: 'Archived', color: '#b7c2d0' },
+  { id: 'unreported', label: 'Status not reported', color: '#d8dfe8' },
+];
+// Backend ProjectStatus enum order: NotStarted, InProgress, OnHold, Completed, Cancelled, Archived.
+const LIFECYCLE_BY_INDEX = ['notStarted', 'inProgress', 'onHold', 'completed', 'cancelled', 'archived'];
 function readProjectStatus(project) {
-  const raw = [project?.healthStatus, project?.HealthStatus, project?.projectHealth, project?.ProjectHealth,
-    project?.projectStatus, project?.ProjectStatus, project?.status, project?.Status,
-    project?.state, project?.State, project?.riskLevel, project?.RiskLevel]
+  const raw = [project?.projectStatus, project?.ProjectStatus, project?.status, project?.Status]
     .find((value) => value !== null && value !== undefined && String(value).trim() !== '');
-  if (raw && typeof raw === 'object') return raw.status ?? raw.Status ?? raw.state ?? raw.State ?? raw.label ?? raw.Label ?? '';
-  return raw || '';
+  return raw ?? '';
 }
 function classifyProjectStatus(value) {
-  const normalized = String(value || '').toLowerCase().replace(/[\s_-]+/g, '');
-  if (!normalized) return 'unreported';
-  if (/blocked|blocker|critical|onhold|stuck/.test(normalized)) return 'blocked';
-  if (/risk|delayed|late|warning|behind|yellow|amber/.test(normalized)) return 'atRisk';
-  if (/ontrack|healthy|complete|completed|done|green|good/.test(normalized)) return 'onTrack';
-  if (/progress|active|open|ongoing|started/.test(normalized)) return 'inProgress';
-  return 'other';
+  if (value === '' || value === null || value === undefined) return 'unreported';
+  if (typeof value === 'number' || /^\d+$/.test(String(value))) return LIFECYCLE_BY_INDEX[Number(value)] || 'unreported';
+  const normalized = String(value).toLowerCase().replace(/[\s_-]+/g, '');
+  return LIFECYCLE.find((item) => item.id.toLowerCase() === normalized)?.id || 'unreported';
 }
 function projectHealthSummary(projects = []) {
-  const result = { total: projects.length, onTrack: 0, atRisk: 0, blocked: 0, inProgress: 0, other: 0, unreported: 0, reported: 0 };
+  const result = { total: projects.length, reported: 0, ...Object.fromEntries(LIFECYCLE.map((item) => [item.id, 0])) };
   projects.forEach((project) => {
     const group = classifyProjectStatus(readProjectStatus(project));
     result[group] += 1;
@@ -39,32 +44,45 @@ function projectHealthSummary(projects = []) {
   return result;
 }
 function healthGradient(health) {
-  const parts = [
-    ['#20dda8', health.onTrack], ['#f0ad55', health.atRisk], ['#ef7180', health.blocked],
-    ['#36b9ff', health.inProgress], ['#8798ad', health.other], ['#c5ced9', health.unreported],
-  ].filter(([, count]) => count > 0);
+  const parts = LIFECYCLE.map((item) => [item.color, health[item.id]]).filter(([, count]) => count > 0);
   if (!health.total || !parts.length) return 'conic-gradient(var(--st-ws-line) 0% 100%)';
   let cursor = 0;
   const stops = parts.map(([color, count]) => { const start = cursor; cursor += (count / health.total) * 100; return `${color} ${start.toFixed(2)}% ${cursor.toFixed(2)}%`; });
   return `conic-gradient(${stops.join(', ')})`;
 }
 
+const read = (value, camel, pascal) => value?.[camel] ?? value?.[pascal];
+const compact = (value) => String(value ?? '').replace(/[\s_-]/g, '').toLowerCase();
+function meetingPipeline(sources = []) {
+  const notes = sources.filter((source) => compact(read(source, 'kind', 'Kind')) === 'meetingnotes');
+  const count = (...statuses) => notes.filter((note) => statuses.includes(compact(read(note, 'status', 'Status')))).length;
+  const dateOf = (note) => new Date(read(note, 'meetingAt', 'MeetingAt') || 0).getTime() || 0;
+  return {
+    total: notes.length,
+    awaitingReview: count('awaitingreview'), failed: count('extractionfailed'), processing: count('processing', 'pendingextraction'), published: count('published'),
+    recent: [...notes].sort((a, b) => dateOf(b) - dateOf(a)).slice(0, 5),
+  };
+}
+function formatMeetingDate(value) {
+  const date = value ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Date not set';
+}
+const humanize = (value) => String(value ?? '').replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('_', ' ') || '—';
+
 function numericValue(value) {
   if (value === null || value === undefined || value === '—' || value === '') return null;
-  const parsed = Number(value);
+  const parsed = typeof value === 'string' ? parseFloat(value) : Number(value); // "1000+" still scales the bar
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-export default function DashboardPage({ displayName, loading, failures, metrics, projects = [], onNavigate, onRefresh }) {
+export default function DashboardPage({ displayName, loading, failures, metrics, projects = [], knowledgeSources = [], integrations = {}, onNavigate, onRefresh, onOpenSource }) {
   const knownMetrics = metrics.map((metric) => ({ ...metric, numeric: numericValue(metric.value) }));
   const maxCount = Math.max(1, ...knownMetrics.map((metric) => metric.numeric ?? 0));
   const dataState = loading ? 'Syncing workspace data' : failures?.length ? 'Some data is unavailable' : 'Workspace data is up to date';
   const projectHealth = projectHealthSummary(projects);
-  const healthSegments = [
-    { id: 'onTrack', label: 'On track', color: '#20dda8' }, { id: 'atRisk', label: 'At risk', color: '#f0ad55' },
-    { id: 'blocked', label: 'Blocked', color: '#ef7180' }, { id: 'inProgress', label: 'In progress', color: '#36b9ff' },
-    { id: 'other', label: 'Other status', color: '#8798ad' }, { id: 'unreported', label: 'Status not reported', color: '#c5ced9' },
-  ].filter((item) => projectHealth[item.id] > 0);
+  const healthSegments = LIFECYCLE.filter((item) => projectHealth[item.id] > 0);
+  const pipeline = meetingPipeline(knowledgeSources);
+  const attention = pipeline.awaitingReview + pipeline.failed;
 
   return (
     <div className="st-page st-overview-page st-view-enter">
@@ -119,7 +137,7 @@ export default function DashboardPage({ displayName, loading, failures, metrics,
         </article>
 
         <article className="st-overview-health st-project-health-card">
-          <div className="st-overview-card-heading"><div><span className="st-section-label">PROJECT PORTFOLIO</span><h2>Project Health</h2><p>Status distribution from accessible projects</p></div><Icon name="target" size={19}/></div>
+          <div className="st-overview-card-heading"><div><span className="st-section-label">PROJECT PORTFOLIO</span><h2>Project lifecycle</h2><p>Status distribution from accessible projects</p></div><Icon name="target" size={19}/></div>
           <div className="st-project-health-card__content">
             <div className="st-project-health-donut" style={{ '--project-health-gradient': healthGradient(projectHealth) }} role="img" aria-label={`${projectHealth.reported} projects have a reported status out of ${projectHealth.total}`}>
               <div><strong>{projectHealth.total}</strong><small>projects</small></div>
@@ -130,6 +148,45 @@ export default function DashboardPage({ displayName, loading, failures, metrics,
             </div>
           </div>
           <p className="st-overview-health__note">{loading ? 'Refreshing project status…' : projectHealth.reported ? `${projectHealth.reported} of ${projectHealth.total} projects returned a status. Missing statuses are shown separately.` : projectHealth.total ? 'The projects endpoint did not return health or status fields yet. No health scores are being estimated.' : 'Project health will appear when accessible project records are available.'}</p>
+        </article>
+      </section>
+
+      <section className="st-overview-ops" aria-label="Meeting notes and integrations">
+        <article className="st-overview-chart st-ops-card">
+          <header className="st-overview-card-heading">
+            <div><span className="st-section-label">MEETING NOTES</span><h2>Review pipeline</h2><p>{attention ? `${attention} ${attention === 1 ? 'note needs' : 'notes need'} your attention` : 'Nothing is waiting for review'}</p></div>
+            <button type="button" className="st-page-action" onClick={() => onNavigate('meeting-notes')}>Open meeting notes <Icon name="arrow" size={14}/></button>
+          </header>
+          <div className="st-ops-stats">
+            <div className={pipeline.awaitingReview ? 'is-attention' : ''}><strong>{loading ? '—' : pipeline.awaitingReview}</strong><span>Awaiting review</span></div>
+            <div className={pipeline.failed ? 'is-danger' : ''}><strong>{loading ? '—' : pipeline.failed}</strong><span>Extraction failed</span></div>
+            <div><strong>{loading ? '—' : pipeline.processing}</strong><span>Processing</span></div>
+            <div><strong>{loading ? '—' : pipeline.published}</strong><span>Published</span></div>
+          </div>
+          <div className="st-ops-recent">
+            <h3>Recent meetings</h3>
+            {pipeline.recent.length ? pipeline.recent.map((note) => {
+              const id = read(note, 'id', 'Id');
+              return <button type="button" key={id} className="st-ops-recent__row" onClick={() => onOpenSource?.(note)}>
+                <span><strong>{read(note, 'title', 'Title') || 'Untitled meeting'}</strong><small>{formatMeetingDate(read(note, 'meetingAt', 'MeetingAt'))} · {humanize(read(note, 'meetingMode', 'MeetingMode'))}</small></span>
+                <em className="st-inline-status is-muted">{humanize(read(note, 'status', 'Status'))}</em>
+              </button>;
+            }) : <p className="st-ops-empty">{loading ? 'Loading meeting notes…' : 'No meeting notes have been saved yet.'}</p>}
+          </div>
+        </article>
+        <article className="st-overview-chart st-ops-card">
+          <header className="st-overview-card-heading">
+            <div><span className="st-section-label">CONNECTIONS</span><h2>Integrations</h2><p>Company-level connection state</p></div>
+            <button type="button" className="st-page-action" onClick={() => onNavigate('integrations')}>Manage <Icon name="arrow" size={14}/></button>
+          </header>
+          <div className="st-ops-integrations">
+            {[['Jira', integrations.jira], ['GitHub', integrations.github]].map(([name, state]) => {
+              const value = state || 'Unavailable';
+              const tone = value === 'Connected' ? 'is-good' : value === 'Suspended' || value === 'Unavailable' ? 'is-failed' : 'is-muted';
+              return <div key={name} className="st-ops-integrations__row"><strong>{name}</strong><em className={`st-inline-status ${tone}`}>{loading ? 'Checking…' : value}</em></div>;
+            })}
+          </div>
+          {integrations.jira === 'Restricted' || integrations.github === 'Restricted' ? <p className="st-ops-empty">Company connection status is visible to Admins. Your personal connections are under Integrations.</p> : null}
         </article>
       </section>
 

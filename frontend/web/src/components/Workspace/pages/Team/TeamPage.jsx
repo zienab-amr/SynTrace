@@ -3,7 +3,7 @@ import './team-page.css';
 const Icon = WorkspaceIcon;
 const read = (value, ...keys) => keys.map((key) => value?.[key]).find((item) => item !== undefined && item !== null);
 
-export default function TeamPage({ employees = [], loading = false, error = '', query = '', isAdmin = false, onAddEmployee }) {
+export default function TeamPage({ employees = [], loading = false, error = '', query = '', isAdmin = false, onAddEmployee, onManageEmployee }) {
   const term = query.trim().toLowerCase();
   const visibleEmployees = employees.filter((employee) => {
     const first = read(employee, 'firstName', 'FirstName') || '';
@@ -31,7 +31,7 @@ export default function TeamPage({ employees = [], loading = false, error = '', 
         const roleNames = Array.isArray(roles) ? roles.map((role) => read(role, 'name', 'Name') || role).join(', ') : String(roles || '');
         return <div className="st-team-list__row" key={employeeId || email || index} title={companyId ? `Company ID: ${companyId}` : undefined}>
           <span className="st-team-person"><i>{name.split(/\s+/).slice(0,2).map((part)=>part[0]).join('').toUpperCase()}</i><span><strong>{name}</strong><small>{employeeId ? `ID · ${employeeId}` : 'Employee record'}</small></span></span>
-          <span>{email}</span><span>{phone}</span><span><em>{roleNames || 'No role assigned'}</em></span>
+          <span>{email}</span><span>{phone}</span><span><em>{roleNames || 'No role assigned'}</em>{isAdmin && employeeId && onManageEmployee && <button type="button" className="st-project-edit" style={{ marginLeft: 8 }} onClick={() => onManageEmployee(employee)}>Manage</button>}</span>
         </div>;
       })}
       {!loading && !visibleEmployees.length && <div className="st-page-empty">{employees.length ? 'No team members match your search.' : 'No employees were returned for this company.'}</div>}{loading && <div className="st-page-empty">Loading team members…</div>}</div></section>

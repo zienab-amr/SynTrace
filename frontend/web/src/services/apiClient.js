@@ -30,7 +30,9 @@ async function send(path, { method = 'GET', body, auth = true, signal, timeoutMs
     'X-Requested-With': 'XMLHttpRequest',
     'ngrok-skip-browser-warning': 'true',
   };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+  // For multipart bodies the browser must set Content-Type (with the boundary) itself.
+  if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json';
   const token = tokenStore.get();
   if (auth && token) headers.Authorization = `Bearer ${token}`;
 
@@ -38,7 +40,7 @@ async function send(path, { method = 'GET', body, auth = true, signal, timeoutMs
     const response = await fetch(`${API_BASE_URL}${path}`, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
       // The current API returns refresh tokens in JSON, not cookies. Omitting credentials
       // also matches the API's non-credentialed CORS policy.
       credentials: 'omit',
