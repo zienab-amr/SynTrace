@@ -1,8 +1,13 @@
 using System.ComponentModel.DataAnnotations;
+using System.Data;
+using Microsoft.Data.SqlClient;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using SynTrace.Application.Contracts;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Api.Authorization;
+using SynTrace.Application.Exceptions;
 using SynTrace.Domain.Entities;
 using SynTrace.Domain.Enums;
 using SynTrace.Infrastructure.Integrations.GitHub;
@@ -12,11 +17,13 @@ namespace SynTrace.Api.Controllers;
 
 [ApiController]
 [Authorize]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Route("api/projects")]
 public sealed class ProjectIntegrationsController(
     SynTraceDbContext db, ICurrentTenant tenant, ICurrentEmployee employee,
     ProjectIntegrationAccess access) : ControllerBase
 {
+    [HasPermission(PermissionKeys.Projects.Read)]
     [HttpGet]
     public async Task<IActionResult> List([FromQuery, Range(0, int.MaxValue)] int offset = 0, CancellationToken ct = default)
     {
@@ -31,7 +38,7 @@ public sealed class ProjectIntegrationsController(
     }
 
     [HttpPost]
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Projects.Create)]
     public async Task<IActionResult> Create(CreateProjectRequest request, CancellationToken ct)
     {
         var companyId = tenant.CompanyId;
@@ -46,10 +53,22 @@ public sealed class ProjectIntegrationsController(
             Description = request.Description?.Trim()
         };
         db.Projects.Add(project);
+
+        // A delegated creator must not create a project that they cannot access.
+        // Keep existing admin behavior and create the membership atomically with the project.
+        if (!await access.IsCompanyAdminAsync(companyId, employee.EmployeeId, ct))
+        {
+            db.EmployeeProjects.Add(new EmployeeProject
+            {
+                CompanyId = companyId, ProjectId = project.ProjectId,
+                EmployeeId = employee.EmployeeId, Role = "Member"
+            });
+        }
         await db.SaveChangesAsync(ct);
         return StatusCode(StatusCodes.Status201Created, new { project.ProjectId, project.ProjectName, project.ClientId });
     }
 
+    [HasPermission(PermissionKeys.Projects.Read)]
     [HttpGet("{projectId}")]
     public async Task<IActionResult> Get(string projectId, CancellationToken ct)
     {
@@ -62,14 +81,17 @@ public sealed class ProjectIntegrationsController(
     }
 
     [HttpPut("{projectId}")]
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Projects.Update)]
     public async Task<IActionResult> Update(string projectId, UpdateProjectRequest request, CancellationToken ct)
     {
         var companyId = tenant.CompanyId;
         var name = request.Name.Trim();
         if (name.Length == 0)
             return BadRequest(new { message = "A project name is required." });
-        var updated = await db.Projects.Where(x => x.CompanyId == companyId && x.ProjectId == projectId)
+        var employeeId = employee.EmployeeId;
+        var isAdmin = await access.IsCompanyAdminAsync(companyId, employeeId, ct);
+        var updated = await db.Projects.Where(x => x.CompanyId == companyId && x.ProjectId == projectId &&
+                (isAdmin || x.EmployeeProjects.Any(m => m.CompanyId == companyId && m.EmployeeId == employeeId)))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.ProjectName, name)
                 .SetProperty(x => x.Description, request.Description)
                 .SetProperty(x => x.ProjectStatus, request.Status), ct);
@@ -104,8 +126,8 @@ public sealed class ProjectIntegrationsController(
         return updated == 0 ? NotFound() : NoContent();
     }
 
+    [HasPermission(PermissionKeys.Projects.Read)]
     [HttpGet("{projectId}/members")]
-    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> GetMembers(string projectId, CancellationToken ct)
     {
         var companyId = tenant.CompanyId;
@@ -133,40 +155,59 @@ public sealed class ProjectIntegrationsController(
     }
 
     [HttpPut("{projectId}/members/{employeeId}")]
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Projects.ManageMembers)]
     public async Task<IActionResult> AddMember(string projectId, string employeeId,
         [FromQuery] string role = "Member", CancellationToken ct = default)
     {
-        var companyId = tenant.CompanyId;
-        if (!await db.Projects.AnyAsync(x => x.ProjectId == projectId && x.CompanyId == companyId, ct)
-            || !await db.Employees.AnyAsync(x => x.Id == employeeId && x.CompanyId == companyId, ct))
-            return NotFound();
         if (role is not ("Member" or "ProductOwner" or "ProjectManager"))
             return BadRequest(new { message = "Use Member, ProductOwner or ProjectManager." });
-        var membership = db.EmployeeProjects.Where(x => x.ProjectId == projectId &&
-            x.CompanyId == companyId && x.EmployeeId == employeeId);
-        if (await membership.ExecuteUpdateAsync(s => s.SetProperty(x => x.Role, role), ct) != 0)
-            return NoContent();
-        db.EmployeeProjects.Add(new EmployeeProject
-        {
-            CompanyId = companyId, ProjectId = projectId, EmployeeId = employeeId, Role = role
-        });
-        try { await db.SaveChangesAsync(ct); }
-        catch (DbUpdateException ex) when (ex.GetBaseException() is Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 })
-        {
-            await membership.ExecuteUpdateAsync(s => s.SetProperty(x => x.Role, role), ct);
-        }
-        return NoContent();
+        return await MutateMemberAsync(projectId, employeeId, role, ct);
     }
 
     [HttpDelete("{projectId}/members/{employeeId}")]
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
-    public async Task<IActionResult> RemoveMember(string projectId, string employeeId, CancellationToken ct)
+    [HasPermission(PermissionKeys.Projects.ManageMembers)]
+    public Task<IActionResult> RemoveMember(string projectId, string employeeId, CancellationToken ct) =>
+        MutateMemberAsync(projectId, employeeId, null, ct);
+
+    private async Task<IActionResult> MutateMemberAsync(string projectId, string employeeId,
+        string? role, CancellationToken ct)
     {
         var companyId = tenant.CompanyId;
-        await db.EmployeeProjects.Where(x => x.ProjectId == projectId &&
-            x.CompanyId == companyId && x.EmployeeId == employeeId).ExecuteDeleteAsync(ct);
-        return NoContent();
+        try
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            if (!await access.IsCompanyAdminAsync(companyId, employee.EmployeeId, ct))
+                throw new RequestFailureException(403, "A current company administrator is required.");
+
+            if (!await db.Projects.AnyAsync(x => x.ProjectId == projectId && x.CompanyId == companyId, ct)
+                || !await db.Employees.AnyAsync(x => x.Id == employeeId && x.CompanyId == companyId, ct))
+                return NotFound();
+
+            var membership = db.EmployeeProjects.Where(x => x.ProjectId == projectId &&
+                x.CompanyId == companyId && x.EmployeeId == employeeId);
+
+            if (role is null)
+                await membership.ExecuteDeleteAsync(ct);
+            else if (await membership.ExecuteUpdateAsync(s => s.SetProperty(x => x.Role, role), ct) == 0)
+            {
+                db.EmployeeProjects.Add(new EmployeeProject
+                {
+                    CompanyId = companyId, ProjectId = projectId, EmployeeId = employeeId, Role = role
+                });
+                await db.SaveChangesAsync(ct);
+            }
+
+            await transaction.CommitAsync(ct);
+            return NoContent();
+        }
+        catch (DbUpdateException ex) when (ex.GetBaseException() is SqlException { Number: 1205 or 2601 or 2627 })
+        {
+            return Conflict(new { message = "Project membership changed. Refresh and retry." });
+        }
+        catch (SqlException ex) when (ex.Number == 1205)
+        {
+            return Conflict(new { message = "Project membership changed. Refresh and retry." });
+        }
     }
 
     private Task<bool> HasJiraConnectionAsync(string companyId, CancellationToken ct) =>

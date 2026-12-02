@@ -22,12 +22,15 @@ namespace SynTrace.Infrastructure.Repositories
 
         public async Task<List<Client>> GetAllClientsAsync(CancellationToken cancellationToken)
         {
-            return await _db.Clients.ToListAsync(cancellationToken);
+            return await _db.Clients.AsNoTracking()
+                .Where(c => c.CompanyId == _currentTenant.CompanyId)
+                .ToListAsync(cancellationToken);
         }
 
         public async Task<Client?> GetClientById(string clientId, CancellationToken cancellationToken)
         {
-            return await _db.Clients.FirstOrDefaultAsync(c => c.ClientId == clientId, cancellationToken);
+            return await _db.Clients.AsNoTracking().FirstOrDefaultAsync(
+                c => c.CompanyId == _currentTenant.CompanyId && c.ClientId == clientId, cancellationToken);
         }
 
         public async Task<Client> CreateClientAsync(ClientRequestDTO request, CancellationToken cancellationToken)
@@ -49,7 +52,8 @@ namespace SynTrace.Infrastructure.Repositories
 
         public async Task<Client> UpdateClientAsync(string clientId, ClientRequestDTO request, CancellationToken cancellationToken)
         {
-            var client = await _db.Clients.FirstOrDefaultAsync(c => c.ClientId == clientId, cancellationToken);
+            var client = await _db.Clients.FirstOrDefaultAsync(
+                c => c.CompanyId == _currentTenant.CompanyId && c.ClientId == clientId, cancellationToken);
 
             if (client == null)
                 throw new KeyNotFoundException("Client does not exist.");

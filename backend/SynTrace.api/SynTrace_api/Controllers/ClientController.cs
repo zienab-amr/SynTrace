@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
-using SynTrace.Infrastructure.Integrations.GitHub;
+using SynTrace.Api.Authorization;
+using SynTrace.Application.Contracts.Authorization;
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
 using SynTrace.Application.Features.Client.Commands.CreateClient;
@@ -12,6 +13,7 @@ namespace SynTrace.Api.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [Authorize]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public class ClientController : ControllerBase
     {
         private readonly IMediator _mediator;
@@ -20,7 +22,7 @@ namespace SynTrace.Api.Controllers
             _mediator = mediator;
         }
 
-        [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+        [HasPermission(PermissionKeys.Clients.Create)]
         [HttpPost]
         public async Task<IActionResult> Create(CreateClientCommand command)
         {
@@ -29,7 +31,7 @@ namespace SynTrace.Api.Controllers
             return Ok(client);
         }
 
-        [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+        [HasPermission(PermissionKeys.Clients.Update)]
         [HttpPut("{clientId}")]
         public async Task<IActionResult> Update(string clientId, UpdateClientCommand command)
         {
@@ -41,6 +43,7 @@ namespace SynTrace.Api.Controllers
             return Ok(client);
         }
 
+        [HasPermission(PermissionKeys.Clients.Read)]
         [HttpGet("{clientId}")]
         public async Task<IActionResult> Get(string clientId)
         {
@@ -49,6 +52,7 @@ namespace SynTrace.Api.Controllers
             return Ok(client);
         }
 
+        [HasPermission(PermissionKeys.Clients.Read)]
         [HttpGet]
         public async Task<IActionResult> GetAll([FromQuery] GetAllClientsQuery query)
         {
