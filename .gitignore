@@ -14,3 +14,10 @@ calibrate_out.txt
 test_out.txt
 eval_out.txt
 unanswered*.jsonl
+
+# Local test suites (not tracked)
+/ai-service/tests/
+/backend/SynTrace.api/SynTrace.IntegrationChecks/
+/mobile/test/
+/mobile/ios/RunnerTests/
+/mobile/macos/RunnerTests/
