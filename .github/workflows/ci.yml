@@ -1,16 +1,31 @@
-name: CI
+name: SynTrace CI
 
 on:
+  push:
+    branches:
+      - sprint-5
   pull_request:
     branches:
+      - sprint-5
       - development
       - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build-and-test:
+
+  backend-validation:
+    name: Backend and EF Validation
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout code
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup .NET
@@ -18,14 +33,90 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Restore dependencies
+      - name: Restore
         run: dotnet restore backend/SynTrace.api/SynTrace.api.slnx -p:NuGetAuditMode=all
 
-      - name: Build project
+      - name: Build
         run: dotnet build --no-restore backend/SynTrace.api/SynTrace.api.slnx
 
-      - name: Check EF migrations
+      - name: Validate EF Migrations
         working-directory: backend/SynTrace.api
         run: |
           dotnet tool install dotnet-ef --tool-path "${{ runner.temp }}/ef-tools" --version 10.0.13
           "${{ runner.temp }}/ef-tools/dotnet-ef" migrations has-pending-model-changes --project SynTrace.infrastructure --startup-project SynTrace_api --no-build
+
+  docker-build:
+    name: Build ${{ matrix.service }}
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: Backend
+            context: ./backend/SynTrace.api
+            dockerfile: ./backend/SynTrace.api/Dockerfile
+
+          - service: Worker
+            context: ./backend/SynTrace.api
+            dockerfile: ./backend/SynTrace.api/SynTrace.Worker/Dockerfile
+
+          - service: Migration
+            context: ./backend/SynTrace.api
+            dockerfile: ./backend/SynTrace.api/Dockerfile
+            target: migrate
+
+          - service: AI
+            context: ./ai-service
+            dockerfile: ./ai-service/Dockerfile
+
+          - service: React
+            context: ./frontend/web
+            dockerfile: ./frontend/web/Dockerfile
+            build_args: |
+              VITE_API_URL=
+              VITE_BASE_PATH=/web/
+
+          - service: Flutter
+            context: ./mobile
+            dockerfile: ./mobile/Dockerfile
+            build_args: |
+              API_BASE_URL=/api
+              ENABLE_MEETING_CONTRACT=true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Validate Docker Build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          build-args: ${{ matrix.build_args }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  infrastructure-validation:
+    name: Docker Compose Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate Compose
+        env:
+          JWT_KEY: ${{ secrets.JWT_KEY }}
+          MSSQL_SA_PASSWORD: ${{ secrets.MSSQL_SA_PASSWORD }}
+          RABBITMQ_USER: ${{ secrets.RABBITMQ_USER }}
+          RABBITMQ_PASSWORD: ${{ secrets.RABBITMQ_PASSWORD }}
+          NEO4J_PASSWORD: ${{ secrets.NEO4J_PASSWORD }}
+          SYNTRACE_SMTP_EMAIL: ${{ secrets.SYNTRACE_SMTP_EMAIL }}
+          SYNTRACE_SMTP_APP_PASSWORD: ${{ secrets.SYNTRACE_SMTP_APP_PASSWORD }}
+        run: docker compose --profile ai --profile web config --quiet
