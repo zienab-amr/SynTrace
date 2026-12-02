@@ -48,6 +48,19 @@ public sealed class AssistantClient : IAssistantClient
             return new(null, AssistantFailure.Misconfigured);
         }
 
+        if (scope.FeatureAuthorization is not { ContractVersion: 1 } authorization ||
+            string.IsNullOrWhiteSpace(authorization.AuthorizationRevision) ||
+            !authorization.EffectivePermissions.Contains(
+                SynTrace.Application.Contracts.Authorization.PermissionKeys.Assistant.Use, StringComparer.Ordinal) ||
+            !authorization.EffectivePermissions.Contains(
+                SynTrace.Application.Contracts.Authorization.PermissionKeys.Projects.Read, StringComparer.Ordinal))
+        {
+            // No backend caller may fall back to an unversioned or missing authorization context.
+            _logger.LogWarning("Assistant authorization context is missing or invalid (correlation {CorrelationId}).",
+                correlationId);
+            return new(null, AssistantFailure.Misconfigured);
+        }
+
         var payload = new Dictionary<string, object>
         {
             ["question"] = question,
@@ -59,6 +72,7 @@ public sealed class AssistantClient : IAssistantClient
             ["githubUserId"] = scope.GitHubUserId!,
             ["githubLogin"] = scope.GitHubLogin!,
             ["allowedGitHubBindingIds"] = scope.AllowedGitHubBindingIds,
+            ["featureAuthorization"] = authorization,
             ["conversationId"] = conversationId,
             // The AI accepts question/answer pairs in chronological order.
             ["history"] = history.Select(turn => new { question = turn.Question, answer = turn.Answer }).ToArray(),
