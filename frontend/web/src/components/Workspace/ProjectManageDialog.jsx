@@ -10,11 +10,11 @@ const safeUrl = (value) => (/^https:\/\//i.test(String(value || '')) ? value : '
 const nameOf = (person) => `${pick(person, 'firstName', 'FirstName') ?? ''} ${pick(person, 'lastName', 'LastName') ?? ''}`.trim() || pick(person, 'email', 'Email') || 'Employee';
 
 // Project team (GET/PUT/DELETE /api/projects/{id}/members) and Jira mapping (PUT /api/projects/{id}/jira).
-export default function ProjectManageDialog({ project, employees = [], isAdmin = false, onClose, onChanged }) {
+export default function ProjectManageDialog({ project, employees = [], canManageMembers = false, canMapJira = false, canReadGitHub = false, canReadJira = false, onClose, onChanged }) {
   const projectId = String(pick(project, 'projectId', 'ProjectId', 'id', 'Id') ?? '');
   const projectName = pick(project, 'projectName', 'ProjectName', 'name', 'Name') || projectId;
   const [members, setMembers] = useState({ loading: true, error: '', items: [] });
-  const [jira, setJira] = useState({ loading: isAdmin, error: '', options: [], selected: String(pick(project, 'jiraProjectId', 'JiraProjectId') ?? '') });
+  const [jira, setJira] = useState({ loading: canMapJira, error: '', options: [], selected: String(pick(project, 'jiraProjectId', 'JiraProjectId') ?? '') });
   const [activity, setActivity] = useState({ kind: 'pull_request', loading: true, loadingMore: false, error: '', source: null, items: [], nextOffset: null });
   const [addEmployee, setAddEmployee] = useState('');
   const [addRole, setAddRole] = useState('Member');
@@ -29,13 +29,14 @@ export default function ProjectManageDialog({ project, employees = [], isAdmin =
 
   useEffect(() => { loadMembers(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [projectId]);
   useEffect(() => {
+    if (!canReadGitHub) { setActivity((current) => ({ ...current, loading: false, items: [], nextOffset: null })); return undefined; }
     let active = true;
     setActivity((current) => ({ ...current, loading: true, error: '', items: [], nextOffset: null }));
     getProjectGitHubActivity(projectId, activity.kind, 0)
       .then((page) => { if (active) setActivity((current) => ({ ...current, loading: false, source: page.source, items: page.items, nextOffset: page.nextOffset })); })
       .catch((cause) => { if (active) setActivity((current) => ({ ...current, loading: false, items: [], error: cause?.status === 404 ? 'No synchronized GitHub repository is linked to this project yet.' : messageOf(cause, 'GitHub activity could not be loaded.') })); });
     return () => { active = false; };
-  }, [projectId, activity.kind]);
+  }, [projectId, activity.kind, canReadGitHub]);
   const loadMoreActivity = async () => {
     if (activity.nextOffset === null || activity.loadingMore) return;
     setActivity((current) => ({ ...current, loadingMore: true }));
@@ -45,13 +46,13 @@ export default function ProjectManageDialog({ project, employees = [], isAdmin =
     } catch (cause) { setActivity((current) => ({ ...current, loadingMore: false, error: messageOf(cause, 'More activity could not be loaded.') })); }
   };
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!canMapJira) return;
     let active = true;
     getJiraProjectOptions()
       .then((options) => { if (active) setJira((current) => ({ ...current, loading: false, options })); })
       .catch((cause) => { if (active) setJira((current) => ({ ...current, loading: false, error: cause?.status === 409 ? 'Connect the company to Jira first to map this project.' : messageOf(cause, 'Jira projects could not be loaded.') })); });
     return () => { active = false; };
-  }, [isAdmin]);
+  }, [canMapJira]);
   useEffect(() => {
     const onKeyDown = (event) => { if (event.key === 'Escape' && !busy) onClose(); };
     window.addEventListener('keydown', onKeyDown);
@@ -91,7 +92,7 @@ export default function ProjectManageDialog({ project, employees = [], isAdmin =
                 const id = String(pick(member, 'employeeId', 'EmployeeId')); const role = pick(member, 'role', 'Role') ?? 'Member';
                 return <div key={id} style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
                   <span><strong>{nameOf(member)}</strong><br/><small>{pick(member, 'email', 'Email') || id}</small></span>
-                  {isAdmin ? <span style={{ display: 'flex', gap: 8 }}>
+                  {canManageMembers ? <span style={{ display: 'flex', gap: 8 }}>
                     <select value={role} onChange={(event) => changeRole(id, event.target.value)} disabled={Boolean(busy)} aria-label={`Role for ${nameOf(member)}`}>{MEMBER_ROLES.map((value) => <option key={value} value={value}>{value.replace(/([a-z])([A-Z])/g, '$1 $2')}</option>)}</select>
                     <button type="button" className="st-dialog__cancel" onClick={() => remove(id)} disabled={Boolean(busy)}>Remove</button>
                   </span> : <em>{String(role).replace(/([a-z])([A-Z])/g, '$1 $2')}</em>}
@@ -99,12 +100,13 @@ export default function ProjectManageDialog({ project, employees = [], isAdmin =
               })}
             </div>
           )}
-          {isAdmin && <div className="st-dialog__row">
+          {canManageMembers && <div className="st-dialog__row">
             <label>Add member<select value={addEmployee} onChange={(event) => setAddEmployee(event.target.value)} disabled={Boolean(busy)}><option value="">Choose an employee</option>{candidates.map((employee) => { const id = String(pick(employee, 'id', 'Id')); return <option key={id} value={id}>{nameOf(employee)}</option>; })}</select></label>
             <label>Project role<select value={addRole} onChange={(event) => setAddRole(event.target.value)} disabled={Boolean(busy)}>{MEMBER_ROLES.map((value) => <option key={value} value={value}>{value.replace(/([a-z])([A-Z])/g, '$1 $2')}</option>)}</select></label>
           </div>}
-          {isAdmin && <footer className="st-dialog__footer"><button type="button" className="st-dialog__submit" onClick={add} disabled={Boolean(busy) || !addEmployee}>{busy === 'add' ? 'Adding…' : 'Add to project'}</button></footer>}
+          {canManageMembers && <footer className="st-dialog__footer"><button type="button" className="st-dialog__submit" onClick={add} disabled={Boolean(busy) || !addEmployee}>{busy === 'add' ? 'Adding…' : 'Add to project'}</button></footer>}
 
+          {canReadGitHub && <>
           <div className="st-dialog__section-heading"><div><strong>GitHub activity</strong><span>{activity.source?.fullName ? `${activity.source.fullName} · synchronized ${activity.source.lastSuccessAtUtc ? shortDate(activity.source.lastSuccessAtUtc) : 'not yet'}` : 'Commits and pull requests from the linked repository.'}</span></div></div>
           <div className="st-dialog__row" role="tablist" aria-label="Activity type">
             {[['pull_request', 'Pull requests'], ['commit', 'Commits']].map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={activity.kind === value} className={activity.kind === value ? 'st-dialog__submit' : 'st-dialog__cancel'} onClick={() => setActivity((current) => ({ ...current, kind: value }))}>{label}</button>)}
@@ -121,15 +123,16 @@ export default function ProjectManageDialog({ project, employees = [], isAdmin =
                 return <div key={`${a.sha || a.number}-${index}`} style={{ display: 'grid', gap: 4 }}>
                   <span><strong>{String(title).split('\n')[0].slice(0, 140)}</strong></span>
                   <small>{isCommit ? String(a.sha || '').slice(0, 7) : `#${a.number}`}{a.authorLogin ? ` · ${a.authorLogin}` : ''}{state ? ` · ${state}` : ''}{when ? ` · ${when}` : ''}{!isCommit && a.headRef ? ` · ${a.headRef} → ${a.baseRef || ''}` : ''}{href ? <> · <a href={href} target="_blank" rel="noopener noreferrer">Open on GitHub</a></> : null}</small>
-                  {(item.jira || []).length > 0 && <small>Jira: {(item.jira || []).map((issue) => `${issue.key}${issue.status ? ` (${issue.status})` : ''}`).join(', ')}</small>}
-                  {(item.unresolvedJiraKeys || []).length > 0 && <small>Unmatched Jira keys: {(item.unresolvedJiraKeys || []).join(', ')}</small>}
+                  {canReadJira && (item.jira || []).length > 0 && <small>Jira: {(item.jira || []).map((issue) => `${issue.key}${issue.status ? ` (${issue.status})` : ''}`).join(', ')}</small>}
+                  {canReadJira && (item.unresolvedJiraKeys || []).length > 0 && <small>Unmatched Jira keys: {(item.unresolvedJiraKeys || []).join(', ')}</small>}
                 </div>;
               })}
             </div>
           )}
           {activity.nextOffset !== null && !activity.loading && <footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={loadMoreActivity} disabled={activity.loadingMore}>{activity.loadingMore ? 'Loading…' : 'Load more'}</button></footer>}
+          </>}
 
-          {isAdmin && <>
+          {canMapJira && <>
             <div className="st-dialog__section-heading"><div><strong>Jira mapping</strong><span>Link this project to a synced Jira project, or clear the link.</span></div></div>
             {jira.loading ? <p className="st-dialog__hint">Loading Jira projects…</p> : jira.error ? <div className="st-dialog__hint">{jira.error}</div> : <>
               <label>Jira project<select value={jira.selected} onChange={(event) => setJira({ ...jira, selected: event.target.value })} disabled={Boolean(busy)}><option value="">Not linked</option>{jira.options.map((option) => { const id = String(pick(option, 'jiraProjectId', 'JiraProjectId')); return <option key={id} value={id}>{pick(option, 'key', 'Key')} · {pick(option, 'name', 'Name')}</option>; })}</select></label>

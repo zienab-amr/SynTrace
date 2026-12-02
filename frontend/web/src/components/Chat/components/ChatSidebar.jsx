@@ -42,7 +42,7 @@ function ConversationRow({ item, active, onSelect, onTogglePin, onRename, onExpo
               <button type="button" role="menuitem" onClick={() => { setDraftTitle(item.title); setEditing(true); setMenuOpen(false); }}><ChatIcon name="pencil" size={14}/>Rename on this device</button>
               <button type="button" role="menuitem" onClick={() => { onExport?.(item); setMenuOpen(false); }}><ChatIcon name="download" size={14}/>Export as Markdown</button>
               <div className="st-chat-history-menu__divider"/>
-              <button type="button" role="menuitem" className="is-danger" disabled={deleting} onClick={() => { onDelete?.(item); setMenuOpen(false); }}><ChatIcon name="trash" size={14}/>{deleting ? 'Deleting…' : 'Delete conversation'}</button>
+              {onDelete && <button type="button" role="menuitem" className="is-danger" disabled={deleting} onClick={() => { onDelete(item); setMenuOpen(false); }}><ChatIcon name="trash" size={14}/>{deleting ? 'Deleting…' : 'Delete conversation'}</button>}
             </div>
           </>}
         </>

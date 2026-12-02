@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
+import { PermissionsProvider } from './context/PermissionsContext.jsx';
 import { Link, navigate, useLocation } from './router/router.jsx';
 import Intro from './components/Intro/Intro';
 import Login from './components/Login/Login';
@@ -44,7 +45,9 @@ function Routes() {
 export default function App() {
   return (
     <AuthProvider>
-      <Routes />
+      <PermissionsProvider>
+        <Routes />
+      </PermissionsProvider>
     </AuthProvider>
   );
 }

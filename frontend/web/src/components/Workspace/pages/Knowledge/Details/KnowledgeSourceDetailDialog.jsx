@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { usePermissions } from '../../../../../context/PermissionsContext.jsx';
+import { PK, sourceCapabilities } from '../../../../../config/permissionKeys.js';
 function read(value, camel, pascal) { return value?.[camel] ?? value?.[pascal]; }
 function statusText(value) { if (!value) return 'Unknown'; return String(value).replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('_', ' '); }
 const GROUPS = [
@@ -25,8 +27,12 @@ export default function KnowledgeSourceDetailDialog({ meetingDetail, meetingDeta
   const source = meetingDetail?.source || meetingDetail?.Source || meetingDetail || {};
   const evidence = meetingDetail?.evidence || meetingDetail?.Evidence || [];
   const status = read(source, 'status', 'Status');
-  const canRetry = String(status || '').toLowerCase() === 'extractionfailed';
-  const canReview = canReviewMeetingNotes && String(status || '').toLowerCase() === 'awaitingreview' && evidence.length > 0;
+  // Actions follow the permissions of the source's module (Meetings, Documentation or Requirements); the API still answers 403/404.
+  const { can } = usePermissions();
+  const caps = sourceCapabilities(can, read(source, 'kind', 'Kind') || 'MeetingNotes');
+  const canRetry = caps.canEdit && String(status || '').toLowerCase() === 'extractionfailed';
+  const canReview = caps.canApprove && String(status || '').toLowerCase() === 'awaitingreview' && evidence.length > 0;
+  const canLinkProject = can(PK.Clients.AccessUnlinkedKnowledge);
   const sourceText = meetingDetail?.sourceText ?? meetingDetail?.SourceText ?? '';
   const fileName = meetingDetail?.fileName ?? meetingDetail?.FileName;
   const nameFor = (items, idKeys, nameKeys, id) => {
@@ -52,8 +58,8 @@ export default function KnowledgeSourceDetailDialog({ meetingDetail, meetingDeta
           {groups.length ? <div className="st-meeting-evidence-groups">{groups.map((group) => <div className="st-meeting-evidence-group" key={group.kind}><h3>{group.label}<span>{group.items.length}</span></h3>{group.items.map((item) => { const id = read(item, 'id', 'Id'); const decision = read(item, 'decision', 'Decision'); return <article key={id}><div className="st-meeting-evidence-card__top"><span>{statusText(decision || 'Pending')}</span>{canReview && <label><input type="checkbox" checked={Boolean(meetingEvidenceDecisions[id])} onChange={(event) => setMeetingEvidenceDecisions((current) => ({ ...current, [id]: event.target.checked }))}/> Approve</label>}</div><p>{read(item, 'text', 'Text') || 'No evidence text returned.'}</p><blockquote>{read(item, 'quote', 'Quote') ? `“${read(item, 'quote', 'Quote')}”` : 'No source quote returned.'}</blockquote></article>; })}</div>)}</div> : <p className="st-dialog__hint">No extracted evidence is available yet. When processing finishes, refresh this record to load the results.</p>}
         </section>
       </>}
-      {!meetingDetailLoading && !meetingDetailError && <LinkProjectSection source={source} projects={projects} onLinkProject={onLinkProject} disabled={meetingDeleting}/>}
-      <footer className="st-dialog__footer st-meeting-record-actions"><button type="button" className="st-dialog__cancel" onClick={onClose} disabled={meetingDeleting}>Close</button><button type="button" className="st-dialog__cancel st-meeting-delete" onClick={onDelete} disabled={meetingDeleting || meetingDetailLoading}>{meetingDeleting ? 'Withdrawing…' : 'Withdraw note'}</button><button type="button" className="st-dialog__cancel" onClick={onNewVersion} disabled={meetingDeleting || meetingDetailLoading}>New version</button>{canRetry && <button type="button" className="st-dialog__submit" disabled={meetingRetrying || meetingDetailLoading || meetingDeleting} onClick={onRetry}>{meetingRetrying ? 'Retrying…' : 'Retry extraction'}</button>}{canReview && <button type="button" className="st-dialog__submit" disabled={meetingReviewing || meetingDetailLoading || meetingDeleting || !evidence.some((item) => meetingEvidenceDecisions[read(item, 'id', 'Id')])} onClick={onReview}>{meetingReviewing ? 'Publishing…' : 'Publish approved evidence'}</button>}</footer>
+      {!meetingDetailLoading && !meetingDetailError && <LinkProjectSection source={source} projects={projects} onLinkProject={canLinkProject ? onLinkProject : null} disabled={meetingDeleting}/>}
+      <footer className="st-dialog__footer st-meeting-record-actions"><button type="button" className="st-dialog__cancel" onClick={onClose} disabled={meetingDeleting}>Close</button>{caps.canDelete && <button type="button" className="st-dialog__cancel st-meeting-delete" onClick={onDelete} disabled={meetingDeleting || meetingDetailLoading}>{meetingDeleting ? 'Withdrawing…' : 'Withdraw note'}</button>}{caps.canEdit && <button type="button" className="st-dialog__cancel" onClick={onNewVersion} disabled={meetingDeleting || meetingDetailLoading}>New version</button>}{canRetry && <button type="button" className="st-dialog__submit" disabled={meetingRetrying || meetingDetailLoading || meetingDeleting} onClick={onRetry}>{meetingRetrying ? 'Retrying…' : 'Retry extraction'}</button>}{canReview && <button type="button" className="st-dialog__submit" disabled={meetingReviewing || meetingDetailLoading || meetingDeleting || !evidence.some((item) => meetingEvidenceDecisions[read(item, 'id', 'Id')])} onClick={onReview}>{meetingReviewing ? 'Publishing…' : 'Publish approved evidence'}</button>}</footer>
     </div>
   </section></div>;
 }

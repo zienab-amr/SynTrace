@@ -19,7 +19,7 @@ function statusClass(value) {
   return 'is-muted';
 }
 
-export default function MeetingNotesPage({ sources = [], projects = [], clients = [], loading = false, error = '', query = '', onCreate, onRefresh, onOpenSource }) {
+export default function MeetingNotesPage({ sources = [], projects = [], clients = [], loading = false, error = '', query = '', canCreate = true, onCreate, onRefresh, onOpenSource }) {
   const [statusFilter, setStatusFilter] = useState('');
   const [modeFilter, setModeFilter] = useState('');
   const [inputFilter, setInputFilter] = useState('');
@@ -54,7 +54,7 @@ export default function MeetingNotesPage({ sources = [], projects = [], clients 
   const clearFilters = () => { setStatusFilter(''); setModeFilter(''); setInputFilter(''); setDateFrom(''); setDateTo(''); setClientFilter(''); setProjectFilter(''); };
 
   return <div className="st-page st-meeting-notes-page st-view-enter">
-    <header className="st-page-heading"><div><div className="st-breadcrumb"><span>Workspace</span><b>/</b><strong>Meeting notes</strong></div><span className="st-eyebrow">MEETING RECORDS</span><h1>Meeting Notes</h1><p>Capture the original discussion, track extraction progress and review what enters the company knowledge base.</p></div><div className="st-page-heading__actions"><span className="st-page-count">{visibleNotes.length} of {notes.length} notes</span><button type="button" className="st-page-action" onClick={onRefresh} disabled={loading}><Icon name="refresh" size={15}/> Refresh</button><button type="button" className="st-page-action st-page-action--primary" onClick={onCreate}><Icon name="plus" size={15}/> New note</button></div></header>
+    <header className="st-page-heading"><div><div className="st-breadcrumb"><span>Workspace</span><b>/</b><strong>Meeting notes</strong></div><span className="st-eyebrow">MEETING RECORDS</span><h1>Meeting Notes</h1><p>Capture the original discussion, track extraction progress and review what enters the company knowledge base.</p></div><div className="st-page-heading__actions"><span className="st-page-count">{visibleNotes.length} of {notes.length} notes</span><button type="button" className="st-page-action" onClick={onRefresh} disabled={loading}><Icon name="refresh" size={15}/> Refresh</button><button type="button" className="st-page-action st-page-action--primary" onClick={onCreate} hidden={!canCreate}><Icon name="plus" size={15}/> New note</button></div></header>
     <section className="st-meeting-metrics" aria-label="Meeting note processing summary"><div><span>ALL NOTES</span><strong>{counts.total}</strong><small>Saved meeting records</small></div><div><span>PROCESSING</span><strong>{counts.processing}</strong><small>Extraction in progress</small></div><div><span>AWAITING REVIEW</span><strong>{counts.review}</strong><small>Evidence ready for review</small></div><div><span>PUBLISHED</span><strong>{counts.published}</strong><small>Added to knowledge base</small></div></section>
     {error && <div className="st-page-warning"><Icon name="info" size={16}/> Meeting notes could not be loaded: {error}</div>}
     <section className="st-data-table-card"><div className="st-data-table-heading"><div><h2>Saved meeting records</h2><p>Choose a note to inspect the original source, extracted evidence and review status.</p></div><span className="st-table-live"><i/> Knowledge source API</span></div>

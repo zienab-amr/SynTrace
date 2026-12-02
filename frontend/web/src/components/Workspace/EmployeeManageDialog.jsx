@@ -7,7 +7,7 @@ const messageOf = (error, fallback) => error?.data?.detail || error?.data?.messa
 
 // Admin tool for one employee: profile (PUT /api/Employee/update-employee), versioned role set
 // (GET/PUT /api/employees/{id}/roles) and removal (DELETE /api/Employee/delete-employee).
-export default function EmployeeManageDialog({ employee, companyRoles = [], currentEmployeeId = '', onClose, onChanged }) {
+export default function EmployeeManageDialog({ employee, companyRoles = [], currentEmployeeId = '', canUpdate = true, canAssignRoles = true, canDelete = true, onClose, onChanged }) {
   const employeeId = String(pick(employee, 'id', 'Id') ?? '');
   const [profile, setProfile] = useState({
     firstName: pick(employee, 'firstName', 'FirstName') ?? '',
@@ -15,7 +15,7 @@ export default function EmployeeManageDialog({ employee, companyRoles = [], curr
     email: pick(employee, 'email', 'Email') ?? '',
     phoneNumber: pick(employee, 'phoneNumber', 'PhoneNumber') ?? '',
   });
-  const [roleState, setRoleState] = useState({ loading: true, error: '', revision: '', selected: [] });
+  const [roleState, setRoleState] = useState({ loading: canAssignRoles, error: '', revision: '', selected: [] });
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -23,6 +23,7 @@ export default function EmployeeManageDialog({ employee, companyRoles = [], curr
   const isSelf = Boolean(currentEmployeeId) && currentEmployeeId === employeeId;
 
   const loadRoles = async () => {
+    if (!canAssignRoles) return;
     setRoleState((current) => ({ ...current, loading: true, error: '' }));
     try {
       const set = await getEmployeeRoleSet(employeeId);
@@ -80,7 +81,7 @@ export default function EmployeeManageDialog({ employee, companyRoles = [], curr
           <button type="button" className="st-dialog__close" onClick={onClose} disabled={Boolean(busy)} aria-label="Close dialog">×</button>
         </header>
         <div className="st-dialog__form">
-          <form onSubmit={saveProfile} className="st-dialog__form">
+          <form onSubmit={saveProfile} className="st-dialog__form"><fieldset disabled={!canUpdate} style={{ border: 0, padding: 0, margin: 0, display: 'contents' }}>
             <div className="st-dialog__row">
               <label>First name<input required maxLength={100} value={profile.firstName} onChange={(event) => setProfile({ ...profile, firstName: event.target.value })}/></label>
               <label>Last name<input required maxLength={100} value={profile.lastName} onChange={(event) => setProfile({ ...profile, lastName: event.target.value })}/></label>
@@ -89,9 +90,11 @@ export default function EmployeeManageDialog({ employee, companyRoles = [], curr
               <label>Email<input type="email" maxLength={256} value={profile.email} onChange={(event) => setProfile({ ...profile, email: event.target.value })}/></label>
               <label>Phone <span>Optional</span><input type="tel" maxLength={40} value={profile.phoneNumber} onChange={(event) => setProfile({ ...profile, phoneNumber: event.target.value })}/></label>
             </div>
-            <footer className="st-dialog__footer"><button type="submit" className="st-dialog__submit" disabled={Boolean(busy)}>{busy === 'profile' ? 'Saving…' : 'Save profile'}</button></footer>
+            </fieldset>
+            {canUpdate ? <footer className="st-dialog__footer"><button type="submit" className="st-dialog__submit" disabled={Boolean(busy)}>{busy === 'profile' ? 'Saving…' : 'Save profile'}</button></footer> : <p className="st-dialog__hint">You do not have permission to edit employee profiles.</p>}
           </form>
 
+          {canAssignRoles && <>
           <div className="st-dialog__section-heading"><div><strong>Roles</strong><span>Replaces the employee&apos;s full role set. Requires the assign-roles permission.</span></div></div>
           {roleState.loading ? <p className="st-dialog__hint">Loading roles…</p> : roleState.error ? <div className="st-dialog__error" role="alert">{roleState.error}</div> : <>
             <div className="st-dialog__point-list">
@@ -103,16 +106,19 @@ export default function EmployeeManageDialog({ employee, companyRoles = [], curr
             </div>
             <footer className="st-dialog__footer"><button type="button" className="st-dialog__submit" onClick={saveRoles} disabled={Boolean(busy) || !roleState.revision}>{busy === 'roles' ? 'Saving…' : 'Save roles'}</button></footer>
           </>}
+          </>}
 
           {error && <div className="st-dialog__error" role="alert">{error}</div>}
           {notice && <p className="st-dialog__hint" role="status">{notice}</p>}
 
+          {canDelete && <>
           <div className="st-dialog__section-heading"><div><strong>Remove employee</strong><span>{isSelf ? 'You cannot remove your own account here.' : 'Permanently deletes this employee from the company.'}</span></div></div>
           <footer className="st-dialog__footer">
             {confirmDelete
               ? <><button type="button" className="st-dialog__cancel" onClick={() => setConfirmDelete(false)} disabled={Boolean(busy)}>Keep employee</button><button type="button" className="st-dialog__submit" onClick={remove} disabled={Boolean(busy) || isSelf}>{busy === 'delete' ? 'Removing…' : 'Confirm removal'}</button></>
               : <button type="button" className="st-dialog__cancel" onClick={() => setConfirmDelete(true)} disabled={Boolean(busy) || isSelf}>Remove employee…</button>}
           </footer>
+          </>}
         </div>
       </section>
     </div>

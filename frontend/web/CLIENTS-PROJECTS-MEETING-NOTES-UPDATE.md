@@ -60,3 +60,15 @@ Compared the Flutter app (`mobile.zip`) with the web client for clients, meeting
 - **Meeting notes:** detail view shows published version, client and project; creating a note asks before discarding unsaved input.
 
 Present in mobile but not ported (outside the four requested areas): role CRUD, audit log, notifications, live project-status SignalR hub, developers directory, graph explorer, offline cache. Mobile itself marks project tasks, bugs and health as unavailable.
+
+## Dynamic permissions (sprint-5 contract)
+Visibility and actions now follow permission keys from `GET /api/permissions/me`, not role names. The backend stays the authority (403 / 404).
+
+- `src/config/permissionKeys.js` — keys copied from the backend `PermissionCatalog.cs`; `sourceCapabilities()` maps a source kind (Meetings / Documentation / Requirements) to Create + ReadPending, Edit, Approve, Delete.
+- `src/context/PermissionsContext.jsx` — loads the snapshot after login, exposes `can / canAll / canAny / refresh`. Any 403 triggers a throttled refresh; when the `revision` changes it emits `st:permissions-changed`, which reloads the workspace, meeting notes and the assistant history and drops locally cached answers and sources.
+- If `/api/permissions/me` answers 404/405/501 (older backend) the UI falls back to the previous behaviour: administrative keys follow the Admin role name, everything else is left to the API.
+- Navigation entries, Clients / Projects / Team actions, project members, Jira mapping, GitHub activity (`GitHub.ReadActivity`) and Jira details (`Jira.Read`), personal connect buttons (`Jira/GitHub.ConnectPersonal`), meeting create / edit / withdraw / publish, linking an unlinked note to a project (`Clients.AccessUnlinkedKnowledge`), employee profile / roles / removal, and chat history read / delete are gated by keys.
+- New pages: **Roles & permissions** (catalog, per-module save with `revision`, 409 refresh, non-assignable keys disabled, optional `permission-defaults` suggestions) and **Audit log** (`GET /api/audit`, nullable `targetType / targetId / details`, load older entries).
+- Chat: a 403 stops loading, refreshes permissions and history, and never resends; the meeting agent needs UseAgent + ManageLiveSessions + ReadApproved + Create + ReadPending.
+
+Not verified against a running sprint-5 backend: the uploaded backend contains `PermissionCatalog.cs` but not the `/api/permissions/*` or `/api/roles/{id}/permissions` controllers. The catalog and role responses are parsed defensively; confirm their exact shape.

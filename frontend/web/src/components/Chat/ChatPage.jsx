@@ -7,6 +7,8 @@ import ChatComposer from './components/ChatComposer.jsx';
 import ContextPanel from './components/ContextPanel.jsx';
 import { listConversations, getConversationMessages, deleteConversation } from '../../services/workspaceService.js';
 import { chatService } from '../../services/chatService.js';
+import { usePermissions } from '../../context/PermissionsContext.jsx';
+import { PK } from '../../config/permissionKeys.js';
 import { getMeetingPermissions } from '../../services/meetingAIService.js';
 import { suggestedPrompts } from './data/chatDemoData.js';
 import './chat.css';
@@ -106,7 +108,7 @@ function errorText(error) {
   if (typeof data?.detail === 'string') return data.detail;
   if (typeof data?.message === 'string') return data.message;
   if (typeof data?.title === 'string') return data.title;
-  if (error?.status === 403) return 'Your account does not currently have any accessible projects for the assistant. Ask your company administrator to assign you to a project.';
+  if (error?.status === 403) return 'Your current permissions do not allow this request, or they changed while it was running. Your permissions and conversation history were refreshed and the question was not sent again.';
   if (error?.status === 503) return 'The AI service is currently unavailable. Your request was not automatically replayed; refresh the conversation before deciding whether to send it again.';
   if (error?.status === 409) return 'The conversation changed while this request was being processed. Refresh the conversation history before sending another edit.';
   if (error?.status === 429) return 'The assistant request limit has been reached. Please wait a moment and try again.';
@@ -220,6 +222,10 @@ export default function ChatPage({ currentUser }) {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const permissions = usePermissions();
+  const { can } = permissions;
+  // Bumped whenever the effective permissions change so messages are re-read instead of served from local state.
+  const [permissionsVersion, setPermissionsVersion] = useState(0);
   const [showLatestButton, setShowLatestButton] = useState(false);
   const [composerFocusKey, setComposerFocusKey] = useState(0);
   const shouldStickToBottomRef = useRef(true);
@@ -267,7 +273,9 @@ export default function ChatPage({ currentUser }) {
   const visibleSources = useMemo(() => sourceIds.map((id) => sourceMap[id]).filter(Boolean), [sourceIds, sourceMap]);
   const userInitials = initialsFor(currentUser);
   const projectName = 'Accessible workspace';
-  const canUseMeetingAgent = meetingPermissions.includes('Meetings.UseAgent');
+  // The chat meeting agent can save the meeting and send it for review, so it needs the live-agent permissions plus Create and ReadPending.
+  const canUseMeetingAgent = meetingPermissions.includes('Meetings.UseAgent')
+    && [PK.Meetings.UseAgent, PK.Meetings.ManageLiveSessions, PK.Meetings.ReadApproved, PK.Meetings.Create, PK.Meetings.ReadPending].every(can);
   const historySidebarExpanded = isCompactChatLayout ? historyOpen : !sidebarHidden;
 
   // Do not send transcript data to older assistant APIs that silently ignore the meeting contract.
@@ -289,9 +297,10 @@ export default function ChatPage({ currentUser }) {
       })
       .finally(() => { if (alive) setMeetingPermissionLoading(false); });
     return () => { alive = false; };
-  }, []);
+  }, [permissionsVersion]);
 
   const refreshHistory = async () => {
+    if (!can(PK.Assistant.ReadHistory)) return [];
     const raw = await listConversations();
     const mapped = unwrapItems(raw, ['conversations']).map(mapConversation).filter((item) => item.id).map((item) => applyChatPreferences(item, conversationPrefs));
     setConversations((current) => {
@@ -302,7 +311,23 @@ export default function ChatPage({ currentUser }) {
     return mapped;
   };
 
+  // Effective permissions changed: drop every cached answer and source, then reload what the account may still read.
   useEffect(() => {
+    const onChanged = () => {
+      pendingRequestRef.current.controller?.abort();
+      setConversations((items) => items.filter((item) => !item.isDraft || (item.messages || []).length === 0).map((item) => (item.isDraft ? item : { ...item, messages: [] })));
+      setSourceMap({});
+      setSelectedSourceId('');
+      setPermissionsVersion((value) => value + 1);
+      refreshHistory().catch(() => {});
+    };
+    window.addEventListener('st:permissions-changed', onChanged);
+    return () => window.removeEventListener('st:permissions-changed', onChanged);
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (permissions.loading) return undefined;
+    if (!can(PK.Assistant.ReadHistory)) { setLoadingHistory(false); setConversations((items) => items.filter((item) => item.isDraft)); return undefined; }
     let alive = true;
     setLoadingHistory(true);
     listConversations()
@@ -315,7 +340,7 @@ export default function ChatPage({ currentUser }) {
       .catch((error) => { if (alive) setLoadError(errorText(error)); })
       .finally(() => { if (alive) setLoadingHistory(false); });
     return () => { alive = false; };
-  }, []);
+  }, [permissions.loading, permissions.revision]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!activeId || activeConversation?.isDraft) {
@@ -347,7 +372,7 @@ export default function ChatPage({ currentUser }) {
 
     loadMessages();
     return () => { alive = false; if (pollTimer) window.clearTimeout(pollTimer); };
-  }, [activeId]);
+  }, [activeId, permissionsVersion]);
 
   const lastMessageText = activeConversation?.messages?.[activeConversation.messages.length - 1]?.text;
   useEffect(() => {
@@ -534,6 +559,8 @@ export default function ChatPage({ currentUser }) {
       if (pendingRequestRef.current.version !== requestVersion || error?.name === 'AbortError') return;
       const message = errorText(error);
       setLoadError(message);
+      // A 403 means the permissions moved under an in-flight request: stop loading, never resend, and re-read history.
+      if (error?.status === 403) refreshHistory().catch(() => {});
       setConversations((items) => items.map((item) => item.id === draftId ? {
         ...item,
         messages: [...(item.messages || []).filter((entry) => entry.id !== tempId), { ...pendingMessage, kind: 'error', text: message }],
@@ -672,7 +699,7 @@ export default function ChatPage({ currentUser }) {
         onSelect={selectConversation}
         onNew={createConversation}
         onClose={() => setHistoryOpen(false)}
-        onDelete={requestDeleteConversation}
+        onDelete={can(PK.Assistant.DeleteHistory) ? requestDeleteConversation : undefined}
         onTogglePin={toggleConversationPin}
         onRename={renameConversation}
         onExport={exportConversation}

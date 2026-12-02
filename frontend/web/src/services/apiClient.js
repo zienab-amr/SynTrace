@@ -60,7 +60,11 @@ async function send(path, { method = 'GET', body, auth = true, signal, timeoutMs
       const text = await response.text().catch(() => '');
       data = text || null;
     }
-    if (!response.ok) throw new HttpError(response.status, data, response.headers);
+    if (!response.ok) {
+      // A 403 can mean the effective permissions changed since the last snapshot; GET /api/permissions/me itself is excluded to avoid a loop.
+      if (response.status === 403 && !path.startsWith('/api/permissions/me')) window.dispatchEvent(new Event('st:permissions-stale'));
+      throw new HttpError(response.status, data, response.headers);
+    }
     return data;
   } finally {
     window.clearTimeout(timer);

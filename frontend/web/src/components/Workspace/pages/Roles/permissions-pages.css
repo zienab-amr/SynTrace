@@ -1,0 +1,43 @@
+.st-perm-page { display: grid; gap: 14px; }
+.st-perm-muted { margin: 0; color: var(--st-ws-muted); font-size: 12px; }
+.st-perm-banner { padding: 10px 12px; border: 1px solid var(--st-ws-line); border-radius: 10px; font-size: 12px; line-height: 1.5; color: var(--st-ws-text); }
+.st-perm-banner.is-bad { border-color: color-mix(in srgb, #ef7180 60%, var(--st-ws-line)); }
+.st-perm-banner.is-warn { border-color: color-mix(in srgb, #f0ad55 60%, var(--st-ws-line)); }
+.st-perm-banner.is-good { border-color: color-mix(in srgb, #20dda8 60%, var(--st-ws-line)); }
+.st-perm-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 14px; align-items: start; }
+.st-perm-roles { display: grid; gap: 4px; padding: 8px; border: 1px solid var(--st-ws-line); border-radius: 12px; position: sticky; top: 8px; }
+.st-perm-roles button { text-align: left; padding: 8px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--st-ws-text); font-size: 12px; cursor: pointer; }
+.st-perm-roles button:hover { background: var(--st-ws-panel-raised); }
+.st-perm-roles button.is-active { border-color: var(--st-ws-line-strong); background: var(--st-ws-panel-raised); font-weight: 700; }
+.st-perm-editor { display: grid; gap: 12px; min-width: 0; }
+.st-perm-editor__title { display: flex; align-items: center; gap: 10px; }
+.st-perm-editor__title h2 { margin: 0; font-size: 18px; }
+.st-perm-module { border: 1px solid var(--st-ws-line); border-radius: 12px; overflow: hidden; }
+.st-perm-module > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--st-ws-line); flex-wrap: wrap; }
+.st-perm-module h3 { margin: 0; font-size: 13px; }
+.st-perm-module header span { color: var(--st-ws-muted); font-size: 10px; }
+.st-perm-module__actions { display: flex; gap: 8px; }
+.st-perm-module ul { list-style: none; margin: 0; padding: 4px 6px 8px; display: grid; }
+.st-perm-module li label { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; cursor: pointer; }
+.st-perm-module li label:hover { background: var(--st-ws-panel-raised); }
+.st-perm-module li label.is-disabled { opacity: .62; cursor: not-allowed; }
+.st-perm-module li label span { display: grid; flex: 1; min-width: 0; }
+.st-perm-module li strong { font-size: 12px; font-weight: 650; }
+.st-perm-module li small { color: var(--st-ws-muted); font-size: 10px; overflow-wrap: anywhere; }
+.st-perm-tag { padding: 2px 8px; border: 1px solid var(--st-ws-line); border-radius: 999px; color: var(--st-ws-muted); font-size: 10px; font-style: normal; white-space: nowrap; }
+.st-perm-tag.is-suggested { color: #36b9ff; border-color: color-mix(in srgb, #36b9ff 55%, var(--st-ws-line)); }
+.st-perm-filter { min-width: 200px; padding: 8px 10px; border: 1px solid var(--st-ws-line); border-radius: 9px; background: transparent; color: var(--st-ws-text); font-size: 12px; }
+.st-perm-table { border: 1px solid var(--st-ws-line); border-radius: 12px; overflow-x: auto; }
+.st-perm-table__head, .st-perm-table__row { display: grid; grid-template-columns: 150px minmax(220px, 2fr) minmax(120px, 1fr) minmax(140px, 1fr) 70px; gap: 12px; padding: 10px 12px; font-size: 12px; align-items: start; min-width: 720px; }
+.st-perm-table__head { color: var(--st-ws-muted); font-size: 10px; font-weight: 720; letter-spacing: .06em; text-transform: uppercase; border-bottom: 1px solid var(--st-ws-line); }
+.st-perm-table__row + .st-perm-table__row { border-top: 1px solid var(--st-ws-line); }
+.st-perm-table__row small { display: block; color: var(--st-ws-muted); font-size: 10px; overflow-wrap: anywhere; }
+.st-perm-diff { display: grid; gap: 2px; margin-top: 4px; }
+.st-perm-diff em { font-style: normal; font-size: 11px; overflow-wrap: anywhere; }
+.st-perm-diff .is-added { color: #20dda8; }
+.st-perm-diff .is-removed { color: #ef7180; }
+.st-perm-status { font-style: normal; font-weight: 700; }
+.st-perm-status.is-good { color: #20dda8; }
+.st-perm-status.is-bad { color: #ef7180; }
+.st-perm-more { display: flex; justify-content: center; }
+@media (max-width: 860px) { .st-perm-layout { grid-template-columns: minmax(0, 1fr); } .st-perm-roles { position: static; grid-auto-flow: column; overflow-x: auto; } }
