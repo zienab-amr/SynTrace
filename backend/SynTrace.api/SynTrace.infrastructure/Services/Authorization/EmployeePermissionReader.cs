@@ -8,6 +8,16 @@ namespace SynTrace.Infrastructure.Services.Authorization;
 // Not an authentication mechanism and not exposed by a public endpoint.
 public sealed class EmployeePermissionReader(SynTraceDbContext db)
 {
+    // Only for trusted SignalR subscription identities; never accept these IDs from a client payload.
+    public async Task<bool> CanReadProjectStatusAsync(
+        string companyId, string employeeId, CancellationToken ct)
+    {
+        var snapshot = await LoadAsync(companyId, employeeId, ct);
+        return snapshot is not null &&
+            snapshot.Allows(PermissionKeys.Projects.Read) &&
+            snapshot.Allows(PermissionKeys.GitHub.ReadActivity);
+    }
+
     internal async Task<EffectivePermissionSnapshot?> LoadAsync(
         string companyId, string employeeId, CancellationToken ct)
     {
