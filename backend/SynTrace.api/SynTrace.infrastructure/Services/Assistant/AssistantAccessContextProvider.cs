@@ -4,6 +4,7 @@ using SynTrace.Application.Contracts.Assistant;
 using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Contracts.Meetings;
 using SynTrace.Application.Contracts.Repositories;
+using SynTrace.Application.DTOs.Responses;
 using SynTrace.Infrastructure.Options;
 using SynTrace.Domain.Entities.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
@@ -42,6 +43,10 @@ public sealed class AssistantAccessContextProvider(
         var canReadGitHub = canReadAllKnowledge &&
             snapshot.Allows(PermissionKeys.GitHub.ReadActivity) &&
             snapshot.Allows(PermissionKeys.GitHub.ReadCode);
+        var projectSourcesEnabled = options.Value.EnableSynTraceProjectScope || options.Value.EnableMeetingContract;
+        var canReadAnyGitHub = projectSourcesEnabled &&
+            (snapshot.Allows(PermissionKeys.GitHub.ReadActivity) ||
+             snapshot.Allows(PermissionKeys.GitHub.ReadCode));
 
         var jiraKeys = canReadJira ? resourceScope.JiraKeys : Array.Empty<string>();
         var sharedProjects = canReadAllKnowledge ? resourceScope.SynTraceProjectIds : Array.Empty<string>();
@@ -75,17 +80,40 @@ public sealed class AssistantAccessContextProvider(
             return new AssistantAccessContext(new([], []), null, false);
 
         var jiraAccountId = canReadJira ? identity.JiraAccountId : null;
-        var githubBindings = !canReadGitHub ? Array.Empty<string>() : await (from binding in db.Set<GitHubRepositoryBinding>().AsNoTracking()
+        var githubBindings = !canReadAnyGitHub ? Array.Empty<string>() : await (from binding in db.Set<GitHubRepositoryBinding>().AsNoTracking()
             join connection in db.Set<GitHubConnection>().AsNoTracking() on binding.CompanyId equals connection.CompanyId
             join state in db.Set<GitHubRepositorySync>().AsNoTracking() on binding.Id equals state.BindingId
-            where binding.CompanyId == companyId && scope.SynTraceProjectIds.Contains(binding.ProjectId) &&
+            where binding.CompanyId == companyId && resourceScope.SynTraceProjectIds.Contains(binding.ProjectId) &&
                 binding.IsActive && connection.InstallationId == binding.InstallationId &&
                 connection.IsActive && !connection.IsSuspended && !state.Revoked
             orderby binding.Id
             select binding.Id).ToArrayAsync(ct);
         scope = scope with { GitHubUserId = canReadGitHub ? identity.GitHubUserId : null,
             GitHubLogin = canReadGitHub ? identity.GitHubLogin : null,
-            AllowedGitHubBindingIds = githubBindings };
+            AllowedGitHubBindingIds = canReadGitHub ? githubBindings : Array.Empty<string>() };
+
+        // Keep legacy fields conservative until the receiving AI version enforces this
+        // new contract. The new independent scopes are computed exclusively in the backend.
+        var permissionState = CurrentPermissionsResponseDTO.From(snapshot);
+        IReadOnlyList<string> KnowledgeProjects(string permission) =>
+            projectSourcesEnabled && snapshot.Allows(permission)
+                ? resourceScope.SynTraceProjectIds : Array.Empty<string>();
+        var sourceScopes = new AssistantSourceScopes(
+            JiraProjectKeys: jiraKeys,
+            DocumentationProjectIds: KnowledgeProjects(PermissionKeys.Documentation.ReadApproved),
+            RequirementsProjectIds: KnowledgeProjects(PermissionKeys.Requirements.ReadApproved),
+            MeetingKnowledgeProjectIds: KnowledgeProjects(MeetingPermission.ReadApproved),
+            MeetingProjectIds: options.Value.EnableMeetingContract && grants.Contains(MeetingPermission.ReadApproved)
+                ? meetingScope : Array.Empty<string>(),
+            GitHubProjectIds: canReadAnyGitHub ? resourceScope.SynTraceProjectIds : Array.Empty<string>(),
+            GitHubBindingIds: githubBindings,
+            GitHubUserId: canReadAnyGitHub ? identity.GitHubUserId : null,
+            GitHubLogin: canReadAnyGitHub ? identity.GitHubLogin : null);
+        scope = scope with
+        {
+            FeatureAuthorization = new AssistantFeatureAuthorization(
+                1, permissionState.Revision, permissionState.Permissions, sourceScopes)
+        };
 
         if (!options.Value.EnableMeetingContract)
             return new AssistantAccessContext(scope, jiraAccountId, true);
