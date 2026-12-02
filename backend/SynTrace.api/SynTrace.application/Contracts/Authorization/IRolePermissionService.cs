@@ -6,4 +6,8 @@ public sealed record RolePermissionSnapshot(
 public interface IRolePermissionService
 {
     Task<RolePermissionSnapshot> GetForRoleAsync(string roleId, CancellationToken ct);
+    Task<RolePermissionSnapshot> ReplaceForRoleAsync(string roleId, string mode, string? module,
+        IReadOnlyList<string> permissions, string revision, CancellationToken ct);
+    Task<RolePermissionSnapshot> ReplaceMeetingPermissionsAsync(string roleId,
+        IReadOnlyList<string> permissions, string? revision, CancellationToken ct);
 }

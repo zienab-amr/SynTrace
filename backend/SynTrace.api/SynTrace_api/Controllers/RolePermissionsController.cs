@@ -29,4 +29,16 @@ public sealed class RolePermissionsController(IRolePermissionService permissions
     [HttpGet("roles/{roleId}/permissions")]
     public async Task<IActionResult> Get([StringLength(450, MinimumLength = 1)] string roleId, CancellationToken ct) =>
         Ok(await permissions.GetForRoleAsync(roleId, ct));
+
+    public sealed record ReplacePermissionsRequest(
+        [Required] string Mode,
+        string? Module,
+        [Required] IReadOnlyList<string> Permissions,
+        [Required, StringLength(64, MinimumLength = 64)] string Revision);
+
+    [HttpPut("roles/{roleId}/permissions")]
+    public async Task<IActionResult> Put([StringLength(450, MinimumLength = 1)] string roleId,
+        ReplacePermissionsRequest request, CancellationToken ct) =>
+        Ok(await permissions.ReplaceForRoleAsync(roleId, request.Mode, request.Module,
+            request.Permissions, request.Revision, ct));
 }
