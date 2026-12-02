@@ -77,7 +77,8 @@ builder.Services.AddCors(options =>
     {
         policy.AllowAnyOrigin()
               .AllowAnyMethod()
-              .AllowAnyHeader();
+              .AllowAnyHeader()
+              .WithExposedHeaders(PermissionRefreshMiddleware.RefreshHeader);
     });
     options.AddPolicy("ProjectStatusFrontend", policy =>
     {
@@ -123,6 +124,9 @@ if (!string.IsNullOrWhiteSpace(trustedProxy))
     app.UseForwardedHeaders();
 }
 
+// Register before exception handling so authorization failures written by that handler
+// receive the same refresh and cache-control headers as middleware-generated responses.
+app.UseMiddleware<PermissionRefreshMiddleware>();
 app.UseExceptionHandler();
 
 // Configure the HTTP request pipeline.
