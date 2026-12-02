@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SynTrace.Application.Contracts.Assistant;
@@ -6,6 +7,7 @@ using SynTrace.Application.Contracts.Meetings;
 using SynTrace.Application.Contracts.Repositories;
 using SynTrace.Application.DTOs.Responses;
 using SynTrace.Infrastructure.Options;
+using SynTrace.Infrastructure.Services.Authorization;
 using SynTrace.Domain.Entities.GitHub;
 using SynTrace.Domain.Entities.Knowledge;
 using SynTrace.Infrastructure.Persistence.Context;
@@ -18,12 +20,47 @@ public sealed class AssistantAccessContextProvider(
     SynTraceDbContext db,
     IOptions<AiServiceOptions> options,
     IEffectivePermissionService effectivePermissions,
-    IEmployeeIdentityLookupRepository identities) : IAssistantAccessContextProvider
+    IEmployeeIdentityLookupRepository identities,
+    EmployeePermissionReader permissionReader) : IAssistantAccessContextProvider
 {
     public async Task<AssistantAccessContext> GetForCurrentEmployeeAsync(
         string companyId, string employeeId, CancellationToken ct)
     {
-        var snapshot = await effectivePermissions.ResolveCurrentAsync(ct);
+        // Resolve all source scopes against one consistent database view.
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var access = await ReadCurrentAsync(companyId, employeeId, ct);
+        await tx.CommitAsync(ct);
+        return access;
+    }
+
+    public async Task<bool> CommitIfCurrentAsync(string companyId, string employeeId,
+        string expectedFingerprint, Func<CancellationToken, Task> persist, CancellationToken ct)
+    {
+        // Hold authorization read locks only for the final check and SQL commit,
+        // never across the LLM request. Use the same scoped DbContext as UnitOfWork.
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var current = await ReadCurrentAsync(companyId, employeeId, ct);
+        if (!string.Equals(AssistantHistoryAuthorization.Fingerprint(current),
+                expectedFingerprint, StringComparison.Ordinal))
+            return false;
+
+        await persist(ct);
+        await tx.CommitAsync(ct);
+        return true;
+    }
+
+    private async Task<AssistantAccessContext> ReadCurrentAsync(
+        string companyId, string employeeId, CancellationToken ct)
+    {
+        // The scoped resolver authenticates the caller, but may hold a request-old
+        // grant snapshot. It is NOT the source of authority for this revalidation.
+        var caller = await effectivePermissions.ResolveCurrentAsync(ct);
+        if (caller is null ||
+            !string.Equals(caller.CompanyId, companyId, StringComparison.Ordinal) ||
+            !string.Equals(caller.EmployeeId, employeeId, StringComparison.Ordinal))
+            return new AssistantAccessContext(new([], []), null, false);
+
+        var snapshot = await permissionReader.LoadAsync(companyId, employeeId, ct);
         if (snapshot is null ||
             !string.Equals(snapshot.CompanyId, companyId, StringComparison.Ordinal) ||
             !string.Equals(snapshot.EmployeeId, employeeId, StringComparison.Ordinal) ||
