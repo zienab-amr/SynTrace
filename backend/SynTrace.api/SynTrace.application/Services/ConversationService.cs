@@ -1,4 +1,3 @@
-using System.Text.Json;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Assistant;
 using SynTrace.Application.Contracts.Repositories;
@@ -8,14 +7,25 @@ using SynTrace.Application.Exceptions;
 namespace SynTrace.Application.Services;
 
 /// <summary>Application-level read/delete use cases. AI orchestration lives in IAssistantConversationService.</summary>
-public sealed class ConversationService(IConversationRepository repository, IUnitOfWork unitOfWork) : IConversationService
+public sealed class ConversationService(IConversationRepository repository, IUnitOfWork unitOfWork,
+    ICurrentTenant tenant, ICurrentEmployee employee, IAssistantAccessContextProvider accessProvider) : IConversationService
 {
     public async Task<List<ConversationSummaryDTO>> GetConversationsAsync(CancellationToken ct)
     {
         var conversations = await repository.GetEmployeeConversationsAsync(ct);
         var previews = await repository.GetEmployeeConversationPreviewsAsync(ct);
-        return conversations.Select(c => new ConversationSummaryDTO(c.Id, c.Title, c.CreatedAt,
-            c.UpdatedAt, previews.GetValueOrDefault(c.Id))).ToList();
+        var fingerprint = await CurrentFingerprintAsync(ct);
+        return conversations.Select(c =>
+        {
+            var preview = previews.GetValueOrDefault(c.Id);
+            var question = AssistantHistoryAuthorization.TryRead(preview?.QuestionMetadata, fingerprint, out _)
+                ? preview?.Question : null;
+            var title = string.IsNullOrEmpty(question) ? "Conversation" :
+                question.Length > 100 ? question[..100] : question;
+            var answer = AssistantHistoryAuthorization.TryRead(preview?.AnswerMetadata, fingerprint, out _)
+                ? preview?.Answer : null;
+            return new ConversationSummaryDTO(c.Id, title, c.CreatedAt, c.UpdatedAt, answer);
+        }).ToList();
     }
 
     public async Task<List<ConversationMessageDTO>> GetMessagesAsync(string conversationId, CancellationToken ct)
@@ -25,8 +35,15 @@ public sealed class ConversationService(IConversationRepository repository, IUni
             throw new RequestFailureException(404, "Conversation not found");
 
         var messages = await repository.GetConversationMessagesAsync(conversationId, ct);
-        return messages.Select(m => new ConversationMessageDTO(m.ConversationMessageId, m.Question,
-            m.Answer, m.Status, ParseLinks(m.LinksJson), m.CreatedAt, m.SequenceNumber)).ToList();
+        var fingerprint = await CurrentFingerprintAsync(ct);
+        return messages.Select(m =>
+        {
+            var allowed = AssistantHistoryAuthorization.TryRead(m.LinksJson, fingerprint, out var links);
+            return new ConversationMessageDTO(m.ConversationMessageId,
+                allowed ? m.Question : AssistantHistoryAuthorization.RestrictedText,
+                allowed ? m.Answer : AssistantHistoryAuthorization.RestrictedText,
+                m.Status, links, m.CreatedAt, m.SequenceNumber);
+        }).ToList();
     }
 
     public async Task DeleteConversationAsync(string conversationId, CancellationToken ct)
@@ -38,10 +55,7 @@ public sealed class ConversationService(IConversationRepository repository, IUni
         await unitOfWork.SaveChangesAsync(ct);
     }
 
-    private static IReadOnlyList<AssistantLink> ParseLinks(string? json)
-    {
-        if (string.IsNullOrWhiteSpace(json)) return [];
-        try { return JsonSerializer.Deserialize<List<AssistantLink>>(json) ?? []; }
-        catch (JsonException) { return []; }
-    }
+    private async Task<string?> CurrentFingerprintAsync(CancellationToken ct) =>
+        AssistantHistoryAuthorization.Fingerprint(await accessProvider.GetForCurrentEmployeeAsync(
+            tenant.CompanyId, employee.EmployeeId, ct));
 }
