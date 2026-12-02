@@ -10,6 +10,7 @@ using SynTrace.Domain.Entities;
 using SynTrace.Domain.Interfaces;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Infrastructure.Services.Authorization;
 
 namespace SynTrace.Infrastructure.Repositories;
 
@@ -35,6 +36,9 @@ public sealed class EmployeeRepository(
             return result;
 
         db.UserRoles.Add(new IdentityUserRole<string> { UserId = employee.Id, RoleId = role.Id });
+        AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
+            "Authorization.EmployeeRolesChanged", "Employee", employee.Id,
+            Array.Empty<string>(), new[] { role.Id });
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
         return result;
@@ -60,14 +64,21 @@ public sealed class EmployeeRepository(
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         await RequireAdminAsync(employee);
-        if (await EmployeeRoles(employee.Id).AnyAsync(x => x.Role.NormalizedName == "ADMIN"))
+        var assigned = await EmployeeRoles(employee.Id).AsNoTracking().ToListAsync();
+        if (assigned.Any(x => x.Role.NormalizedName == "ADMIN"))
             await RequireAnotherAdminAsync(employee.Id);
 
         try
         {
             var result = await users.DeleteAsync(employee);
             if (result.Succeeded)
+            {
+                AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
+                    "Authorization.EmployeeRolesChanged", "Employee", employee.Id,
+                    assigned.Select(x => x.Role.Id), Array.Empty<string>(), statusCode: 204);
+                await db.SaveChangesAsync();
                 await transaction.CommitAsync();
+            }
             return result;
         }
         catch (DbUpdateException)
@@ -109,6 +120,11 @@ public sealed class EmployeeRepository(
         var now = DateTime.UtcNow;
         await db.RefreshTokens.Where(x => x.EmployeeId == employee.Id && x.RevokedOn == null)
             .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RevokedOn, now));
+        var before = current.Select(x => x.Role.Id).ToArray();
+        var after = before.Where(id => id != previous?.Role.Id).Append(target.Id);
+        AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
+            "Authorization.EmployeeRolesChanged", "Employee", employee.Id, before, after);
+        await db.SaveChangesAsync();
         await transaction.CommitAsync();
     }
 
@@ -240,6 +256,9 @@ public sealed class EmployeeRepository(
                 var now = DateTime.UtcNow;
                 await db.RefreshTokens.Where(x => x.EmployeeId == employee.Id && x.RevokedOn == null)
                     .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RevokedOn, now), ct);
+                AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
+                    "Authorization.EmployeeRolesChanged", "Employee", employee.Id, currentIds, requested);
+                await db.SaveChangesAsync(ct);
             }
 
             var roles = targets.OrderBy(r => r.Id, StringComparer.Ordinal)

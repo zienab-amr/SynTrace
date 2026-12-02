@@ -127,6 +127,10 @@ public sealed class RolePermissionService(
 
             await db.SaveChangesAsync(ct);
             var after = CreateSnapshot(role, await ReadClaimsAsync(role.Id, ct));
+            AuthorizationAudit.StageDelta(db, role.CompanyId, actor.EmployeeId,
+                "Authorization.RolePermissionsChanged", "Role", role.Id,
+                before.Permissions, after.Permissions, module);
+            await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
             return after;
         }

@@ -7,5 +7,8 @@ public sealed class ApiAuditEntry
     public required string EmployeeId { get; set; }
     public required string Operation { get; set; }
     public int StatusCode { get; set; }
+    public string? TargetType { get; set; }
+    public string? TargetId { get; set; }
+    public string? DetailsJson { get; set; }
     public DateTimeOffset OccurredAtUtc { get; set; }
 }
