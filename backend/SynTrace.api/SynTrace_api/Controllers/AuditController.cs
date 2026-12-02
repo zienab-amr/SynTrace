@@ -1,18 +1,18 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
-using Microsoft.AspNetCore.Authorization;
+using SynTrace.Api.Authorization;
+using SynTrace.Application.Contracts.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using SynTrace.Application.Contracts;
 using SynTrace.Domain.Entities.Audit;
-using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
 
 namespace SynTrace.Api.Controllers;
 
 [ApiController]
 [Route("api/audit")]
-[Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+[HasPermission(PermissionKeys.Audit.Read)]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class AuditController(SynTraceDbContext db, ICurrentTenant tenant) : ControllerBase
 {

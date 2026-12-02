@@ -1,14 +1,13 @@
 using System.ComponentModel.DataAnnotations;
-using Microsoft.AspNetCore.Authorization;
+using SynTrace.Api.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Contracts.Meetings;
-using SynTrace.Infrastructure.Integrations.GitHub;
 
 namespace SynTrace.Api.Controllers;
 
 [ApiController]
-[Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+[HasPermission(PermissionKeys.Roles.ManagePermissions)]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Route("api/roles/{roleId}/meeting-permissions")]
 public sealed class MeetingPermissionsController(IRolePermissionService permissions) : ControllerBase

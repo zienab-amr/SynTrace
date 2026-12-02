@@ -17,31 +17,31 @@ using SynTrace.Application.Features.Employee.Queries.GetEmployeesByName;
 using SynTrace.Application.Features.Employee.Queries.GetEmployeesByRole;
 using SynTrace.Domain.Entities;
 using SynTrace.Domain.Interfaces;
-using SynTrace.Infrastructure.Integrations.GitHub;
 
 namespace SynTrace_api.Controllers;
 
 [Authorize]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Route("api/[controller]")]
 [ApiController]
 public sealed class EmployeeController(IMediator mediator, IEmployeeRepository directory, ICurrentEmployee actor) : ControllerBase
 {
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Employees.Create)]
     [HttpPost("create-employee")]
     public async Task<ActionResult<EmployeeResponseDTO>> Create(CreateEmployeeCommand command, CancellationToken ct) =>
         Ok(await ResponseAsync(await mediator.Send(command, ct)));
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Employees.Update)]
     [HttpPut("update-employee")]
     public async Task<ActionResult<EmployeeResponseDTO>> Update(UpdateEmployeeCommand command, CancellationToken ct) =>
         Ok(await ResponseAsync(await mediator.Send(command, ct)));
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Employees.Delete)]
     [HttpDelete("delete-employee")]
     public async Task<IActionResult> Delete(DeleteEmployeeCommand command, CancellationToken ct) =>
         Ok(await mediator.Send(command, ct));
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Employees.AssignRoles)]
     [HttpPut("change-role")]
     public async Task<IActionResult> ChangeRole(ChangeEmployeeRoleCommand command, CancellationToken ct)
     {
@@ -74,18 +74,22 @@ public sealed class EmployeeController(IMediator mediator, IEmployeeRepository d
             result.Revision));
     }
 
+    [HasPermission(PermissionKeys.Employees.Read)]
     [HttpGet("all-employee")]
     public async Task<ActionResult<EmployeeResponseDTO[]>> AllEmployee(CancellationToken ct) =>
         Ok(await ResponsesAsync(await mediator.Send(new GetAllEmployeesQuery(), ct)));
 
+    [HasPermission(PermissionKeys.Employees.Read)]
     [HttpGet("employee-by-id")]
     public async Task<ActionResult<EmployeeResponseDTO>> GetById([FromQuery] GetEmployeeByIdQuery query, CancellationToken ct) =>
         Ok(await ResponseAsync(await mediator.Send(query, ct)));
 
+    [HasPermission(PermissionKeys.Employees.Read)]
     [HttpGet("employees-by-name")]
     public async Task<ActionResult<EmployeeResponseDTO[]>> GetByName([FromQuery] GetEmployeesByNameQuery query, CancellationToken ct) =>
         Ok(await ResponsesAsync(await mediator.Send(query, ct)));
 
+    [HasPermission(PermissionKeys.Employees.Read)]
     [HttpGet("employees-by-role")]
     public async Task<ActionResult<EmployeeResponseDTO[]>> GetByRole([FromQuery] GetEmployeesByRoleQuery query, CancellationToken ct) =>
         Ok(await ResponsesAsync(await mediator.Send(query, ct)));
