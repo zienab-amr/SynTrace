@@ -15,9 +15,5 @@ test_out.txt
 eval_out.txt
 unanswered*.jsonl
 
-# Local test suites (not tracked)
-/ai-service/tests/
+# Local backend integration tests (not tracked)
 /backend/SynTrace.api/SynTrace.IntegrationChecks/
-/mobile/test/
-/mobile/ios/RunnerTests/
-/mobile/macos/RunnerTests/
