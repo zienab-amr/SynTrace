@@ -1,6 +1,8 @@
 using System.Text.Json;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Assistant;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Application.Contracts.Meetings;
 using SynTrace.Application.Contracts.Repositories;
 using SynTrace.Application.DTOs.Responses;
 using SynTrace.Application.Exceptions;
@@ -19,7 +21,8 @@ public sealed class AssistantConversationService(
     ICurrentEmployee employee,
     IAssistantAccessContextProvider accessProvider,
     IAssistantClient assistant,
-    PendingAssistantTurnStore pendingTurns) : IAssistantConversationService
+    PendingAssistantTurnStore pendingTurns,
+    IEffectivePermissionService effectivePermissions) : IAssistantConversationService
 {
     private const int MaxQuestionLength = 2000;
     private const int MaxPendingQuestions = 6;
@@ -56,6 +59,21 @@ public sealed class AssistantConversationService(
         clientMessageId = clientMessageId is null ? Guid.NewGuid().ToString("D")
             : Guid.Parse(clientMessageId).ToString("D");
         appendToMessageId = appendToMessageId is null ? null : Guid.Parse(appendToMessageId).ToString("D");
+        // Check the feature grants before registering or editing a persistent turn.
+        var authority = await effectivePermissions.ResolveCurrentAsync(ct);
+        if (authority is null ||
+            !string.Equals(authority.CompanyId, tenant.CompanyId, StringComparison.Ordinal) ||
+            !string.Equals(authority.EmployeeId, employee.EmployeeId, StringComparison.Ordinal) ||
+            !authority.Allows(PermissionKeys.Assistant.Use) ||
+            !authority.Allows(PermissionKeys.Projects.Read))
+            throw new RequestFailureException(403, "Assistant access is restricted.");
+        if ((conversationId is not null || appendToMessageId is not null || editedMessageId is not null) &&
+            !authority.Allows(PermissionKeys.Assistant.ReadHistory))
+            throw new RequestFailureException(403, "Conversation history access is restricted.");
+        if (transcript is not null && !MeetingOperationPolicy.CanUseChatAgent(
+                MeetingPermission.All.Where(authority.Allows).ToHashSet(StringComparer.Ordinal)))
+            throw new RequestFailureException(403, "Meeting agent access is restricted.");
+
         var quotes = ValidateQuotes(quotedExcerpts);
         // The first pending row, and each append mutation, must survive a browser CancelToken.
         // Limit the independent registration work; AI work still honors the request token.
@@ -270,12 +288,18 @@ public sealed class AssistantConversationService(
             var access = await accessProvider.GetForCurrentEmployeeAsync(companyId, employeeId, linked.Token);
             if (!access.HasAccessibleProjects)
                 throw new RequestFailureException(403, "No accessible projects are available for this assistant.");
+            if (transcript is not null && access.Scope.MeetingPermissions?.CanUseMeetingAgent != true)
+                throw new RequestFailureException(403, "Meeting agent access is restricted.");
 
-            var history = edited is null
-                ? await repository.GetLastMessagesAsync(chat.Id, access.HistoryCount, linked.Token)
-                : await repository.GetLastMessagesBeforeSequenceAsync(chat.Id, edited.SequenceNumber, access.HistoryCount, linked.Token);
-            var turns = history.Select(m => new AssistantHistoryTurn(
-                Truncate(m.Question, MaxQuestionLength), Truncate(m.Answer, 8000))).ToArray();
+            AssistantHistoryTurn[] turns = [];
+            if (authority.Allows(PermissionKeys.Assistant.ReadHistory))
+            {
+                var history = edited is null
+                    ? await repository.GetLastMessagesAsync(chat.Id, access.HistoryCount, linked.Token)
+                    : await repository.GetLastMessagesBeforeSequenceAsync(chat.Id, edited.SequenceNumber, access.HistoryCount, linked.Token);
+                turns = history.Select(m => new AssistantHistoryTurn(
+                    Truncate(m.Question, MaxQuestionLength), Truncate(m.Answer, 8000))).ToArray();
+            }
 
             var result = await assistant.AskAsync(questions[^1], companyId, employeeId, access.Scope,
                 correlation, access.JiraAccountId, chat.Id, turns, questions.Take(questions.Count - 1).ToArray(),
