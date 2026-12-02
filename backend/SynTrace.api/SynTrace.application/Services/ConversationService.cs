@@ -1,5 +1,6 @@
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Assistant;
+using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Contracts.Repositories;
 using SynTrace.Application.DTOs.Responses;
 using SynTrace.Application.Exceptions;
@@ -55,7 +56,16 @@ public sealed class ConversationService(IConversationRepository repository, IUni
         await unitOfWork.SaveChangesAsync(ct);
     }
 
-    private async Task<string?> CurrentFingerprintAsync(CancellationToken ct) =>
-        AssistantHistoryAuthorization.Fingerprint(await accessProvider.GetForCurrentEmployeeAsync(
-            tenant.CompanyId, employee.EmployeeId, ct));
+    private async Task<string?> CurrentFingerprintAsync(CancellationToken ct)
+    {
+        var current = await accessProvider.GetForCurrentEmployeeAsync(
+            tenant.CompanyId, employee.EmployeeId, ct);
+        // A controller authorization check is only a request-start snapshot.
+        // If the fresh access check denies the history grant, never expose content.
+        if (current.Scope.FeatureAuthorization is not { } authorization ||
+            !authorization.EffectivePermissions.Contains(PermissionKeys.Assistant.ReadHistory, StringComparer.Ordinal))
+            return null;
+
+        return AssistantHistoryAuthorization.Fingerprint(current);
+    }
 }
