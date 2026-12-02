@@ -31,12 +31,52 @@ function errorOf(result) {
     : '';
 }
 
+
+// The backend project list (GET /api/projects) returns at most 100 rows per `offset` page and does not
+// include the lifecycle status; GET /api/projects/{id} does. Page through the list, then enrich each row.
+const PROJECT_PAGE_SIZE = 100;
+const PROJECT_DETAIL_CONCURRENCY = 6;
+
+async function loadAllProjects() {
+  const all = [];
+  for (let offset = 0; offset < 10000; offset += PROJECT_PAGE_SIZE) {
+    const page = unwrapArray(await request(`${ENDPOINTS.projects}?offset=${offset}`));
+    all.push(...page);
+    if (page.length < PROJECT_PAGE_SIZE) break;
+  }
+  const enriched = [...all];
+  for (let i = 0; i < all.length; i += PROJECT_DETAIL_CONCURRENCY) {
+    const batch = all.slice(i, i + PROJECT_DETAIL_CONCURRENCY);
+    const details = await Promise.allSettled(batch.map((project) => {
+      const id = project?.projectId ?? project?.ProjectId;
+      return id ? request(ENDPOINTS.project(id)) : Promise.reject(new Error('missing id'));
+    }));
+    details.forEach((result, index) => {
+      if (result.status !== 'fulfilled') return;
+      const detail = unwrapPayload(result.value) || {};
+      enriched[i + index] = { ...batch[index], status: detail.status ?? detail.Status, description: detail.description ?? batch[index].description };
+    });
+  }
+  return enriched;
+}
+
+export const KNOWLEDGE_SNAPSHOT_CAP = 1000;
+async function loadKnowledgeSnapshot() {
+  const all = [];
+  for (let skip = 0; skip < KNOWLEDGE_SNAPSHOT_CAP; skip += 100) {
+    const page = unwrapArray(await request(`${ENDPOINTS.knowledgeSources}?skip=${skip}&take=100`));
+    all.push(...page);
+    if (page.length < 100) break;
+  }
+  return all;
+}
+
 export async function getWorkspaceSnapshot() {
   const results = await Promise.allSettled([
-    request(`${ENDPOINTS.projects}?offset=0`),
+    loadAllProjects(),
     request(ENDPOINTS.clients),
     request(ENDPOINTS.employees),
-    request(`${ENDPOINTS.knowledgeSources}?skip=0&take=100`),
+    loadKnowledgeSnapshot(),
     request(ENDPOINTS.jiraSyncStatus),
     request(ENDPOINTS.githubCompany),
     request(ENDPOINTS.identitiesMe),
@@ -198,4 +238,66 @@ export async function getCompanyRoles() {
   const value = unwrapPayload(await request(ENDPOINTS.roles));
   if (Array.isArray(value)) return value;
   return Array.isArray(value?.items) ? value.items : Array.isArray(value?.roles) ? value.roles : [];
+}
+
+// ---- Employees (EmployeeController) -------------------------------------------------------------
+export function updateEmployee(payload) {
+  return request('/api/Employee/update-employee', { method: 'PUT', body: payload });
+}
+export function deleteEmployee(employeeId) {
+  if (!employeeId) throw new Error('An employee ID is required.');
+  return request('/api/Employee/delete-employee', { method: 'DELETE', body: { employeeId } });
+}
+// Role sets are versioned: read the current set (with its 64-char revision), then replace it.
+export async function getEmployeeRoleSet(employeeId) {
+  return unwrapPayload(await request(`/api/employees/${encodeURIComponent(employeeId)}/roles`));
+}
+export function replaceEmployeeRoleSet(employeeId, roleIds, revision) {
+  return request(`/api/employees/${encodeURIComponent(employeeId)}/roles`, { method: 'PUT', body: { roleIds, revision } });
+}
+
+// ---- Project members and Jira mapping (ProjectIntegrationsController) ---------------------------
+export async function getProjectMembers(projectId) {
+  return unwrapArray(await request(`${ENDPOINTS.project(projectId)}/members`));
+}
+export function setProjectMember(projectId, employeeId, role = 'Member') {
+  return request(`${ENDPOINTS.project(projectId)}/members/${encodeURIComponent(employeeId)}?role=${encodeURIComponent(role)}`, { method: 'PUT' });
+}
+export function removeProjectMember(projectId, employeeId) {
+  return request(`${ENDPOINTS.project(projectId)}/members/${encodeURIComponent(employeeId)}`, { method: 'DELETE' });
+}
+export async function getJiraProjectOptions() {
+  const all = [];
+  for (let offset = 0; offset < 10000; offset += 100) {
+    const page = unwrapArray(await request(`${ENDPOINTS.project('jira-options')}?offset=${offset}`));
+    all.push(...page);
+    if (page.length < 100) break;
+  }
+  return all;
+}
+export function mapProjectJira(projectId, jiraProjectId) {
+  return request(ENDPOINTS.projectJira(projectId), { method: 'PUT', body: { jiraProjectId: jiraProjectId || null } });
+}
+
+// ---- Knowledge sources: file upload and project linking -----------------------------------------
+export function uploadMeetingNote(fields, file) {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) if (value !== undefined && value !== null && value !== '') form.append(key, String(value));
+  form.append('file', file);
+  return request(`${ENDPOINTS.knowledgeSources}/upload`, { method: 'POST', body: form, timeoutMs: 60000 });
+}
+export function linkKnowledgeSourceProject(sourceId, projectId) {
+  return request(`${ENDPOINTS.knowledgeSource(sourceId)}/project`, { method: 'PUT', body: { projectId } });
+}
+
+// ---- GitHub activity for a project (GitHubProjectActivityController) ----------------------------
+// kind: 'pull_request' | 'commit'. Pages hold up to 50 items; `nextOffset` is null on the last page.
+export async function getProjectGitHubActivity(projectId, kind = 'pull_request', offset = 0) {
+  const query = `kind=${encodeURIComponent(kind)}&offset=${Number(offset) || 0}`;
+  const payload = unwrapPayload(await request(`${ENDPOINTS.project(projectId)}/github/activity?${query}`)) || {};
+  return {
+    source: payload.source || null,
+    items: Array.isArray(payload.items) ? payload.items : [],
+    nextOffset: Number.isInteger(payload.nextOffset) ? payload.nextOffset : null,
+  };
 }

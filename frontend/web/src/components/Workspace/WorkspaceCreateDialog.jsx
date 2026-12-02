@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
+import { getGitHubRepositories, getJiraProjectOptions } from '../../services/workspaceService.js';
 import './workspace-dialog.css';
 
 const initialValues = {
   clientName: '', email: '', phoneNumber: '',
   name: '', clientId: '', description: '',
   title: '', text: '', projectId: '', meetingMode: 'Online', meetingSourceType: 'ManualNotes', meetingAt: '', expectedVersion: 1,
-  participants: '', draftPoint: '', draftPointType: 'note', discussionPoints: [],
+  participants: '', draftPoint: '', draftPointType: 'note', discussionPoints: [], file: null,
   firstName: '', lastName: '', employeeEmail: '', employeePhone: '', password: '', roleId: '',
   clientStatus: '0', projectStatus: '0',
+  team: [], teamDraftEmployee: '', teamDraftRole: 'Member', jiraProjectId: '', githubRepositoryId: '',
 };
+
+const PROJECT_MEMBER_ROLES = [['Member', 'Member'], ['ProductOwner', 'Product Owner'], ['ProjectManager', 'Project Manager']];
 
 const CLIENT_STATUSES = ['Active', 'Archived', 'Blocked'];
 const PROJECT_STATUSES = ['Not Started', 'In Progress', 'On Hold', 'Completed', 'Cancelled', 'Archived'];
@@ -60,22 +64,58 @@ function buildMeetingSourceText(values) {
   return sections.join('\n\n');
 }
 
-export default function WorkspaceCreateDialog({ mode, clients = [], projects = [], roles = [], initialRecord = null, busy = false, onClose, onSubmit }) {
+export default function WorkspaceCreateDialog({ mode, clients = [], projects = [], roles = [], employees = [], initialRecord = null, busy = false, onClose: closeDialog, onSubmit }) {
   const [values, setValues] = useState(() => ({ ...valuesFor(mode, initialRecord), ...(mode === 'meeting' ? { meetingAt: localDateTimeNow() } : {}) }));
   const [error, setError] = useState('');
+  const hasUnsaved = mode === 'meeting' && Boolean(values.title.trim() || values.text.trim() || values.participants.trim() || values.draftPoint.trim() || values.discussionPoints.length || values.file);
+  const onClose = () => {
+    if (hasUnsaved && !window.confirm('Discard this meeting note? Your unsaved changes will be lost.')) return;
+    closeDialog();
+  };
   const set = (key, value) => setValues((current) => ({ ...current, [key]: value }));
+  // Optional project setup (team, Jira, GitHub) mirrors the mobile creation wizard; options load only when needed.
+  const [setup, setSetup] = useState({ loading: mode === 'project', jira: [], github: [], jiraNote: '', githubNote: '' });
+  useEffect(() => {
+    if (mode !== 'project') return undefined;
+    let active = true;
+    const note = (cause, label) => (cause?.status === 409 || cause?.status === 403 ? `${label} is not connected for this company.` : `${label} options could not be loaded.`);
+    Promise.allSettled([getJiraProjectOptions(), getGitHubRepositories()]).then(([jira, github]) => {
+      if (!active) return;
+      setSetup({
+        loading: false,
+        jira: jira.status === 'fulfilled' ? jira.value : [], github: github.status === 'fulfilled' ? github.value : [],
+        jiraNote: jira.status === 'rejected' ? note(jira.reason, 'Jira') : '', githubNote: github.status === 'rejected' ? note(github.reason, 'GitHub') : '',
+      });
+    });
+    return () => { active = false; };
+  }, [mode]);
+  const addTeamMember = () => {
+    if (!values.teamDraftEmployee) return;
+    setValues((current) => ({
+      ...current,
+      team: [...current.team.filter((member) => member.employeeId !== current.teamDraftEmployee), { employeeId: current.teamDraftEmployee, role: current.teamDraftRole }],
+      teamDraftEmployee: '',
+    }));
+  };
+  const employeeLabel = (employee) => `${employee.firstName ?? employee.FirstName ?? ''} ${employee.lastName ?? employee.LastName ?? ''}`.trim() || (employee.email ?? employee.Email ?? 'Employee');
+  const employeeId = (employee) => String(employee.id ?? employee.Id ?? '');
 
   useEffect(() => {
     const onKeyDown = (event) => { if (event.key === 'Escape' && !busy) onClose(); };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, onClose]);
+  }, [busy, hasUnsaved]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const submit = async (event) => {
     event.preventDefault();
     setError('');
-    if ((mode === 'meeting' || mode === 'meetingVersion') && !values.text.trim() && !values.discussionPoints.length) {
-      setError('Add meeting notes, a transcript, or at least one discussion point.');
+    if (mode === 'meeting' && values.file) {
+      const name = String(values.file.name || '').toLowerCase();
+      if (!/\.(pdf|txt|md)$/.test(name)) { setError('Upload a PDF, TXT or Markdown file.'); return; }
+      if (values.file.size > 5 * 1024 * 1024) { setError('The file must be 5 MiB or smaller.'); return; }
+    }
+    if ((mode === 'meeting' || mode === 'meetingVersion') && !values.text.trim() && !values.discussionPoints.length && !(mode === 'meeting' && values.file)) {
+      setError('Add meeting notes, a transcript, a file, or at least one discussion point.');
       return;
     }
     const meetingPayload = mode === 'meeting' ? { ...values, text: buildMeetingSourceText(values) } : values;
@@ -124,6 +164,24 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
             <label>Description <span>Optional</span><textarea rows="3" maxLength={4000} value={values.description} onChange={(event) => set('description', event.target.value)} placeholder="What is this project about?"/></label>
             {mode === 'projectEdit' && <label>Project status<select required value={values.projectStatus} onChange={(event) => set('projectStatus', event.target.value)}><option value="" disabled>Select a status</option>{PROJECT_STATUSES.map((status, index) => <option key={status} value={index}>{status}</option>)}</select></label>}
             {mode === 'project' && !clients.length && <p className="st-dialog__hint">Create a client first. The Projects API requires a valid client ID.</p>}
+            {mode === 'project' && <>
+              <div className="st-dialog__section-heading"><div><strong>Team</strong><span>Optional · assign people and their project roles now, or later from the project&apos;s Team dialog.</span></div></div>
+              <div className="st-dialog__row">
+                <label>Employee<select value={values.teamDraftEmployee} onChange={(event) => set('teamDraftEmployee', event.target.value)}><option value="">Choose an employee</option>{employees.map((employee) => <option key={employeeId(employee)} value={employeeId(employee)}>{employeeLabel(employee)}</option>)}</select></label>
+                <label>Project role<select value={values.teamDraftRole} onChange={(event) => set('teamDraftRole', event.target.value)}>{PROJECT_MEMBER_ROLES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+              </div>
+              <button type="button" className="st-dialog__cancel" onClick={addTeamMember} disabled={!values.teamDraftEmployee}>Add to team</button>
+              {values.team.length > 0 && <div className="st-dialog__point-list">{values.team.map((member) => {
+                const employee = employees.find((item) => employeeId(item) === member.employeeId);
+                return <div key={member.employeeId} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><span>{employee ? employeeLabel(employee) : member.employeeId} · {PROJECT_MEMBER_ROLES.find(([value]) => value === member.role)?.[1]}</span><button type="button" className="st-dialog__cancel" onClick={() => set('team', values.team.filter((item) => item.employeeId !== member.employeeId))} aria-label="Remove team member">Remove</button></div>;
+              })}</div>}
+              <div className="st-dialog__section-heading"><div><strong>Integrations</strong><span>Optional · you can skip these and connect tools later.</span></div></div>
+              {setup.loading ? <p className="st-dialog__hint">Loading integration options…</p> : <div className="st-dialog__row">
+                <label>Jira project<select value={values.jiraProjectId} onChange={(event) => set('jiraProjectId', event.target.value)} disabled={!setup.jira.length}><option value="">{setup.jira.length ? 'Not linked' : 'Unavailable'}</option>{setup.jira.map((option) => { const id = String(option.jiraProjectId ?? option.JiraProjectId ?? ''); return <option key={id} value={id}>{option.key ?? option.Key} · {option.name ?? option.Name}</option>; })}</select></label>
+                <label>GitHub repository<select value={values.githubRepositoryId} onChange={(event) => set('githubRepositoryId', event.target.value)} disabled={!setup.github.length}><option value="">{setup.github.length ? 'Not linked' : 'Unavailable'}</option>{setup.github.map((repo) => { const id = String(repo.repositoryId ?? repo.RepositoryId ?? ''); return <option key={id} value={id}>{repo.fullName ?? repo.FullName ?? id}</option>; })}</select></label>
+              </div>}
+              {(setup.jiraNote || setup.githubNote) && <p className="st-dialog__hint">{[setup.jiraNote, setup.githubNote].filter(Boolean).join(' ')}</p>}
+            </>}
           </>}
           {mode === 'meeting' && <>
             <label>Meeting title<input required maxLength={200} value={values.title} onChange={(event) => set('title', event.target.value)} placeholder="e.g. Sprint planning" autoFocus/></label>
@@ -136,6 +194,8 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
             <div className="st-dialog__row st-dialog__point-entry"><label>Type<select value={values.draftPointType} onChange={(event) => set('draftPointType', event.target.value)}><option value="note">Note</option><option value="decision">Decision</option><option value="action">Action item</option><option value="blocker">Blocker</option></select></label><label>Discussion point<input maxLength={2000} value={values.draftPoint} onChange={(event) => set('draftPoint', event.target.value)} placeholder="Add one clear point"/></label><button type="button" className="st-dialog__add-point" onClick={() => { const text = values.draftPoint.trim(); if (!text) return; setValues((current) => ({ ...current, discussionPoints: [...current.discussionPoints, { type: current.draftPointType, text }], draftPoint: '', draftPointType: 'note' })); }}>Add point</button></div>
             {!!values.discussionPoints.length && <div className="st-dialog__point-list">{values.discussionPoints.map((point, index) => <div key={`${point.type}-${index}`}><span><em>{point.type === 'action' ? 'ACTION' : point.type.toUpperCase()}</em>{point.text}</span><button type="button" aria-label={`Remove discussion point ${index + 1}`} onClick={() => set('discussionPoints', values.discussionPoints.filter((_, itemIndex) => itemIndex !== index))}>×</button></div>)}</div>}
             <label>{values.meetingSourceType === 'Transcript' ? 'Original transcript' : 'Original meeting notes'} <span>Optional when discussion points are added</span><textarea rows="6" maxLength={256000} value={values.text} onChange={(event) => set('text', event.target.value)} placeholder="Paste the original meeting notes or transcript…"/></label>
+            <label>Or upload a file <span>Optional · PDF, TXT or MD up to 5 MiB</span><input type="file" accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown" onChange={(event) => set('file', event.target.files?.[0] || null)}/></label>
+            {values.file && <p className="st-dialog__hint">The uploaded file is the meeting source. Participants, discussion points and the text above are not sent with a file upload.</p>}
             <p className="st-dialog__hint">Participants and discussion points are included in the source text saved to the Knowledge Sources API. Meeting mode and content input type remain separate fields. Live transcript is reserved for the Live Meeting Agent.</p>
           </>}
           {mode === 'meetingVersion' && <>

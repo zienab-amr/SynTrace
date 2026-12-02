@@ -280,7 +280,7 @@ export async function downloadAIMeetingPdf(sourceId) {
   const send = async () => {
     const token = tokenStore.get();
     return fetch(`${API_BASE_URL}${path}`, {
-      headers: { Accept: 'application/pdf', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      headers: { Accept: 'application/pdf', 'ngrok-skip-browser-warning': 'true', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       credentials: 'omit', cache: 'no-store', redirect: 'error',
     });
   };
