@@ -2,6 +2,8 @@ using SynTrace.Domain.Enums;
 using System.Net;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using SynTrace.Api.Authorization;
+using SynTrace.Application.Contracts.Authorization;
 using Microsoft.AspNetCore.WebUtilities;
 using SynTrace.Application.Contracts.Integrations.GitHub;
 using SynTrace.Infrastructure.Integrations.GitHub;
@@ -17,16 +19,17 @@ public sealed class GitHubOAuthController(
     IConfiguration configuration,
     SynTrace.Domain.Interfaces.IOAuthStateRepository oauthStates) : ControllerBase
 {
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageCompanyConnection)]
     [HttpGet("connect")]
     public Task<IActionResult> ConnectCompany(CancellationToken ct, [FromQuery] string? platform = null) =>
         StartAsync(GitHubConnectMode.InstallCompany, platform, ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageCompanyConnection)]
     [HttpGet("authorize-company")]
     public Task<IActionResult> AuthorizeExistingCompanyInstallation(CancellationToken ct, [FromQuery] string? platform = null) =>
         StartAsync(GitHubConnectMode.ExistingCompanyInstallation, platform, ct);
 
+    [HasPermission(PermissionKeys.GitHub.ConnectPersonal)]
     [HttpGet("connect-employee")]
     public Task<IActionResult> ConnectEmployee(CancellationToken ct, [FromQuery] string? platform = null) =>
         StartAsync(GitHubConnectMode.EmployeeIdentity, platform, ct);
@@ -86,12 +89,12 @@ public sealed class GitHubOAuthController(
             return NoContent();
         }, ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageCompanyConnection)]
     [HttpGet("company")]
     public Task<IActionResult> CompanyStatus(CancellationToken ct) =>
         RunAsync(async () => Ok(await github.CompanyStatusAsync(ct)), ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageCompanyConnection)]
     [HttpDelete("company")]
     public Task<IActionResult> DisconnectCompany(CancellationToken ct) =>
         RunAsync(async () =>
@@ -112,21 +115,22 @@ public sealed class GitHubOAuthController(
             return NoContent();
         }, ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageBindings)]
     [HttpGet("repositories")]
     public Task<IActionResult> Repositories(CancellationToken ct) =>
         RunAsync(async () => Ok(await github.RepositoriesAsync(ct)), ct);
 
+    [HasPermission(PermissionKeys.GitHub.ReadActivity)]
     [HttpGet("projects/{projectId}")]
     public Task<IActionResult> ProjectStatus(string projectId, CancellationToken ct) =>
         RunAsync(async () => Ok(await github.ProjectStatusAsync(projectId, ct)), ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageBindings)]
     [HttpPut("projects/{projectId}/repository")]
     public Task<IActionResult> MapRepository(string projectId, [FromBody] MapGitHubRepository request, CancellationToken ct) =>
         RunAsync(async () => Ok(await github.MapRepositoryAsync(projectId, request.RepositoryId, ct)), ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageBindings)]
     [HttpDelete("projects/{projectId}/repository")]
     public Task<IActionResult> UnmapRepository(string projectId, CancellationToken ct) =>
         RunAsync(async () =>
@@ -135,7 +139,7 @@ public sealed class GitHubOAuthController(
             return NoContent();
         }, ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.Sync)]
     [HttpPost("projects/{projectId}/sync")]
     public Task<IActionResult> ResyncProject(string projectId, CancellationToken ct) =>
         RunAsync(async () =>

@@ -2,6 +2,8 @@ using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using SynTrace.Api.Authorization;
+using SynTrace.Application.Contracts.Authorization;
 using Microsoft.EntityFrameworkCore;
 using SynTrace.Application.Contracts;
 using SynTrace.Domain.Entities.GitHub;
@@ -11,12 +13,13 @@ using SynTrace.Infrastructure.Persistence.Context;
 
 namespace SynTrace.Api.Controllers;
 
-[Authorize]
+[HasPermission(PermissionKeys.GitHub.ReadActivity)]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [ApiController]
 [Route("api/projects/{projectId}/github/activity")]
 public sealed class GitHubProjectActivityController(
     SynTraceDbContext db, ICurrentTenant tenant, ICurrentEmployee employee,
-    ProjectIntegrationAccess access) : ControllerBase
+    ProjectIntegrationAccess access, IEffectivePermissionService permissions) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> List(string projectId, [FromQuery] string kind = "pull_request",
@@ -55,7 +58,12 @@ public sealed class GitHubProjectActivityController(
             return new ActivityItem(item, ReadJiraKeys(item), ReadActorId(item, "authorId"), ReadActorId(item, "mergedById"));
         }).ToList();
 
-        var jiraCloud = await db.JiraConnections.AsNoTracking().Where(x => x.CompanyId == companyId &&
+        var snapshot = await permissions.ResolveCurrentAsync(ct);
+        var canReadJira = snapshot is not null &&
+            string.Equals(snapshot.CompanyId, companyId, StringComparison.Ordinal) &&
+            string.Equals(snapshot.EmployeeId, employee.EmployeeId, StringComparison.Ordinal) &&
+            snapshot.Allows(PermissionKeys.Jira.Read);
+        var jiraCloud = !canReadJira ? null : await db.JiraConnections.AsNoTracking().Where(x => x.CompanyId == companyId &&
                 x.JiraConnectionType == JiraConnectionType.Company && x.status)
             .Select(x => new { x.CloudId, x.SiteUrl }).SingleOrDefaultAsync(ct);
         var keys = items.SelectMany(x => x.JiraKeys).Distinct(StringComparer.Ordinal).ToArray();

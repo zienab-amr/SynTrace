@@ -1,0 +1,65 @@
+using Microsoft.EntityFrameworkCore;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Infrastructure.Persistence.Context;
+
+namespace SynTrace.Infrastructure.Services.Authorization;
+
+// Infrastructure-only reader for identities already established by a trusted caller.
+// Not an authentication mechanism and not exposed by a public endpoint.
+public sealed class EmployeePermissionReader(SynTraceDbContext db)
+{
+    internal async Task<EffectivePermissionSnapshot?> LoadAsync(
+        string companyId, string employeeId, CancellationToken ct)
+    {
+        var assignedRoles =
+            from assignment in db.UserRoles.AsNoTracking()
+            join role in db.Roles.IgnoreQueryFilters().AsNoTracking() on assignment.RoleId equals role.Id
+            where assignment.UserId == employeeId && role.CompanyId == companyId
+            select new { assignment.UserId, RoleId = role.Id, role.Name, role.NormalizedName };
+
+        // One SQL statement preserves employees without roles and roles without claims.
+        // The explicit company joins are required because Identity tables are not tenant-owned query filters.
+        var rows = await (
+            from employee in db.Employees.IgnoreQueryFilters().AsNoTracking()
+            join company in db.Companies.IgnoreQueryFilters().AsNoTracking() on employee.CompanyId equals company.CompanyId
+            where employee.Id == employeeId && employee.CompanyId == companyId
+            join role in assignedRoles on employee.Id equals role.UserId into roleGroup
+            from role in roleGroup.DefaultIfEmpty()
+            join claim in db.RoleClaims.AsNoTracking()
+                on role.RoleId equals claim.RoleId into claimGroup
+            from claim in claimGroup.DefaultIfEmpty()
+            select new
+            {
+                CompanyId = employee.CompanyId,
+                EmployeeId = employee.Id,
+                RoleId = (string?)role.RoleId,
+                RoleName = (string?)role.Name,
+                NormalizedName = (string?)role.NormalizedName,
+                ClaimType = (string?)claim.ClaimType,
+                ClaimValue = (string?)claim.ClaimValue
+            }).ToListAsync(ct);
+
+        if (rows.Count == 0 ||
+            !string.Equals(rows[0].CompanyId, companyId, StringComparison.Ordinal) ||
+            !string.Equals(rows[0].EmployeeId, employeeId, StringComparison.Ordinal))
+            return null;
+
+        var roles = rows.Where(row => row.RoleId is not null)
+            .DistinctBy(row => row.RoleId, StringComparer.Ordinal)
+            .Select(row => new EffectiveEmployeeRole(row.RoleId!, row.RoleName ?? string.Empty))
+            .OrderBy(role => role.Id, StringComparer.Ordinal)
+            .ToArray();
+
+        var isCompanyAdmin = rows.Any(row => row.RoleId is not null &&
+            string.Equals(row.NormalizedName, "ADMIN", StringComparison.Ordinal));
+
+        var permissions = PermissionGrantRules.ResolveEffectiveGrants(
+            isCompanyAdmin,
+            rows.Where(row => row.RoleId is not null)
+                .Select(row => (row.ClaimType, row.ClaimValue)));
+
+        return new EffectivePermissionSnapshot(
+            rows[0].CompanyId, rows[0].EmployeeId, isCompanyAdmin,
+            Array.AsReadOnly(roles), permissions);
+    }
+}

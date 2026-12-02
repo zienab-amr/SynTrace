@@ -4,6 +4,8 @@ using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using SynTrace.Api.Authorization;
+using SynTrace.Application.Contracts.Authorization;
 using Microsoft.AspNetCore.WebUtilities;
 using SynTrace.Application.DTOs.Requests;
 using SynTrace.Application.Exceptions;
@@ -17,6 +19,7 @@ namespace SynTrace_api.Controllers
 {
     [Route("api/integrations/[controller]")]
     [ApiController]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public class JiraController : ControllerBase
     {
         private readonly IMediator _mediator;
@@ -33,7 +36,7 @@ namespace SynTrace_api.Controllers
             _oauthStates = oauthStates;
         }
 
-        [Authorize(Roles = "Admin")]
+        [HasPermission(PermissionKeys.Jira.ManageCompanyConnection)]
         [HttpGet("connect-jira")]
         public async Task<IActionResult> ConnectJira([FromQuery] string? platform = null)
         {
@@ -53,7 +56,7 @@ namespace SynTrace_api.Controllers
             }
         }
 
-        [Authorize]
+        [HasPermission(PermissionKeys.Jira.ConnectPersonal)]
         [HttpGet("connect-employee-jira")]
         public async Task<IActionResult> ConnectEmployeeJira([FromQuery] string? platform = null)
         {
@@ -160,7 +163,7 @@ namespace SynTrace_api.Controllers
             }
         }
 
-        [Authorize(Roles = "Admin")]
+        [HasPermission(PermissionKeys.Jira.ManageCompanyConnection)]
         [HttpGet("pending-company-sites")]
         public async Task<IActionResult> GetPendingCompanySites(
     [FromQuery] string pendingId,
@@ -189,7 +192,7 @@ namespace SynTrace_api.Controllers
             }
         }
 
-        [Authorize(Roles = "Admin")]
+        [HasPermission(PermissionKeys.Jira.ManageCompanyConnection)]
         [HttpPost("complete-company-connection")]
         public async Task<IActionResult> CompleteCompanyConnection(
             [FromBody] CompleteCompanyJiraConnectionRequest request,

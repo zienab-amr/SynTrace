@@ -8,6 +8,8 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SynTrace.Application.Contracts;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Infrastructure.Services.Authorization;
 using SynTrace.Application.Contracts.Integrations.GitHub;
 using SynTrace.Application.Integrations.GitHub;
 using SynTrace.Domain.Entities.GitHub;
@@ -23,6 +25,7 @@ public sealed class GitHubOAuthService(
     ICurrentTenant tenant,
     ICurrentEmployee employee,
     ProjectIntegrationAccess access,
+    EmployeePermissionReader permissionReader,
     GitHubApiClient github,
     IGitHubSyncTrigger sync,
     IOptions<GitHubOAuthOptions> options) : IGitHubOAuthService
@@ -33,7 +36,7 @@ public sealed class GitHubOAuthService(
         var company = tenant.CompanyId;
         var actor = employee.EmployeeId;
         var purpose = mode == GitHubConnectMode.EmployeeIdentity ? OAuthStatePurpose.Employee : OAuthStatePurpose.Company;
-        await EnsureActorAsync(company, actor, purpose, ct);
+        await EnsureLinkGrantAsync(company, actor, purpose, ct);
 
         var installation = mode == GitHubConnectMode.InstallCompany;
         var verifier = installation ? null : GitHubApiClient.Base64Url(RandomNumberGenerator.GetBytes(32));
@@ -64,7 +67,7 @@ public sealed class GitHubOAuthService(
         var flow = await states.TryConsumeAsync(state, IntegrationProvider.GitHub, cancellationToken: ct);
         if (flow is null)
             throw new GitHubIntegrationException("The GitHub linking request expired or has already been used.", 400);
-        await EnsureActorAsync(flow.CompanyId, flow.EmployeeId, flow.Purpose, ct);
+        await EnsureLinkGrantAsync(flow.CompanyId, flow.EmployeeId, flow.Purpose, ct);
 
         if (flow.Purpose == OAuthStatePurpose.Company && setupAction == "request" && string.IsNullOrWhiteSpace(code))
             return new GitHubCallbackResponse("awaiting-approval", null, flow.Platform);
@@ -84,6 +87,7 @@ public sealed class GitHubOAuthService(
                 return new GitHubCallbackResponse("no-eligible-installations", null, flow.Platform);
         }
 
+        await EnsureLinkGrantAsync(flow.CompanyId, flow.EmployeeId, flow.Purpose, ct);
         var proof = GitHubApiClient.Base64Url(RandomNumberGenerator.GetBytes(32));
         var now = DateTime.UtcNow;
         await db.Set<GitHubOAuthCompletion>().Where(x => x.ExpiresAt <= now).ExecuteDeleteAsync(ct);
@@ -132,7 +136,7 @@ public sealed class GitHubOAuthService(
 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var now = DateTime.UtcNow;
-        await EnsureActorAsync(pending.CompanyId, pending.EmployeeId, pending.Purpose, ct);
+        await EnsureLinkGrantAsync(pending.CompanyId, pending.EmployeeId, pending.Purpose, ct);
         var consumed = await db.Set<GitHubOAuthCompletion>()
             .Where(x => x.ProofHash == pending.ProofHash && x.CompanyId == pending.CompanyId &&
                 x.EmployeeId == pending.EmployeeId && x.ExpiresAt > now)
@@ -424,8 +428,17 @@ public sealed class GitHubOAuthService(
             x => x.ProofHash == hash && x.CompanyId == company && x.EmployeeId == actor && x.ExpiresAt > now, ct);
         if (pending is null)
             throw new GitHubIntegrationException("The GitHub confirmation is not available. Start the connection again.", 410);
-        await EnsureActorAsync(company, actor, pending.Purpose, ct);
+        await EnsureLinkGrantAsync(company, actor, pending.Purpose, ct);
         return pending;
+    }
+
+    private async Task EnsureLinkGrantAsync(string company, string actor, OAuthStatePurpose purpose, CancellationToken ct)
+    {
+        var snapshot = await permissionReader.LoadAsync(company, actor, ct);
+        var key = purpose == OAuthStatePurpose.Company
+            ? PermissionKeys.GitHub.ManageCompanyConnection : PermissionKeys.GitHub.ConnectPersonal;
+        if (snapshot is null || !snapshot.Allows(key))
+            throw new GitHubIntegrationException("You do not have permission to make this GitHub connection.", 403);
     }
 
     private async Task EnsureActorAsync(string company, string actor, OAuthStatePurpose purpose, CancellationToken ct)

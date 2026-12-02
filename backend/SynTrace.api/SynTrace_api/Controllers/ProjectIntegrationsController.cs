@@ -99,7 +99,7 @@ public sealed class ProjectIntegrationsController(
     }
 
     [HttpGet("jira-options")]
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Jira.ManageProjectMapping)]
     public async Task<IActionResult> JiraOptions([FromQuery, Range(0, int.MaxValue)] int offset = 0, CancellationToken ct = default)
     {
         var companyId = tenant.CompanyId;
@@ -111,7 +111,7 @@ public sealed class ProjectIntegrationsController(
     }
 
     [HttpPut("{projectId}/jira")]
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Jira.ManageProjectMapping)]
     public async Task<IActionResult> MapJira(string projectId, MapJiraRequest request, CancellationToken ct)
     {
         var companyId = tenant.CompanyId;

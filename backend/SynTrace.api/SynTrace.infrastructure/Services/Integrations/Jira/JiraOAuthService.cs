@@ -1,4 +1,8 @@
 ﻿using System.Net.Http.Json;
+using System.Data;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Infrastructure.Services.Authorization;
+using SynTrace.Infrastructure.Persistence.Context;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.SqlClient;
@@ -35,6 +39,8 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
         private readonly IJiraWebhookRegistrationService _jiraWebhookRegistrationService;
         private readonly IJiraBackfillQueue _backfillQueue;
         private readonly ILogger<JiraOAuthService> _logger;
+        private readonly EmployeePermissionReader _permissionReader;
+        private readonly SynTraceDbContext _db;
 
         private const int PendingConnectionMinutes = 5;
 
@@ -49,7 +55,9 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             IMemoryCache memoryCache,
             IJiraWebhookRegistrationService jiraWebhookRegistrationService,
             IJiraBackfillQueue backfillQueue,
-            ILogger<JiraOAuthService> logger
+            ILogger<JiraOAuthService> logger,
+            EmployeePermissionReader permissionReader,
+            SynTraceDbContext db
             )
         {
             _options = options;
@@ -63,11 +71,14 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             _jiraWebhookRegistrationService = jiraWebhookRegistrationService;
             _backfillQueue = backfillQueue;
             _logger = logger;
+            _permissionReader = permissionReader;
+            _db = db;
         }
 
         public async Task<string> ConnectJira(ClientPlatform platform = ClientPlatform.Flutter)
         {
             var companyId = _currentTenant.CompanyId;
+            await RequireLinkGrantAsync(companyId, _currentEmployee.EmployeeId, OAuthStatePurpose.Company, CancellationToken.None);
             var checkExistingConnection = await _jiraOAuthConnectionRepository.CheckConnection(companyId);
             if(checkExistingConnection)
             {
@@ -100,6 +111,9 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
                     "Invalid, expired, or already-used OAuth state.");
             }
 
+            await RequireLinkGrantAsync(oauthState.CompanyId, oauthState.EmployeeId,
+                oauthState.Purpose, cancellationToken);
+
             var token = await ExchangeCodeForTokenAsync(
                 code, cancellationToken);
 
@@ -123,6 +137,8 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             // Company: wait for the Admin to choose a Site.
             if (oauthState.Purpose == OAuthStatePurpose.Company)
             {
+                await RequireLinkGrantAsync(oauthState.CompanyId, oauthState.EmployeeId,
+                    OAuthStatePurpose.Company, cancellationToken);
                 var pendingId =
                     Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 
@@ -191,7 +207,7 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
                     UpdatedAt = DateTime.UtcNow
                 };
 
-                await SaveConnectionAsync(employeeConnection);
+                await SaveAuthorizedConnectionAsync(employeeConnection, OAuthStatePurpose.Employee, cancellationToken);
 
                 return new JiraOAuthCallbackResponse(
                     false,
@@ -213,6 +229,7 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
         {
             var companyId = _currentTenant.CompanyId;
             var employeeId = _currentEmployee.EmployeeId;
+            await RequireLinkGrantAsync(companyId, employeeId, OAuthStatePurpose.Employee, CancellationToken.None);
 
             var companyConnection =
                 await _jiraOAuthConnectionRepository.GetActiveCompanyConnection(companyId);
@@ -359,7 +376,7 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
                 UpdatedAt = DateTime.UtcNow
             };
 
-            await SaveConnectionAsync(companyConnection);
+            await SaveAuthorizedConnectionAsync(companyConnection, OAuthStatePurpose.Company, cancellationToken);
 
             _memoryCache.Remove(GetPendingCacheKey(pendingId));
 
@@ -374,6 +391,42 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             }
 
             await _backfillQueue.EnqueueAsync(companyConnection.Id, cancellationToken);
+        }
+
+        private async Task RequireLinkGrantAsync(string companyId, string employeeId,
+            OAuthStatePurpose purpose, CancellationToken ct)
+        {
+            var snapshot = await _permissionReader.LoadAsync(companyId, employeeId, ct);
+            var key = purpose == OAuthStatePurpose.Company
+                ? PermissionKeys.Jira.ManageCompanyConnection : PermissionKeys.Jira.ConnectPersonal;
+            if (snapshot is null || !snapshot.Allows(key))
+                throw new RequestFailureException(403, "You do not have permission to make this Jira connection.");
+        }
+
+        private async Task SaveAuthorizedConnectionAsync(JiraConnection connection,
+            OAuthStatePurpose purpose, CancellationToken ct)
+        {
+            try
+            {
+                await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await RequireLinkGrantAsync(connection.CompanyId, connection.ConnectedByEmployeeId, purpose, ct);
+                if (purpose == OAuthStatePurpose.Employee)
+                {
+                    var current = await _jiraOAuthConnectionRepository.GetActiveCompanyConnection(connection.CompanyId);
+                    if (current is null || current.CloudId != connection.CloudId)
+                        throw new RequestFailureException(409, "The company Jira connection changed. Start the connection again.");
+                }
+                await SaveConnectionAsync(connection);
+                await tx.CommitAsync(ct);
+            }
+            catch (DbUpdateException ex) when (ex.GetBaseException() is SqlException { Number: 1205 })
+            {
+                throw new RequestFailureException(409, "Jira connection changed. Start the connection again.");
+            }
+            catch (SqlException ex) when (ex.Number == 1205)
+            {
+                throw new RequestFailureException(409, "Jira connection changed. Start the connection again.");
+            }
         }
 
         private async Task SaveConnectionAsync(JiraConnection connection)
