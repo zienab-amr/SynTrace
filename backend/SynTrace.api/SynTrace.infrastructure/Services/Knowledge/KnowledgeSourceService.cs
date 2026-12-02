@@ -1,4 +1,6 @@
+using System.Data;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SynTrace.Application.Contracts;
@@ -33,7 +35,7 @@ public sealed class KnowledgeSourceService(
 
     private sealed record KindGrants(bool Create, bool ReadPending, bool ReadApproved, bool Edit, bool Approve, bool Delete);
 
-    private sealed record Actor(string Company, string Employee, bool Admin, bool CanReviewClient,
+    private sealed record Actor(string Company, string Employee, bool Admin, bool CanAccessUnlinkedKnowledge,
         EffectivePermissionSnapshot Permissions)
     {
         public KindGrants Grants(KnowledgeSourceKind kind) => kind switch
@@ -154,7 +156,7 @@ public sealed class KnowledgeSourceService(
                     : s.Kind == KnowledgeSourceKind.Requirements && requirements.ReadApproved
                   where s.CompanyId == actor.Company && !s.Withdrawn
                     && clients.Any(c => c.ClientId == s.ClientId)
-                    && (s.ProjectId == null ? actor.CanReviewClient :
+                    && (s.ProjectId == null ? actor.CanAccessUnlinkedKnowledge :
                         scopedProjects.Any(p => p.ProjectId == s.ProjectId && p.ClientId == s.ClientId))
                     && (clientId == null || s.ClientId == clientId)
                     && (projectId == null || s.ProjectId == projectId)
@@ -274,37 +276,70 @@ public sealed class KnowledgeSourceService(
 
     public async Task LinkProjectAsync(Guid id, string projectId, CancellationToken ct)
     {
-        var access = await AccessAsync(id, ct);
-        RequireCurrentWrite(access, access.Grants.Edit, readsPublished: true);
-        var source = access.Source;
-        if (source.ProjectId == projectId)
-            return;
-        if (source.ProjectId is not null)
-            throw Invalid("This source already belongs to a project.");
-        await EnsureScopeAsync(access.Actor, source.ClientId, projectId, ct);
+        if (string.IsNullOrWhiteSpace(projectId) || projectId.Length > 450)
+            throw Invalid("A target project is required.");
 
-        // Client-level approval doesn't make material public to a newly linked project.
-        if (source.PublishedVersion is int published && published == source.CurrentVersion)
+        try
         {
-            var reviewed = await VersionAsync(id, published, ct);
-            reviewed.Status = KnowledgeSourceStatus.AwaitingReview;
-            reviewed.ReviewedAtUtc = null;
-            reviewed.ReviewedByEmployeeId = null;
-            foreach (var evidence in reviewed.Evidence)
-                evidence.Decision = KnowledgeEvidenceDecision.Pending;
+            // Keep the scope checks, source revision change and review invalidation in
+            // one transaction. Concurrent membership changes or approval cannot silently
+            // race the link. No AI/network calls run in this transaction.
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var access = await AccessAsync(id, ct);
+            RequireCurrentWrite(access, access.Grants.Edit, readsPublished: true);
+            var source = access.Source;
+            if (string.Equals(source.ProjectId, projectId, StringComparison.Ordinal))
+            {
+                await transaction.CommitAsync(ct);
+                return;
+            }
+            if (source.ProjectId is not null)
+                throw Invalid("This source already belongs to a project.");
+
+            // An editor must also be allowed to withdraw a prior approval before
+            // changing its visibility boundary. The new project must be accessible,
+            // belong to the same tenant and be associated with the source's client.
+            if (source.PublishedVersion.HasValue)
+                Require(access.Grants.Approve);
+            await EnsureScopeAsync(access.Actor, source.ClientId, projectId, ct);
+
+            var current = await VersionAsync(id, source.CurrentVersion, ct);
+
+            // A client-level publication is never a project-level approval.
+            // Keep the old historical version if a newer revision exists, but clear the
+            // published pointer so neither old evidence nor an older approval can be served.
+            if (current.Status == KnowledgeSourceStatus.Published)
+            {
+                current.Status = KnowledgeSourceStatus.AwaitingReview;
+                current.ReviewedAtUtc = null;
+                current.ReviewedByEmployeeId = null;
+                foreach (var evidence in current.Evidence)
+                    evidence.Decision = KnowledgeEvidenceDecision.Pending;
+            }
+
+            // A claimed extraction used the previous scope. Fence that result and let
+            // the worker claim the source again with the target project context.
+            if (current.Status == KnowledgeSourceStatus.Processing)
+            {
+                current.Status = KnowledgeSourceStatus.PendingExtraction;
+                current.ExtractionLeaseUntilUtc = null;
+                current.ExtractionNotBeforeUtc = null;
+            }
+
+            source.PublishedVersion = null;
+            source.ProjectId = projectId;
+            Touch(source);
+            await SaveAsync(ct);
+            await transaction.CommitAsync(ct);
         }
-        // A claimed extraction used the previous project context. Fence its result.
-        var current = await VersionAsync(id, source.CurrentVersion, ct);
-        if (current.Status == KnowledgeSourceStatus.Processing)
+        catch (DbUpdateException ex) when (ex.GetBaseException() is SqlException { Number: 1205 })
         {
-            current.Status = KnowledgeSourceStatus.PendingExtraction;
-            current.ExtractionLeaseUntilUtc = null;
-            current.ExtractionNotBeforeUtc = null;
+            throw Conflict();
         }
-        source.PublishedVersion = null;
-        source.ProjectId = projectId;
-        Touch(source);
-        await SaveAsync(ct);
+        catch (SqlException ex) when (ex.Number == 1205)
+        {
+            throw Conflict();
+        }
     }
 
     public async Task WithdrawAsync(Guid id, CancellationToken ct)
@@ -490,14 +525,12 @@ public sealed class KnowledgeSourceService(
             !string.Equals(snapshot.EmployeeId, actor, StringComparison.Ordinal))
             throw Forbidden();
 
-        // Preserve the existing pre-project client scope until it has its own explicit
-        // access model (SYNT-1153). These roles confer scope only, never a feature grant.
-        var canReviewClient = snapshot.IsCompanyAdmin || await (from membership in db.UserRoles
-            join role in db.Roles on membership.RoleId equals role.Id
-            where membership.UserId == actor && role.CompanyId == company
-                && (role.NormalizedName == "PRODUCT OWNER" || role.NormalizedName == "PROJECT MANAGER")
-            select role.Id).AnyAsync(ct);
-        return new Actor(company, actor, snapshot.IsCompanyAdmin, canReviewClient, snapshot);
+        // The client model has company ownership, not per-employee client assignments.
+        // This explicit tenant-wide scope grant replaces the former PO/PM-name rule.
+        // Scope alone grants no ability to create, read, edit, approve or withdraw a source.
+        var canAccessUnlinkedKnowledge = snapshot.IsCompanyAdmin ||
+            snapshot.Allows(PermissionKeys.Clients.AccessUnlinkedKnowledge);
+        return new Actor(company, actor, snapshot.IsCompanyAdmin, canAccessUnlinkedKnowledge, snapshot);
     }
 
     private async Task EnsureScopeAsync(Actor actor, string clientId, string? projectId, CancellationToken ct)
@@ -506,13 +539,15 @@ public sealed class KnowledgeSourceService(
             throw Missing();
         if (projectId is null)
         {
-            if (!actor.CanReviewClient)
+            if (!actor.CanAccessUnlinkedKnowledge)
                 throw Forbidden();
             return;
         }
 
         var project = await projects.ReadProjectAsync(actor.Company, actor.Employee, projectId, ct);
-        if (project is null || project.ClientId != clientId)
+        if (project is null ||
+            !string.Equals(project.ProjectId, projectId, StringComparison.Ordinal) ||
+            !string.Equals(project.ClientId, clientId, StringComparison.Ordinal))
             throw Missing();
     }
 
@@ -527,7 +562,7 @@ public sealed class KnowledgeSourceService(
             throw Missing();
         if (source.ProjectId is null)
         {
-            if (!actor.CanReviewClient)
+            if (!actor.CanAccessUnlinkedKnowledge)
                 throw Missing();
         }
         else

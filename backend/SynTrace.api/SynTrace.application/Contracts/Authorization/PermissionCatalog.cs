@@ -30,6 +30,7 @@ public static class PermissionKeys
         public const string Read = "Clients.Read";
         public const string Create = "Clients.Create";
         public const string Update = "Clients.Update";
+        public const string AccessUnlinkedKnowledge = "Clients.AccessUnlinkedKnowledge";
     }
 
     public static class Projects
@@ -121,6 +122,8 @@ public static class PermissionCatalog
         new(PermissionKeys.Clients.Read, "Clients", "Read clients", ClaimType),
         new(PermissionKeys.Clients.Create, "Clients", "Create clients", ClaimType),
         new(PermissionKeys.Clients.Update, "Clients", "Update clients", ClaimType),
+        new(PermissionKeys.Clients.AccessUnlinkedKnowledge, "Clients",
+            "Access pre-project knowledge for clients across this company (also requires source permissions)", ClaimType),
 
         new(PermissionKeys.Projects.Read, "Projects", "Read projects and subscribe to project status", ClaimType),
         new(PermissionKeys.Projects.Create, "Projects", "Create projects", ClaimType),
