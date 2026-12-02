@@ -7,6 +7,7 @@ using SynTrace.Application.Contracts.Repositories;
 using SynTrace.Application.DTOs.Responses;
 using SynTrace.Infrastructure.Options;
 using SynTrace.Domain.Entities.GitHub;
+using SynTrace.Domain.Entities.Knowledge;
 using SynTrace.Infrastructure.Persistence.Context;
 
 namespace SynTrace.Infrastructure.Services.Assistant;
@@ -115,12 +116,17 @@ public sealed class AssistantAccessContextProvider(
                 1, permissionState.Revision, permissionState.Permissions, sourceScopes)
         };
 
-        if (!options.Value.EnableMeetingContract)
-            return new AssistantAccessContext(scope, jiraAccountId, true);
+        // Publication changes include withdrawal and replacement of approved knowledge.
+        // Conservatively invalidate history on any publication change in this company.
+        var publicationRevision = await db.Set<KnowledgePublicationChange>().IgnoreQueryFilters()
+            .Where(change => change.CompanyId == companyId)
+            .MaxAsync(change => (long?)change.Id, ct) ?? 0L;
 
         return new AssistantAccessContext(scope, jiraAccountId, true)
         {
-            HistoryCount = Math.Clamp(options.Value.MeetingHistoryCount, 1, 30)
+            KnowledgePublicationRevision = publicationRevision,
+            HistoryCount = options.Value.EnableMeetingContract
+                ? Math.Clamp(options.Value.MeetingHistoryCount, 1, 30) : 3
         };
     }
 }
