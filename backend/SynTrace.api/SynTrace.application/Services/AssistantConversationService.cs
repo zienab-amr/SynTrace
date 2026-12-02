@@ -88,6 +88,12 @@ public sealed class AssistantConversationService(
         if (transcript is not null && access.Scope.MeetingPermissions?.CanUseMeetingAgent != true)
             throw new RequestFailureException(403, "Meeting agent access is restricted.");
 
+        var canReadHistory = access.Scope.FeatureAuthorization!.EffectivePermissions
+            .Contains(PermissionKeys.Assistant.ReadHistory, StringComparer.Ordinal);
+        if ((conversationId is not null || appendToMessageId is not null ||
+             editedMessageId is not null || quotes.Count > 0) && !canReadHistory)
+            throw new RequestFailureException(403, "Conversation history access is restricted.");
+
         PendingAssistantTurn? pending = null;
         ConversationMessage? message = null;
         Conversation? conversation = null;
@@ -302,7 +308,7 @@ public sealed class AssistantConversationService(
                 throw new RequestFailureException(403, "The referenced message is restricted.");
 
             AssistantHistoryTurn[] turns = [];
-            if (authority.Allows(PermissionKeys.Assistant.ReadHistory))
+            if (canReadHistory)
             {
                 var history = edited is null
                     ? await repository.GetLastMessagesAsync(chat.Id, access.HistoryCount, linked.Token)
@@ -315,7 +321,7 @@ public sealed class AssistantConversationService(
             {
                 // Quoted excerpts must come from currently readable, answered turns in
                 // this conversation. Raw client text is never trusted as history provenance.
-                if (!authority.Allows(PermissionKeys.Assistant.ReadHistory))
+                if (!canReadHistory)
                     throw new RequestFailureException(403, "Conversation history access is restricted.");
                 var readable = (await repository.GetConversationMessagesAsync(chat.Id, linked.Token))
                     .Where(m => m.Status == "answered" &&
@@ -326,6 +332,9 @@ public sealed class AssistantConversationService(
                     m.Answer.Contains(quote, StringComparison.Ordinal))))
                     throw new RequestFailureException(403, "A quoted excerpt is unavailable under current permissions.");
             }
+
+            // Do not dispatch context that became unauthorized during pending-turn registration.
+            await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, linked.Token);
 
             var result = await assistant.AskAsync(questions[^1], companyId, employeeId, access.Scope,
                 correlation, access.JiraAccountId, chat.Id, turns, questions.Take(questions.Count - 1).ToArray(),
@@ -350,21 +359,34 @@ public sealed class AssistantConversationService(
                     root.Status != "pending" || root.CorrelationId != correlation)
                     throw new OperationCanceledException("Superseded AI result", linked.Token);
                 var now = DateTime.UtcNow;
-                root.Answer = result.Answer.Answer;
-                root.Status = "answered";
-                root.LinksJson = AssistantHistoryAuthorization.Store(fingerprint, result.Answer.Links ?? []);
-                // If editing, delete the old tail ONLY with the successful replacement,
-                // within the same SaveChanges transaction. Never delete the pending root.
-                if (edited is not null)
-                {
-                    var suffix = await repository.GetMessagesFromSequenceAsync(chat.Id, edited.SequenceNumber, linked.Token);
-                    repository.RemoveMessages(suffix.Where(m => m.ConversationMessageId != root.ConversationMessageId));
-                }
-                chat.UpdatedAt = now; // RowVersion protects against writes during the AI call.
-                await unitOfWork.SaveChangesAsync(linked.Token);
+                // Authorization and the SQL write must share a short serializable
+                // transaction: a revocation must not slip between the check and save.
+                var committed = await accessProvider.CommitIfCurrentAsync(companyId, employeeId,
+                    fingerprint, async commitCt =>
+                    {
+                        root.Answer = result.Answer.Answer;
+                        root.Status = "answered";
+                        root.LinksJson = AssistantHistoryAuthorization.Store(fingerprint, result.Answer.Links ?? []);
+                        // Delete the old tail only as part of the authorized replacement.
+                        if (edited is not null)
+                        {
+                            var suffix = await repository.GetMessagesFromSequenceAsync(chat.Id, edited.SequenceNumber, commitCt);
+                            repository.RemoveMessages(suffix.Where(m => m.ConversationMessageId != root.ConversationMessageId));
+                        }
+                        chat.UpdatedAt = now;
+                        await unitOfWork.SaveChangesAsync(commitCt);
+                    }, linked.Token);
+
+                if (!committed)
+                    throw new RequestFailureException(403, "Authorization changed while generating the answer.");
+
                 pending.Completed = true;
                 pending.LastTouchedUtc = now;
                 pendingTurns.Discard(pending);
+
+                // A revocation may have committed after the answer transaction.
+                // Do not deliver the payload if the current scope no longer matches.
+                await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, linked.Token);
                 return new AssistantAskResponseDTO(chat.Id, root.ConversationMessageId,
                     result.Answer.Status, result.Answer.Answer, result.Answer.Links ?? [], correlation)
                 {
@@ -393,6 +415,15 @@ public sealed class AssistantConversationService(
             await MarkFailedIfLatestAsync(pending!, root, chat, correlation, revision);
             throw;
         }
+    }
+
+    private async Task RequireUnchangedAuthorityAsync(
+        string companyId, string employeeId, string expectedFingerprint, CancellationToken ct)
+    {
+        var current = await accessProvider.GetForCurrentEmployeeAsync(companyId, employeeId, ct);
+        if (!string.Equals(AssistantHistoryAuthorization.Fingerprint(current),
+                expectedFingerprint, StringComparison.Ordinal))
+            throw new RequestFailureException(403, "Authorization changed while generating the answer.");
     }
 
     private async Task MarkFailedIfLatestAsync(PendingAssistantTurn pending, ConversationMessage root,
