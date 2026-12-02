@@ -3,6 +3,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Knowledge;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Application.Contracts.Meetings;
 using SynTrace.Domain.Entities.Knowledge;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
@@ -19,7 +21,8 @@ public sealed class KnowledgeSourceService(
     SynTraceDbContext db,
     ICurrentTenant tenant,
     ICurrentEmployee employee,
-    ProjectIntegrationAccess projects)
+    ProjectIntegrationAccess projects,
+    IEffectivePermissionService permissions)
 {
     public const int MaxPdfBytes = 5 * 1024 * 1024;
     public const int MaxTextLength = 256_000;
@@ -28,10 +31,47 @@ public sealed class KnowledgeSourceService(
     private DbSet<KnowledgeSourceVersion> Versions => db.Set<KnowledgeSourceVersion>();
     private DbSet<KnowledgePublicationChange> Changes => db.Set<KnowledgePublicationChange>();
 
-    private sealed record Actor(string Company, string Employee, bool Admin, bool CanReviewClient);
-    private sealed record SourceAccess(KnowledgeSource Source, Actor Actor, bool CanReview)
+    private sealed record KindGrants(bool Create, bool ReadPending, bool ReadApproved, bool Edit, bool Approve, bool Delete);
+
+    private sealed record Actor(string Company, string Employee, bool Admin, bool CanReviewClient,
+        EffectivePermissionSnapshot Permissions)
     {
-        public bool CanEdit => CanReview || Source.CreatedByEmployeeId == Actor.Employee;
+        public KindGrants Grants(KnowledgeSourceKind kind) => kind switch
+        {
+            KnowledgeSourceKind.MeetingNotes => new(
+                Permissions.Allows(MeetingPermission.Create), Permissions.Allows(MeetingPermission.ReadPending),
+                Permissions.Allows(MeetingPermission.ReadApproved), Permissions.Allows(MeetingPermission.Edit),
+                Permissions.Allows(MeetingPermission.Approve), Permissions.Allows(MeetingPermission.Delete)),
+            KnowledgeSourceKind.Documentation => new(
+                Permissions.Allows(PermissionKeys.Documentation.Create), Permissions.Allows(PermissionKeys.Documentation.ReadPending),
+                Permissions.Allows(PermissionKeys.Documentation.ReadApproved), Permissions.Allows(PermissionKeys.Documentation.Edit),
+                Permissions.Allows(PermissionKeys.Documentation.Approve), Permissions.Allows(PermissionKeys.Documentation.Delete)),
+            KnowledgeSourceKind.Requirements => new(
+                Permissions.Allows(PermissionKeys.Requirements.Create), Permissions.Allows(PermissionKeys.Requirements.ReadPending),
+                Permissions.Allows(PermissionKeys.Requirements.ReadApproved), Permissions.Allows(PermissionKeys.Requirements.Edit),
+                Permissions.Allows(PermissionKeys.Requirements.Approve), Permissions.Allows(PermissionKeys.Requirements.Delete)),
+            _ => new(false, false, false, false, false, false)
+        };
+    }
+
+    private sealed record SourceAccess(KnowledgeSource Source, Actor Actor)
+    {
+        public KindGrants Grants => Actor.Grants(Source.Kind);
+    }
+
+    private static void Require(bool allowed)
+    {
+        if (!allowed)
+            throw Forbidden();
+    }
+
+    private static void RequireCurrentWrite(SourceAccess access, bool allowed, bool readsPublished = false)
+    {
+        // Write access never substitutes for the appropriate read grants.
+        Require(allowed && access.Grants.ReadPending);
+        if (access.Source.PublishedVersion == access.Source.CurrentVersion ||
+            (readsPublished && access.Source.PublishedVersion.HasValue))
+            Require(access.Grants.ReadApproved);
     }
 
     public async Task<KnowledgeSourceSummary> CreateAsync(CreateKnowledgeSourceRequest request,
@@ -40,6 +80,7 @@ public sealed class KnowledgeSourceService(
         var actor = await GetActorAsync(ct);
         if (!Enum.IsDefined(request.Kind))
             throw Invalid("Choose Documentation, Requirements or MeetingNotes.");
+        Require(actor.Grants(request.Kind).Create);
         await EnsureScopeAsync(actor, request.ClientId, request.ProjectId, ct);
 
         var now = DateTime.UtcNow;
@@ -60,8 +101,7 @@ public sealed class KnowledgeSourceService(
         KnowledgeContent content, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
-        if (!access.CanEdit)
-            throw Forbidden();
+        RequireCurrentWrite(access, access.Grants.Edit);
         var source = access.Source;
         if (source.CurrentVersion != request.ExpectedVersion)
             throw Conflict();
@@ -88,13 +128,31 @@ public sealed class KnowledgeSourceService(
         var toUtc = meetingTo?.ToUniversalTime();
         if (fromUtc.HasValue && toUtc.HasValue && fromUtc.Value >= toUtc.Value)
             throw Invalid("meetingFrom must be earlier than meetingTo.");
+        var meeting = actor.Grants(KnowledgeSourceKind.MeetingNotes);
+        var documentation = actor.Grants(KnowledgeSourceKind.Documentation);
+        var requirements = actor.Grants(KnowledgeSourceKind.Requirements);
+
         var memberships = db.EmployeeProjects.AsNoTracking()
             .Where(x => x.CompanyId == actor.Company && x.EmployeeId == actor.Employee);
-        var reviewerProjects = memberships.Where(x => x.Role.ToUpper() == "PO" || x.Role.ToUpper() == "PM" ||
-            x.Role.ToUpper() == "PRODUCTOWNER" || x.Role.ToUpper() == "PROJECTMANAGER").Select(x => x.ProjectId);
+        var clients = db.Clients.AsNoTracking().Where(c => c.CompanyId == actor.Company);
+        var scopedProjects = db.Projects.AsNoTracking().Where(p => p.CompanyId == actor.Company &&
+            (actor.Admin || memberships.Any(m => m.ProjectId == p.ProjectId)));
+
+        // Choose exactly one visible version per source before applying version filters and pagination.
+        // A published-only reader sees the last approved version, not a newer pending revision.
+        // Pending-only readers never fall back to the published version.
         return await (from s in Sources.AsNoTracking()
                   join v in Versions.AsNoTracking() on s.Id equals v.SourceId
+                  let readPending = s.Kind == KnowledgeSourceKind.MeetingNotes ? meeting.ReadPending
+                    : s.Kind == KnowledgeSourceKind.Documentation ? documentation.ReadPending
+                    : s.Kind == KnowledgeSourceKind.Requirements && requirements.ReadPending
+                  let readApproved = s.Kind == KnowledgeSourceKind.MeetingNotes ? meeting.ReadApproved
+                    : s.Kind == KnowledgeSourceKind.Documentation ? documentation.ReadApproved
+                    : s.Kind == KnowledgeSourceKind.Requirements && requirements.ReadApproved
                   where s.CompanyId == actor.Company && !s.Withdrawn
+                    && clients.Any(c => c.ClientId == s.ClientId)
+                    && (s.ProjectId == null ? actor.CanReviewClient :
+                        scopedProjects.Any(p => p.ProjectId == s.ProjectId && p.ClientId == s.ClientId))
                     && (clientId == null || s.ClientId == clientId)
                     && (projectId == null || s.ProjectId == projectId)
                     && (!kind.HasValue || s.Kind == kind.Value)
@@ -103,11 +161,12 @@ public sealed class KnowledgeSourceService(
                     && (!meetingSourceType.HasValue || v.MeetingSourceType == meetingSourceType.Value)
                     && (!fromUtc.HasValue || v.MeetingAtUtc >= fromUtc.Value)
                     && (!toUtc.HasValue || v.MeetingAtUtc < toUtc.Value)
-                    && (actor.Admin || (actor.CanReviewClient && s.ProjectId == null)
-                        || (s.ProjectId != null && memberships.Any(m => m.ProjectId == s.ProjectId)))
-                    && v.Number == (actor.Admin || (actor.CanReviewClient && s.ProjectId == null) || s.CreatedByEmployeeId == actor.Employee ||
-                        (s.ProjectId != null && reviewerProjects.Contains(s.ProjectId))
-                            ? s.CurrentVersion : s.PublishedVersion)
+                    && ((readPending && v.Number == s.CurrentVersion &&
+                            (s.PublishedVersion == null || v.Number != s.PublishedVersion) &&
+                            v.Status != KnowledgeSourceStatus.Published)
+                        || (readApproved && v.Number == s.PublishedVersion &&
+                            v.Status == KnowledgeSourceStatus.Published &&
+                            (!readPending || s.CurrentVersion == s.PublishedVersion)))
                   orderby s.UpdatedAtUtc descending, s.Id
                   select new KnowledgeSourceSummary(s.Id, s.ClientId, s.ProjectId, s.Kind, v.Title, v.Number,
                       s.PublishedVersion, v.Status, v.MeetingMode, v.MeetingAtUtc, v.MeetingSourceType))
@@ -118,18 +177,34 @@ public sealed class KnowledgeSourceService(
     {
         var access = await AccessAsync(id, ct);
         var source = access.Source;
-        var number = version ?? (access.CanEdit ? source.CurrentVersion : source.PublishedVersion);
-        if (number is null || (!access.CanEdit && number != source.PublishedVersion))
+        var grants = access.Grants;
+        Require(grants.ReadPending || grants.ReadApproved);
+
+        var number = version ?? (grants.ReadPending && source.CurrentVersion != source.PublishedVersion
+            ? source.CurrentVersion : source.PublishedVersion);
+        if (number is null)
             throw Missing();
+
+        // Only the current unpublished version and the currently published version are user-readable.
+        // Historic versions cannot be fetched by guessing a version number.
+        var published = number == source.PublishedVersion;
+        if (published)
+            Require(grants.ReadApproved);
+        else if (number == source.CurrentVersion)
+            Require(grants.ReadPending);
+        else
+            throw Missing();
+
         var entity = await VersionAsync(source.Id, number.Value, ct);
-        return View(source, entity, access.CanEdit);
+        if (published != (entity.Status == KnowledgeSourceStatus.Published))
+            throw Missing();
+        return View(source, entity, canEdit: !published);
     }
 
     public async Task SubmitManualExtractionAsync(Guid id, int version, KnowledgeExtractionRequest request, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
-        if (!access.CanEdit)
-            throw Forbidden();
+        RequireCurrentWrite(access, access.Grants.Edit);
         await SubmitExtractionAsync(access.Source, version, request, ct, isInternal: false);
     }
 
@@ -144,8 +219,7 @@ public sealed class KnowledgeSourceService(
     public async Task ReviewAsync(Guid id, int version, KnowledgeReviewRequest request, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
-        if (!access.CanReview)
-            throw Forbidden();
+        RequireCurrentWrite(access, access.Grants.Approve);
         var source = access.Source;
         var entity = await VersionAsync(id, version, ct);
         if (version != source.CurrentVersion || entity.Status != KnowledgeSourceStatus.AwaitingReview)
@@ -181,8 +255,7 @@ public sealed class KnowledgeSourceService(
     public async Task RetryAsync(Guid id, int version, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
-        if (!access.CanEdit)
-            throw Forbidden();
+        RequireCurrentWrite(access, access.Grants.Edit);
         var entity = await VersionAsync(id, version, ct);
         if (version != access.Source.CurrentVersion || entity.Status != KnowledgeSourceStatus.ExtractionFailed)
             throw Conflict();
@@ -197,8 +270,7 @@ public sealed class KnowledgeSourceService(
     public async Task LinkProjectAsync(Guid id, string projectId, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
-        if (!access.CanEdit)
-            throw Forbidden();
+        RequireCurrentWrite(access, access.Grants.Edit, readsPublished: true);
         var source = access.Source;
         if (source.ProjectId == projectId)
             return;
@@ -234,8 +306,11 @@ public sealed class KnowledgeSourceService(
     {
         var access = await AccessAsync(id, ct);
         var source = access.Source;
-        if (!access.CanEdit || (source.PublishedVersion.HasValue && !access.CanReview))
-            throw Forbidden();
+        Require(access.Grants.Delete);
+        if (source.CurrentVersion != source.PublishedVersion)
+            Require(access.Grants.ReadPending);
+        if (source.PublishedVersion.HasValue)
+            Require(access.Grants.ReadApproved && access.Grants.Approve);
         if (source.PublishedVersion is int published)
             RecordPublication(source, published, removed: true);
         source.Withdrawn = true;
@@ -404,15 +479,20 @@ public sealed class KnowledgeSourceService(
     {
         var company = tenant.CompanyId;
         var actor = employee.EmployeeId;
-        if (!await db.Employees.AnyAsync(e => e.Id == actor && e.CompanyId == company, ct))
+        var snapshot = await permissions.ResolveCurrentAsync(ct);
+        if (snapshot is null ||
+            !string.Equals(snapshot.CompanyId, company, StringComparison.Ordinal) ||
+            !string.Equals(snapshot.EmployeeId, actor, StringComparison.Ordinal))
             throw Forbidden();
-        var admin = await projects.IsCompanyAdminAsync(company, actor, ct);
-        var canReviewClient = admin || await (from membership in db.UserRoles
+
+        // Preserve the existing pre-project client scope until it has its own explicit
+        // access model (SYNT-1153). These roles confer scope only, never a feature grant.
+        var canReviewClient = snapshot.IsCompanyAdmin || await (from membership in db.UserRoles
             join role in db.Roles on membership.RoleId equals role.Id
             where membership.UserId == actor && role.CompanyId == company
                 && (role.NormalizedName == "PRODUCT OWNER" || role.NormalizedName == "PROJECT MANAGER")
             select role.Id).AnyAsync(ct);
-        return new Actor(company, actor, admin, canReviewClient);
+        return new Actor(company, actor, snapshot.IsCompanyAdmin, canReviewClient, snapshot);
     }
 
     private async Task EnsureScopeAsync(Actor actor, string clientId, string? projectId, CancellationToken ct)
@@ -436,14 +516,22 @@ public sealed class KnowledgeSourceService(
         var actor = await GetActorAsync(ct);
         var source = await Sources.SingleOrDefaultAsync(s => s.Id == id && s.CompanyId == actor.Company && !s.Withdrawn, ct)
             ?? throw Missing();
-        if (actor.Admin)
-            return new SourceAccess(source, actor, true);
+        // A feature grant alone is not resource access. Check the actual company/client/project
+        // relation, even for the creator and current administrator.
+        if (!await db.Clients.AnyAsync(c => c.ClientId == source.ClientId && c.CompanyId == actor.Company, ct))
+            throw Missing();
         if (source.ProjectId is null)
-            return actor.CanReviewClient ? new SourceAccess(source, actor, true) : throw Missing();
-        var role = await db.EmployeeProjects.AsNoTracking().Where(x => x.CompanyId == actor.Company
-                && x.ProjectId == source.ProjectId && x.EmployeeId == actor.Employee)
-            .Select(x => x.Role).SingleOrDefaultAsync(ct) ?? throw Missing();
-        return new SourceAccess(source, actor, role.ToUpperInvariant() is "PO" or "PM" or "PRODUCTOWNER" or "PROJECTMANAGER");
+        {
+            if (!actor.CanReviewClient)
+                throw Missing();
+        }
+        else
+        {
+            var project = await projects.ReadProjectAsync(actor.Company, actor.Employee, source.ProjectId, ct);
+            if (project is null || project.ClientId != source.ClientId)
+                throw Missing();
+        }
+        return new SourceAccess(source, actor);
     }
 
     private async Task<KnowledgeSourceVersion> VersionAsync(Guid id, int number, CancellationToken ct) =>
