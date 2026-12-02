@@ -59,6 +59,7 @@ builder.Services.AddHttpClient(AssistantClient.HttpClientName)
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHealthChecks()
     .AddCheck<SqlServerHealthCheck>("sql", tags: ["ready"], timeout: TimeSpan.FromSeconds(4))
+    .AddCheck<RbacReadinessCheck>("rbac", tags: ["ready", "rbac"], timeout: TimeSpan.FromSeconds(8))
     .AddCheck<RabbitMqHealthCheck>("rabbitmq", tags: ["ready"], timeout: TimeSpan.FromSeconds(4));
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<ProjectStatusSubscriptions>();
@@ -153,5 +154,6 @@ app.MapHub<ProjectStatusHub>(ProjectStatusHub.Path, options => options.CloseOnAu
     .RequireCors("ProjectStatusFrontend");
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") }).AllowAnonymous();
+app.MapHealthChecks("/health/rbac", new HealthCheckOptions { Predicate = check => check.Tags.Contains("rbac") }).AllowAnonymous();
 
 app.Run();
