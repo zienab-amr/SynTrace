@@ -4,16 +4,19 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Assistant;
 using SynTrace.Application.Contracts.Auth;
 using SynTrace.Application.Contracts.Integrations.Jira;
+using SynTrace.Application.Contracts.Repositories;
 using SynTrace.Application.Integrations.Jira;
 using SynTrace.Domain.Entities;
 using SynTrace.Domain.Interfaces;
 using SynTrace.Infrastructure.ExternalServices;
 using SynTrace.Infrastructure.Identity;
+using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Integrations.Jira;
 using SynTrace.Infrastructure.Messaging.RabbitMQ;
 using SynTrace.Infrastructure.Messaging.RabbitMQ.Configuration;
@@ -21,8 +24,10 @@ using SynTrace.Infrastructure.Messaging.RabbitMQ.Connections;
 using SynTrace.Infrastructure.Messaging.RabbitMQ.Publishing;
 using SynTrace.Infrastructure.Messaging.RabbitMQ.Topology;
 using SynTrace.Infrastructure.Options;
+using SynTrace.Infrastructure.Persistence;
 using SynTrace.Infrastructure.Persistence.Context;
 using SynTrace.Infrastructure.Repositories;
+using SynTrace.Infrastructure.Services;
 using SynTrace.Infrastructure.Services.Assistant;
 using SynTrace.Infrastructure.Services.Integrations.Jira;
 
@@ -55,6 +60,16 @@ namespace SynTrace.Infrastructure
             })
             .AddJwtBearer(options =>
             {
+                options.Events.OnTokenValidated = JwtSessionValidator.ValidateAsync;
+                options.Events.OnMessageReceived = context =>
+                {
+                    var request = context.HttpContext.Request;
+                    if (request.Path == "/hubs/project-status" &&
+                        string.IsNullOrWhiteSpace(request.Headers.Authorization) &&
+                        request.Query.TryGetValue("access_token", out var token) && token.Count == 1)
+                        context.Token = token[0];
+                    return Task.CompletedTask;
+                };
                 options.TokenValidationParameters = new TokenValidationParameters
                 {
                     ValidateIssuer = true,
@@ -100,10 +115,34 @@ namespace SynTrace.Infrastructure
             services.AddScoped<ICurrentEmployee, CurrentEmployee>();
             services.AddScoped<ICurrentRole, CurrentRole>();
             services.AddScoped<ITenantValidator, TenantValidator>();
+            services.RemoveAll<IRoleValidator<Role>>();
+
+            services.AddScoped<IRoleValidator<Role>, TenantRoleValidator>();
 
             //Repositories
             services.AddScoped<IEmployeeRepository, EmployeeRepository>();
             services.AddScoped<IJiraOAuthConnectionRepository, JiraOAuthConnectionRepository>();
+            services.AddScoped<IOAuthStateRepository, OAuthStateRepository>();
+            services.AddGitHubOAuth(configuration);
+            services.AddGitHubSync(configuration, runWorker: false);
+            services.AddGitHubMessaging(configuration, runBackgroundJobs: false);
+            services.AddScoped<ProjectIntegrationAccess>();
+            services.AddScoped<SynTrace.Application.Contracts.Authorization.IEffectivePermissionService,
+                SynTrace.Infrastructure.Services.Authorization.EffectivePermissionService>();
+
+
+            services.AddScoped<IUnitOfWork, UnitOfWork>();
+            services.AddScoped<IConversationRepository, ConversationRepository>();
+            services.AddScoped<SynTrace.Application.Contracts.Knowledge.IKnowledgeCompanyRepository,
+                KnowledgeCompanyRepository>();
+            services.AddScoped<IEmployeeIdentityLookupRepository, EmployeeIdentityLookupRepository>();
+            services.AddScoped<IAssistantAccessContextProvider, AssistantAccessContextProvider>();
+            services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingPermissionService,
+                SynTrace.Infrastructure.Services.Meetings.MeetingPermissionService>();
+            services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingGateway,
+                SynTrace.Infrastructure.Services.Meetings.MeetingGateway>();
+            services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingDraftPublisher,
+                SynTrace.Infrastructure.Services.Meetings.MeetingDraftPublisher>();
 
             //Http Client
             services.AddHttpClient();
@@ -111,6 +150,9 @@ namespace SynTrace.Infrastructure
             //AI service
             services.Configure<AiServiceOptions>(configuration.GetSection(AiServiceOptions.SectionName));
             services.AddScoped<IAssistantClient, AssistantClient>();
+
+            services.AddScoped<IClientService, ClientService>();
+            services.AddScoped<IClientRepository, ClientRepository>();
 
             //RabbitMQ Service
             services.AddRabbitMqInfrastructure(options =>

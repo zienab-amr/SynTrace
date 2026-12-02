@@ -1,292 +1,144 @@
 import 'package:flutter/material.dart';
-import 'package:syntrace/core/models/project_model.dart';
-import 'package:syntrace/core/models/user_model.dart';
-import 'package:syntrace/core/theme/app_colors.dart';
-import 'package:syntrace/features/projects/data/mock_projects.dart';
-import 'package:syntrace/shared/widgets/risk_badge.dart';
-import 'package:syntrace/shared/widgets/team_avatars.dart';
 
-/// ═══════════════════════════════════════════════════════════
-/// ProjectCard
-/// ═══════════════════════════════════════════════════════════
-class ProjectCard extends StatefulWidget {
-  final ProjectModel project;
-  final ProjectStats? stats;
-  final List<UserModel> members;
+import 'package:syntrace/shared/widgets/design_system/design_system.dart';
+
+import '../../data/models/project_api_model.dart';
+
+class ProjectCard extends StatelessWidget {
+  final ProjectApiModel project;
   final VoidCallback? onTap;
 
-  const ProjectCard({
-    super.key,
-    required this.project,
-    this.stats,
-    this.members = const [],
-    this.onTap,
-  });
-
-  @override
-  State<ProjectCard> createState() => _ProjectCardState();
-}
-
-class _ProjectCardState extends State<ProjectCard> {
-  bool _isHovered = false;
+  const ProjectCard({super.key, required this.project, this.onTap});
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final onSurface = theme.colorScheme.onSurface;
-    final muted = onSurface.withOpacity(0.5);
+    final scheme = theme.colorScheme;
+    final description = project.description?.trim() ?? '';
 
-    final project = widget.project;
-    final stats = widget.stats;
-    final members = widget.members;
-
-    return MouseRegion(
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      cursor: SystemMouseCursors.click,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOut,
-        transform: Matrix4.identity()..scale(_isHovered ? 1.015 : 1.0),
-        transformAlignment: Alignment.center,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: _isHovered
-              ? [
-                  BoxShadow(
-                    color: AppColors.primary.withOpacity(0.15),
-                    blurRadius: 20,
-                    spreadRadius: 2,
-                  ),
-                ]
-              : [],
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: widget.onTap,
-            borderRadius: BorderRadius.circular(16),
-            child: Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surface,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: _isHovered
-                      ? AppColors.primary.withOpacity(0.5)
-                      : theme.dividerColor.withOpacity(0.5),
-                  width: 1,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // ─── Header: Title + Risk ───
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              project.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: onSurface,
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              project.description ?? '',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: muted, fontSize: 12),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (stats != null) ...[
-                        const SizedBox(width: 8),
-                        RiskBadge(level: _mapRisk(stats.risk)),
-                      ],
-                    ],
-                  ),
-
-                  const SizedBox(height: 16),
-
-                  // ─── Sprint + Progress ───
-                  if (stats != null) ...[
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            'Sprint ${project.currentSprint} of ${project.totalSprints} · ${_formatDate(project.sprintEnd)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: muted, fontSize: 12),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '${(stats.progress * 100).toInt()}%',
-                          style: TextStyle(
-                            color: stats.progress > 0.5
-                                ? AppColors.secondary
-                                : AppColors.warning,
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: stats.progress,
-                        minHeight: 4,
-                        backgroundColor: theme.dividerColor,
-                        valueColor: AlwaysStoppedAnimation(
-                          stats.progress > 0.5
-                              ? AppColors.secondary
-                              : AppColors.warning,
-                        ),
-                      ),
-                    ),
-                  ],
-
-                  const SizedBox(height: 16),
-
-                  // ─── Stats Row ───
-                  if (stats != null) ...[
-                    Row(
-                      children: [
-                        _StatItem(
-                          label: 'Health',
-                          value: '${stats.healthPercent}%',
-                          color: stats.healthPercent > 80
-                              ? AppColors.secondary
-                              : stats.healthPercent > 60
-                              ? AppColors.warning
-                              : AppColors.error,
-                        ),
-                        _StatItem(
-                          label: 'Tasks',
-                          value: '${stats.openTasks}',
-                          color: AppColors.primary,
-                        ),
-                        _StatItem(
-                          label: 'Blocked',
-                          value: '${stats.blockedTasks}',
-                          color: AppColors.error,
-                        ),
-                        _StatItem(
-                          label: 'PRs',
-                          value: '${stats.pullRequests}',
-                          color: AppColors.primaryLight,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                  ],
-
-                  // ─── Team + Commits ───
-                  Row(
-                    children: [
-                      if (members.isNotEmpty)
-                        TeamAvatars(users: members, maxVisible: 3, size: 32),
-                      const Spacer(),
-                      if (stats != null)
-                        Text(
-                          '${stats.commitsCount} commits',
-                          style: TextStyle(color: muted, fontSize: 11),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ═══════════════════════════════════════════════════════
-  // Helpers
-  // ═══════════════════════════════════════════════════════
-  RiskLevel _mapRisk(ProjectRisk risk) {
-    return switch (risk) {
-      ProjectRisk.high => RiskLevel.high,
-      ProjectRisk.medium => RiskLevel.medium,
-      ProjectRisk.low => RiskLevel.low,
-    };
-  }
-
-  String _formatDate(DateTime? date) {
-    if (date == null) return '-';
-    final months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
-    return 'ends ${date.day} ${months[date.month - 1]}';
-  }
-}
-
-// ═══════════════════════════════════════════════════════════
-// Stat Item
-// ═══════════════════════════════════════════════════════════
-class _StatItem extends StatelessWidget {
-  final String label;
-  final String value;
-  final Color color;
-
-  const _StatItem({
-    required this.label,
-    required this.value,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Expanded(
+    return AppCard(
+      onTap: onTap,
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Row(
+            children: [
+              const _ProjectIcon(),
+              const Spacer(),
+              _ProjectStatusBadge(status: project.status),
+            ],
+          ),
+          const SizedBox(height: 18),
           Text(
-            label,
-            style: TextStyle(
-              color: theme.colorScheme.onSurface.withOpacity(0.4),
-              fontSize: 10,
+            project.name,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 8),
           Text(
-            value,
-            style: TextStyle(
-              color: color,
-              fontSize: 15,
-              fontWeight: FontWeight.bold,
+            description.isEmpty ? 'No description provided.' : description,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+              height: 1.5,
             ),
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _ProjectIntegration(isLinked: project.hasJiraProject),
+              ),
+              Icon(
+                Icons.arrow_forward_rounded,
+                size: 18,
+                color: scheme.primary,
+              ),
+            ],
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ProjectIcon extends StatelessWidget {
+  const _ProjectIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return Container(
+      width: 46,
+      height: 46,
+      decoration: BoxDecoration(
+        color: scheme.primary.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.15)),
+      ),
+      child: Icon(Icons.folder_copy_outlined, color: scheme.primary, size: 23),
+    );
+  }
+}
+
+class _ProjectStatusBadge extends StatelessWidget {
+  final ProjectApiStatus? status;
+
+  const _ProjectStatusBadge({required this.status});
+
+  @override
+  Widget build(BuildContext context) {
+    final tone = switch (status) {
+      ProjectApiStatus.inProgress => AppStatusTone.info,
+      ProjectApiStatus.completed => AppStatusTone.success,
+      ProjectApiStatus.onHold => AppStatusTone.warning,
+      ProjectApiStatus.cancelled => AppStatusTone.error,
+      _ => AppStatusTone.neutral,
+    };
+
+    return AppStatusBadge(
+      label: status?.label ?? 'Status unavailable',
+      tone: tone,
+    );
+  }
+}
+
+class _ProjectIntegration extends StatelessWidget {
+  final bool isLinked;
+
+  const _ProjectIntegration({required this.isLinked});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Row(
+      children: [
+        Icon(
+          isLinked ? Icons.link_rounded : Icons.link_off_rounded,
+          size: 18,
+          color: isLinked ? scheme.primary : scheme.onSurfaceVariant,
+        ),
+        const SizedBox(width: 7),
+        Flexible(
+          child: Text(
+            isLinked ? 'Jira linked' : 'Jira not linked',
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: isLinked ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

@@ -46,17 +46,18 @@ public sealed class JiraWebhookRegistrationService : IJiraWebhookRegistrationSer
         var connection = await _db.JiraConnections.SingleOrDefaultAsync(c => c.Id == connectionId && c.status, cancellationToken)
             ?? throw new InvalidOperationException("Active Jira connection was not found.");
 
-        // Drop the previous registration (best effort) so we never accumulate duplicate webhooks.
+        // Remove the known previous registration before rotating its callback secret.
         if (connection.WebhookId is { } oldId)
         {
             try
             {
-                using var _ = await _api.SendAsync(connectionId, HttpMethod.Delete, "/rest/api/3/webhook",
+                using var _ = await SendRegistrationRequestAsync(connectionId, HttpMethod.Delete, "/rest/api/3/webhook",
                     new { webhookIds = new[] { oldId } }, cancellationToken);
             }
-            catch (HttpRequestException ex)
+            catch (InvalidOperationException)
             {
-                _logger.LogWarning(ex, "Could not delete old Jira webhook {WebhookId}; continuing.", oldId);
+                _logger.LogWarning("Could not delete old Jira webhook {WebhookId}; registration will not continue.", oldId);
+                throw;
             }
         }
 
@@ -76,25 +77,21 @@ public sealed class JiraWebhookRegistrationService : IJiraWebhookRegistrationSer
             webhooks = new[] { new { events = SupportedEvents, jqlFilter = jql } }
         };
 
-        using var document = await _api.SendAsync(connectionId, HttpMethod.Post, "/rest/api/3/webhook", body, cancellationToken)
-            ?? throw new InvalidOperationException("Jira returned an empty webhook registration response.");
-
-        var root = document.RootElement;
-        if (!root.TryGetProperty("webhookRegistrationResult", out var results) || results.GetArrayLength() == 0)
-            throw new InvalidOperationException("Jira returned an unexpected webhook registration response.");
-
-        var registration = results[0];
-
-        if (registration.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0)
+        // A restored/new database may have lost the local webhook ID, while Jira still
+        // owns the registration for the previous connection URL. Retry once after a
+        // narrowly scoped recovery; never delete registrations for another live tenant.
+        var result = await RegisterOnceAsync(connectionId, body, cancellationToken);
+        if (result.Id is null && result.ConflictingUrl is { } conflict &&
+            await RemoveOrphanedWebhookAsync(connectionId, baseUri, conflict, cancellationToken))
         {
-            var messages = string.Join(", ", errors.EnumerateArray().Select(x => x.GetString()));
-            throw new InvalidOperationException($"Jira rejected webhook registration: {messages}");
+            result = await RegisterOnceAsync(connectionId, body, cancellationToken);
         }
 
-        if (!registration.TryGetProperty("createdWebhookId", out var idElement))
-            throw new InvalidOperationException("Jira did not return a created webhook ID.");
+        var webhookId = result.Id ?? throw new InvalidOperationException(
+            result.ConflictingUrl is not null
+                ? "Jira has a conflicting webhook URL. No unverified registration was removed."
+                : "Jira rejected webhook registration. Check the app permissions and supported events.");
 
-        var webhookId = idElement.GetInt64();
         var expires = DateTime.UtcNow.AddDays(30);
 
         connection.WebhookId = webhookId;
@@ -107,6 +104,122 @@ public sealed class JiraWebhookRegistrationService : IJiraWebhookRegistrationSer
             webhookId, connectionId, projectKeys.Count);
 
         return new JiraWebhookRegistration(webhookId, expires);
+    }
+
+    private async Task<(long? Id, string? ConflictingUrl)> RegisterOnceAsync(
+        string connectionId, object body, CancellationToken ct)
+    {
+        using var document = await SendRegistrationRequestAsync(connectionId, HttpMethod.Post,
+            "/rest/api/3/webhook", body, ct)
+            ?? throw new InvalidOperationException("Jira returned an empty webhook registration response.");
+
+        var root = document.RootElement;
+        var results = root.ValueKind == JsonValueKind.Array ? root : root.Arr("webhookRegistrationResult");
+        if (results is not { } array || array.GetArrayLength() != 1)
+            throw new InvalidOperationException("Jira returned an unexpected webhook registration response.");
+
+        var registration = array[0];
+        if (registration.Arr("errors") is { } errors && errors.GetArrayLength() > 0)
+        {
+            const string conflictPrefix = "Only a single URL per user is allowed to be registered via REST API.";
+            const string urlMarker = "The currently used URL:";
+            foreach (var error in errors.EnumerateArray())
+            {
+                var message = error.ValueKind == JsonValueKind.String ? error.GetString() : null;
+                if (message is null || !message.StartsWith(conflictPrefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var marker = message.IndexOf(urlMarker, StringComparison.OrdinalIgnoreCase);
+                if (marker >= 0)
+                    return (null, message[(marker + urlMarker.Length)..].Trim());
+            }
+            // Provider errors may contain the callback query secret. Do not log or
+            // propagate raw response text to the API, maintenance logs or monitoring.
+            _logger.LogWarning("Jira rejected webhook registration for connection {ConnectionId}.", connectionId);
+            return (null, null);
+        }
+
+        if (registration.Long("createdWebhookId") is not long id || id <= 0)
+            throw new InvalidOperationException("Jira did not return a valid created webhook ID.");
+        return (id, null);
+    }
+
+    private async Task<bool> RemoveOrphanedWebhookAsync(
+        string connectionId, Uri baseUri, string conflict, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(conflict, UriKind.Absolute, out var oldUrl) ||
+            oldUrl.Scheme != Uri.UriSchemeHttps ||
+            !string.Equals(oldUrl.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) ||
+            oldUrl.Port != baseUri.Port || oldUrl.UserInfo.Length != 0 || oldUrl.Fragment.Length != 0)
+            return false;
+
+        var prefix = baseUri.AbsolutePath.TrimEnd('/') + "/api/integrations/jira/webhook/";
+        if (!oldUrl.AbsolutePath.StartsWith(prefix, StringComparison.Ordinal))
+            return false;
+        var oldConnectionId = oldUrl.AbsolutePath[prefix.Length..];
+        // Exact OAuth callback path only: /admin and arbitrary external URLs are excluded.
+        if (!Guid.TryParseExact(oldConnectionId, "D", out _) ||
+            string.Equals(oldConnectionId, connectionId, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        // Query across tenants. Any existing connection record (even inactive) is
+        // left alone: this recovery is only for a genuinely missing old connection.
+        if (await _db.JiraConnections.IgnoreQueryFilters().AnyAsync(c => c.Id == oldConnectionId, ct))
+            return false;
+
+        var ids = new HashSet<long>();
+        for (var startAt = 0; ;)
+        {
+            using var doc = await SendRegistrationRequestAsync(connectionId, HttpMethod.Get,
+                $"/rest/api/3/webhook?startAt={startAt}&maxResults=100", null, ct);
+            if (doc is null || doc.RootElement.Arr("values") is not { } values)
+                return false;
+
+            var count = values.GetArrayLength();
+            foreach (var item in values.EnumerateArray())
+            {
+                if (item.Long("id") is long id && id > 0 &&
+                    Uri.TryCreate(item.Str("url"), UriKind.Absolute, out var registeredUrl) &&
+                    string.Equals(registeredUrl.AbsoluteUri, oldUrl.AbsoluteUri, StringComparison.Ordinal))
+                    ids.Add(id);
+            }
+            if (doc.RootElement.Bool("isLast") == true ||
+                (doc.RootElement.Bool("isLast") is null && (count < 100 ||
+                    doc.RootElement.Long("total") is long total && startAt + count >= total)))
+                break;
+            if (count == 0)
+                return false;
+            startAt += count;
+        }
+
+        // Never guess a webhook ID from the response text or delete all app webhooks.
+        if (ids.Count == 0 ||
+            await _db.JiraConnections.IgnoreQueryFilters().AnyAsync(c =>
+                c.Id == oldConnectionId || (c.WebhookId.HasValue && ids.Contains(c.WebhookId.Value)), ct) ||
+            !await _db.JiraConnections.IgnoreQueryFilters().AnyAsync(c => c.Id == connectionId && c.status, ct))
+            return false;
+
+        using var deleteResponse = await SendRegistrationRequestAsync(connectionId, HttpMethod.Delete,
+            "/rest/api/3/webhook", new { webhookIds = ids.ToArray() }, ct);
+        _logger.LogInformation("Removed {Count} orphaned Jira OAuth webhooks for missing connection {OldConnectionId}.",
+            ids.Count, oldConnectionId);
+        return true;
+    }
+
+    private async Task<JsonDocument?> SendRegistrationRequestAsync(
+        string connectionId, HttpMethod method, string path, object? body, CancellationToken ct)
+    {
+        try
+        {
+            return await _api.SendAsync(connectionId, method, path, body, ct);
+        }
+        catch (HttpRequestException ex)
+        {
+            // Jira may echo the secret-bearing callback URL in its error response.
+            // Keep only the status; deliberately do not retain the original exception.
+            _logger.LogWarning("Jira webhook management request {Method} failed with HTTP status {StatusCode}.",
+                method.Method, ex.StatusCode);
+            throw new InvalidOperationException("Jira webhook management request failed.");
+        }
     }
 
     public async Task<bool> RefreshAsync(string connectionId, CancellationToken cancellationToken = default)

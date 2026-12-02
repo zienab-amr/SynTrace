@@ -1,15 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:syntrace/core/models/project_model.dart';
+import 'package:syntrace/features/projects/data/models/project_api_model.dart';
 import 'package:syntrace/features/projects/presentation/widgets/project_card.dart';
 
 void main() {
-  testWidgets('ProjectCard displays project name and description', (WidgetTester tester) async {
-    const project = ProjectModel(
+  testWidgets('ProjectCard displays project name and description', (
+    WidgetTester tester,
+  ) async {
+    const project = ProjectApiModel(
       id: 'p1',
       name: 'ERP Platform',
       description: 'Main system',
-      status: ProjectStatus.active,
+      clientId: 'c1',
+      status: ProjectApiStatus.inProgress,
     );
 
     await tester.pumpWidget(
@@ -20,5 +23,7 @@ void main() {
 
     expect(find.text('ERP Platform'), findsOneWidget);
     expect(find.text('Main system'), findsOneWidget);
+    expect(find.text('In Progress'), findsOneWidget);
+    expect(find.text('Jira not linked'), findsOneWidget);
   });
 }

@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:syntrace/core/theme/app_colors.dart';
 
 class SidebarItem extends StatelessWidget {
   final IconData icon;
@@ -19,13 +18,14 @@ class SidebarItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final currentPath = GoRouterState.of(context).uri.path;
-    final isActive = currentPath == route;
+    final isActive = currentPath == route || currentPath.startsWith('$route/');
+    final colors = Theme.of(context).colorScheme;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       child: Material(
         color: isActive
-            ? AppColors.primary.withOpacity(0.15)
+            ? colors.primaryContainer
             : Colors.transparent,
         borderRadius: BorderRadius.circular(10),
         child: InkWell(
@@ -39,8 +39,7 @@ class SidebarItem extends StatelessWidget {
                   icon,
                   size: 20,
                   color: isActive
-                      ? AppColors.primary
-                      : AppColors.textSecondaryDark,
+                      ? colors.onPrimaryContainer : colors.onSurfaceVariant,
                 ),
                 if (!isCollapsed) ...[
                   const SizedBox(width: 12),
@@ -50,10 +49,10 @@ class SidebarItem extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: isActive
-                            ? AppColors.textPrimaryDark
-                            : AppColors.textSecondaryDark,
-                        fontWeight:
-                            isActive ? FontWeight.w600 : FontWeight.normal,
+                            ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+                        fontWeight: isActive
+                            ? FontWeight.w600
+                            : FontWeight.normal,
                       ),
                     ),
                   ),

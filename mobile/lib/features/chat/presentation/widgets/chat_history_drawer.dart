@@ -7,6 +7,7 @@ class ChatHistoryPanel extends StatelessWidget {
   final String? selectedId;
   final VoidCallback onNewChat;
   final Function(ChatSession) onSessionTap;
+  final ValueChanged<ChatSession>? onDelete;
 
   const ChatHistoryPanel({
     super.key,
@@ -14,6 +15,7 @@ class ChatHistoryPanel extends StatelessWidget {
     this.selectedId,
     required this.onNewChat,
     required this.onSessionTap,
+    this.onDelete,
   });
 
   @override
@@ -52,7 +54,7 @@ class ChatHistoryPanel extends StatelessWidget {
                 Text(
                   'RECENT CHATS',
                   style: TextStyle(
-                    color: theme.colorScheme.onSurface.withOpacity(0.5),
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 1.2,
@@ -74,7 +76,7 @@ class ChatHistoryPanel extends StatelessWidget {
                   padding: const EdgeInsets.only(bottom: 2),
                   child: Material(
                     color: isSelected
-                        ? AppColors.primary.withOpacity(0.12)
+                        ? AppColors.primary.withValues(alpha: 0.12)
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(10),
                     child: InkWell(
@@ -85,7 +87,9 @@ class ChatHistoryPanel extends StatelessWidget {
                           horizontal: 12,
                           vertical: 10,
                         ),
-                        child: Column(
+                        child: Row(
+                          children: [
+                            Expanded(child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
@@ -108,11 +112,20 @@ class ChatHistoryPanel extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: theme.colorScheme.onSurface
-                                    .withOpacity(0.4),
+                                color: theme.colorScheme.onSurface.withValues(
+                                  alpha: 0.4,
+                                ),
                                 fontSize: 11,
                               ),
                             ),
+                          ],
+                            )),
+                            if (onDelete != null)
+                              IconButton(
+                                tooltip: 'Delete chat',
+                                icon: const Icon(Icons.delete_outline, size: 19),
+                                onPressed: () => onDelete!(session),
+                              ),
                           ],
                         ),
                       ),

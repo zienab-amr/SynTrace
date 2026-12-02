@@ -1,0 +1,376 @@
+/*
+ * SynTrace motion system
+ * One timing scale, no fill-forward transforms on interactive elements.
+ * Most motion is opacity + the individual `translate` property so hover
+ * transforms remain free to respond after an entrance animation completes.
+ */
+:root {
+  --st-motion-ease: cubic-bezier(.22, 1, .36, 1);
+  --st-motion-ease-emphasis: cubic-bezier(.16, 1, .3, 1);
+  --st-motion-fast: 150ms;
+  --st-motion-hover: 210ms;
+  --st-motion-surface: 300ms;
+  --st-motion-layout: 380ms;
+  --st-motion-theme: 420ms;
+  --st-motion-theme-ease: cubic-bezier(.65, 0, .35, 1);
+}
+
+html { scroll-behavior: smooth; }
+
+/* Interpolable theme tokens keep one coherent cross-fade without animating
+   hundreds of child nodes independently. */
+@property --st-bg { syntax: "<color>"; inherits: true; initial-value: #071329; }
+@property --st-bg-2 { syntax: "<color>"; inherits: true; initial-value: #0a1a38; }
+@property --st-surface { syntax: "<color>"; inherits: true; initial-value: rgba(14,32,62,.72); }
+@property --st-surface-solid { syntax: "<color>"; inherits: true; initial-value: #0e203e; }
+@property --st-input { syntax: "<color>"; inherits: true; initial-value: rgba(3,13,29,.5); }
+@property --st-text { syntax: "<color>"; inherits: true; initial-value: #f0f7ff; }
+@property --st-text-2 { syntax: "<color>"; inherits: true; initial-value: #aebbd0; }
+@property --st-text-3 { syntax: "<color>"; inherits: true; initial-value: #8093ad; }
+@property --st-border { syntax: "<color>"; inherits: true; initial-value: rgba(177,201,232,.2); }
+@property --st-border-strong { syntax: "<color>"; inherits: true; initial-value: rgba(177,201,232,.36); }
+@property --st-accent { syntax: "<color>"; inherits: true; initial-value: #31b9ff; }
+@property --st-accent-2 { syntax: "<color>"; inherits: true; initial-value: #20dda8; }
+@property --st-accent-text { syntax: "<color>"; inherits: true; initial-value: #31b9ff; }
+@property --st-on-accent { syntax: "<color>"; inherits: true; initial-value: #06152b; }
+@property --st-danger { syntax: "<color>"; inherits: true; initial-value: #ff8a8a; }
+@property --st-danger-bg { syntax: "<color>"; inherits: true; initial-value: rgba(255,107,107,.1); }
+@property --st-grid { syntax: "<color>"; inherits: true; initial-value: rgba(255,255,255,.03); }
+@property --st-glow-1 { syntax: "<color>"; inherits: true; initial-value: rgba(49,185,255,.16); }
+@property --st-glow-2 { syntax: "<color>"; inherits: true; initial-value: rgba(32,221,168,.11); }
+@property --st-ws-bg { syntax: "<color>"; inherits: true; initial-value: #071329; }
+@property --st-ws-bg-2 { syntax: "<color>"; inherits: true; initial-value: #0a1a33; }
+@property --st-ws-panel { syntax: "<color>"; inherits: true; initial-value: #0e203e; }
+@property --st-ws-panel-2 { syntax: "<color>"; inherits: true; initial-value: #122847; }
+@property --st-ws-panel-raised { syntax: "<color>"; inherits: true; initial-value: #193452; }
+@property --st-ws-text { syntax: "<color>"; inherits: true; initial-value: #f0f7ff; }
+@property --st-ws-muted { syntax: "<color>"; inherits: true; initial-value: #b4c4d9; }
+@property --st-ws-subtle { syntax: "<color>"; inherits: true; initial-value: #8196b2; }
+@property --st-ws-line { syntax: "<color>"; inherits: true; initial-value: rgba(174,205,238,.14); }
+@property --st-ws-line-strong { syntax: "<color>"; inherits: true; initial-value: rgba(174,205,238,.25); }
+@property --st-ws-blue { syntax: "<color>"; inherits: true; initial-value: #31b9ff; }
+@property --st-ws-blue-2 { syntax: "<color>"; inherits: true; initial-value: #2479ff; }
+@property --st-ws-mint { syntax: "<color>"; inherits: true; initial-value: #20dda8; }
+@property --st-ws-amber { syntax: "<color>"; inherits: true; initial-value: #f0b45c; }
+@property --st-ws-rose { syntax: "<color>"; inherits: true; initial-value: #f18b9b; }
+@property --chat-bg { syntax: "<color>"; inherits: true; initial-value: #0a1a38; }
+@property --chat-panel { syntax: "<color>"; inherits: true; initial-value: #0e203e; }
+@property --chat-panel-soft { syntax: "<color>"; inherits: true; initial-value: rgba(14,32,62,.72); }
+@property --chat-text { syntax: "<color>"; inherits: true; initial-value: #f0f7ff; }
+@property --chat-muted { syntax: "<color>"; inherits: true; initial-value: #aebbd0; }
+@property --chat-subtle { syntax: "<color>"; inherits: true; initial-value: #8093ad; }
+@property --chat-line { syntax: "<color>"; inherits: true; initial-value: rgba(177,201,232,.18); }
+@property --chat-line-strong { syntax: "<color>"; inherits: true; initial-value: rgba(177,201,232,.3); }
+@property --chat-blue { syntax: "<color>"; inherits: true; initial-value: #31b9ff; }
+@property --chat-mint { syntax: "<color>"; inherits: true; initial-value: #20dda8; }
+
+:root {
+  transition: --st-bg var(--st-motion-theme) var(--st-motion-theme-ease), --st-bg-2 var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-surface var(--st-motion-theme) var(--st-motion-theme-ease), --st-surface-solid var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-input var(--st-motion-theme) var(--st-motion-theme-ease), --st-text var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-text-2 var(--st-motion-theme) var(--st-motion-theme-ease), --st-text-3 var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-border var(--st-motion-theme) var(--st-motion-theme-ease), --st-border-strong var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-accent var(--st-motion-theme) var(--st-motion-theme-ease), --st-accent-2 var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-accent-text var(--st-motion-theme) var(--st-motion-theme-ease), --st-on-accent var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-danger var(--st-motion-theme) var(--st-motion-theme-ease), --st-danger-bg var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-grid var(--st-motion-theme) var(--st-motion-theme-ease), --st-glow-1 var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-glow-2 var(--st-motion-theme) var(--st-motion-theme-ease);
+}
+.st-stage {
+  transition: --st-ws-bg var(--st-motion-theme) var(--st-motion-theme-ease), --st-ws-bg-2 var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-ws-panel var(--st-motion-theme) var(--st-motion-theme-ease), --st-ws-panel-2 var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-ws-panel-raised var(--st-motion-theme) var(--st-motion-theme-ease), --st-ws-text var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-ws-muted var(--st-motion-theme) var(--st-motion-theme-ease), --st-ws-subtle var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-ws-line var(--st-motion-theme) var(--st-motion-theme-ease), --st-ws-line-strong var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-ws-blue var(--st-motion-theme) var(--st-motion-theme-ease), --st-ws-blue-2 var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-ws-mint var(--st-motion-theme) var(--st-motion-theme-ease), --st-ws-amber var(--st-motion-theme) var(--st-motion-theme-ease),
+    --st-ws-rose var(--st-motion-theme) var(--st-motion-theme-ease);
+}
+.st-chat-page {
+  transition: --chat-bg var(--st-motion-theme) var(--st-motion-theme-ease), --chat-panel var(--st-motion-theme) var(--st-motion-theme-ease),
+    --chat-panel-soft var(--st-motion-theme) var(--st-motion-theme-ease), --chat-text var(--st-motion-theme) var(--st-motion-theme-ease),
+    --chat-muted var(--st-motion-theme) var(--st-motion-theme-ease), --chat-subtle var(--st-motion-theme) var(--st-motion-theme-ease),
+    --chat-line var(--st-motion-theme) var(--st-motion-theme-ease), --chat-line-strong var(--st-motion-theme) var(--st-motion-theme-ease),
+    --chat-blue var(--st-motion-theme) var(--st-motion-theme-ease), --chat-mint var(--st-motion-theme) var(--st-motion-theme-ease);
+}
+
+/* Theme: animate the surfaces users can actually see, not every DOM node. */
+/* Preserve the sun/moon transform transition; the blanket theme rule must not override it. */
+.st-theme-transitioning #root .theme-toggle svg {
+  transition: transform .46s var(--st-motion-ease-emphasis), opacity .24s ease !important;
+  animation: none !important;
+}
+.st-theme-transitioning #root .theme-toggle::before {
+  animation: st-theme-ring-refined .58s var(--st-motion-ease-emphasis) both;
+}
+.st-theme-transitioning #root .theme-toggle::after { animation: none !important; }
+@keyframes st-theme-ring-refined {
+  0% { opacity: 0; transform: scale(.86); }
+  24% { opacity: .58; }
+  100% { opacity: 0; transform: scale(1.2); }
+}
+
+/* Workspace navigation: slide + width interpolation, then hide from hit testing. */
+.st-stage.st-executive-shell .st-frame__body {
+  transition: grid-template-columns var(--st-motion-layout) var(--st-motion-ease) !important;
+}
+.st-stage.st-executive-shell .st-rail {
+  transition: opacity 220ms ease, transform var(--st-motion-layout) var(--st-motion-ease),
+    padding var(--st-motion-layout) var(--st-motion-ease),
+    border-color var(--st-motion-layout) ease !important;
+  will-change: auto;
+}
+.st-stage.st-executive-shell .st-frame__body.is-sidebar-hidden .st-rail {
+  visibility: hidden;
+  transition: opacity 180ms ease, transform var(--st-motion-layout) var(--st-motion-ease),
+    padding var(--st-motion-layout) var(--st-motion-ease),
+    border-color var(--st-motion-layout) ease, visibility 0s linear var(--st-motion-layout) !important;
+}
+.st-stage.st-executive-shell .st-sidebar-visibility-toggle,
+.st-stage.st-executive-shell .st-round-button,
+.st-stage.st-executive-shell .st-profile-button,
+.st-stage.st-executive-shell .st-rail__item,
+.st-stage.st-executive-shell .st-search,
+.st-stage.st-executive-shell .st-project-list__row,
+.st-stage.st-executive-shell .st-knowledge-list__row,
+.st-stage.st-executive-shell .st-page-action,
+.st-stage.st-executive-shell .st-shortcut-card,
+.st-stage.st-executive-shell .st-overview-metric {
+  transition-timing-function: var(--st-motion-ease) !important;
+}
+.st-stage.st-executive-shell .st-sidebar-visibility-toggle svg {
+  transition: transform 320ms var(--st-motion-ease-emphasis) !important;
+}
+.st-stage.st-executive-shell .st-sidebar-visibility-toggle[aria-expanded="false"] svg {
+  transform: rotate(180deg);
+}
+
+/* Page entrance: keep transform free for other interactions. */
+.st-stage.st-executive-shell .st-workspace__scroll > :first-child {
+  animation: st-page-arrive-refined 320ms var(--st-motion-ease) both !important;
+}
+@keyframes st-page-arrive-refined {
+  from { opacity: 0; translate: 0 8px; }
+  to { opacity: 1; translate: 0 0; }
+}
+.st-stage.st-executive-shell .st-overview-metric,
+.st-stage.st-executive-shell .st-overview-chart,
+.st-stage.st-executive-shell .st-overview-health,
+.st-stage.st-executive-shell .st-shortcut-card {
+  animation: st-card-arrive-refined 360ms var(--st-motion-ease) both !important;
+}
+.st-stage.st-executive-shell .st-overview-metric:nth-child(2),
+.st-stage.st-executive-shell .st-shortcut-card:nth-child(2) { animation-delay: 35ms !important; }
+.st-stage.st-executive-shell .st-overview-metric:nth-child(3),
+.st-stage.st-executive-shell .st-shortcut-card:nth-child(3) { animation-delay: 70ms !important; }
+.st-stage.st-executive-shell .st-overview-metric:nth-child(4) { animation-delay: 105ms !important; }
+.st-stage.st-executive-shell .st-overview-chart,
+.st-stage.st-executive-shell .st-overview-health { animation-delay: 80ms !important; }
+@keyframes st-card-arrive-refined {
+  from { opacity: 0; translate: 0 8px; }
+  to { opacity: 1; translate: 0 0; }
+}
+.st-stage.st-executive-shell .st-overview-metric,
+.st-stage.st-executive-shell .st-shortcut-card,
+.st-stage.st-executive-shell .st-data-table-card,
+.st-stage.st-executive-shell .st-project-list__row,
+.st-stage.st-executive-shell .st-knowledge-list__row {
+  transition: transform 220ms var(--st-motion-ease), box-shadow 220ms ease,
+    background-color 240ms ease, border-color 240ms ease, color 200ms ease !important;
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-stage.st-executive-shell .st-overview-metric:hover,
+  .st-stage.st-executive-shell .st-shortcut-card:hover { transform: translateY(-3px); }
+  .st-stage.st-executive-shell .st-project-list__row:hover,
+  .st-stage.st-executive-shell .st-knowledge-list__row:hover { transform: translateX(3px); }
+  .st-stage.st-executive-shell .st-rail__item:hover { transform: translateX(2px); }
+  .st-stage.st-executive-shell .st-profile-button:hover { transform: translateY(-1px) scale(1.025); }
+  .st-stage.st-executive-shell .st-round-button:hover,
+  .st-stage.st-executive-shell .st-sidebar-visibility-toggle:hover { transform: translateY(-1px); }
+}
+
+/* Chat: no transform is held by an entrance animation after it finishes. */
+.st-chat-page {
+  transition: grid-template-columns var(--st-motion-layout) var(--st-motion-ease),
+    border-color 240ms ease, box-shadow 240ms ease !important;
+  animation: st-chat-page-arrive-refined 300ms var(--st-motion-ease) both !important;
+}
+@keyframes st-chat-page-arrive-refined {
+  from { opacity: 0; translate: 0 7px; }
+  to { opacity: 1; translate: 0 0; }
+}
+.st-chat-message { animation: none !important; }
+.st-chat-message--arrive {
+  animation: st-chat-message-arrive-refined 300ms var(--st-motion-ease) both !important;
+}
+@keyframes st-chat-message-arrive-refined {
+  from { opacity: 0; translate: 0 7px; }
+  to { opacity: 1; translate: 0 0; }
+}
+.st-chat-suggestion {
+  animation: st-chat-suggestion-arrive-refined 320ms var(--st-motion-ease) both !important;
+  transition: transform 210ms var(--st-motion-ease), background-color 220ms ease,
+    border-color 220ms ease, box-shadow 220ms ease !important;
+}
+.st-chat-suggestion:nth-child(2) { animation-delay: 35ms !important; }
+.st-chat-suggestion:nth-child(3) { animation-delay: 70ms !important; }
+@keyframes st-chat-suggestion-arrive-refined {
+  from { opacity: 0; translate: 0 7px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-chat-suggestion:hover { transform: translateY(-2px); }
+  .st-chat-message-action:hover:not(:disabled),
+  .st-chat-header-action:hover:not(:disabled),
+  .st-chat-new-compact:hover:not(:disabled),
+  .st-chat-icon-btn:hover:not(:disabled) { transform: translateY(-1px); }
+  .st-chat-history-item:hover { transform: translateX(3px); }
+}
+.st-chat-header,
+.st-chat-main__composer,
+.st-chat-composer,
+.st-chat-context,
+.st-chat-history-item,
+.st-chat-message-action,
+.st-chat-icon-btn,
+.st-chat-header-action,
+.st-chat-new-compact {
+  transition-timing-function: var(--st-motion-ease) !important;
+}
+.st-chat-history-item,
+.st-chat-message-action,
+.st-chat-header-action,
+.st-chat-new-compact,
+.st-chat-icon-btn,
+.st-chat-new-btn,
+.st-chat-send,
+.st-chat-source-toggle,
+.st-chat-history-toggle {
+  transition: transform 200ms var(--st-motion-ease), background-color 220ms ease,
+    border-color 220ms ease, color 200ms ease, box-shadow 220ms ease, opacity 180ms ease !important;
+}
+.st-chat-composer { transition: border-color 220ms ease, background-color 260ms ease, box-shadow 240ms ease !important; }
+.st-chat-composer:focus-within { box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-blue) 10%, transparent); }
+.st-chat-send svg { transition: transform 200ms var(--st-motion-ease); }
+@media (hover: hover) and (pointer: fine) {
+  .st-chat-send:hover svg { transform: translateY(-2px); }
+  .st-chat-new-btn:hover svg,
+  .st-chat-new-compact:hover svg { transform: translateX(2px); }
+  .st-chat-new-btn svg,
+  .st-chat-new-compact svg { transition: transform 200ms var(--st-motion-ease); }
+}
+
+.st-chat-context { animation: st-chat-context-arrive-refined 280ms var(--st-motion-ease) both !important; }
+@keyframes st-chat-context-arrive-refined {
+  from { opacity: 0; translate: 14px 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+.st-chat-context.is-closing { animation: st-chat-context-leave-refined 180ms ease-in both !important; }
+@keyframes st-chat-context-leave-refined {
+  from { opacity: 1; translate: 0 0; }
+  to { opacity: 0; translate: 10px 0; }
+}
+.st-chat-history-toggle svg {
+  transition: transform 320ms var(--st-motion-ease-emphasis), color 200ms ease !important;
+}
+.st-chat-history-toggle.is-collapsed svg { transform: rotate(180deg); }
+.st-chat-composer { transition: border-color 220ms ease, background-color 300ms ease, box-shadow 220ms ease !important; }
+.st-chat-send { transition: transform 180ms var(--st-motion-ease), box-shadow 180ms ease, background-color 200ms ease, opacity 160ms ease !important; }
+
+/* The desktop chat history rail must finish sliding before it becomes invisible. */
+@media (min-width: 851px) {
+  .st-chat-page { grid-template-columns: 244px minmax(0, 1fr); }
+  .st-chat-page--sidebar-hidden { grid-template-columns: 0px minmax(0, 1fr) !important; }
+  .st-chat-sidebar {
+    visibility: visible;
+    opacity: 1;
+    transform: translateX(0);
+    transition: opacity 210ms ease, transform var(--st-motion-layout) var(--st-motion-ease),
+      visibility 0s linear 0s, border-color 250ms ease, background-color 300ms ease !important;
+  }
+  .st-chat-page--sidebar-hidden .st-chat-sidebar {
+    visibility: hidden;
+    opacity: 0;
+    transform: translateX(-12px);
+    pointer-events: none;
+    transition: opacity 170ms ease, transform var(--st-motion-layout) var(--st-motion-ease),
+      visibility 0s linear var(--st-motion-layout), border-color 250ms ease !important;
+  }
+}
+@media (max-width: 850px) {
+  .st-chat-sidebar {
+    transform: translateX(calc(-100% - 18px));
+    visibility: visible;
+    opacity: 1;
+    transition: transform 340ms var(--st-motion-ease), box-shadow 240ms ease, background-color 300ms ease !important;
+  }
+  .st-chat-page--history-open .st-chat-sidebar { transform: translateX(0); }
+  .st-chat-page--history-open .st-chat-mobile-scrim { animation: st-mobile-scrim-refined 220ms ease both !important; }
+}
+@keyframes st-mobile-scrim-refined { from { opacity: 0; } to { opacity: 1; } }
+
+/* Menus: small distance, fast fade; avoid blur animation and layout movement. */
+.st-chat-history-menu,
+.st-chat-confirm-dialog,
+.st-popover,
+.st-ai-popover {
+  animation-duration: 220ms !important;
+  animation-timing-function: var(--st-motion-ease) !important;
+}
+.st-chat-history-menu { animation-name: st-menu-arrive-refined !important; }
+@keyframes st-menu-arrive-refined {
+  from { opacity: 0; translate: 0 -5px; scale: .985; }
+  to { opacity: 1; translate: 0 0; scale: 1; }
+}
+
+/* Subtle, consistent hover/press; no universal bouncy scaling. */
+button, a, [role="button"] { -webkit-tap-highlight-color: transparent; }
+button:active:not(:disabled), [role="button"]:active { transform: scale(.985); transition-duration: 100ms !important; }
+.theme-toggle { transition: transform 240ms var(--st-motion-ease), background-color 300ms ease, border-color 240ms ease, color 300ms ease, box-shadow 240ms ease !important; }
+.theme-toggle svg { transition: transform 460ms var(--st-motion-ease), opacity 260ms ease !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto !important; }
+  .st-theme-transitioning #root *,
+  .st-theme-transitioning #root *::before,
+  .st-theme-transitioning #root *::after,
+  .st-stage.st-executive-shell *,
+  .st-stage.st-executive-shell .st-workspace__scroll > :first-child,
+  .st-stage.st-executive-shell .st-overview-metric,
+  .st-stage.st-executive-shell .st-overview-chart,
+  .st-stage.st-executive-shell .st-overview-health,
+  .st-stage.st-executive-shell .st-shortcut-card,
+  .st-chat-page,
+  .st-chat-page *,
+  .theme-toggle,
+  .theme-toggle svg {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+  :root, .st-stage, .st-chat-page { transition: none !important; }
+}
+
+
+/* Final interaction polish: restrained lift, crisp press, no spring/bounce. */
+@media (hover: hover) and (pointer: fine) {
+  .st-rail__item:hover,
+  .st-sidebar-visibility-toggle:hover,
+  .st-round-button:hover,
+  .st-profile-button:hover,
+  .st-chat-icon-btn:hover,
+  .st-chat-header-action:hover,
+  .st-chat-message-action:hover,
+  .st-chat-new-compact:hover,
+  .st-chat-send:hover { filter: brightness(1.045); }
+}
+.st-rail__item:active,
+.st-sidebar-visibility-toggle:active,
+.st-round-button:active,
+.st-profile-button:active,
+.st-chat-icon-btn:active,
+.st-chat-header-action:active,
+.st-chat-message-action:active,
+.st-chat-new-compact:active,
+.st-chat-send:active { transform: scale(.965); transition-duration: 90ms !important; }

@@ -1,4 +1,6 @@
-﻿using MediatR;
+using SynTrace.Domain.Enums;
+using SynTrace.Application.Contracts.Integrations.Jira;
+using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -19,20 +21,27 @@ namespace SynTrace_api.Controllers
     {
         private readonly IMediator _mediator;
         private readonly IConfiguration _configuration;
+        private readonly SynTrace.Domain.Interfaces.IOAuthStateRepository _oauthStates;
 
         public JiraController(
             IMediator mediator,
-            IConfiguration configuration)
+            IConfiguration configuration,
+            SynTrace.Domain.Interfaces.IOAuthStateRepository oauthStates)
         {
             _mediator = mediator;
             _configuration = configuration;
+            _oauthStates = oauthStates;
         }
 
         [Authorize(Roles = "Admin")]
         [HttpGet("connect-jira")]
-        public async Task<IActionResult> ConnectJira()
+        public async Task<IActionResult> ConnectJira([FromQuery] string? platform = null)
         {
-            var query = new ConnectCompanyJiraCommand();
+            if (!OAuthFrontendRedirectResolver.TryParsePlatform(platform, out var client))
+                return BadRequest(new { message = "Unsupported client platform." });
+            if (OAuthFrontendRedirectResolver.Resolve(_configuration, IntegrationProvider.Jira, client) is null)
+                return StatusCode(503, new { message = "Jira frontend callback is not configured." });
+            var query = new ConnectCompanyJiraCommand(client);
             try
             {
                 var result = await _mediator.Send(query);
@@ -46,9 +55,13 @@ namespace SynTrace_api.Controllers
 
         [Authorize]
         [HttpGet("connect-employee-jira")]
-        public async Task<IActionResult> ConnectEmployeeJira()
+        public async Task<IActionResult> ConnectEmployeeJira([FromQuery] string? platform = null)
         {
-            var query = new ConnectEmployeeJiraCommand();
+            if (!OAuthFrontendRedirectResolver.TryParsePlatform(platform, out var client))
+                return BadRequest(new { message = "Unsupported client platform." });
+            if (OAuthFrontendRedirectResolver.Resolve(_configuration, IntegrationProvider.Jira, client) is null)
+                return StatusCode(503, new { message = "Jira frontend callback is not configured." });
+            var query = new ConnectEmployeeJiraCommand(client);
             try
             {
                 var result = await _mediator.Send(query);
@@ -60,6 +73,15 @@ namespace SynTrace_api.Controllers
             }
         }
 
+        [Authorize]
+        [HttpDelete("employee")]
+        public async Task<IActionResult> DisconnectEmployeeJira(
+            [FromServices] IJiraOAuthService jira, CancellationToken cancellationToken)
+        {
+            await jira.DisconnectEmployeeJiraAsync(cancellationToken);
+            return NoContent();
+        }
+
         [AllowAnonymous]
         [HttpGet("callback")]
         public async Task<IActionResult> CallBack(
@@ -69,7 +91,15 @@ namespace SynTrace_api.Controllers
         CancellationToken cancellationToken)
         {
             if (!string.IsNullOrWhiteSpace(error))
-                return BadRequest("Jira authorization was not completed.");
+            {
+                if (string.IsNullOrWhiteSpace(state)) return BadRequest("Missing OAuth state.");
+                var cancelled = await _oauthStates.TryConsumeAsync(state, IntegrationProvider.Jira, cancellationToken: cancellationToken);
+                if (cancelled is null) return BadRequest("Invalid or expired OAuth state.");
+                var target = OAuthFrontendRedirectResolver.Resolve(_configuration, IntegrationProvider.Jira, cancelled.Platform);
+                if (target is null) return StatusCode(503, new { message = "Jira frontend callback is not configured." });
+                Response.Headers["Referrer-Policy"] = "no-referrer";
+                return Redirect(QueryHelpers.AddQueryString(target, "status", "cancelled"));
+            }
 
             if (string.IsNullOrWhiteSpace(code) ||
                 string.IsNullOrWhiteSpace(state))
@@ -87,8 +117,9 @@ namespace SynTrace_api.Controllers
                     },
                     cancellationToken);
 
-                var frontendRedirectUri =
-                    _configuration["JiraOAuth:FrontendRedirectUri"];
+                Response.Headers["Referrer-Policy"] = "no-referrer";
+                var frontendRedirectUri = OAuthFrontendRedirectResolver.Resolve(
+                    _configuration, IntegrationProvider.Jira, result.Platform);
 
                 if (string.IsNullOrWhiteSpace(frontendRedirectUri))
                 {

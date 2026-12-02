@@ -8,6 +8,7 @@ x-rabbit-env: &rabbit-env
   RabbitMQ__VirtualHost: "/"
   RabbitMQ__UserName: ${RABBITMQ_USER:?Set RABBITMQ_USER in .env}
   RabbitMQ__Password: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+  RabbitMQ__Topology__AiSplitQueuesEnabled: "${SYNTRACE_JIRA_AI_SPLIT_QUEUES:-false}"
 
 x-db: &db "Server=sqlserver,1433;Database=SynTraceDB;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env};TrustServerCertificate=True;Encrypt=False"
 
@@ -25,7 +26,17 @@ x-ai-env: &ai-env
   EMBED_MODEL: ${EMBED_MODEL:-bge-m3}
   EMBED_ON_WEBHOOK: "1"
   GROQ_API_KEY: ${GROQ_API_KEY:-}
-  GROQ_MODEL: ${GROQ_MODEL:-qwen/qwen3.8-27b}
+  GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+  GROQ_FALLBACK_API_KEY: ${GROQ_FALLBACK_API_KEY:-}
+  GROQ_FALLBACK_MODEL: ${GROQ_FALLBACK_MODEL:-}
+  # Meeting transcripts: ERNIE on OpenRouter reads a whole meeting in one call;
+  # without its key, or when it is busy, the meeting is read on Groq in parts.
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+  OPENROUTER_FALLBACK_API_KEY: ${OPENROUTER_FALLBACK_API_KEY:-}
+  OPENROUTER_MODEL: ${OPENROUTER_MODEL:-baidu/ernie-5.5-flash-preview:free}
+  MEETING_READS: ${MEETING_READS:-2}
+  MEETING_EXTRACT_PROVIDER: ${MEETING_EXTRACT_PROVIDER:-openrouter}
+  CONVERSATION_TURNS: ${SYNTRACE_AI_CONVERSATION_TURNS:-3}
   SEMANTIC_K: ${SEMANTIC_K:-5}
   SEMANTIC_MIN_SCORE: ${SEMANTIC_MIN_SCORE:-0.5}
   AI_API_KEY: ${AI_API_KEY:-}
@@ -55,6 +66,18 @@ services:
       start_period: 40s
     restart: unless-stopped
 
+  migrate:
+    build:
+      context: ./backend/SynTrace.api
+      dockerfile: Dockerfile
+      target: migrate
+    environment:
+      ConnectionStrings__ConnectionDB: *db
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    restart: "no"
+
   backend:
     build:
       context: ./backend/SynTrace.api
@@ -66,16 +89,46 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__ConnectionDB: *db
       jwt__key: ${JWT_KEY:?Set JWT_KEY in .env}
-      JiraOAuth__ClientSecret: ${JIRA_OAUTH_CLIENT_SECRET:?Set JIRA_OAUTH_CLIENT_SECRET in .env}
+      JiraOAuth__ClientSecret: ${JIRA_OAUTH_CLIENT_SECRET:-}
+      OAuthFrontendRedirects__Flutter__Jira: ${SYNTRACE_FLUTTER_JIRA_CALLBACK:-https://jackeline-cibarious-supergallantly.ngrok-free.dev/jira/callback}
+      OAuthFrontendRedirects__Flutter__GitHub: ${SYNTRACE_FLUTTER_GITHUB_CALLBACK:-https://jackeline-cibarious-supergallantly.ngrok-free.dev/github/callback}
+      OAuthFrontendRedirects__React__Jira: ${SYNTRACE_REACT_JIRA_CALLBACK:-https://jackeline-cibarious-supergallantly.ngrok-free.dev/web/jira/callback}
+      OAuthFrontendRedirects__React__GitHub: ${SYNTRACE_REACT_GITHUB_CALLBACK:-https://jackeline-cibarious-supergallantly.ngrok-free.dev/web/github/callback}
       RabbitMQ__ClientProvidedName: "SynTrace.Api"
       AiService__BaseUrl: ${AI_SERVICE_URL:-http://ai-service:8000}
-      AiService__ApiKey: ${AI_API_KEY:?Set AI_API_KEY in .env}
+      AiService__ApiKey: ${AI_API_KEY:-}
+      AiService__TimeoutSeconds: "90"
+      AiService__EnableSynTraceProjectScope: "true"
+      AiService__EnableMeetingContract: ${SYNTRACE_ENABLE_MEETING_CONTRACT:-false}
+      AiService__MeetingHistoryCount: ${SYNTRACE_MEETING_HISTORY_COUNT:-20}
+      GithubOAuth__AppId: ${SYNTRACE_GITHUB_APP_ID:-0}
+      GithubOAuth__AppSlug: ${SYNTRACE_GITHUB_APP_SLUG:-}
+      GithubOAuth__ClientId: ${SYNTRACE_GITHUB_CLIENT_ID:-}
+      GithubOAuth__ClientSecret: ${SYNTRACE_GITHUB_CLIENT_SECRET:-}
+      GithubOAuth__WebhookSecret: ${SYNTRACE_GITHUB_WEBHOOK_SECRET:-}
+      GithubOAuth__RedirectUri: ${SYNTRACE_GITHUB_REDIRECT_URI:-}
+      GithubOAuth__FrontendRedirectUri: ${SYNTRACE_GITHUB_FRONTEND_REDIRECT_URI:-}
+      GithubOAuth__PrivateKeyPath: /run/secrets/github-app.pem
+      GitHubSync__Enabled: ${SYNTRACE_GITHUB_SYNC_ENABLED:-false}
+      GmailSMTP__Host: smtp.gmail.com
+      GmailSMTP__Port: "587"
+      GmailSMTP__Email: ${SYNTRACE_SMTP_EMAIL:?Set SMTP email}
+      GmailSMTP__AppPassword: ${SYNTRACE_SMTP_APP_PASSWORD:?Set SMTP app password}
+      GmailSMTP__FromName: SynTrace
+      ReverseProxy__KnownProxy: "172.28.250.2"
     volumes:
       # Jira tokens are encrypted with these keys. Without this volume, a new container cannot read them.
       - dataprotection_keys:/root/.aspnet/DataProtection-Keys
+      - "${SYNTRACE_GITHUB_PRIVATE_KEY_FILE}:/run/secrets/github-app.pem:ro"
+    networks:
+      default:
+      proxy:
+        ipv4_address: 172.28.250.3
+        aliases:
+          - backend-proxy
     depends_on:
-      sqlserver:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
@@ -89,9 +142,20 @@ services:
       DOTNET_ENVIRONMENT: Development
       ConnectionStrings__ConnectionDB: *db
       RabbitMQ__ClientProvidedName: "SynTrace.Worker"
+      GithubOAuth__AppId: ${SYNTRACE_GITHUB_APP_ID:-0}
+      GithubOAuth__AppSlug: ${SYNTRACE_GITHUB_APP_SLUG:-}
+      GithubOAuth__ClientId: ${SYNTRACE_GITHUB_CLIENT_ID:-}
+      GithubOAuth__ClientSecret: ${SYNTRACE_GITHUB_CLIENT_SECRET:-}
+      GithubOAuth__WebhookSecret: ${SYNTRACE_GITHUB_WEBHOOK_SECRET:-}
+      GithubOAuth__RedirectUri: ${SYNTRACE_GITHUB_REDIRECT_URI:-}
+      GithubOAuth__FrontendRedirectUri: ${SYNTRACE_GITHUB_FRONTEND_REDIRECT_URI:-}
+      GithubOAuth__PrivateKeyPath: /run/secrets/github-app.pem
+      GitHubSync__Enabled: ${SYNTRACE_GITHUB_SYNC_ENABLED:-false}
+    volumes:
+      - "${SYNTRACE_GITHUB_PRIVATE_KEY_FILE}:/run/secrets/github-app.pem:ro"
     depends_on:
-      sqlserver:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
@@ -169,7 +233,7 @@ services:
   ai-setup:
     <<: *ai
     environment: *ai-env
-    command: ["python", "setup_constraints.py"]
+    command: ["python", "-m", "syntrace_ai.workers.setup_constraints"]
     depends_on:
       neo4j:
         condition: service_healthy
@@ -189,8 +253,10 @@ services:
 
   ai-consumer:
     <<: *ai
-    environment: *ai-env
-    command: ["python", "ai_consumer.py"]
+    environment:
+      <<: *ai-env
+      GITHUB_CONSUMER: "1"
+    command: ["python", "-m", "syntrace_ai.workers.ai_consumer"]
     depends_on:
       ai-setup:
         condition: service_completed_successfully
@@ -198,6 +264,103 @@ services:
         condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
+    restart: unless-stopped
+
+  ai-knowledge-worker:
+    <<: *ai
+    environment:
+      <<: *ai-env
+      KNOWLEDGE_API_URL: http://backend:8080
+    command: ["python", "-m", "syntrace_ai.workers.knowledge_worker"]
+    depends_on:
+      ai-setup:
+        condition: service_completed_successfully
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
+# ---------------- Web Frontends ----------------
+  react-web:
+    profiles: [web]
+    build:
+      context: ./frontend/web
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${SYNTRACE_REACT_API_URL:-}
+        VITE_BASE_PATH: ${SYNTRACE_REACT_BASE_PATH:-/web/}
+    image: syntrace-react
+    expose:
+      - "80"
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - --spider
+        - http://127.0.0.1/health
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  flutter-web:
+    profiles: [web]
+    build:
+      context: ./mobile
+      dockerfile: Dockerfile
+      args:
+        API_BASE_URL: ${SYNTRACE_FLUTTER_API_URL:-/api}
+        ENABLE_MEETING_CONTRACT: ${SYNTRACE_ENABLE_MEETING_CONTRACT:-false}
+    image: syntrace-flutter-web
+    expose:
+      - "80"
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - --spider
+        - http://127.0.0.1/health
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  gateway:
+    profiles: [web]
+    image: nginx:stable-alpine
+    ports:
+      - "127.0.0.1:8082:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      default:
+      proxy:
+        ipv4_address: 172.28.250.2
+    depends_on:
+      backend:
+        condition: service_started
+      react-web:
+        condition: service_healthy
+      flutter-web:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - --spider
+        - http://127.0.0.1/gateway-health
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
 configs:
@@ -212,3 +375,13 @@ volumes:
   dataprotection_keys:
   neo4j_data:
   ollama_models:
+
+networks:
+  default: {}
+
+  proxy:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.250.0/28

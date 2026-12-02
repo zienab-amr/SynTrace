@@ -1,4 +1,5 @@
-﻿using System;
+using SynTrace.Domain.Enums;
+using System;
 using System.Collections.Generic;
 using System.Text;
 using SynTrace.Application.DTOs.Responses;
@@ -7,7 +8,7 @@ namespace SynTrace.Application.Contracts.Integrations.Jira
 {
     public interface IJiraOAuthService
     {
-        public Task<string> ConnectJira();
+        public Task<string> ConnectJira(ClientPlatform platform = ClientPlatform.Flutter);
         public Task<JiraOAuthCallbackResponse> CallBack(
             string code,
             string state,
@@ -22,6 +23,7 @@ namespace SynTrace.Application.Contracts.Integrations.Jira
             string pendingId,
             string cloudId,
             CancellationToken cancellationToken
-        ); public Task<string> ConnectEmployeeJira();
+        ); public Task<string> ConnectEmployeeJira(ClientPlatform platform = ClientPlatform.Flutter);
+        Task DisconnectEmployeeJiraAsync(CancellationToken cancellationToken);
     }
 }

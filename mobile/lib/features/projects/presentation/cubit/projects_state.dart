@@ -1,5 +1,6 @@
-import 'package:syntrace/core/models/project_model.dart';
 import 'package:syntrace/core/state/base_state.dart';
+
+import '../../data/models/project_api_model.dart';
 
 abstract class ProjectsState extends BaseState {
   const ProjectsState();
@@ -14,43 +15,50 @@ class ProjectsLoading extends ProjectsState {
 }
 
 class ProjectsLoaded extends ProjectsState {
-  final List<ProjectModel> projects;
+  final List<ProjectApiModel> projects;
   final String searchQuery;
-  final ProjectStatus? statusFilter;
-  final String? riskFilter;
+  final ProjectApiStatus? selectedStatus;
+  final int? totalCount;
+
+  final bool isRefreshing;
+  final bool isFromCache;
+  final bool isStale;
+
+  final DateTime? lastSyncedAt;
+  final String? syncError;
 
   const ProjectsLoaded({
     required this.projects,
     this.searchQuery = '',
-    this.statusFilter,
-    this.riskFilter,
+    this.selectedStatus,
+    this.totalCount,
+    this.isRefreshing = false,
+    this.isFromCache = false,
+    this.isStale = false,
+    this.lastSyncedAt,
+    this.syncError,
   });
 
   bool get hasActiveFilters =>
-      searchQuery.isNotEmpty || statusFilter != null || riskFilter != null;
-
-  ProjectsLoaded copyWith({
-    List<ProjectModel>? projects,
-    String? searchQuery,
-    ProjectStatus? statusFilter,
-    String? riskFilter,
-    bool clearStatus = false,
-    bool clearRisk = false,
-  }) {
-    return ProjectsLoaded(
-      projects: projects ?? this.projects,
-      searchQuery: searchQuery ?? this.searchQuery,
-      statusFilter: clearStatus ? null : (statusFilter ?? this.statusFilter),
-      riskFilter: clearRisk ? null : (riskFilter ?? this.riskFilter),
-    );
-  }
+      searchQuery.trim().isNotEmpty || selectedStatus != null;
 
   @override
-  List<Object?> get props => [projects, searchQuery, statusFilter, riskFilter];
+  List<Object?> get props => [
+    projects,
+    searchQuery,
+    selectedStatus,
+    totalCount,
+    isRefreshing,
+    isFromCache,
+    isStale,
+    lastSyncedAt,
+    syncError,
+  ];
 }
 
 class ProjectsError extends ProjectsState {
   final String message;
+
   const ProjectsError(this.message);
 
   @override
