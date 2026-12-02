@@ -52,7 +52,7 @@ public sealed class AssistantAccessContextProvider(
         var scope = new AssistantProjectScope(jiraKeys, sharedProjects)
         {
             AuthorizedMeetingProjectIds = meetingScope,
-            MeetingPermissions = MeetingAssistantPermissions.From(grants)
+            MeetingPermissions = options.Value.EnableMeetingContract ? MeetingAssistantPermissions.From(grants) : null
         };
         var canAsk = jiraKeys.Count > 0 ||
             ((options.Value.EnableSynTraceProjectScope || options.Value.EnableMeetingContract) && sharedProjects.Count > 0) ||
