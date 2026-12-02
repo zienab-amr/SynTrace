@@ -52,6 +52,29 @@ namespace SynTrace_api.Controllers
             return Ok("Role deleted successfully");
         }
 
+        // Read-only migration preview. An existing role is never modified automatically.
+        // The administrator can review the additions and use the existing versioned
+        // permission editor to explicitly accept or reject each proposed grant.
+        [HasPermission(PermissionKeys.Roles.ManagePermissions)]
+        [HttpGet("~/api/roles/{roleId}/permission-defaults")]
+        public async Task<IActionResult> GetPermissionDefaults(
+            string roleId, [FromServices] IRolePermissionService permissions, CancellationToken ct)
+        {
+            var snapshot = await permissions.GetForRoleAsync(roleId, ct);
+            var suggested = DefaultRolePermissions.SuggestForExistingRole(snapshot.RoleName)
+                .Except(snapshot.Permissions, StringComparer.Ordinal)
+                .OrderBy(key => key, StringComparer.Ordinal).ToArray();
+            return Ok(new
+            {
+                snapshot.RoleId,
+                snapshot.RoleName,
+                snapshot.Revision,
+                currentPermissions = snapshot.Permissions,
+                suggestedAdditions = suggested,
+                requiresExplicitApproval = true
+            });
+        }
+
         [HasPermission(PermissionKeys.Roles.Read)]
         [HttpGet("get-all-roles")]
         public async Task<IActionResult> GetAllRoles()
