@@ -80,7 +80,10 @@ public sealed class KnowledgeSourceService(
         var actor = await GetActorAsync(ct);
         if (!Enum.IsDefined(request.Kind))
             throw Invalid("Choose Documentation, Requirements or MeetingNotes.");
-        Require(actor.Grants(request.Kind).Create);
+        if (request.Kind == KnowledgeSourceKind.MeetingNotes)
+            Require(MeetingOperationPolicy.CanCreate(actor.Permissions.Permissions));
+        else
+            Require(actor.Grants(request.Kind).Create);
         await EnsureScopeAsync(actor, request.ClientId, request.ProjectId, ct);
 
         var now = DateTime.UtcNow;
@@ -219,6 +222,8 @@ public sealed class KnowledgeSourceService(
     public async Task ReviewAsync(Guid id, int version, KnowledgeReviewRequest request, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
+        if (access.Source.Kind == KnowledgeSourceKind.MeetingNotes)
+            Require(MeetingOperationPolicy.CanReview(access.Actor.Permissions.Permissions));
         RequireCurrentWrite(access, access.Grants.Approve);
         var source = access.Source;
         var entity = await VersionAsync(id, version, ct);

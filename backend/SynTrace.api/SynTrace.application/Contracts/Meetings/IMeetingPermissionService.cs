@@ -21,6 +21,29 @@ public static class MeetingPermission
     });
 }
 
+// Shared operation requirements. Meeting feature grants never replace project scope.
+public static class MeetingOperationPolicy
+{
+    public static bool CanCreate(IReadOnlySet<string> grants) =>
+        grants.Contains(MeetingPermission.Create) && grants.Contains(MeetingPermission.ReadPending);
+
+    public static bool CanReview(IReadOnlySet<string> grants) =>
+        grants.Contains(MeetingPermission.Approve) && grants.Contains(MeetingPermission.ReadPending);
+
+    public static bool CanPublishJiraTasks(IReadOnlySet<string> grants) =>
+        grants.Contains(MeetingPermission.PublishJiraTasks) && grants.Contains(MeetingPermission.ReadApproved);
+
+    // The current AI live-session implementation reads approved meeting history and open questions.
+    public static bool CanUseLiveAgent(IReadOnlySet<string> grants) =>
+        grants.Contains(MeetingPermission.ManageLiveSessions) &&
+        grants.Contains(MeetingPermission.UseAgent) && grants.Contains(MeetingPermission.ReadApproved);
+
+    // The existing chat agent can also save a transcript for review when the meeting ends.
+    // Its boolean contract cannot authorize those operations independently yet.
+    public static bool CanUseChatAgent(IReadOnlySet<string> grants) =>
+        CanUseLiveAgent(grants) && CanCreate(grants);
+}
+
 public sealed record MeetingAssistantPermissions(
     bool CanReadApprovedMeetings,
     bool CanUseMeetingAgent,
@@ -29,9 +52,9 @@ public sealed record MeetingAssistantPermissions(
 {
     public static MeetingAssistantPermissions From(IReadOnlySet<string> grants) => new(
         grants.Contains(MeetingPermission.ReadApproved),
-        grants.Contains(MeetingPermission.UseAgent),
-        grants.Contains(MeetingPermission.Approve),
-        grants.Contains(MeetingPermission.PublishJiraTasks));
+        MeetingOperationPolicy.CanUseChatAgent(grants),
+        MeetingOperationPolicy.CanReview(grants),
+        MeetingOperationPolicy.CanPublishJiraTasks(grants));
 }
 
 public interface IMeetingPermissionService

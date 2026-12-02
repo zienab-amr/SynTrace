@@ -31,8 +31,7 @@ public sealed class MeetingGateway(
     public async Task<MeetingGatewayResult> CreateAsync(CreateMeetingRequest input, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.Create);
-        Require(ctx, MeetingPermission.ReadPending);
+        RequireOperation(MeetingOperationPolicy.CanCreate(ctx.Grants));
         var project = ctx.Projects.FirstOrDefault(p => string.Equals(p, input.ProjectKey, StringComparison.OrdinalIgnoreCase))
             ?? throw new RequestFailureException(403, "Project is not accessible.");
         if (input.SourceType is not ("online" or "offline" or "note" or "pdf") ||
@@ -74,7 +73,7 @@ public sealed class MeetingGateway(
     public async Task<MeetingGatewayResult> RetryAsync(string id, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.Create);
+        Require(ctx, MeetingPermission.Edit);
         Require(ctx, MeetingPermission.ReadPending);
         if ((await ReadSourceAsync(ctx, id, ct)).Status != "failed")
             throw new RequestFailureException(409, "Only a meeting whose analysis failed can be retried.");
@@ -89,7 +88,8 @@ public sealed class MeetingGateway(
         var ctx = await GetContextAsync(ct);
         Require(ctx, MeetingPermission.Delete);
         var source = await ReadSourceAsync(ctx, id, ct);
-        RequireRead(ctx, source.Status);
+        if (source.Status == "approved")
+            Require(ctx, MeetingPermission.Approve);
         return await SendAsync(HttpMethod.Delete, Path(id) + Query(ctx), null, ct);
     }
 
@@ -100,16 +100,17 @@ public sealed class MeetingGateway(
         var project = RequireProject(ctx, projectKey);
         if (status is not (null or "processing" or "pending_review" or "approved" or "failed"))
             throw new RequestFailureException(400, "Invalid meeting status.");
-        // Without ReadPending only approved meetings are listed.
+        if (status is not null)
+            RequireRead(ctx, status);
         if (!ctx.Grants.Contains(MeetingPermission.ReadPending))
-        {
-            if (status is not (null or "approved"))
-                throw new RequestFailureException(403, "Meeting permission is required.");
             status = "approved";
-        }
+
         var path = ProjectPath(project, "/meetings") + Query(ctx) +
             (status is null ? "" : "&status=" + Uri.EscapeDataString(status));
-        return await SendAsync(HttpMethod.Get, path, null, ct);
+        var result = await SendAsync(HttpMethod.Get, path, null, ct);
+        // The AI list supports only one status filter. For a pending-only reader,
+        // filter the internal list before returning it, never forwarding approved metadata.
+        return FilterMeetingList(ctx, project, status, result);
     }
 
     public async Task<MeetingGatewayResult> GetRequirementsAsync(string projectKey, string? query, CancellationToken ct)
@@ -149,7 +150,7 @@ public sealed class MeetingGateway(
     public async Task<MeetingGatewayResult> StartLiveSessionAsync(StartLiveSessionRequest input, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.ManageLiveSessions);
+        RequireOperation(MeetingOperationPolicy.CanUseLiveAgent(ctx.Grants));
         var project = RequireProject(ctx, input.ProjectKey);
         if (input.Title?.Length > 300) throw new RequestFailureException(400, "The title is too long.");
         // The session id is the backend's, so a client cannot reopen another team's session by guessing.
@@ -164,7 +165,7 @@ public sealed class MeetingGateway(
     public async Task<MeetingGatewayResult> GetLiveSessionAsync(string sessionId, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.ManageLiveSessions);
+        RequireOperation(MeetingOperationPolicy.CanUseLiveAgent(ctx.Grants));
         return await SendAsync(HttpMethod.Get, LivePath(sessionId) + Query(ctx), null, ct);
     }
 
@@ -172,7 +173,7 @@ public sealed class MeetingGateway(
         CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.ManageLiveSessions);
+        RequireOperation(MeetingOperationPolicy.CanUseLiveAgent(ctx.Grants));
         var dismiss = input.Dismiss ?? [];
         if (input.Transcript?.Length > MaxText || input.Question?.Length > MaxLiveQuestion ||
             dismiss.Count > 100 || dismiss.Any(InvalidItemId))
@@ -188,7 +189,7 @@ public sealed class MeetingGateway(
         CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.ManageLiveSessions);
+        RequireOperation(MeetingOperationPolicy.CanUseLiveAgent(ctx.Grants));
         if (string.IsNullOrWhiteSpace(input.Transcript) || input.Transcript.Length > MaxText)
             throw new RequestFailureException(400, "The transcript is required for the wrap-up.");
         return await SendAsync(HttpMethod.Post, LivePath(sessionId) + "/wrap-up", new
@@ -201,13 +202,12 @@ public sealed class MeetingGateway(
         CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.ManageLiveSessions);
+        RequireOperation(MeetingOperationPolicy.CanUseLiveAgent(ctx.Grants));
         var transcript = string.IsNullOrWhiteSpace(input.Transcript) ? null : input.Transcript;
         if (transcript is not null)
         {
             // The transcript becomes a meeting waiting for review, like an upload.
-            Require(ctx, MeetingPermission.Create);
-            Require(ctx, MeetingPermission.ReadPending);
+            RequireOperation(MeetingOperationPolicy.CanCreate(ctx.Grants));
             if (transcript.Length > MaxText) throw new RequestFailureException(400, "The transcript is too long.");
         }
         if (input.MeetingDate?.Length > 40) throw new RequestFailureException(400, "Invalid meeting date.");
@@ -299,8 +299,7 @@ public sealed class MeetingGateway(
     public async Task<MeetingGatewayResult> ReviewAsync(string id, ReviewMeetingRequest input, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.Approve);
-        Require(ctx, MeetingPermission.ReadPending);
+        RequireOperation(MeetingOperationPolicy.CanReview(ctx.Grants));
         var approve = input.Approve ?? [];
         var delete = input.Delete ?? [];
         var links = input.Links ?? new Dictionary<string, string[]>();
@@ -342,10 +341,54 @@ public sealed class MeetingGateway(
         return new Context(company, employee, projects, scope.JiraKeys.ToArray(), grants);
     }
 
-    private static void Require(Context ctx, string permission)
+    private static void Require(Context ctx, string permission) =>
+        RequireOperation(ctx.Grants.Contains(permission));
+
+    private static void RequireOperation(bool allowed)
     {
-        if (!ctx.Grants.Contains(permission))
+        if (!allowed)
             throw new RequestFailureException(403, "Meeting permission is required.");
+    }
+
+    private static MeetingGatewayResult FilterMeetingList(
+        Context ctx, string project, string? requestedStatus, MeetingGatewayResult result)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(result.Body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("meetings", out var meetings) || meetings.ValueKind != JsonValueKind.Array ||
+                !root.TryGetProperty("correlationId", out var correlation) ||
+                correlation.ValueKind != JsonValueKind.String)
+                throw new RequestFailureException(503, "Invalid meeting list response.");
+
+            var visible = new List<JsonElement>();
+            foreach (var meeting in meetings.EnumerateArray())
+            {
+                if (meeting.ValueKind != JsonValueKind.Object ||
+                    !meeting.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String ||
+                    status.GetString() is not ("processing" or "pending_review" or "approved" or "failed") ||
+                    !meeting.TryGetProperty("projectKey", out var key) || key.ValueKind != JsonValueKind.String ||
+                    !string.Equals(key.GetString(), project, StringComparison.OrdinalIgnoreCase))
+                    throw new RequestFailureException(503, "Invalid meeting list scope or status.");
+
+                var state = status.GetString()!;
+                var grant = state == "approved" ? MeetingPermission.ReadApproved : MeetingPermission.ReadPending;
+                if (ctx.Grants.Contains(grant) && (requestedStatus is null || requestedStatus == state))
+                    visible.Add(meeting);
+            }
+
+            return result with { Body = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                meetings = visible,
+                correlationId = correlation.GetString()
+            }) };
+        }
+        catch (JsonException)
+        {
+            throw new RequestFailureException(503, "Invalid meeting list response.");
+        }
     }
 
     private static void RequireReadPermission(Context ctx)
@@ -381,6 +424,7 @@ public sealed class MeetingGateway(
             if (!root.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String ||
                 status.GetString() is not ("processing" or "pending_review" or "approved" or "failed"))
                 throw new RequestFailureException(503, "Invalid meeting state from AI service.");
+            RequireRead(ctx, status.GetString()!);
             return new Source(result, status.GetString()!, project.GetString()!);
         }
         catch (JsonException)

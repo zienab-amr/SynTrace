@@ -1,27 +1,25 @@
-using Microsoft.EntityFrameworkCore;
 using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Contracts.Meetings;
-using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Application.Exceptions;
 
 namespace SynTrace.Infrastructure.Services.Meetings;
 
 public sealed class MeetingPermissionService(
-    SynTraceDbContext db, IRolePermissionService rolePermissions) : IMeetingPermissionService
+    IEffectivePermissionService effectivePermissions, IRolePermissionService rolePermissions) : IMeetingPermissionService
 {
-    // Check current role assignments in SQL, not role names or potentially stale JWT claims.
+    // This adapter is for the authenticated employee's HTTP request only. The saved
+    // knowledge-source API, meeting gateway and assistant share the same SQL-backed
+    // effective grant snapshot, including multi-role union and exact claim validation.
     public async Task<IReadOnlySet<string>> GetForEmployeeAsync(
         string companyId, string employeeId, CancellationToken ct)
     {
-        var claims = await (from employee in db.Employees.AsNoTracking()
-            join assignment in db.UserRoles.AsNoTracking() on employee.Id equals assignment.UserId
-            join role in db.Roles.AsNoTracking() on assignment.RoleId equals role.Id
-            join claim in db.RoleClaims.AsNoTracking() on role.Id equals claim.RoleId
-            where employee.Id == employeeId && employee.CompanyId == companyId
-                && role.CompanyId == companyId && claim.ClaimType == MeetingPermission.ClaimType
-            select new { claim.ClaimType, claim.ClaimValue }).ToListAsync(ct);
-        return claims.Where(c => string.Equals(c.ClaimType, MeetingPermission.ClaimType, StringComparison.Ordinal)
-                && PermissionGrantRules.IsValidStoredGrant(c.ClaimType, c.ClaimValue))
-            .Select(c => c.ClaimValue!).ToHashSet(StringComparer.Ordinal);
+        var snapshot = await effectivePermissions.ResolveCurrentAsync(ct);
+        if (snapshot is null ||
+            !string.Equals(snapshot.CompanyId, companyId, StringComparison.Ordinal) ||
+            !string.Equals(snapshot.EmployeeId, employeeId, StringComparison.Ordinal))
+            throw new RequestFailureException(403, "Meeting access requires the current employee.");
+
+        return MeetingPermission.All.Where(snapshot.Allows).ToHashSet(StringComparer.Ordinal);
     }
 
     public async Task<IReadOnlyList<string>> GetForRoleAsync(string roleId, CancellationToken ct) =>

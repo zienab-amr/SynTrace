@@ -33,7 +33,7 @@ public sealed class MeetingDraftPublisher(
             throw new RequestFailureException(400, "Invalid draft id.");
         var company = tenant.CompanyId;
         var grants = await permissionService.GetForEmployeeAsync(company, actor.EmployeeId, ct);
-        if (!grants.Contains(MeetingPermission.PublishJiraTasks) || !grants.Contains(MeetingPermission.ReadApproved))
+        if (!MeetingOperationPolicy.CanPublishJiraTasks(grants))
             throw new RequestFailureException(403, "Meeting permission is required.");
 
         // The gateway checks the company, the project and the read permission.
