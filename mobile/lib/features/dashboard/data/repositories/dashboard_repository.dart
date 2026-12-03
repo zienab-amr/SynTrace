@@ -1,3 +1,5 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/workspace_permission_policy.dart';
 import 'package:dio/dio.dart';
 
 import 'package:syntrace/core/cache/cache_scope.dart';
@@ -9,6 +11,7 @@ import 'package:syntrace/features/projects/data/models/project_api_model.dart';
 import 'package:syntrace/features/projects/data/services/projects_sync_service.dart';
 
 import '../models/dashboard_models.dart';
+import 'dashboard_counts_repository.dart';
 import '../services/dashboard_sync_service.dart';
 
 class DashboardRepository {
@@ -19,13 +22,24 @@ class DashboardRepository {
     final guard = _capture(user);
     final scope = guard.scope;
 
-    final cachedProjects = await projects.local.readProjects(scope);
+    final cachedProjects =
+        WorkspacePermissionPolicy.canReadProjects(
+          PermissionRuntime.instance.cubit.allows,
+        )
+        ? await projects.local.readProjects(scope)
+        : null;
 
-    final cachedTeam = user.isAdmin
+    final cachedTeam =
+        WorkspacePermissionPolicy.canReadTeam(
+          PermissionRuntime.instance.cubit.allows,
+        )
         ? await dashboard.local.readTeamCount(scope)
         : null;
 
     guard.ensureValid();
+    if (PermissionRuntime.instance.cubit.state.snapshot == null) {
+      throw StateError('Access is unverified.');
+    }
 
     return DashboardData(
       projects: cachedProjects?.data,
@@ -40,22 +54,37 @@ class DashboardRepository {
     final guard = _capture(user);
     final scope = guard.scope;
 
-    final projectsFuture = _loadProjects(
-      scope: scope,
-      guard: guard,
-      cancelToken: cancelToken,
-    );
+    final projectsFuture =
+        WorkspacePermissionPolicy.canReadProjects(
+          PermissionRuntime.instance.cubit.allows,
+        )
+        ? _loadProjects(scope: scope, guard: guard, cancelToken: cancelToken)
+        : Future.value(const _DashboardResult<List<ProjectApiModel>>());
 
-    final teamFuture = user.isAdmin
+    final teamFuture =
+        WorkspacePermissionPolicy.canReadTeam(
+          PermissionRuntime.instance.cubit.allows,
+        )
         ? _loadTeam(scope: scope, guard: guard, cancelToken: cancelToken)
         : Future.value(const _DashboardResult<int>());
 
-    final projectResult = await projectsFuture;
-    final teamResult = await teamFuture;
+    final countsFuture = DashboardCountsRepository().load(guard, cancelToken);
+    final results = await Future.wait<Object>([
+      projectsFuture,
+      teamFuture,
+      countsFuture,
+    ]);
+    final projectResult = results[0] as _DashboardResult<List<ProjectApiModel>>;
+    final teamResult = results[1] as _DashboardResult<int>;
+    final counts = results[2] as DashboardCounts;
 
     guard.ensureValid();
+    if (PermissionRuntime.instance.cubit.state.snapshot == null) {
+      throw StateError('Access is unverified.');
+    }
 
     return DashboardData(
+      counts: counts,
       projects: projectResult.data,
       teamMembersCount: teamResult.data,
       projectsError: projectResult.error,
@@ -75,6 +104,9 @@ class DashboardRepository {
       );
 
       guard.ensureValid();
+      if (PermissionRuntime.instance.cubit.state.snapshot == null) {
+        throw StateError('Access is unverified.');
+      }
 
       return _DashboardResult(data: items);
     } catch (error) {
@@ -109,6 +141,9 @@ class DashboardRepository {
       );
 
       guard.ensureValid();
+      if (PermissionRuntime.instance.cubit.state.snapshot == null) {
+        throw StateError('Access is unverified.');
+      }
 
       return _DashboardResult(data: count);
     } catch (error) {
