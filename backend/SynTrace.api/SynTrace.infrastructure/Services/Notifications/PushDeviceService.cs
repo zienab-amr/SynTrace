@@ -1,4 +1,6 @@
 using System.Data;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.DataProtection;
@@ -17,7 +19,7 @@ namespace SynTrace.Infrastructure.Services.Notifications;
 
 public sealed class PushDeviceService(SynTraceDbContext db, ICurrentTenant tenant,
     ICurrentEmployee employee, EmployeePermissionReader permissions,
-    IDataProtectionProvider protection, IConfiguration config)
+    IDataProtectionProvider protection, IConfiguration config, IHttpContextAccessor http)
 {
     internal const string ProtectionPurpose = "SynTrace.PushDevice.v1";
     internal static string Hash(string value) =>
@@ -42,7 +44,8 @@ public sealed class PushDeviceService(SynTraceDbContext db, ICurrentTenant tenan
             .Select(e => e.SecurityStamp).SingleOrDefaultAsync(ct);
         var session = await db.RefreshTokens.AsNoTracking().Where(t => t.EmployeeId == actor &&
             t.RevokedOn == null && t.ExpiredDate > now && t.Token == digest).SingleOrDefaultAsync(ct);
-        if (session is null || string.IsNullOrEmpty(stamp))
+        if (session is null || string.IsNullOrEmpty(stamp) ||
+            !string.Equals(session.Id, http.HttpContext?.User.FindFirstValue(JwtSessionValidator.SessionIdClaim), StringComparison.Ordinal))
             throw new RequestFailureException(401, "An active refresh session is required.");
         var hash = Hash(request.Token);
         var devices = db.Set<PushDevice>();
