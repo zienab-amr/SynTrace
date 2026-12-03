@@ -33,6 +33,10 @@ public sealed class AssistantAccessContextProvider(
         return access;
     }
 
+    public Task<AssistantAnswer> ResolveCitationsAsync(string companyId, AssistantProjectScope scope,
+        AssistantAnswer answer, CancellationToken ct) =>
+        new AssistantCitationResolver(db).ResolveAsync(companyId, scope, answer, ct);
+
     public async Task<bool> CommitIfCurrentAsync(string companyId, string employeeId,
         string expectedFingerprint, Func<CancellationToken, Task> persist, CancellationToken ct)
     {

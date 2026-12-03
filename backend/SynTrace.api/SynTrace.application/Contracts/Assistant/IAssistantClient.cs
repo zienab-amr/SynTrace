@@ -3,7 +3,17 @@ using SynTrace.Application.Contracts.Meetings;
 
 namespace SynTrace.Application.Contracts.Assistant;
 
-public sealed record AssistantLink(string Key, string Url);
+public sealed record AssistantLink(string Key, string Url)
+{
+    public string? SourceType { get; init; }
+    public string? Title { get; init; }
+    public string? Repository { get; init; }
+    public string? CommitSha { get; init; }
+    public string? FilePath { get; init; }
+    public int? StartLine { get; init; }
+    public int? EndLine { get; init; }
+    public DateTimeOffset? SourceUpdatedAt { get; init; }
+}
 public sealed record AssistantHistoryTurn(string Question, string Answer);
 public sealed record AssistantAnswer(string Status, string Answer, IReadOnlyList<AssistantLink> Links, string CorrelationId)
 {

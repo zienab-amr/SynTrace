@@ -53,6 +53,9 @@ public sealed class AssistantBackgroundJobStore(
             successful = string.Equals(AssistantHistoryAuthorization.Fingerprint(current),
                 job.Background.AuthorizationFingerprint, StringComparison.Ordinal) &&
                 DateTime.UtcNow < job.Background.DeadlineUtc;
+            if (successful)
+                answer = await access.ResolveCitationsAsync(job.CompanyId, current.Scope, answer, ct);
+            successful = successful && DateTime.UtcNow < job.Background.DeadlineUtc;
         }
         // An edit must not erase independent questions sent while it was working.
         // Fail the edit if the conversation has advanced; preserve the old history.

@@ -391,6 +391,7 @@ public sealed class AssistantConversationService(
                     root.Status != "pending" || root.CorrelationId != correlation)
                     throw new OperationCanceledException("Superseded AI result", linked.Token);
                 var now = DateTime.UtcNow;
+                var enrichedAnswer = result.Answer;
                 // Authorization and the SQL write must share a short serializable
                 // transaction: a revocation must not slip between the check and save.
                 var committed = await accessProvider.CommitIfCurrentAsync(companyId, employeeId,
@@ -400,9 +401,11 @@ public sealed class AssistantConversationService(
                         // an edit must retain its original optimistic concurrency guard.
                         if (edited is null && !await repository.RefreshForCompletionAsync(chat, root, correlation, commitCt))
                             throw new RequestFailureException(409, "Conversation changed. Refresh and retry.");
-                        root.Answer = result.Answer.Answer;
+                        enrichedAnswer = await accessProvider.ResolveCitationsAsync(companyId, access.Scope,
+                            result.Answer, commitCt);
+                        root.Answer = enrichedAnswer.Answer;
                         root.Status = "answered";
-                        root.LinksJson = AssistantHistoryAuthorization.StoreAnswer(fingerprint, result.Answer);
+                        root.LinksJson = AssistantHistoryAuthorization.StoreAnswer(fingerprint, enrichedAnswer);
                         // Delete the old tail only as part of the authorized replacement.
                         if (edited is not null)
                         {
@@ -424,7 +427,7 @@ public sealed class AssistantConversationService(
                 // Do not deliver the payload if the current scope no longer matches.
                 await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, linked.Token);
                 return new AssistantAskResponseDTO(chat.Id, root.ConversationMessageId,
-                    result.Answer.Status, result.Answer.Answer, result.Answer.Links ?? [], correlation)
+                    enrichedAnswer.Status, enrichedAnswer.Answer, enrichedAnswer.Links ?? [], correlation)
                 {
                     Choices = result.Answer.Choices ?? [],
                     Meeting = result.Answer.Meeting is { ValueKind: System.Text.Json.JsonValueKind.Object } meeting

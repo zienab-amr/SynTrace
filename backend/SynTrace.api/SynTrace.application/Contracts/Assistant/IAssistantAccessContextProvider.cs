@@ -14,6 +14,10 @@ public interface IAssistantAccessContextProvider
     Task<AssistantAccessContext> GetForCurrentEmployeeAsync(
         string companyId, string employeeId, CancellationToken cancellationToken);
 
+    // Only call inside the already revalidated answer-persistence transaction.
+    Task<AssistantAnswer> ResolveCitationsAsync(string companyId, AssistantProjectScope scope,
+        AssistantAnswer answer, CancellationToken cancellationToken);
+
     // Revalidate the authenticated caller's current SQL authority and persist the
     // result in the same short transaction. The callback is never invoked on mismatch.
     // Do not hold this transaction open during the remote AI request.

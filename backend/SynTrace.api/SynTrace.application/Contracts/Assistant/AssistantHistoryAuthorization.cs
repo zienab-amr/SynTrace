@@ -94,7 +94,11 @@ public static class AssistantHistoryAuthorization
                 !string.Equals(stored.AuthorizationFingerprint, fingerprint, StringComparison.Ordinal) ||
                 stored.Links is null)
                 return false;
-            links = stored.Links;
+            // Existing authorized v1 history stays readable, but never expose
+            // unsafe legacy URL schemes or credential-bearing destinations.
+            links = stored.Links.Where(l => l is not null &&
+                Uri.TryCreate(l.Url, UriKind.Absolute, out var uri) &&
+                uri.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(uri.UserInfo)).ToArray();
             return true;
         }
         catch (JsonException) { return false; }
