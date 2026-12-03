@@ -156,7 +156,15 @@ class Permissions(CamelModel):
 ID_LIST = List[Annotated[str, Field(max_length=200)]]
 
 
+class GitHubJiraProjectBinding(CamelModel):
+    binding_id: str = Field(alias="bindingId", min_length=1, max_length=200)
+    project_id: str = Field(alias="synTraceProjectId", min_length=1, max_length=200)
+    jira_key: str = Field(alias="jiraProjectKey", min_length=1, max_length=200)
+
+
 class SourceScopes(CamelModel):
+    github_jira_project_bindings: Optional[List[GitHubJiraProjectBinding]] = Field(
+        default=None, alias="gitHubJiraProjectBindings", max_length=5000)
     jira_project_keys: ID_LIST = Field(default_factory=list, max_length=5000)
     documentation_project_ids: ID_LIST = Field(default_factory=list, max_length=5000)
     requirements_project_ids: ID_LIST = Field(default_factory=list, max_length=5000)
@@ -337,6 +345,16 @@ def _ask_context(request):
     meeting_knowledge = scope("Meetings.ReadApproved", scopes.meeting_knowledge_project_ids)
     activity, code = "GitHub.ReadActivity" in grants, "GitHub.ReadCode" in grants
     github = _ids(scopes.github_project_ids) if activity or code else ()
+    bindings = _ids(scopes.github_binding_ids) if github else ()
+    mappings = None
+    if scopes.github_jira_project_bindings is not None:
+        allowed_bindings, allowed_projects, allowed_keys = set(bindings), set(github), set(jira)
+        mappings = tuple(sorted({
+            (link.binding_id, link.project_id, link.jira_key.upper())
+            for link in scopes.github_jira_project_bindings
+            if activity and link.binding_id in allowed_bindings and link.project_id in allowed_projects
+            and link.jira_key.upper() in allowed_keys
+        }))
     return AccessContext(
         tenant_id=request.company_id,
         allowed_projects=jira,          # Jira only; meetings have their own scope (meeting_ctx uses it)
@@ -348,7 +366,8 @@ def _ask_context(request):
         meeting_knowledge_projects=meeting_knowledge,
         can_read_meetings=request.permissions.can_read_approved_meetings and bool(meetings),
         github_projects=github,
-        allowed_github_binding_ids=_ids(scopes.github_binding_ids) if github else (),
+        allowed_github_binding_ids=bindings,
+        github_jira_project_bindings=mappings,
         can_read_github_activity=activity,
         can_read_github_code=code,
         github_user_id=str(scopes.github_user_id) if github and scopes.github_user_id is not None else None,

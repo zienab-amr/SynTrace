@@ -189,7 +189,9 @@ Rules:
   write "Martina Sameh", never "مارتينا سامه" or "مارتينا سامح"."""
 
 KEY_ONLY = {"type": "object", "required": ["key"], "properties": {"key": {"type": "string"}}}
-TEXT = {"type": "string"}
+# Nullable: the model sends "project": null for "all projects", and Groq refused the whole call (400
+# tool_use_failed) because null is not a string, twice, until the question ran out of time (lab, SYNT-1240).
+TEXT = {"type": ["string", "null"]}
 TOOLS = [
     {"type": "function", "function": {
         "name": "ask_user", "description": "Ask the user one short question back when the question is unclear and "
@@ -197,7 +199,7 @@ TOOLS = [
                                            "which of several matches). Give up to four short choices the user can "
                                            "tap, taken from the tools when you have them. This ends the turn.",
         "parameters": {"type": "object", "required": ["question"], "properties": {
-            "question": TEXT, "choices": {"type": "array", "items": TEXT}}}}},
+            "question": TEXT, "choices": {"type": ["array", "null"], "items": {"type": "string"}}}}}},
     {"type": "function", "function": {
         "name": "change_request", "description": "The user asks to change Jira: assign, move, close, reopen, create, "
                                                  "edit, delete, comment or log time. The assistant is read-only, so this "
@@ -214,7 +216,7 @@ TOOLS = [
         "name": "get_comments", "description": "One ticket's comments with full text, author and date. Optional author "
                                                "and words filters, and oldest_first for the first comment.",
         "parameters": {"type": "object", "required": ["key"], "properties": {
-            "key": TEXT, "author": TEXT, "contains": TEXT, "oldest_first": {"type": "boolean"}}}}},
+            "key": TEXT, "author": TEXT, "contains": TEXT, "oldest_first": {"type": ["boolean", "null"]}}}}},
     {"type": "function", "function": {
         "name": "get_history", "description": "One ticket's changes, oldest first, with who and when. Optional field filter, such as status or assignee.",
         "parameters": {"type": "object", "required": ["key"], "properties": {"key": TEXT, "field": TEXT}}}},
@@ -252,7 +254,7 @@ TOOLS = [
         "name": "find_stuck", "description": "Open tickets whose status has not changed for at least min_days (default 7), "
                                              "longest first, with status, assignee and days. Optional project, sprint and issue type.",
         "parameters": {"type": "object", "properties": {"project": TEXT, "sprint": TEXT, "issuetype": TEXT,
-                                                        "min_days": {"type": "integer"}}}}},
+                                                        "min_days": {"type": ["integer", "null"]}}}}},
     {"type": "function", "function": {
         "name": "summarize_sprint", "description": "One sprint (its name, or active): state, dates, goal, total, counts by "
                                                    "status, completion percent, blocked, overdue and unassigned tickets, then "
@@ -311,10 +313,10 @@ TOOLS = [
                                                   "(open pull requests untouched for "
                                                   "that many days: stuck reviews). To learn about the ticket a pull request or "
                                                   "commit mentions, then call get_ticket with that key.",
-        "parameters": {"type": "object", "properties": {"key": TEXT, "number": {"type": "integer"}, "sha": TEXT,
-                                                        "repository": TEXT, "author": TEXT, "mine": {"type": "boolean"}, "state": TEXT, "kind": TEXT,
-                                                        "text": TEXT, "since_days": {"type": "integer"},
-                                                        "idle_days": {"type": "integer"}, "from_date": TEXT,
+        "parameters": {"type": "object", "properties": {"key": TEXT, "number": {"type": ["integer", "null"]}, "sha": TEXT,
+                                                        "repository": TEXT, "author": TEXT, "mine": {"type": ["boolean", "null"]}, "state": TEXT, "kind": TEXT,
+                                                        "text": TEXT, "since_days": {"type": ["integer", "null"]},
+                                                        "idle_days": {"type": ["integer", "null"]}, "from_date": TEXT,
                                                         "to_date": TEXT}}}},
     {"type": "function", "function": {
         "name": "code_progress", "description": "The code of an epic or story: the ticket and every ticket under it "
@@ -330,8 +332,9 @@ TOOLS = [
         "name": "jira_vs_github", "description": "Tickets whose Jira status and GitHub disagree: done in Jira with no "
                                                  "merged pull request and no commit, a merged pull request while the "
                                                  "ticket is still open in Jira, or done with a pull request still open. "
-                                                 "Optional project key.",
-        "parameters": {"type": "object", "properties": {"project": TEXT}}}},
+                                                 "Optional project key, and an optional Jira status the tickets must have "
+                                                 "(\"in progress\" means every in-progress status).",
+        "parameters": {"type": "object", "properties": {"project": TEXT, "status": TEXT}}}},
     {"type": "function", "function": {
         "name": "search_code", "description": "Code of the default branch, pull requests and commits closest to the query "
                                               "(what the code does, a feature, a function or file name): file path, lines, "
@@ -1008,7 +1011,8 @@ class Walk:
         from syntrace_ai.graph.query_engine import run_query
         if not github_graph.available(self.ctx, "activity"):
             return "No GitHub repository is available to this user."
-        result = github_graph.jira_vs_github(self.ctx, run_query, project=arguments.get("project"))
+        result = github_graph.jira_vs_github(self.ctx, run_query, project=arguments.get("project"),
+                                             status=arguments.get("status"))
         self.github = True
         if not any(result["counts"].values()):
             return "No Jira/GitHub discrepancies were found in the authorized evidence."
@@ -1258,7 +1262,9 @@ def answer(question, ctx):
     except cancel.TimeUp:
         # The time ran out (often waiting on a rate limit): the tickets the tools found go back instead
         # of nothing. TimeUp goes on, so nothing after this spends more time or tokens.
-        cancel.offer_partial(_found_so_far(question, walk))
+        found = _found_so_far(question, walk)
+        if found and not cancel.partial():   # the answered parts of a compound question come first
+            cancel.offer_partial(found)
         raise
     except Exception as error:   # the normal path still answers if the graph or a tool fails
         # The Neo4j or tool error text (no question text, no secrets), so a broken query can be found.
@@ -1291,8 +1297,11 @@ def _found_so_far(question, walk):
     if not tickets:
         return None
     arabic = ag._is_arabic(question)
-    lines = ["الوقت خلص قبل ما أكمل الإجابة. دي التذاكر اللي لقيتها لحد دلوقتي:" if arabic else
-             "I ran out of time before finishing the answer. These are the tickets I had found so far:"]
+    # Not an answer: the tickets were not yet checked against the question (the lab's "open bugs whose code
+    # changed this week" listed open bugs whose code had not changed), and the words say so.
+    lines = ["الوقت خلص قبل ما أتأكد من التذاكر دي على سؤالك، فدي مش الإجابة. دي التذاكر اللي كنت بشوفها:" if arabic else
+             "I ran out of time before I could check these tickets against your question, so this is not the "
+             "answer yet. These are the tickets I was looking at:"]
     for t in tickets:
         lines.append(f"- {t['key']}: {' '.join((t['summary'] or '').split())[:120]} ({t['status']}, {t['assignee']})")
     lines.append("اسأل عن واحدة منهم، أو حدد السؤال أكتر (sprint أو شخص أو حالة)." if arabic else

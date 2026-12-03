@@ -616,6 +616,9 @@ def _run_comments(plan, clause, params):
     return result
 
 
+DONE_WORDS = {"done", "closed", "close", "resolved", "complete", "completed", "finished", "مقفولة", "خلصت"}
+
+
 def _run_changes(plan, clause, params):
     conditions = []
     if plan["me"]:
@@ -628,8 +631,17 @@ def _run_changes(plan, clause, params):
     conditions.extend(_dates(params, "e.changed_at"))
     for name, prop in (("from_status", "from_name"), ("to_status", "to_name")):
         if plan[name]:
-            conditions.append(f"toLower(e.{prop}) = toLower(${name})")
-            params[name] = plan[name]
+            if str(plan[name]).strip().lower() in DONE_WORDS:
+                # "who closed the most tickets": a move to any status of the done category on this site
+                # (TAWOS projects close as Closed, Resolved, Complete...; "Done" alone found a part of them)
+                conditions.append(f"toLower(e.{prop}) IN ${name}_names")
+                params[f"{name}_names"] = [r["s"] for r in run_query(
+                    "MATCH (w:WorkItem) WHERE w.tenant_id = $tenant AND w.project_key IN $allowed "
+                    "AND w.statusCategory = 'done' AND w.status IS NOT NULL RETURN DISTINCT toLower(w.status) AS s",
+                    tenant=params["tenant"], allowed=params["allowed"])] or [str(plan[name]).lower()]
+            else:
+                conditions.append(f"toLower(e.{prop}) = toLower(${name})")
+                params[name] = plan[name]
             conditions.append("e.field = 'status'")
     base = f"{clause} MATCH (w)-[:HAD_CHANGE]->(e:ChangeEvent) WITH w, e {_where(conditions)}"
     result = _empty_result()

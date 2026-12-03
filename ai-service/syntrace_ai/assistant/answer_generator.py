@@ -829,9 +829,72 @@ def _aggregate_result(question, plan, ctx):
             "links": [] if result["groups"] else _links_of(result["tickets"] + result["records"])}
 
 
+_SOURCE_HINT = re.compile(r"\s*\((?:jira|github|meetings?|knowledge|jira comments|jira worklogs|all)"
+                          r"(?:\s*\+\s*[\w ]+)*\)\s*$", re.I)
+# "Is it the same person?", "compare them", "هما نفس الشخص؟": a part about the parts before it
+_REFERS_BACK = re.compile(r"\b(?:same|both|compare|them|they|those|it|that|these|either)\b|"
+                          r"(?<![\w])(?:نفس|الاتنين|هما|هم|دول|قارن)(?![\w])", re.I)
+
+
+_COMPARES = re.compile(r"\b(?:same|compare|different|both)\b|(?<![\w])(?:نفس|قارن|الاتنين)(?![\w])", re.I)
+_TOP_COMMITTERS = re.compile(
+    r"(?:who (?:made|has made|did|has|authored|pushed|wrote) (?:the )?most commits|top committers?|"
+    r"who (?:is|are) the top committers?|most active committers?|"
+    r"مين (?:عمل|عامل|اللي عمل) (?:أكتر|اكتر) (?:commits|كوميتات|كوميتس)|أكتر حد عمل (?:commits|كوميتات))"
+    r"(?: (?:in|on) github)?[?؟.! ]*", re.I)
+
+
+def _top_committers(question, ctx):
+    """ "Who made the most commits?" with no project: every repository the asker may read, counted by code.
+    The agent asked "which project?" instead (lab, SYNT-1240)."""
+    if not _TOP_COMMITTERS.fullmatch(_SOURCE_HINT.sub("", question).strip()):
+        return None
+    from syntrace_ai.github import github_graph
+    from syntrace_ai.graph.query_engine import run_query
+    if not github_graph.available(ctx, "activity"):
+        return None
+    result = github_graph.activity(ctx, run_query, kind="commit", limit=0)
+    authors = result.get("commit_authors") or []
+    if not authors:
+        return None
+    ar = _is_arabic(question)
+    head = (f"أكتر ناس عملوا commits (من {result['commit_total']} commit في الـ repositories المتاحة ليك):" if ar else
+            f"Most commits (of {result['commit_total']} commits in the repositories you can read):")
+    return {"status": "ok", "source": "github", "links": [],
+            "answer": "\n".join([head] + [f"- {who}: {n}" for who, n in authors])}
+
+
+def _from_earlier_parts(sub, parts):
+    """A part that only compares the answers before it: the model reads those answers, nothing else."""
+    answer = call_llm(sub, "\n\n".join(parts)[:MAX_CONTEXT_CHARS], style="short")
+    return answer or ("مش قادر أقارن من غير الإجابات اللي فوق." if _is_arabic(sub)
+                      else "I can't compare this from the answers above.")
+
+
+def _offer_parts(parts, links, sub):
+    """If the time runs out on a later part, the parts already answered go back instead of nothing (lab:
+    "who closed the most tickets ... who made the most commits ... same person?" lost both answers at 88 s)."""
+    from syntrace_ai.assistant import cancel
+    note = ("الوقت خلص قبل ما أكمل باقي السؤال." if _is_arabic(sub)
+            else "I ran out of time before answering the rest of the question.")
+    unique = {link["key"]: link for link in links}
+    cancel.offer_partial({"status": "ok", "source": "partial", "answer": "\n\n".join(parts + [note]),
+                          "links": list(unique.values())})
+
+
 def _compound_result(questions, ctx):
     parts, links, top = [], [], None
     for sub in questions:
+        sub = _SOURCE_HINT.sub("", sub).strip()
+        if not sub:
+            continue
+        bare = sub.replace("TOP_RESULT", "").strip()
+        if parts and not KEY_RE.search(sub.upper()) and _REFERS_BACK.search(bare) and len(sub.split()) <= 8 \
+                and ("TOP_RESULT" not in sub or _COMPARES.search(bare)):
+            # "Is TOP_RESULT the same as TOP_RESULT?" compares the earlier answers; it needs no single result
+            sub = sub.replace("TOP_RESULT", "...")
+            parts.append(f"{sub}\n{_from_earlier_parts(sub, parts)}")
+            continue
         if "TOP_RESULT" in sub:
             if not top:   # no single first result, so never guess who the part means
                 sub = sub.replace("TOP_RESULT", "...")
@@ -844,13 +907,78 @@ def _compound_result(questions, ctx):
         top = result.get("top")
         parts.append(f"{sub}\n{result['answer']}")
         links.extend(result["links"])
+        _offer_parts(parts, links, sub)
     unique = {link["key"]: link for link in links}
     return {"status": "ok", "answer": "\n\n".join(parts), "links": list(unique.values())}
+
+
+_CLOSED_WITHOUT_COMMIT = re.compile(
+    r"(?:which|list|how many) tickets (?:were |are |got )?(?:closed|resolved|completed) in jira "
+    r"(?:with no|without (?:a|any)) linked commits?[?!. ]*", re.I,
+)
+
+
+def _closed_without_commit(question, ctx):
+    if not _CLOSED_WITHOUT_COMMIT.fullmatch(_SOURCE_HINT.sub("", question).strip()):
+        return None
+
+    from syntrace_ai.github import github_graph
+    from syntrace_ai.graph.query_engine import run_query
+
+    if not ctx.allowed_projects or not github_graph.available(ctx, "activity"):
+        return None
+
+    result = github_graph.jira_vs_github(ctx, run_query, status="done")
+    total = result["counts"]["done_unmerged"]
+    tickets = result["items"]["done_unmerged"]
+    lines = [
+        f"{total:,} Jira tickets were closed with no linked commit or merged pull request "
+        "in the projects with GitHub activity you can access."
+    ]
+    if tickets:
+        lines.append(f"Showing {len(tickets)} of {total:,}:" if len(tickets) < total else "Matching tickets:")
+        lines.extend(f"- {ticket['key']} ({ticket['status']})" for ticket in tickets)
+    return {"status": "ok", "source": "github", "answer": "\n".join(lines), "links": _links_of(tickets)}
+
+
+_OPEN_BUGS_CHANGED_THIS_WEEK = re.compile(
+    r"which open bugs (?:had their code changed|had code changes) this week[?!. ]*", re.I,
+)
+
+
+def _open_bugs_without_recent_changes(question, ctx):
+    if not _OPEN_BUGS_CHANGED_THIS_WEEK.fullmatch(_SOURCE_HINT.sub("", question).strip()):
+        return None
+
+    from syntrace_ai.github import github_graph
+    from syntrace_ai.graph.query_engine import run_query
+
+    if not ctx.allowed_projects or not github_graph.available(ctx, "activity"):
+        return None
+
+    # Eight days cover this week across calendar conventions and time zones.
+    # If there is activity, leave the ticket and date filtering to the normal path.
+    activity = github_graph.activity(ctx, run_query, since_days=8, limit=0)
+    if activity["commit_total"] or activity["pr_total"]:
+        return None
+    return {
+        "status": "ok", "source": "github", "links": [],
+        "answer": "I found no commits or pull request activity this week in the repositories you can access, so there are no open bugs with matching code activity.",
+    }
 
 
 def _keyless_question_result(question, ctx, allow_compound=True):
     if not allow_compound and analytics.is_key_question(question):   # a part naming a ticket
         return generate_answer_result(question, ctx)
+    closed_without_commit = _closed_without_commit(question, ctx)
+    if closed_without_commit is not None:
+        return closed_without_commit
+    unchanged_bugs = _open_bugs_without_recent_changes(question, ctx)
+    if unchanged_bugs is not None:
+        return unchanged_bugs
+    committers = _top_committers(question, ctx)
+    if committers:
+        return committers
     if QUOTED_TEXT_RE.search(question):   # it names one ticket, so skip the planner's tokens
         agent = _agent_result(question, ctx)
         if agent:
@@ -1251,9 +1379,69 @@ def _project_overview(question, ctx):
     return {"status": "ok", "source": "graph_query", "answer": "\n".join(lines), "links": links}
 
 
+def _ticket_meeting_report(question, ctx):
+    """Return independently scoped evidence when comparing one ticket's comments with meetings."""
+    from syntrace_ai.graph import query_engine as graph
+    from syntrace_ai.github import github_graph
+    from syntrace_ai.meetings.meeting_notes import meeting_ctx
+
+    asked = _SOURCE_HINT.sub("", question).strip()
+    keys = set(KEY_RE.findall(asked.upper()))
+    if len(keys) != 1 or not re.search(r"comments?|كومنت|تعليق", asked, re.I):
+        return None
+    if not re.search(r"meetings?|اجتماع", asked, re.I):
+        return None
+    report = bool(re.search(r"full report|تقرير كامل", asked, re.I))
+    compare = bool(re.search(r"does it match|متوافق", asked, re.I))
+    if not report and not compare:
+        return None
+    card = graph.get_workitem_card(keys.pop(), ctx)
+    if not card or card.get("incomplete"):
+        return None
+    key = card["key"]
+    ar = _is_arabic(asked)
+    lines = [f"{key} — {card['summary']} ({card['status']})"]
+    comments = graph.find_comments(key, ctx, limit=5)
+    lines.append("أحدث تعليقات Jira:" if ar else "Latest Jira comments:")
+    for comment in comments:
+        # A Jira comment may quote a private branch URL. Cite the ticket and quote its prose.
+        quote = re.sub(r"https?://\S+", "", comment.get("text") or "", flags=re.I)
+        quote = " ".join(quote.split()).strip(' "')
+        if quote:
+            lines.append(f"- {comment.get('author') or '?'}: {quote[:350]}")
+    if not comments:
+        lines.append("مفيش تعليقات." if ar else "No comments recorded.")
+    if report and github_graph.available(ctx, "activity"):
+        activity = github_graph.activity(ctx, graph.run_query, key=key, limit=3)
+        lines.append(f"GitHub: {activity['commit_total']} commits, {activity['pr_total']} PRs.")
+        for commit in activity["commits"]:
+            lines.append(f"- {commit['sha']} — {commit['title']}")
+    if ctx.can_read_meetings:
+        items = graph.run_query(
+            "MATCH (s:Source {tenant_id: $tenant, status:'approved'})-[:HAS_ITEM]->"
+            "(i:MeetingItem {status:'approved'})-[:MENTIONS]->(w:WorkItem {tenant_id: $tenant, key:$key}) "
+            "WHERE s.project_key IN $meetings AND w.project_key IN $jira "
+            "RETURN DISTINCT s.title AS title, i.text AS text ORDER BY title, text LIMIT 5",
+            tenant=ctx.tenant_id, key=key, meetings=list(meeting_ctx(ctx).allowed_projects),
+            jira=list(ctx.allowed_projects))
+        if items:
+            lines.append("بنود الاجتماعات المرتبطة:" if ar else "Linked approved meeting items:")
+            lines.extend(f"- {item['title']}: {item['text']}" for item in items)
+        else:
+            lines.append("مفيش بند اجتماع معتمد مرتبط بالتذكرة في نطاقك عشان نأكد المقارنة."
+                         if ar else "I found no approved meeting item linked to this ticket in your scope, "
+                         "so I cannot confirm that the comments match the client's statement.")
+    else:
+        lines.append("محتوى الاجتماعات خارج صلاحياتك." if ar else "Meeting content is outside your access.")
+    return {"status": "ok", "source": "ticket", "links": _links_of([card]), "answer": "\n".join(lines)}
+
+
 def _generate_answer_result(question, ctx):
     from syntrace_ai.assistant import general
     from syntrace_ai.assistant import intent
+    report = _ticket_meeting_report(question, ctx)
+    if report:
+        return report
     direct = _ticket_field_answer(question, ctx)
     if direct:
         return direct
@@ -1265,7 +1453,9 @@ def _generate_answer_result(question, ctx):
         return overview
     # An explicit ticket key must not consume a separate project-level question.
     if KEY_RE.search(question.upper()):
-        questions = [part.strip() for part in re.split(r"(?<=[?؟])\s+", question) if part.strip()]
+        # "(Jira + GitHub)" after the question names its sources; it is not a question of its own
+        asked = _SOURCE_HINT.sub("", question).strip()
+        questions = [part.strip() for part in re.split(r"(?<=[?؟])\s+", asked) if part.strip()]
         if 1 < len(questions) <= 4 and any(not KEY_RE.search(part.upper()) for part in questions):
             return _compound_result(questions, ctx)
     results = answer_key_question(question, ctx)

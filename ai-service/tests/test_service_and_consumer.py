@@ -586,10 +586,15 @@ class ProcessorTests(unittest.TestCase):
     def test_status_transitions_and_who_changed_them_come_from_the_graph(self):
         from syntrace_ai.assistant import analytics
         plan = '{"kind":"aggregate","metric":"changes","to_status":"Done","group_by":"assignee"}'
-        result, calls = self._execute(plan, [[{"n": 10}], [], [{"name": "Ihab", "n": 10}]])
-        self.assertEqual(calls[0][1]["to_status"], "Done")
-        self.assertIn("e.to_name", calls[0][0])
+        # "Done" means any status of the done category on this site (Closed, Resolved...), read first (SYNT-1240)
+        result, calls = self._execute(plan, [[{"s": "done"}, {"s": "closed"}], [{"n": 10}], [], [{"name": "Ihab", "n": 10}]])
+        self.assertIn("statusCategory = 'done'", calls[0][0])
+        self.assertEqual(calls[1][1]["to_status_names"], ["done", "closed"])
+        self.assertIn("e.to_name", calls[1][0])
         self.assertIn("Ihab: 10", analytics.format_answer(self._plan(plan), result, False))
+        other = '{"kind":"aggregate","metric":"changes","to_status":"Reopened"}'
+        _, calls = self._execute(other, [[{"n": 1}], []])
+        self.assertEqual(calls[0][1]["to_status"], "Reopened")   # any other status: by its name, as before
 
     def test_epic_ranking_filters_parents_and_hides_the_misleading_total(self):
         from syntrace_ai.assistant import analytics

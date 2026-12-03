@@ -77,6 +77,7 @@ class AccessContext:
     can_read_github_activity: bool = True   # commits and pull requests (GitHub.ReadActivity)
     can_read_github_code: bool = True       # files and code (GitHub.ReadCode)
     authorization_revision: str = None      # the backend's grants revision: part of every cache key
+    github_jira_project_bindings: tuple = None  # None for older callers; empty for an explicit empty scope
 
 
 KNOWLEDGE_KINDS = ("Documentation", "Requirements", "MeetingNotes")

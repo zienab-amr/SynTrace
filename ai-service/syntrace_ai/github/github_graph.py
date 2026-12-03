@@ -554,13 +554,14 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
             "RETURN size(found) AS total, found[0..$limit] AS items", state=state, **params)
         out["pr_total"], out["pull_requests"] = rows[0]["total"], rows[0]["items"]
     if kind in (None, "", "commit") and state in (None, "merged"):
+        commit_match = ("MATCH (n:Commit)-[:IN_REPO]->(r:GitHubRepository) WHERE " + common +
+                        "AND ($author_id IS NULL OR n.author_id = $author_id) "
+                        "AND ($sha IS NULL OR n.sha STARTS WITH $sha) "
+                        "AND ($text IS NULL OR toLower(n.message) CONTAINS $text) "
+                        "AND ($since IS NULL OR n.committed_at >= $since) "
+                        "AND ($from IS NULL OR n.committed_at >= $from) AND ($to IS NULL OR n.committed_at <= $to) " + who)
         rows = run_query(
-            "MATCH (n:Commit)-[:IN_REPO]->(r:GitHubRepository) WHERE " + common +
-            "AND ($author_id IS NULL OR n.author_id = $author_id) "
-            "AND ($sha IS NULL OR n.sha STARTS WITH $sha) "
-            "AND ($text IS NULL OR toLower(n.message) CONTAINS $text) "
-            "AND ($since IS NULL OR n.committed_at >= $since) "
-            "AND ($from IS NULL OR n.committed_at >= $from) AND ($to IS NULL OR n.committed_at <= $to) " + who +
+            commit_match +
             "WITH n, r, p ORDER BY n.committed_at DESC "
             "WITH collect({sha: n.short_sha, title: n.title, date: n.committed_at, author: n.author_login, "
             "  author_name: p.displayName, "
@@ -569,6 +570,17 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
             "  partial: n.files_incomplete}) AS found "
             "RETURN size(found) AS total, found[0..$limit] AS items", **params)
         out["commit_total"], out["commits"] = rows[0]["total"], rows[0]["items"]
+        if key and out["commit_total"] > len(out["commits"]):
+            # One ticket's work across all its commits, not only the ones listed ("compare the hours logged
+            # on X with the number of commits and files changed" could only add up the first ten).
+            rows = run_query(commit_match + "UNWIND coalesce(n.file_paths, []) AS f "
+                             "RETURN count(DISTINCT f) AS files", **params)
+            out["commit_files"] = rows[0]["files"] if rows else None
+        if out["commit_total"] > len(out["commits"]) and not (sha or number):
+            # "Who made the most commits?": counted over every matching commit, not only the ten listed
+            rows = run_query(commit_match + "WITH coalesce(p.displayName, n.author_login, 'Unknown') AS who, count(*) AS n "
+                             "RETURN who, n ORDER BY n DESC, who LIMIT 5", **params)
+            out["commit_authors"] = [(r["who"], r["n"]) for r in rows]
     for item in out["pull_requests"] + out["commits"]:
         item["keys"] = visible_keys(item.get("keys"), ctx)
     out["repos"] = sorted({i["repo"] for i in out["pull_requests"] + out["commits"] if i.get("repo")})
@@ -725,7 +737,7 @@ def code_progress_context(result):
     return "\n".join(lines)
 
 
-def jira_vs_github(ctx, run_query, project=None, limit=15):
+def jira_vs_github(ctx, run_query, project=None, limit=15, status=None):
     """Tickets whose Jira state and GitHub state disagree, in the asker's projects:
       done_unmerged  done in Jira, but no pull request of theirs was merged and no default-branch commit
                      mentions them (a pull request applied by hand still has its commit, so it is not listed)
@@ -752,6 +764,7 @@ def jira_vs_github(ctx, run_query, project=None, limit=15):
         "     any(p IN prs WHERE p.merged) AS merged, any(p IN prs WHERE p.state = 'open') AS open_pr "
         "WHERE done <> merged OR (done AND open_pr) "
         "RETURN w.key AS key, w.summary AS summary, w.status AS status, w.url AS url, done, merged, open_pr, "
+        "coalesce(w.statusCategory, '') AS category, "
         "[p IN prs | {number: p.number, state: p.state, merged: p.merged, merged_at: p.merged_at, url: p.url}] AS prs "
         "ORDER BY w.key",
         t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), allowed=list(ctx.allowed_projects), project=project, aliases=aliases)
@@ -761,21 +774,74 @@ def jira_vs_github(ctx, run_query, project=None, limit=15):
         "UNWIND c.jira_keys AS k WITH k WHERE k IN $keys RETURN k, count(*) AS c",
         t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), keys=keys)} if keys else {}
     out = {"counts": dict(empty["counts"]), "items": {k: [] for k in empty["items"]}}
+    wanted = (status or "").strip().lower() or None
+    if wanted in ("in progress", "in-progress", "inprogress", "indeterminate", "started", "being worked on"):
+        wanted = "indeterminate"   # every status of the in-progress category: In Progress, In Review, Triaged...
+    if wanted in ("done", "closed", "resolved", "complete", "completed", "finished"):
+        wanted = "done"            # every status of the done category: the lab's "closed" kept only "Closed"
+    every = {k: [] for k in empty["items"]}
+
+    def keep(status_name, category):
+        return not wanted or (wanted in ("indeterminate", "done") and category == wanted) \
+            or (wanted not in ("indeterminate", "done") and wanted in (status_name or "").lower())
     for r in rows:
+        category = r.get("category") or ""
+        if not keep(r["status"], category):
+            continue
         item = {k: r[k] for k in ("key", "summary", "status", "url")}
+        item["category"] = category
         item["commits"] = commits.get(r["key"], 0)
         item["prs"] = sorted(r["prs"], key=lambda p: p["number"] or 0)[:3]
         kinds = []
-        if r["done"] and not r["merged"] and not item["commits"]:
-            kinds.append("done_unmerged")
         if r["merged"] and not r["done"]:
             kinds.append("merged_open")
         if r["done"] and r["open_pr"]:
             kinds.append("open_pr_done")
         for kind in kinds:
             out["counts"][kind] += 1
-            if len(out["items"][kind]) < limit:
-                out["items"][kind].append(item)
+            every[kind].append(item)
+    # Done in Jira with no commit and no merged pull request: every done ticket of a project that has code,
+    # not only the tickets some pull request mentions (the lab counted 46 of them; the truth is far more).
+    linked = set()
+    mappings = ctx.github_jira_project_bindings
+    code_projects = set()
+    if mappings:
+        code_projects = {row["jira_project"] for row in run_query(
+            "UNWIND $links AS link MATCH (r:GitHubRepository {tenant_id: $t}) "
+            "WHERE r.binding_id = link.binding AND r.syntrace_project_id = link.project "
+            "AND r.binding_id IN $bindings AND r.syntrace_project_id IN $projects "
+            "AND link.jira IN $allowed RETURN DISTINCT link.jira AS jira_project",
+            t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), allowed=list(ctx.allowed_projects),
+            links=[{"binding": b, "project": p, "jira": j} for b, p, j in mappings])}
+    for r in run_query(
+            "MATCH (n) WHERE (n:Commit OR n:PullRequest) AND n.tenant_id = $t AND n.syntrace_project_id IN $projects "
+            "AND n.binding_id IN $bindings UNWIND coalesce(n.jira_keys, []) AS k "
+            "RETURN DISTINCT k, (n:Commit OR coalesce(n.merged, false)) AS linked",
+            t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx)):
+        key = aliases.get(r["k"], r["k"])
+        if mappings is None:
+            code_projects.add(key.rsplit("-", 1)[0])
+        if r["linked"]:
+            linked.add(key)
+    code_projects &= set(ctx.allowed_projects)
+    if project:
+        code_projects &= {project}
+    if code_projects:
+        for r in run_query(
+                "MATCH (w:WorkItem) WHERE w.tenant_id = $t AND w.project_key IN $code_projects "
+                "AND coalesce(w.statusCategory, '') = 'done' AND w.summary IS NOT NULL "
+                "RETURN w.key AS key, w.summary AS summary, w.status AS status, w.url AS url ORDER BY w.key",
+                t=ctx.tenant_id, code_projects=sorted(code_projects)):
+            if r["key"] in linked or not keep(r["status"], "done"):
+                continue
+            out["counts"]["done_unmerged"] += 1
+            every["done_unmerged"].append({"key": r["key"], "summary": r["summary"], "status": r["status"],
+                                           "url": r["url"], "category": "done", "commits": 0, "prs": []})
+    for kind, items in every.items():
+        # a merged pull request on a ticket that is being worked on first: the list is cut at `limit`, and the
+        # lab's "still In Progress although merged" lost MXNET and USERGRID tickets behind To Do ones by key
+        items.sort(key=lambda i: (i["category"] != "indeterminate", i["key"]))
+        out["items"][kind] = items[:limit]
     return out
 
 
@@ -785,7 +851,9 @@ def jira_vs_github_context(result):
               "open_pr_done": "Done in Jira while a pull request is still open"}
     lines = []
     for kind, title in titles.items():
-        lines.append(f"{title}: {result['counts'][kind]}")
+        total, shown = result["counts"][kind], len(result["items"][kind])
+        lines.append(f"{title}: {total}" + (f" (the first {shown} are listed; say the total, {total}, in the answer)"
+                                            if total > shown else ""))
         for i in result["items"][kind]:
             prs = ", ".join(f"PR #{p['number']} " + ("merged " + str(p["merged_at"])[:10] if p["merged"] else p["state"])
                             for p in i["prs"])
@@ -990,7 +1058,12 @@ def activity_context(result):
                      f" | opened {str(p['created_at'])[:10]} | {p['commits']} commits, {p['files']} files"
                      + (f" | tickets {', '.join(p['keys'])}" if p["keys"] else "") + _paths(p) + f" | {p['url']}")
     if result["commits"] or result["commit_total"]:
-        lines.append(f"Commits on the default branch: {result['commit_total']} (newest first)")
+        lines.append(f"Commits on the default branch: {result['commit_total']} (newest first)"
+                     + (f"; {result['commit_files']} distinct files changed across all {result['commit_total']}"
+                        if result.get("commit_files") is not None else ""))
+        if result.get("commit_authors"):
+            lines.append("Most commits (all matching commits counted): "
+                         + ", ".join(f"{who} {n}" for who, n in result["commit_authors"]))
     for c in result["commits"]:
         lines.append(f"- commit {c['sha']} | {str(c['date'])[:10]} | {c['title']} | by {_who(c)}"
                      f" | {c['files']} files +{c['additions']} -{c['deletions']}"
