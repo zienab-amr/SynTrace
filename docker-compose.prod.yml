@@ -1,0 +1,36 @@
+services:
+  backend:
+    image: ghcr.io/zienab-amr/syntrace-backend:${RELEASE_TAG:?Set RELEASE_TAG}
+    build: !reset null
+
+  worker:
+    image: ghcr.io/zienab-amr/syntrace-worker:${RELEASE_TAG:?Set RELEASE_TAG}
+    build: !reset null
+
+  migrate:
+    image: ghcr.io/zienab-amr/syntrace-migrate:${RELEASE_TAG:?Set RELEASE_TAG}
+    build: !reset null
+
+  ai-service:
+    image: ghcr.io/zienab-amr/syntrace-ai:${RELEASE_TAG:?Set RELEASE_TAG}
+    build: !reset null
+
+  ai-consumer:
+    image: ghcr.io/zienab-amr/syntrace-ai:${RELEASE_TAG:?Set RELEASE_TAG}
+    build: !reset null
+
+  ai-knowledge-worker:
+    image: ghcr.io/zienab-amr/syntrace-ai:${RELEASE_TAG:?Set RELEASE_TAG}
+    build: !reset null
+
+  ai-setup:
+    image: ghcr.io/zienab-amr/syntrace-ai:${RELEASE_TAG:?Set RELEASE_TAG}
+    build: !reset null
+
+  react-web:
+    image: ghcr.io/zienab-amr/syntrace-react:${RELEASE_TAG:?Set RELEASE_TAG}
+    build: !reset null
+
+  flutter-web:
+    image: ghcr.io/zienab-amr/syntrace-flutter-web:${RELEASE_TAG:?Set RELEASE_TAG}
+    build: !reset null
