@@ -19,6 +19,7 @@ public class JiraIssue : ITenantOwned
     // A JSON array of exact external IDs, including historical sprint memberships.
     public string? SprintIdsJson { get; set; }
     public string? Status { get; set; }
+    public string? StatusCategory { get; set; }
     public string? AssigneeAccountId { get; set; }
     public DateTime? SourceUpdatedAt { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

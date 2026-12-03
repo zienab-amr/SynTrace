@@ -96,6 +96,11 @@ public static class PermissionKeys
         public const string DeleteHistory = "Assistant.DeleteHistory";
     }
 
+    public static class Dashboard
+    {
+        public const string Read = "Dashboard.Read";
+    }
+
     public static class Audit
     {
         public const string Read = "Audit.Read";
@@ -225,6 +230,9 @@ public static class PermissionCatalog
             "List your own conversations and read their messages and sources when current authorization still permits access."),
         new(PermissionKeys.Assistant.DeleteHistory, "Assistant", "Delete own conversations", ClaimType,
             "Delete your own saved conversations. Does not grant access to other employees' conversation history."),
+
+        new(PermissionKeys.Dashboard.Read, "Dashboard", "Read dashboard statistics", ClaimType,
+            "View aggregated workspace statistics. Each metric also requires its underlying feature permission and authorized resource scope."),
 
         new(PermissionKeys.Audit.Read, "Audit", "Read company audit history", ClaimType,
             "Inspect the security and authorization audit history available for your own company."),

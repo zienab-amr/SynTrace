@@ -123,6 +123,7 @@ namespace SynTrace.Infrastructure
             services.AddScoped<IEmployeeRepository, EmployeeRepository>();
             services.AddScoped<IJiraOAuthConnectionRepository, JiraOAuthConnectionRepository>();
             services.AddScoped<JiraTasksReadService>();
+            services.AddScoped<DashboardStatisticsService>();
             services.AddScoped<IOAuthStateRepository, OAuthStateRepository>();
             services.AddGitHubOAuth(configuration);
             services.AddGitHubSync(configuration, runWorker: false);

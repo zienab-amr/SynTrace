@@ -169,6 +169,8 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
         issue.UpdatedAt = DateTime.UtcNow;
 
         issue.Summary = summary ?? issue.Summary;
+        if (status is not null && !string.Equals(issue.Status, status, StringComparison.Ordinal))
+            issue.StatusCategory = null;
         issue.Status = status ?? issue.Status;
         var fields = source.RawWebhook?.Obj("issue")?.Obj("fields");
         // Null clears the assignment only when Jira actually supplied the field.

@@ -50,6 +50,16 @@ internal static class JiraIssueMetadata
                 issue.Description = JiraJson.AdfToText(description);
         }
 
+        // Jira's category key is independent of localized/custom status names.
+        // If a status is provided without its category, mark the category unknown.
+        if (Property(fields, "status", out var status))
+        {
+            var category = status.Obj("statusCategory")?.Str("key")?.ToLowerInvariant();
+            issue.StatusCategory = category is "new" or "indeterminate" or "done" ? category : null;
+        }
+        else if (FindChange(changelog, "status", "Status") is not null)
+            issue.StatusCategory = null;
+
         ApplyNamed(fields, changelog, "issuetype", "Issue Type",
             id => issue.IssueTypeId = id, name => issue.IssueType = name);
         ApplyNamed(fields, changelog, "priority", "Priority",

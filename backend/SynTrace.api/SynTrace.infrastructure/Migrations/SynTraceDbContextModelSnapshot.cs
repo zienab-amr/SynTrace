@@ -1163,6 +1163,10 @@ namespace SynTrace.Infrastructure.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("nvarchar(128)");
 
+                    b.Property<string>("StatusCategory")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
                     b.Property<string>("Summary")
                         .HasMaxLength(1024)
                         .HasColumnType("nvarchar(1024)");

@@ -287,6 +287,7 @@ namespace SynTrace.Infrastructure.Persistence.Context
                 entity.Property(x => x.Priority).HasMaxLength(256);
                 entity.Property(x => x.DueDate).HasColumnType("date");
                 entity.Property(x => x.Status).HasMaxLength(128);
+                entity.Property(x => x.StatusCategory).HasMaxLength(32);
                 entity.Property(x => x.AssigneeAccountId).HasMaxLength(128);
 
                 entity.HasIndex(x => new
