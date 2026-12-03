@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
+import 'package:syntrace/core/cache/cache_authorization_fence.dart';
 import 'package:syntrace/core/network/api_endpoints.dart';
 import 'package:syntrace/core/network/services/token_refresh_service.dart';
 import 'package:syntrace/core/services/secure_storage_service.dart';
@@ -51,6 +52,13 @@ class AuthInterceptor extends Interceptor {
       );
       if (!_public(options)) {
         options.extra.putIfAbsent(_generation, () => _session.generation);
+        if (CacheAuthorizationFence.instance.enabled &&
+            options.path.toLowerCase() != ApiEndpoints.logout.toLowerCase()) {
+          options.extra.putIfAbsent(
+            'authorization_epoch',
+            () => CacheAuthorizationFence.instance.epoch,
+          );
+        }
         final token = await _storage.getToken();
         final tenant = await _storage.getTenantId();
         if (_session.isBlocked ||

@@ -64,6 +64,8 @@ class ApiEndpoints {
   static const String resetPassword = '/Auth/reset-password';
   static const String checkEmail = '/Auth/check-email';
 
+  static const String currentPermissions = '/permissions/me';
+
   static const String createEmployee = '/Employee/create-employee';
   static const String updateEmployee = '/Employee/update-employee';
   static const String deleteEmployee = '/Employee/delete-employee';
