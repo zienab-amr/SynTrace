@@ -34,5 +34,9 @@ namespace SynTrace.Domain.Entities.Jira
 
         /// <summary>Null until the full copy of the issues has been sent to the AI.</summary>
         public DateTime? AiImportCompletedAt { get; set; }
+
+        // Site-specific Jira Software sprint field IDs, discovered from the Jira field catalog.
+        // Never assume a customfield number is shared across installations.
+        public string? SprintFieldIdsJson { get; set; }
     }
 }

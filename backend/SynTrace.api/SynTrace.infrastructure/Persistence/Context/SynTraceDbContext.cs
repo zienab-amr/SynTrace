@@ -281,6 +281,11 @@ namespace SynTrace.Infrastructure.Persistence.Context
                 entity.Property(x => x.ProjectExternalId).HasMaxLength(64);
                 entity.Property(x => x.ProjectKey).HasMaxLength(64);
                 entity.Property(x => x.Summary).HasMaxLength(1024);
+                entity.Property(x => x.IssueTypeId).HasMaxLength(64);
+                entity.Property(x => x.IssueType).HasMaxLength(256);
+                entity.Property(x => x.PriorityId).HasMaxLength(64);
+                entity.Property(x => x.Priority).HasMaxLength(256);
+                entity.Property(x => x.DueDate).HasColumnType("date");
                 entity.Property(x => x.Status).HasMaxLength(128);
                 entity.Property(x => x.AssigneeAccountId).HasMaxLength(128);
 

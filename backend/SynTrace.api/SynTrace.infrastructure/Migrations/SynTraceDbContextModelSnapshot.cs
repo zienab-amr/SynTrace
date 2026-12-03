@@ -1005,6 +1005,9 @@ namespace SynTrace.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("SprintFieldIdsJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<int>("SyncStatus")
                         .HasColumnType("int");
 
@@ -1110,13 +1113,35 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<string>("Description")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateOnly?>("DueDate")
+                        .HasColumnType("date");
+
                     b.Property<string>("ExternalId")
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
+                    b.Property<string>("IssueType")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("IssueTypeId")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<string>("Key")
                         .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Priority")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("PriorityId")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
@@ -1130,6 +1155,9 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.Property<DateTime?>("SourceUpdatedAt")
                         .HasColumnType("datetime2");
+
+                    b.Property<string>("SprintIdsJson")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("Status")
                         .HasMaxLength(128)

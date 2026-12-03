@@ -60,8 +60,9 @@ public sealed class JiraBackfillService : IJiraBackfillService
             await SyncUsersAsync(connectionId, companyId, ct);
             var projects = await SyncProjectsAsync(connectionId, companyId, ct);
 
+            var sprintFields = await RefreshSprintFieldsAsync(connectionId, companyId, ct);
             foreach (var (id, key) in projects)
-                await SyncIssuesAsync(connectionId, companyId, id, key, ct);
+                await SyncIssuesAsync(connectionId, companyId, id, key, sprintFields, ct);
 
             await SyncSprintsAsync(connectionId, companyId, ct);
 
@@ -311,7 +312,25 @@ public sealed class JiraBackfillService : IJiraBackfillService
     }
 
     // ---------------- issues (+ comments) ----------------
-    private async Task SyncIssuesAsync(string connectionId, string companyId, string projectId, string projectKey, CancellationToken ct)
+    private async Task<string[]> RefreshSprintFieldsAsync(string connectionId, string companyId, CancellationToken ct)
+    {
+        using var catalog = await _api.SendAsync(connectionId, HttpMethod.Get, "/rest/api/3/field", cancellationToken: ct);
+        if (catalog is null) throw new JsonException("Missing Jira field catalog.");
+        var fields = JiraIssueMetadata.DiscoverSprintFields(catalog.RootElement);
+        var json = JsonSerializer.Serialize(fields);
+
+        var scope = new JiraProjectionScope(_db, companyId, connectionId);
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await scope.RequireActiveAsync(ct);
+        await _db.JiraConnections.Where(c => c.Id == connectionId && c.CompanyId == companyId &&
+                c.status && c.JiraConnectionType == JiraConnectionType.Company)
+            .ExecuteUpdateAsync(u => u.SetProperty(c => c.SprintFieldIdsJson, json), ct);
+        await tx.CommitAsync(ct);
+        return fields;
+    }
+
+    private async Task SyncIssuesAsync(string connectionId, string companyId, string projectId,
+        string projectKey, IReadOnlyList<string> sprintFields, CancellationToken ct)
     {
         var scope = new JiraProjectionScope(_db, companyId, connectionId);
         string? nextToken = null;
@@ -319,7 +338,9 @@ public sealed class JiraBackfillService : IJiraBackfillService
         {
             // Bounded JQL is required by the enhanced search endpoint.
             var jql = Uri.EscapeDataString($"project = \"{projectKey}\" ORDER BY created ASC");
-            var path = $"/rest/api/3/search/jql?jql={jql}&maxResults=100&fields=summary,status,assignee,project,updated,comment";
+            var selectedFields = string.Join(",", new[] { "summary", "status", "assignee", "project",
+                "updated", "comment", "description", "issuetype", "priority", "duedate" }.Concat(sprintFields));
+            var path = $"/rest/api/3/search/jql?jql={jql}&maxResults=100&fields={Uri.EscapeDataString(selectedFields)}";
             if (nextToken is not null) path += $"&nextPageToken={Uri.EscapeDataString(nextToken)}";
 
             var observedAt = DateTime.UtcNow;
@@ -367,9 +388,13 @@ public sealed class JiraBackfillService : IJiraBackfillService
                         issue.Key = key;
                         issue.ProjectExternalId = actualProjectId;
                         issue.ProjectKey = fieldProject?.Str("key") ?? projectKey;
-                        issue.Summary = fields?.Str("summary");
-                        issue.Status = fields?.Obj("status")?.Str("name");
-                        issue.AssigneeAccountId = fields?.Obj("assignee")?.Str("accountId");
+                        if (fields is { } present)
+                        {
+                            if (present.TryGetProperty("summary", out _)) issue.Summary = present.Str("summary");
+                            if (present.TryGetProperty("status", out _)) issue.Status = present.Obj("status")?.Str("name");
+                            if (present.TryGetProperty("assignee", out _)) issue.AssigneeAccountId = present.Obj("assignee")?.Str("accountId");
+                            JiraIssueMetadata.Apply(issue, present, sprintFields);
+                        }
                         issue.SourceUpdatedAt = updated;
                         issue.UpdatedAt = DateTime.UtcNow;
                     }

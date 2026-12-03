@@ -58,7 +58,7 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
             {
                 var p = Read<JiraIssuePayload>(e);
                 await UpsertIssueAsync(scope, e.CompanyId, p.IssueId, p.IssueKey, p.ProjectId, p.ProjectKey, p.Summary, p.Status,
-                    p.AssigneeAccountId, (p.SourceUpdatedAtUtc?.UtcDateTime) ?? fallbackStamp, ct);
+                    p.AssigneeAccountId, (p.SourceUpdatedAtUtc?.UtcDateTime) ?? fallbackStamp, e, ct);
                 break;
             }
             case JiraEventType.IssueUpdated:
@@ -67,7 +67,7 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
                 // SYNT-178 (create/update), SYNT-181 (status) and SYNT-182 (assignment). Changes[] is kept for AI/audit.
                 var p = Read<JiraIssueUpdatedPayload>(e);
                 await UpsertIssueAsync(scope, e.CompanyId, p.IssueId, p.IssueKey, p.ProjectId, p.ProjectKey, p.Summary, p.Status,
-                    p.AssigneeAccountId, (p.SourceUpdatedAtUtc?.UtcDateTime) ?? fallbackStamp, ct);
+                    p.AssigneeAccountId, (p.SourceUpdatedAtUtc?.UtcDateTime) ?? fallbackStamp, e, ct);
                 break;
             }
             case JiraEventType.IssueDeleted:
@@ -141,7 +141,7 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
 
     private async Task UpsertIssueAsync(
         JiraProjectionScope scope, string companyId, string issueId, string key, string? projectId, string? projectKey,
-        string? summary, string? status, string? assignee, DateTime stamp, CancellationToken ct)
+        string? summary, string? status, string? assignee, DateTime stamp, CanonicalJiraEvent source, CancellationToken ct)
     {
         if (await scope.IsDeletedAsync(JiraProjectionKind.Issue, issueId, ct))
             return;
@@ -170,7 +170,22 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
 
         issue.Summary = summary ?? issue.Summary;
         issue.Status = status ?? issue.Status;
-        issue.AssigneeAccountId = assignee;   // null is meaningful here: unassigned
+        var fields = source.RawWebhook?.Obj("issue")?.Obj("fields");
+        // Null clears the assignment only when Jira actually supplied the field.
+        if (assignee is not null || (fields is { } present && present.TryGetProperty("assignee", out _)))
+            issue.AssigneeAccountId = assignee;
+
+        // Use the original signed webhook for presence-aware metadata, without changing
+        // the canonical event contract consumed by AI. The active connection and source
+        // timestamp have already been checked inside this serializable transaction.
+        if (source.RawWebhook is { } raw && (fields?.Date("updated") is not null || source.OccurredAtUtc is not null))
+        {
+            var sprintFieldJson = await _db.JiraConnections.AsNoTracking()
+                .Where(c => c.Id == source.JiraConnectionId && c.CompanyId == companyId && c.status)
+                .Select(c => c.SprintFieldIdsJson).SingleOrDefaultAsync(ct);
+            JiraIssueMetadata.Apply(issue, fields, JiraIssueMetadata.ReadSprintFields(sprintFieldJson),
+                raw.Obj("changelog"));
+        }
 
         if (projectId is not null)
             await EnsureProjectAsync(companyId, projectId, projectKey, ct);
