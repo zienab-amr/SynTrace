@@ -14,7 +14,7 @@ namespace SynTrace.Infrastructure.Services.Knowledge;
 
 // Phase 1: the authoritative SQL requirement evidence catalog. No inferred
 // requirement-to-issue links, no invented coverage, no dependency on Neo4j.
-public sealed class RequirementTraceabilityReadService(SynTraceDbContext db,
+public sealed partial class RequirementTraceabilityReadService(SynTraceDbContext db,
     ICurrentTenant tenant, ICurrentEmployee employee, EmployeePermissionReader permissions)
 {
     public async Task<TraceableRequirementPageDTO> ListAsync(RequirementTraceabilityQuery filter,
@@ -83,7 +83,7 @@ public sealed class RequirementTraceabilityReadService(SynTraceDbContext db,
     }
 
     private sealed record Scope(string CompanyId, string ProjectId, string ClientId,
-        bool ReadMeetings, bool ReadRequirements, bool ReadEmployees);
+        bool ReadMeetings, bool ReadRequirements, bool ReadEmployees, bool ReadJira, bool EditRequirements, string? JiraProjectId);
 
     private async Task<Scope> ReadScopeAsync(string projectId, KnowledgeSourceKind? kind, CancellationToken ct)
     {
@@ -104,11 +104,14 @@ public sealed class RequirementTraceabilityReadService(SynTraceDbContext db,
         var project = await db.Projects.IgnoreQueryFilters().AsNoTracking()
             .Where(p => p.CompanyId == company && p.ProjectId == projectId &&
                 (all || p.EmployeeProjects.Any(m => m.CompanyId == company && m.EmployeeId == actor)))
-            .Select(p => new { p.CompanyId, p.ProjectId, p.ClientId }).SingleOrDefaultAsync(ct);
+            .Select(p => new { p.CompanyId, p.ProjectId, p.ClientId, p.JiraProjectId }).SingleOrDefaultAsync(ct);
         if (project is null || project.CompanyId != company || project.ProjectId != projectId)
             throw new RequestFailureException(404, "Project not found.");
         return new(company, project.ProjectId, project.ClientId, readMeetings, readRequirements,
-            grants.Allows(PermissionKeys.Employees.Read));
+            grants.Allows(PermissionKeys.Employees.Read),
+            grants.Allows(PermissionKeys.Jira.Read) && grants.Allows(PermissionKeys.Tasks.Read),
+            grants.Allows(PermissionKeys.Requirements.Edit) && grants.Allows(PermissionKeys.Requirements.Approve),
+            project.JiraProjectId);
     }
 
     private IQueryable<TraceableRequirementDTO> Visible(Scope scope, bool currentOnly = true) =>

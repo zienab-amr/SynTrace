@@ -1630,6 +1630,25 @@ namespace SynTrace.Infrastructure.Migrations
                     b.ToTable("JiraUsers");
                 });
 
+            modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.RequirementJiraLink", b =>
+                {
+                    b.Property<string>("Id").HasMaxLength(64).IsUnicode(false).HasColumnType("varchar(64)");
+                    b.Property<string>("CompanyId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("ProjectId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("ConnectionId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("JiraIssueId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("IssueExternalId").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("CreatedByEmployeeId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<Guid>("SourceId").HasColumnType("uniqueidentifier");
+                    b.Property<Guid>("RequirementId").HasColumnType("uniqueidentifier");
+                    b.Property<Guid>("EvidenceId").HasColumnType("uniqueidentifier");
+                    b.Property<int>("SourceVersion").HasColumnType("int");
+                    b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
+                    b.HasKey("Id");
+                    b.HasIndex("SourceId", "RequirementId");
+                    b.ToTable("RequirementJiraLinks", (string)null);
+                });
+
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.KnowledgeEvidence", b =>
                 {
                     b.Property<Guid>("Id")

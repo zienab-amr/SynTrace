@@ -50,6 +50,7 @@ internal sealed class KnowledgeEvidenceModel : IEntityTypeConfiguration<Knowledg
         entity.Property(x => x.Id).ValueGeneratedNever();
         entity.Property(x => x.Text).HasMaxLength(2000);
         entity.Property(x => x.Quote).HasMaxLength(4000);
+        entity.HasIndex(x => new { x.SourceId, x.Version });
         entity.HasIndex(x => new { x.SourceId, x.Version, x.RequirementIdentityId })
             .IsUnique().HasFilter("[RequirementIdentityId] IS NOT NULL");
         entity.HasOne<KnowledgeSourceVersion>().WithMany(x => x.Evidence)
@@ -66,5 +67,22 @@ internal sealed class KnowledgePublicationChangeModel : IEntityTypeConfiguration
         entity.Property(x => x.CompanyId).HasMaxLength(450);
         entity.Property(x => x.ProjectId).HasMaxLength(450);
         entity.HasIndex(x => new { x.CompanyId, x.Id });
+    }
+}
+
+internal sealed class RequirementJiraLinkModel : IEntityTypeConfiguration<RequirementJiraLink>
+{
+    public void Configure(EntityTypeBuilder<RequirementJiraLink> b)
+    {
+        b.ToTable("RequirementJiraLinks");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasMaxLength(64).IsUnicode(false).ValueGeneratedNever();
+        b.Property(x => x.CompanyId).HasMaxLength(450);
+        b.Property(x => x.ProjectId).HasMaxLength(450);
+        b.Property(x => x.ConnectionId).HasMaxLength(450);
+        b.Property(x => x.JiraIssueId).HasMaxLength(450);
+        b.Property(x => x.IssueExternalId).HasMaxLength(64);
+        b.Property(x => x.CreatedByEmployeeId).HasMaxLength(450);
+        b.HasIndex(x => new { x.SourceId, x.RequirementId });
     }
 }

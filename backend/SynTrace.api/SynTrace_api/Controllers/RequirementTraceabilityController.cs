@@ -32,4 +32,26 @@ public sealed class RequirementTraceabilityController(RequirementTraceabilityRea
         [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
         [FromQuery, Range(1, 100)] int limit = 30, CancellationToken ct = default)
         => traceability.HistoryAsync(projectId, requirementId, offset, limit, ct);
+
+    [HttpGet("{requirementId:guid}/jira-links")]
+    public Task<RequirementJiraLinksPageDTO> JiraLinks(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
+        [FromQuery, Range(1, 100)] int limit = 30, CancellationToken ct = default)
+        => traceability.ListJiraLinksAsync(projectId, requirementId, offset, limit, ct);
+
+    [HttpPost("{requirementId:guid}/jira-links")]
+    public Task<RequirementJiraLinkDTO> LinkJira(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromBody] LinkRequirementJiraRequest request, CancellationToken ct)
+        => traceability.LinkJiraAsync(projectId, requirementId, request, ct);
+
+    [HttpDelete("{requirementId:guid}/jira-links/{linkId}")]
+    public async Task<IActionResult> UnlinkJira(Guid requirementId, string linkId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery] Guid expectedEvidenceId, CancellationToken ct)
+    {
+        await traceability.UnlinkJiraAsync(projectId, requirementId, linkId, expectedEvidenceId, ct);
+        return NoContent();
+    }
 }
