@@ -73,6 +73,12 @@ public static class PermissionKeys
         public const string ManageProjectMapping = "Jira.ManageProjectMapping";
     }
 
+    public static class Tasks
+    {
+        public const string Read = "Tasks.Read";
+        public const string ReadOwn = "Tasks.ReadOwn";
+    }
+
     public static class GitHub
     {
         public const string ReadActivity = "GitHub.ReadActivity";
@@ -194,6 +200,11 @@ public static class PermissionCatalog
             "Configure and inspect the company Jira administrator webhook integration."),
         new(PermissionKeys.Jira.ManageProjectMapping, "Jira", "Manage project Jira mapping", ClaimType,
             "List available Jira projects and map or unmap them to projects within your company."),
+
+        new(PermissionKeys.Tasks.Read, "Tasks", "Read project tasks and bugs", ClaimType,
+            "List and inspect synchronized Jira issues, including bugs, within authorized project scope. Also requires Projects.Read and Jira.Read."),
+        new(PermissionKeys.Tasks.ReadOwn, "Tasks", "Read my assigned tasks and bugs", ClaimType,
+            "List and inspect your own assigned Jira issues within authorized project scope using your verified linked Jira identity. Also requires Projects.Read and Jira.Read."),
 
         new(PermissionKeys.GitHub.ReadActivity, "GitHub", "Read repository status, commits and pull requests", ClaimType,
             "Read repository status, synchronized commits and pull requests for authorized active repository bindings. Does not grant code-reading access."),
