@@ -101,7 +101,12 @@ public sealed class RequirementTraceabilityReadService(SynTraceDbContext db,
             evidence.Kind == KnowledgeEvidenceKind.Requirement && evidence.Decision == KnowledgeEvidenceDecision.Approved &&
             ((scope.ReadRequirements && source.Kind == KnowledgeSourceKind.Requirements) ||
              (scope.ReadMeetings && source.Kind == KnowledgeSourceKind.MeetingNotes))
-        select new TraceableRequirementDTO(evidence.Id, scope.ProjectId, source.Id, version.Number,
-            source.Kind, version.Title, evidence.Text, evidence.Quote, evidence.QuoteOffset,
-            version.CreatedAtUtc, version.MeetingAtUtc, version.ReviewedAtUtc,
-            scope.ReadEmployees ? version.ReviewedByEmployeeId : null);
+        select new TraceableRequirementDTO
+        {
+            RequirementId = evidence.Id, ProjectId = scope.ProjectId,
+            SourceId = source.Id, SourceVersion = version.Number, SourceKind = source.Kind,
+            SourceTitle = version.Title, Requirement = evidence.Text, Quote = evidence.Quote,
+            QuoteOffset = evidence.QuoteOffset, SourceCreatedAtUtc = version.CreatedAtUtc,
+            MeetingAtUtc = version.MeetingAtUtc, ApprovedAtUtc = version.ReviewedAtUtc,
+            ApprovedByEmployeeId = scope.ReadEmployees ? version.ReviewedByEmployeeId : null
+        };
