@@ -1,3 +1,4 @@
+import '../../data/models/assistant_cancellation.dart';
 import 'dart:async';
 
 import 'package:syntrace/core/realtime/signalr_client.dart';
@@ -90,6 +91,7 @@ class ChatCubit extends Cubit<ChatState> {
         existing: _currentConversationId != null || _isTurnActive,
       ) &&
       !_appendWaiting &&
+      !_cancellationInFlight &&
       !_needsHistoryRefresh &&
       state is ChatLoaded &&
       !(state as ChatLoaded).isStreaming &&
@@ -204,7 +206,7 @@ class ChatCubit extends Cubit<ChatState> {
         messageId is! String ||
         messageId.isEmpty ||
         conversationId != _currentConversationId ||
-        (status != 'answered' && status != 'failed') ||
+        (status != 'answered' && status != 'failed' && status != 'cancelled') ||
         current is! ChatLoaded)
       return;
     // An event may arrive before the HTTP acknowledgement, or from another
@@ -317,8 +319,8 @@ class ChatCubit extends Cubit<ChatState> {
     }
   }
 
-  // Stop only the visual reveal of an already received answer. No public
-  // server-side cancel endpoint is exposed by the reviewed backend.
+  // Stop the visual reveal of an answer already received from the server.
+  // Cancellation of an active request is a separate confirmed mutation.
   void stopTyping() {
     final current = state;
     if (current is! ChatLoaded || !current.isStreaming) return;
@@ -326,6 +328,149 @@ class ChatCubit extends Cubit<ChatState> {
       if (message.isStreaming) {
         _stopRevealFor = message.id;
         break;
+      }
+    }
+  }
+
+  Object? _cancellationOperation;
+  bool get _cancellationInFlight => _cancellationOperation != null;
+  bool get canCancelForeground =>
+      canUseAssistant &&
+      _cancelToken != null &&
+      _firstClientMessageId != null &&
+      !_appendWaiting &&
+      !_cancellationInFlight &&
+      state is ChatLoaded &&
+      (state as ChatLoaded).isSending &&
+      !(state as ChatLoaded).isStreaming;
+
+  // A null answerId targets the foreground root client UUID. A saved working
+  // answer targets its own persisted message ID, never the whole conversation.
+  Future<String?> cancelGeneration({String? answerId}) async {
+    final current = state;
+    if (!canUseAssistant || _cancellationInFlight || current is! ChatLoaded)
+      return null;
+    final foreground = answerId == null;
+    final root = _firstClientMessageId;
+    final conversation = _currentConversationId;
+    if (foreground && !canCancelForeground) return null;
+    if (answerId != null &&
+        (current.isBusy ||
+            conversation == null ||
+            !answerId.startsWith('ai-') ||
+            !current.messages.any((m) => m.id == answerId && m.isWorking)))
+      return null;
+    final messageId = answerId?.substring(3);
+    final generation = _generation;
+    final version = _conversationVersion;
+    final operation = Object();
+    _cancellationOperation = operation;
+    emit(current.copyWith(isCancelling: true));
+    try {
+      final response = await _http.post(
+        foreground
+            ? AssistantCancellation.byRequest(root!)
+            : AssistantCancellation.byMessage(conversation!, messageId!),
+        options: _requestOptions(mutation: true),
+      );
+      if (!_isCurrent(generation) ||
+          version != _conversationVersion ||
+          !canUseAssistant ||
+          state is! ChatLoaded)
+        return null;
+      _requireStatus(response, 200);
+      final confirmation = AssistantCancellation.fromJson(
+        response.data,
+        expectedClientId: foreground ? root : null,
+        expectedConversationId: conversation,
+        expectedMessageId: messageId,
+      );
+      // Invalidate any history read or ask reply that started before confirmation.
+      ++_generation;
+      _needsHistoryRefresh = false;
+      final active = state as ChatLoaded;
+      if (foreground &&
+          root != null &&
+          active.messages.any((m) => m.id == root && m.role == ChatRole.user)) {
+        _cancelToken?.cancel('Server confirmed cancellation');
+        if (_turnQuotes.isEmpty) {
+          final first = active.messages.indexWhere((m) => m.id == root);
+          _turnQuotes = active.messages
+              .skip(first)
+              .expand((m) => m.quotedExcerpts)
+              .toSet()
+              .toList();
+        }
+        _acceptDeferredTurn(
+          confirmation.conversationId,
+          confirmation.messageId,
+          root,
+          'cancelled',
+        );
+      } else {
+        final latest = state as ChatLoaded;
+        final id = 'ai-${confirmation.messageId}';
+        if (latest.messages.any((m) => m.id == id)) {
+          emit(
+            latest.copyWith(
+              messages: [
+                for (final m in latest.messages)
+                  if (m.id == id)
+                    ChatMessage(
+                      id: m.id,
+                      role: ChatRole.ai,
+                      content: 'Generation cancelled.',
+                      timestamp: m.timestamp,
+                      isCancelled: true,
+                      replyToQuestion: m.replyToQuestion,
+                    )
+                  else
+                    m,
+              ],
+            ),
+          );
+        } else if (foreground && canReadHistory) {
+          // A racing edit error may have restored earlier history. Reconcile
+          // the confirmed persisted conversation instead of inventing a turn.
+          _currentConversationId = confirmation.conversationId;
+          emit(
+            latest.copyWith(
+              currentSessionId: confirmation.conversationId,
+              isSending: false,
+              isStreaming: false,
+              clearError: true,
+            ),
+          );
+        }
+      }
+      if (canReadHistory) await refreshWorkingAnswers(force: true);
+      return confirmation.aiAcknowledged
+          ? 'Generation cancelled.'
+          : 'Generation cancelled on the server. AI interruption is not confirmed.';
+    } on DioException catch (error) {
+      if (!_isCurrent(generation) || version != _conversationVersion)
+        return null;
+      if ([401, 403].contains(error.response?.statusCode)) {
+        _handleDioError(error, '');
+        return 'Cancellation is not permitted.';
+      }
+      if (canReadHistory) await refreshWorkingAnswers(force: true);
+      return error.response?.statusCode == 409 ||
+              error.response?.statusCode == 404
+          ? 'The request is not confirmed active. Refresh or try again if it is still working.'
+          : 'Cancellation could not be confirmed. The request may still be working.';
+    } catch (_) {
+      if (!_isCurrent(generation) || version != _conversationVersion)
+        return null;
+      return 'Cancellation could not be confirmed. Refresh the conversation.';
+    } finally {
+      if (identical(_cancellationOperation, operation)) {
+        _cancellationOperation = null;
+        final latest = state;
+        if (_sessionValid && latest is ChatLoaded) {
+          emit(latest.copyWith(isCancelling: false));
+          _scheduleWorkingRefresh();
+        }
       }
     }
   }
@@ -405,7 +550,11 @@ class ChatCubit extends Cubit<ChatState> {
           output.addAll([
             '## Jarvis',
             '',
-            row['status'] == 'failed' ? '[Failed]' : '[Pending or unavailable]',
+            row['status'] == 'failed'
+                ? '[Failed]'
+                : row['status'] == 'cancelled'
+                ? '[Cancelled]'
+                : '[Pending or unavailable]',
             '',
           ]);
         }
@@ -450,6 +599,7 @@ class ChatCubit extends Cubit<ChatState> {
       final answered = status.toLowerCase() == 'answered';
       final working = _workingStatus(status);
       final failed = status.toLowerCase() == 'failed';
+      final cancelled = status.toLowerCase() == 'cancelled';
       final previousAnswer = knownMessages['ai-$id'];
       final redacted =
           AssistantPermissionPolicy.isRedacted(row['question']) ||
@@ -462,7 +612,7 @@ class ChatCubit extends Cubit<ChatState> {
               ? AssistantPermissionPolicy.redactedContent
               : row['question'] as String,
           timestamp: timestamp,
-          hasError: !answered && !working && !failed,
+          hasError: !answered && !working && !failed && !cancelled,
           quotedExcerpts: redacted
               ? const []
               : row.containsKey('quotedExcerpts')
@@ -507,16 +657,21 @@ class ChatCubit extends Cubit<ChatState> {
                 : const [],
           ),
         );
-      } else if (!redacted && (working || failed)) {
+      } else if (!redacted && (working || failed || cancelled)) {
         final question = row['question'] as String;
         result.add(
           ChatMessage(
             id: 'ai-$id',
             role: ChatRole.ai,
-            content: working ? _workingCopy(question) : _failedCopy(question),
+            content: cancelled
+                ? 'Generation cancelled.'
+                : working
+                ? _workingCopy(question)
+                : _failedCopy(question),
             timestamp: timestamp,
             isWorking: working,
             hasError: failed,
+            isCancelled: cancelled,
             replyToQuestion: question,
           ),
         );
@@ -592,6 +747,7 @@ class ChatCubit extends Cubit<ChatState> {
     emit(
       current.copyWith(
         currentSessionId: session.id,
+        isCancelling: false,
         messages: [],
         isSending: true,
         isStreaming: false,
@@ -638,6 +794,7 @@ class ChatCubit extends Cubit<ChatState> {
     emit(
       current.copyWith(
         messages: [],
+        isCancelling: false,
         clearSession: true,
         isSending: false,
         isStreaming: false,
@@ -851,7 +1008,7 @@ class ChatCubit extends Cubit<ChatState> {
         messageId.isEmpty) {
       throw const FormatException('Incomplete assistant response.');
     }
-    if (_workingStatus(status) || status == 'failed') {
+    if (_workingStatus(status) || status == 'failed' || status == 'cancelled') {
       _acceptDeferredTurn(conversationId, messageId, clientMessageId, status);
       return;
     }
@@ -979,6 +1136,7 @@ class ChatCubit extends Cubit<ChatState> {
     final quotes = List<String>.of(_turnQuotes);
     final time = grouped.first.timestamp;
     final working = _workingStatus(status);
+    final cancelled = status == 'cancelled';
     _currentConversationId = conversationId;
     _resetTurnState();
     _lastFailedMessage = null;
@@ -1009,10 +1167,15 @@ class ChatCubit extends Cubit<ChatState> {
           ChatMessage(
             id: 'ai-$messageId',
             role: ChatRole.ai,
-            content: working ? _workingCopy(question) : _failedCopy(question),
+            content: cancelled
+                ? 'Generation cancelled.'
+                : working
+                ? _workingCopy(question)
+                : _failedCopy(question),
             timestamp: time,
             isWorking: working,
-            hasError: !working,
+            hasError: !working && !cancelled,
+            isCancelled: cancelled,
             replyToQuestion: question,
           ),
         ],
@@ -1128,6 +1291,7 @@ class ChatCubit extends Cubit<ChatState> {
               m.id == 'ai-$messageId' &&
               !m.isWorking &&
               !m.hasError &&
+              !m.isCancelled &&
               !AssistantPermissionPolicy.isRedacted(m.content),
         )) {
       return;
@@ -1141,6 +1305,7 @@ class ChatCubit extends Cubit<ChatState> {
     final generation = _generation;
     final updatedMessages = current.messages.sublist(0, index);
     final clientMessageId = _uuid.v4();
+    _firstClientMessageId = clientMessageId;
 
     final userMessage = ChatMessage(
       id: clientMessageId,
@@ -1401,6 +1566,7 @@ class ChatCubit extends Cubit<ChatState> {
   }
 
   void _invalidatePendingRequests() {
+    _cancellationOperation = null;
     _workingTimer?.cancel();
     _workingTimer = null;
     _historyRefreshRequested = false;

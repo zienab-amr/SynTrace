@@ -9,6 +9,7 @@ class ChatInput extends StatefulWidget {
   final Future<bool> Function(String, List<String>) onSend;
   final bool enabled;
   final VoidCallback? onStopTyping;
+  final String stopTooltip;
 
   final String hintText;
   const ChatInput({
@@ -16,6 +17,7 @@ class ChatInput extends StatefulWidget {
     required this.onSend,
     this.enabled = true,
     this.onStopTyping,
+    this.stopTooltip = 'Stop typing animation',
     this.hintText = 'Say something...',
   });
 
@@ -295,7 +297,7 @@ class ChatInputState extends State<ChatInput> {
                         ),
                       if (widget.onStopTyping != null)
                         IconButton.filled(
-                          tooltip: 'Stop typing animation',
+                          tooltip: widget.stopTooltip,
                           onPressed: widget.onStopTyping,
                           icon: const Icon(Icons.stop_rounded, size: 20),
                           style: IconButton.styleFrom(

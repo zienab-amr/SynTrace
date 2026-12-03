@@ -415,7 +415,12 @@ class _ChatScreenState extends State<ChatScreen> {
                 enabled: context.read<ChatCubit>().canSend,
                 onStopTyping: state.isStreaming
                     ? context.read<ChatCubit>().stopTyping
+                    : context.read<ChatCubit>().canCancelForeground
+                    ? () => _cancelGeneration(context)
                     : null,
+                stopTooltip: state.isStreaming
+                    ? 'Stop typing animation'
+                    : 'Stop generation',
               ),
             ),
           ),
@@ -506,6 +511,17 @@ class _ChatScreenState extends State<ChatScreen> {
     await cubit.sendMessage('Review this meeting excerpt', transcript: part);
   }
 
+  Future<void> _cancelGeneration(
+    BuildContext context, {
+    String? answerId,
+  }) async {
+    final notice = await context.read<ChatCubit>().cancelGeneration(
+      answerId: answerId,
+    );
+    if (!context.mounted || notice == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(notice)));
+  }
+
   Widget _buildMessages(BuildContext context, ChatLoaded state) {
     if (state.isEmpty && !state.isSending) {
       return JarvisWelcome(
@@ -544,6 +560,12 @@ class _ChatScreenState extends State<ChatScreen> {
             child: MessageBubble(
               key: ValueKey(message.id),
               message: message,
+              onCancel:
+                  message.isWorking &&
+                      !state.isBusy &&
+                      context.read<ChatCubit>().canUseAssistant
+                  ? () => _cancelGeneration(context, answerId: message.id)
+                  : null,
               onRetry:
                   message.role == ChatRole.ai &&
                       message.hasError &&
@@ -578,7 +600,8 @@ class _ChatScreenState extends State<ChatScreen> {
                         (m) =>
                             m.id == 'ai-${message.id}' &&
                             !m.isWorking &&
-                            !m.hasError,
+                            !m.hasError &&
+                            !m.isCancelled,
                       )
                   ? (newText) => context.read<ChatCubit>().editMessage(
                       message.id,
@@ -589,6 +612,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   context.read<ChatCubit>().canSend &&
                       !message.isWorking &&
                       !message.hasError &&
+                      !message.isCancelled &&
                       !AssistantPermissionPolicy.isRedacted(message.content)
                   ? (quotedText) {
                       if (context.read<ChatCubit>().canSend) {

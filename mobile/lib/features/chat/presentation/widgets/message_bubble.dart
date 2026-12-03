@@ -18,6 +18,7 @@ import 'package:syntrace/features/meetings/presentation/screens/meeting_contract
 class MessageBubble extends StatefulWidget {
   final ChatMessage message;
   final VoidCallback? onRetry;
+  final VoidCallback? onCancel;
   final VoidCallback? onDelete;
   final Function(String newText)? onEdit;
   final Function(String quotedText)? onReply;
@@ -27,6 +28,7 @@ class MessageBubble extends StatefulWidget {
     super.key,
     required this.message,
     this.onRetry,
+    this.onCancel,
     this.onDelete,
     this.onEdit,
     this.onReply,
@@ -106,6 +108,8 @@ class _MessageBubbleState extends State<MessageBubble> {
                         ? 'Working'
                         : widget.message.hasError
                         ? 'Could not complete'
+                        : widget.message.isCancelled
+                        ? 'Cancelled'
                         : 'Workspace answer',
                     style: TextStyle(
                       fontSize: 10,
@@ -163,6 +167,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                 if (widget.message.content.trim().isNotEmpty &&
                     !widget.message.isStreaming &&
                     !widget.message.isWorking &&
+                    !widget.message.isCancelled &&
                     !(widget.message.role == ChatRole.ai &&
                         widget.message.hasError))
                   Wrap(
@@ -399,6 +404,12 @@ class _MessageBubbleState extends State<MessageBubble> {
                 ),
               ),
             ),
+            if (widget.onCancel != null)
+              IconButton(
+                tooltip: 'Stop generation',
+                onPressed: widget.onCancel,
+                icon: const Icon(Icons.stop_circle_outlined, size: 20),
+              ),
           ],
         ),
       );

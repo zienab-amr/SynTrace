@@ -35,6 +35,7 @@ class ChatMessage extends Equatable {
   final bool isStreaming;
   final bool hasError;
   final bool isWorking;
+  final bool isCancelled;
   final String? replyToQuestion;
   final bool revealSources;
   final List<ProgressStep> steps;
@@ -56,6 +57,7 @@ class ChatMessage extends Equatable {
     this.isStreaming = false,
     this.hasError = false,
     this.isWorking = false,
+    this.isCancelled = false,
     this.replyToQuestion,
     this.revealSources = false,
     this.steps = const [],
@@ -85,6 +87,7 @@ class ChatMessage extends Equatable {
       isStreaming: json['isStreaming'] as bool? ?? false,
       hasError: json['hasError'] as bool? ?? false,
       isWorking: json['isWorking'] as bool? ?? false,
+      isCancelled: json['isCancelled'] as bool? ?? false,
       replyToQuestion: json['replyToQuestion'] as String?,
       steps:
           (json['steps'] as List<dynamic>?)
@@ -119,6 +122,7 @@ class ChatMessage extends Equatable {
       'isStreaming': isStreaming,
       'hasError': hasError,
       'isWorking': isWorking,
+      'isCancelled': isCancelled,
       if (replyToQuestion != null) 'replyToQuestion': replyToQuestion,
       'steps': steps.map((e) => e.toJson()).toList(),
       'jiraCards': jiraCards.map((e) => e.toJson()).toList(),
@@ -144,6 +148,7 @@ class ChatMessage extends Equatable {
       isStreaming: isStreaming ?? this.isStreaming,
       hasError: hasError ?? this.hasError,
       isWorking: isWorking,
+      isCancelled: isCancelled,
       replyToQuestion: replyToQuestion,
       revealSources: revealSources,
       steps: steps ?? this.steps,
@@ -164,6 +169,7 @@ class ChatMessage extends Equatable {
     isStreaming,
     hasError,
     isWorking,
+    isCancelled,
     replyToQuestion,
     revealSources,
     steps,
