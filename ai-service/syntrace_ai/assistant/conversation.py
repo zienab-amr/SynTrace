@@ -280,6 +280,7 @@ _TIME = re.compile(r"\b(?:this|that|next|last|previous) (?:sprint|week|month|yea
 _REFERS = re.compile(
     r"\b(?:it|its|it'?s|this|that|these|those|them|they|their|he|she|him|her|his|same|above|previous|"
     r"former|latter|again|also|too|instead|else|one|ones|then|there)\b|"
+    r"\bthe (?:ticket|issue|task|story|bug|card)\b|"   # "status of the ticket?": the one in the chat
     r"(?<![\w])(?:ده|دي|دا|دول|هو|هي|هما|هم|بتاع\w*|علي(?:ها|ه|هم)|في(?:ها|ه|هم)|من(?:ها|ه|هم)|"
     r"كمان|برضه|برضو|تاني|نفس|السابق\w*|فات)(?![\w])", re.I)
 _CONTINUES = re.compile(r"^\s*(?:and|but|what about|how about|so|و|طب|طيب|بس)\b|^\s*و(?=\S)", re.I)
@@ -355,6 +356,43 @@ def declined(question, turns):
     return "تمام." if arabic else "OK."
 
 
+# A short follow-up about one field of the ticket the chat is on (the doctor's chat on the server: "the logs?",
+# "original time?", "list the subtasks", "any blockers?", "status of the ticket?"). With that ticket added, the
+# answer is read from the graph by code (answer_generator._ticket_field_answer) instead of the agent.
+_FIELD = re.compile(
+    r"\b(?:status|priority|assignee|assigned|logs?|work ?logs?|working logs?|time logged|logged time|hours|"
+    r"estimat\w*|original time|original estimate|remaining time|story points?|sub-?tasks?|children|child tickets|"
+    r"blockers?|blocked|blocking|depend\w*|links?|comments?|commits?)\b|"
+    r"(?<![\w])(?:حالت\w*|الحالة|اللوج\w*|لوجز|الساعات|التقدير|استيميت|السب ?تاسك\w*|بلوك\w*|الكومنت\w*)(?![\w])", re.I)
+_FILLER = re.compile(r"\b(?:and|so|what|what's|is|are|the|a|any|of|on|for|in|it|its|now|list|show|me|does|do|has|have|"
+                     r"there|ticket|this|that|current|currently|again|please|tell|give)\b|[?؟.!,]", re.I)
+_DOUBLE_CHECK = re.compile(r"(?:can you |please )?(?:double[- ]check|check again|re-?check|are you sure|"
+                           r"اتأكد تاني|تأكد تاني|اتأكد|متأكد)[?؟.! ]*", re.I)
+
+
+def chat_ticket(turns, back=3):
+    """The one ticket the chat is on: the last turn's single key, or the single key a recent question named."""
+    if not turns:
+        return None
+    if len(turns[-1][3]) == 1:
+        return turns[-1][3][0]
+    for _, q, _, _ in reversed(list(turns)[-back:]):
+        named = list(dict.fromkeys(ag.KEY_RE.findall((q or "").upper())))
+        if len(named) == 1:
+            return named[0]
+    return None
+
+
+def field_followup(question):
+    """A short question about one field, naming no ticket: "the logs?", "original time?", "list the subtasks"."""
+    text = " ".join(question.split())
+    if ag.KEY_RE.search(text.upper()) or not _FIELD.search(text):
+        return False
+    if re.search(r"\b(?:it|its|them|they|their|this|that|these|those)\b", text, re.I):
+        return False   # "who is assigned to it?": the rewrite puts the ticket in its place, as before
+    return len(_FILLER.sub(" ", text).split()) <= 4
+
+
 def standalone(question, turns, complete=None):
     """The question to answer: the follow-up rewritten with what it refers to, or the question itself."""
     suggested = accepted_suggestion(question, turns)
@@ -397,9 +435,19 @@ def standalone(question, turns, complete=None):
         keys = turns[-1][3]
         if len(keys) == 1:
             return f"{question} ({keys[0]})"
+    if turns and _DOUBLE_CHECK.fullmatch(question.strip()):
+        # "double check": the user's last question again, read fresh, about the same ticket
+        previous, ticket = turns[-1][1], chat_ticket(turns)
+        if ticket and not ag.KEY_RE.search(previous.upper()):
+            return f"{previous.strip()} ({ticket})"
+        return previous
     commit_keys = commit_followup_keys(question, turns)
     if len(commit_keys) == 1:
         return f"{question} ({commit_keys[0]})"
+    if field_followup(question):
+        ticket = chat_ticket(turns)
+        if ticket:
+            return f"{question.strip()} ({ticket})"
     reply = answers_last(question, turns)   # "yes" to the assistant's own question: never small talk
     if not reply and stands_alone(question):   # before the intent check: no Ollama call either
         return question

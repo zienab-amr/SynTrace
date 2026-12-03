@@ -54,8 +54,10 @@ class StandAloneTests(unittest.TestCase):
     def test_a_follow_up_still_goes_to_the_rewrite(self):
         chat = turns(("what is the status of SYNT-1115", "SYNT-1115 is Done."))
         with mock.patch("syntrace_ai.assistant.intent.route", return_value=None):
-            self.assertEqual(cv.standalone("the logs?", chat, complete=lambda p: "the logs of SYNT-1115?"),
-                             "the logs of SYNT-1115?")
+            self.assertEqual(cv.standalone("and who worked on them?", chat, complete=lambda p: "who worked on SYNT-1115?"),
+                             "who worked on SYNT-1115?")
+            # a one-field follow-up gets the chat's ticket by code, no model (SYNT-1236)
+            self.assertEqual(cv.standalone("the logs?", chat, complete=no_model), "the logs? (SYNT-1115)")
 
 
 class SuggestionTests(unittest.TestCase):

@@ -1089,7 +1089,7 @@ class Walk:
 
 
 FINAL_NUDGE = ("Answer now from the tool results above, without calling any tool. If they do not hold the "
-               "answer, say what is missing.")
+               "answer, say what is missing, in the user's words: never name a tool or say you would call one.")
 REPAIR_NUDGE = ("Your last tool call could not be read. Call one tool again with its name and arguments as plain "
                 "JSON that matches the tool's parameters, or answer if you can.")
 

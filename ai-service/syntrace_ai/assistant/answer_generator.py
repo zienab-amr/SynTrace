@@ -1026,6 +1026,84 @@ def _github_checked(result, question, ctx):
     }
 
 
+_FIELD_FILLER = re.compile(r"\b(?:and|so|what|what's|is|are|the|a|any|of|on|for|in|now|list|show|me|does|do|has|have|"
+                           r"there|ticket|current|currently|again|please|tell|give)\b|[()?؟.!,]", re.I)
+_FIELD_KINDS = (
+    ("logs", r"\b(?:logs?|work ?logs?|working logs?|time logged|logged time|hours)\b|لوج|الساعات"),
+    ("estimate", r"estimat|original time|original estimate|remaining time|story points?|تقدير|استيميت"),
+    ("subtasks", r"\bsub-?tasks?\b|\bchildren\b|child tickets|سب ?تاسك"),
+    ("links", r"blocker|\bblocked\b|blocking|depend|\blinks?\b|بلوك"),
+    ("status", r"\bstatus\b|حالت|الحالة"),
+)
+
+
+def _short_field(text):
+    """ "the logs? (TICKET)", "original time? (TICKET)", "TICKET what is the working log": one field of one
+    ticket, in a few words. Anything longer, or about people, code or comments, is left to the planner."""
+    rest = re.sub(r"TICKET", " ", text)
+    if re.search(r"\b(?:who|why|how|when|which|compare|commit|pull|pr|code|github|comment|open|done|closed|not|"
+                 r"my|mine|last|latest|first|before|after|since|between)\w*|مين|ليه|إمتى|امتى|مفتوح|مقفول", rest, re.I):
+        return None
+    if len(_FIELD_FILLER.sub(" ", rest).split()) > 4:
+        return None
+    return next((kind for kind, pattern in _FIELD_KINDS if re.search(pattern, rest, re.I)), None)
+
+
+def _field_answer(kind, key, card, ctx, arabic):
+    """One field of one ticket, written by code from the graph."""
+    from syntrace_ai.graph import query_engine as graph
+    links = [{"key": key, "url": card["url"]}] if card.get("url") else []
+    if kind in ("logs", "estimate"):
+        fields = (graph.get_everything(key, ctx) or {}).get("fields", {})
+        original, remaining = fields.get("original_estimate_seconds"), fields.get("remaining_estimate_seconds")
+        points = next((v for name, v in fields.items() if "story point" in str(name).lower()), None)
+        if arabic:
+            plan = (f"التقدير الأصلي {_hours(original)}" if original else "مفيش تقدير وقت أصلي") + \
+                   (f"، والمتبقي {_hours(remaining)}" if remaining else "") + (f"، و{points} story points" if points else "") + "."
+        else:
+            plan = (f"Original estimate {_hours(original)}" if original else "No original time estimate") + \
+                   (f", {_hours(remaining)} remaining" if remaining else "") + (f", {points} story points" if points else "") + "."
+        if kind == "estimate":
+            return {"status": "ok", "source": "ticket", "answer": f"{key}: {plan}", "links": links}
+        logs = graph.get_worklogs(key, ctx)
+        if not logs:
+            text = (f"مفيش وقت متسجل على {key}. {plan}" if arabic else f"No time is logged on {key}. {plan}")
+        else:
+            total = sum(l["seconds"] or 0 for l in logs)
+            lines = [f"{key}: {_hours(total)} " + ("متسجلة:" if arabic else "logged:")]
+            lines += [f"- {l['author']}: {_hours(l['seconds'])} ({l['entries']} " + ("مرة" if arabic else "entry" if l["entries"] == 1 else "entries") + ")"
+                      for l in logs]
+            text = "\n".join(lines + [plan])
+        return {"status": "ok", "source": "ticket", "answer": text, "links": links}
+    if kind == "subtasks":
+        children = graph.get_children(key, ctx) or {}
+        items = children.get("items") or []
+        if not items:
+            text = f"مفيش subtasks تحت {key}." if arabic else f"{key} has no subtasks."
+        else:
+            head = (f"تحت {key} {children.get('total', len(items))} تذكرة:" if arabic
+                    else f"{key} has {children.get('total', len(items))} child tickets:")
+            text = "\n".join([head] + [f"- {i['key']}: {i.get('summary')} ({i.get('status')}, {i.get('assignee')})" for i in items]
+                             + ([f"... +{children['more']}"] if children.get("more") else []))
+            links += [{"key": i["key"], "url": i["url"]} for i in items if i.get("url")]
+        return {"status": "ok", "source": "ticket", "answer": text, "links": links}
+    # links: every recorded link, in its own direction (link types come from each Jira site). A linked
+    # ticket in a project the asker may not read is left out, its key included.
+    rels = [r for r in graph.get_all_relations(key, ctx) or [] if not r.get("restricted") and not r.get("incomplete")]
+    if not rels:
+        text = (f"مفيش أي links متسجلة على {key}، فمفيش حاجة متسجلة إنها بلوكاها." if arabic
+                else f"No links are recorded for {key}, so nothing is recorded as blocking it.")
+    else:
+        lines = [f"{key}: " + ("الـ links المتسجلة:" if arabic else "recorded links:")]
+        for r in rels:
+            verb = r["relation"].replace("_", " ").lower()
+            other = f"{r['key']} ({r.get('status')})"
+            lines.append(f"- {key} {verb} {other}" if r["outgoing"] else f"- {other} {verb} {key}")
+        text = "\n".join(lines)
+        links += [{"key": r["key"], "url": r["url"]} for r in rels if r.get("url")]
+    return {"status": "ok", "source": "ticket", "answer": text, "links": links}
+
+
 COMMENTS_SHOWN = 5
 COMMENT_CHARS = 300
 
@@ -1078,7 +1156,10 @@ def _ticket_field_answer(question, ctx):
                             text, re.I)
     if comments and "TICKET" not in text:
         comments = None
-    if not (status or owner or latest or comments):
+    kind = _short_field(text) if not (status or owner or latest or comments) else None
+    if kind == "status":
+        status, kind = True, None
+    if not (status or owner or latest or comments or kind):
         return None
     from syntrace_ai.graph import query_engine as graph
     card = graph.get_workitem_card(keys[0], ctx)
@@ -1088,6 +1169,8 @@ def _ticket_field_answer(question, ctx):
     key = card["key"]
     if comments:
         return _comments_answer(key, card, graph.get_recent_comments(key, ctx, limit=COMMENTS_SHOWN), ar)
+    if kind:
+        return _field_answer(kind, key, card, ctx, ar)
     if owner:
         name = card.get("assignee")
         if not name or name == "Unassigned":
