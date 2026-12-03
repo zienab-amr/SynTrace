@@ -46,10 +46,14 @@ public sealed class AssistantBackgroundJobStore(
             .Select(m => new { m.SequenceNumber }).SingleOrDefaultAsync(ct);
         if (row is null) return null;
 
-        var current = await access.ReadTrustedScopeAsync(job.CompanyId, job.EmployeeId, ct);
-        var authorized = string.Equals(AssistantHistoryAuthorization.Fingerprint(current),
-            job.Background.AuthorizationFingerprint, StringComparison.Ordinal);
-        var successful = authorized && answer is not null && DateTime.UtcNow < job.Background.DeadlineUtc;
+        var successful = false;
+        if (answer is not null && DateTime.UtcNow < job.Background.DeadlineUtc)
+        {
+            var current = await access.ReadTrustedScopeAsync(job.CompanyId, job.EmployeeId, ct);
+            successful = string.Equals(AssistantHistoryAuthorization.Fingerprint(current),
+                job.Background.AuthorizationFingerprint, StringComparison.Ordinal) &&
+                DateTime.UtcNow < job.Background.DeadlineUtc;
+        }
         // An edit must not erase independent questions sent while it was working.
         // Fail the edit if the conversation has advanced; preserve the old history.
         if (successful && job.Background.EditedSequenceNumber is { } edit)

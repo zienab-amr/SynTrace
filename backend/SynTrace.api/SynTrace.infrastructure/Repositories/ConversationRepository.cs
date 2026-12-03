@@ -99,6 +99,17 @@ public sealed class ConversationRepository(
             throw new SynTrace.Application.Exceptions.RequestFailureException(409, "Conversation changed during background handoff.");
     }
 
+    public async Task MarkFailedIfPendingAsync(string messageId, string correlationId, CancellationToken ct)
+    {
+        await db.ConversationMessages.Where(m =>
+                m.ConversationMessageId == messageId && m.CorrelationId == correlationId &&
+                m.Status == "pending" && m.Conversation.CompanyId == tenant.CompanyId &&
+                m.Conversation.EmployeeId == employee.EmployeeId &&
+                (m.LinksJson == null || !m.LinksJson.Contains("\"BackgroundDeadlineUtc\"")))
+            .ExecuteUpdateAsync(u => u.SetProperty(m => m.Status, "failed")
+                .SetProperty(m => m.Answer, "The question could not be completed. Please ask again."), ct);
+    }
+
     public async Task<bool> RefreshForCompletionAsync(Conversation conversation, ConversationMessage message,
         string correlationId, CancellationToken ct)
     {

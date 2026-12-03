@@ -314,9 +314,8 @@ public sealed class AssistantConversationService(
             AssistantHistoryTurn[] turns = [];
             if (canReadHistory)
             {
-                var history = edited is null
-                    ? await repository.GetLastMessagesAsync(chat.Id, access.HistoryCount, linked.Token)
-                    : await repository.GetLastMessagesBeforeSequenceAsync(chat.Id, edited.SequenceNumber, access.HistoryCount, linked.Token);
+                var history = await repository.GetLastMessagesBeforeSequenceAsync(chat.Id,
+                    edited?.SequenceNumber ?? root.SequenceNumber, access.HistoryCount, linked.Token);
                 turns = history.Where(m => AssistantHistoryAuthorization.CanRead(m, fingerprint)).Select(m => new AssistantHistoryTurn(
                     Truncate(m.Question, MaxQuestionLength), Truncate(m.Answer, 8000))).ToArray();
             }
@@ -329,7 +328,7 @@ public sealed class AssistantConversationService(
                     throw new RequestFailureException(403, "Conversation history access is restricted.");
                 var readable = (await repository.GetConversationMessagesAsync(chat.Id, linked.Token))
                     .Where(m => m.Status == "answered" &&
-                        (edited is null || m.SequenceNumber < edited.SequenceNumber) &&
+                        m.SequenceNumber < (edited?.SequenceNumber ?? root.SequenceNumber) &&
                         AssistantHistoryAuthorization.CanRead(m, fingerprint)).ToArray();
                 if (quotes.Any(quote => !readable.Any(m =>
                     m.Question.Contains(quote, StringComparison.Ordinal) ||
@@ -476,11 +475,11 @@ public sealed class AssistantConversationService(
         {
             if (pending.Revision != revision || pending.Completed || root.CorrelationId != correlation)
                 return;
-            root.Status = "failed";
-            chat.UpdatedAt = DateTime.UtcNow;
             pending.Failed = true;
-            try { await unitOfWork.SaveChangesAsync(CancellationToken.None); }
-            catch (ConversationConcurrencyException) { /* A newer request owns this turn. */ }
+            // A concurrent independent question may have advanced the chat RowVersion.
+            // Change only this pending correlation, without saving stale tracked entities.
+            using var failureTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await repository.MarkFailedIfPendingAsync(root.ConversationMessageId, correlation, failureTimeout.Token);
         }
         finally { pending.Gate.Release(); }
     }

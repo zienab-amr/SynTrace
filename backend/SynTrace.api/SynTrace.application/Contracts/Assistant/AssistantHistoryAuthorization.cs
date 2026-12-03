@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SynTrace.Domain.Entities;
 
 namespace SynTrace.Application.Contracts.Assistant;
@@ -17,6 +18,7 @@ public static class AssistantHistoryAuthorization
     private sealed record StoredTurn(int Version, string AuthorizationFingerprint,
         IReadOnlyList<AssistantLink> Links)
     {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public DateTime? BackgroundDeadlineUtc { get; init; }
         public long? EditedSequenceNumber { get; init; }
         public IReadOnlyList<string>? Choices { get; init; }
