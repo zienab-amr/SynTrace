@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.DTOs.Requests;
 using SynTrace.Application.DTOs.Responses;
+using SynTrace.Application.Exceptions;
 using SynTrace.Application.Features.Employee.Commands.ChangeEmployee;
 using SynTrace.Application.Features.Employee.Commands.CreateEmployee;
 using SynTrace.Application.Features.Employee.Commands.DeleteEmployee;
@@ -96,17 +97,24 @@ public sealed class EmployeeController(IMediator mediator, IEmployeeRepository d
 
     [HttpGet("me")]
     public async Task<ActionResult<EmployeeResponseDTO>> Me(CancellationToken ct) =>
-        Ok(await ResponseAsync(await mediator.Send(new GetEmployeeByIdQuery { EmployeeId = actor.EmployeeId }, ct)));
+        Ok(await ProfileResponseAsync(await mediator.Send(new GetEmployeeByIdQuery { EmployeeId = actor.EmployeeId }, ct), ct));
 
     [HttpPut("me")]
     public async Task<ActionResult<EmployeeResponseDTO>> UpdateMe(UpdateEmployeeProfileRequest request, CancellationToken ct) =>
-        Ok(await ResponseAsync(await mediator.Send(new UpdateEmployeeCommand
+        Ok(await ProfileResponseAsync(await mediator.Send(new UpdateEmployeeCommand
         {
             EmployeeId = actor.EmployeeId,
             FirstName = request.FirstName,
             LastName = request.LastName,
             PhoneNumber = request.PhoneNumber
-        }, ct)));
+        }, ct), ct));
+
+    private async Task<EmployeeResponseDTO> ProfileResponseAsync(Employee employee, CancellationToken ct)
+    {
+        var companyName = await directory.GetCurrentCompanyNameAsync(ct)
+            ?? throw new RequestFailureException(404, "Company was not found.");
+        return (await ResponseAsync(employee)) with { CompanyName = companyName };
+    }
 
     private async Task<EmployeeResponseDTO> ResponseAsync(Employee employee) =>
         (await ResponsesAsync([employee]))[0];

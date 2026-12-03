@@ -11,6 +11,7 @@ public interface IEmployeeRepository
     Task ChangeEmployeeRole(Employee employee, string role, string? previousRoleId = null);
     Task<List<Employee>> GetAllEmployeesAsync();
     Task<Employee?> GetEmployeeByIdAsync(string employeeId);
+    Task<string?> GetCurrentCompanyNameAsync(CancellationToken ct);
     Task<List<Employee>> GetEmployeesByNameAsync(string name);
     Task<IList<Employee>> GetEmployeesByRoleAsync(string role);
     Task<ILookup<string, Role>> GetRolesForEmployeesAsync(string[] employeeIds);

@@ -134,6 +134,19 @@ public sealed class EmployeeRepository(
     public Task<Employee?> GetEmployeeByIdAsync(string employeeId) =>
         CompanyEmployees.SingleOrDefaultAsync(e => e.Id == employeeId);
 
+    public Task<string?> GetCurrentCompanyNameAsync(CancellationToken ct)
+    {
+        var companyId = tenant.CompanyId;
+        var employeeId = actor.EmployeeId;
+        // Resolve the company through the actual authenticated employee in SQL.
+        // No company ID or company name is accepted from the profile payload.
+        return (from employee in db.Employees.AsNoTracking()
+                join company in db.Companies.AsNoTracking()
+                    on employee.CompanyId equals company.CompanyId
+                where employee.Id == employeeId && employee.CompanyId == companyId
+                select company.CompanyName).SingleOrDefaultAsync(ct);
+    }
+
     public Task<List<Employee>> GetEmployeesByNameAsync(string name)
     {
         var normalized = name.Trim().ToUpperInvariant();
