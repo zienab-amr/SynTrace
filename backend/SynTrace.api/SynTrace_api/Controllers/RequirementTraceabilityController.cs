@@ -61,4 +61,26 @@ public sealed class RequirementTraceabilityController(RequirementTraceabilityRea
         [FromQuery, Range(1, 5)] int depth = 3,
         [FromQuery, Range(1, 200)] int limit = 100, CancellationToken ct = default)
         => traceability.ReadJiraHierarchyAsync(projectId, requirementId, depth, limit, ct);
+
+    [HttpGet("{requirementId:guid}/github-links")]
+    public Task<RequirementGitHubLinksPageDTO> GitHubLinks(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
+        [FromQuery, Range(1, 100)] int limit = 30, CancellationToken ct = default)
+        => traceability.ListGitHubLinksAsync(projectId, requirementId, offset, limit, ct);
+
+    [HttpPost("{requirementId:guid}/github-links")]
+    public Task<RequirementGitHubLinkDTO> LinkGitHub(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromBody] LinkRequirementGitHubRequest request, CancellationToken ct)
+        => traceability.LinkGitHubAsync(projectId, requirementId, request, ct);
+
+    [HttpDelete("{requirementId:guid}/github-links/{linkId}")]
+    public async Task<IActionResult> UnlinkGitHub(Guid requirementId, string linkId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery] Guid expectedEvidenceId, CancellationToken ct)
+    {
+        await traceability.UnlinkGitHubAsync(projectId, requirementId, linkId, expectedEvidenceId, ct);
+        return NoContent();
+    }
 }

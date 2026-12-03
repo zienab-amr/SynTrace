@@ -86,3 +86,20 @@ internal sealed class RequirementJiraLinkModel : IEntityTypeConfiguration<Requir
         b.HasIndex(x => new { x.SourceId, x.RequirementId });
     }
 }
+
+internal sealed class RequirementGitHubLinkModel : IEntityTypeConfiguration<RequirementGitHubLink>
+{
+    public void Configure(EntityTypeBuilder<RequirementGitHubLink> b)
+    {
+        b.ToTable("RequirementGitHubLinks");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasMaxLength(64).IsUnicode(false).ValueGeneratedNever();
+        b.Property(x => x.CompanyId).HasMaxLength(450);
+        b.Property(x => x.ProjectId).HasMaxLength(450);
+        b.Property(x => x.BindingId).HasMaxLength(64);
+        b.Property(x => x.Kind).HasMaxLength(24);
+        b.Property(x => x.EntityId).HasMaxLength(128);
+        b.Property(x => x.CreatedByEmployeeId).HasMaxLength(450);
+        b.HasIndex(x => new { x.SourceId, x.RequirementId });
+    }
+}
