@@ -25,4 +25,11 @@ public sealed class RequirementTraceabilityController(RequirementTraceabilityRea
     public Task<TraceableRequirementDTO> Detail(Guid requirementId,
         [FromQuery, Required, StringLength(450)] string projectId, CancellationToken ct)
         => traceability.DetailAsync(projectId, requirementId, ct);
+
+    [HttpGet("{requirementId:guid}/history")]
+    public Task<TraceableRequirementPageDTO> History(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
+        [FromQuery, Range(1, 100)] int limit = 30, CancellationToken ct = default)
+        => traceability.HistoryAsync(projectId, requirementId, offset, limit, ct);
 }

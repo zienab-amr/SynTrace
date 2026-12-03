@@ -2,11 +2,12 @@ using SynTrace.Domain.Entities.Knowledge;
 
 namespace SynTrace.Application.DTOs.Responses;
 
-// Evidence identity is bound to a published source version. It is not an
-// identity across requirement revisions, and it is not proof of delivery.
+// RequirementId is stable across explicitly confirmed revisions. EvidenceId
+// identifies one immutable evidence item within a source version.
 public sealed record TraceableRequirementDTO
 {
     public Guid RequirementId { get; init; }
+    public Guid EvidenceId { get; init; }
     public required string ProjectId { get; init; }
     public Guid SourceId { get; init; }
     public int SourceVersion { get; init; }

@@ -59,6 +59,29 @@ public sealed class RequirementTraceabilityReadService(SynTraceDbContext db,
         return row;
     }
 
+    // History is available only for a currently visible, published requirement.
+    // A withdrawn source, unlinked scope, or retired requirement cannot be used
+    // to retrieve old evidence through this endpoint.
+    public async Task<TraceableRequirementPageDTO> HistoryAsync(string projectId, Guid requirementId,
+        int offset, int limit, CancellationToken ct)
+    {
+        if (requirementId == Guid.Empty || offset < 0 || offset > int.MaxValue - 100 || limit is < 1 or > 100)
+            throw new RequestFailureException(400, "Invalid requirement ID or pagination.");
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var scope = await ReadScopeAsync(projectId, null, ct);
+        var current = await Visible(scope).SingleOrDefaultAsync(r => r.RequirementId == requirementId, ct)
+            ?? throw new RequestFailureException(404, "Published requirement not found.");
+        var history = Visible(scope, currentOnly: false)
+            .Where(r => r.SourceId == current.SourceId && r.RequirementId == requirementId &&
+                r.SourceVersion <= current.SourceVersion);
+        var total = await history.CountAsync(ct);
+        var items = await history.OrderByDescending(r => r.SourceVersion).ThenBy(r => r.EvidenceId)
+            .Skip(offset).Take(limit).ToListAsync(ct);
+        await tx.CommitAsync(ct);
+        var next = offset + items.Count;
+        return new(items, offset, limit, total, next < total && items.Count > 0 ? next : null);
+    }
+
     private sealed record Scope(string CompanyId, string ProjectId, string ClientId,
         bool ReadMeetings, bool ReadRequirements, bool ReadEmployees);
 
@@ -88,7 +111,7 @@ public sealed class RequirementTraceabilityReadService(SynTraceDbContext db,
             grants.Allows(PermissionKeys.Employees.Read));
     }
 
-    private IQueryable<TraceableRequirementDTO> Visible(Scope scope) =>
+    private IQueryable<TraceableRequirementDTO> Visible(Scope scope, bool currentOnly = true) =>
         from source in db.Set<KnowledgeSource>().AsNoTracking()
         join version in db.Set<KnowledgeSourceVersion>().AsNoTracking()
             on source.Id equals version.SourceId
@@ -97,16 +120,21 @@ public sealed class RequirementTraceabilityReadService(SynTraceDbContext db,
         where source.CompanyId == scope.CompanyId && source.ProjectId == scope.ProjectId &&
             source.ClientId == scope.ClientId && !source.Withdrawn &&
             db.Clients.IgnoreQueryFilters().Any(c => c.CompanyId == scope.CompanyId && c.ClientId == source.ClientId) &&
-            source.PublishedVersion == version.Number && version.Status == KnowledgeSourceStatus.Published &&
+            source.PublishedVersion.HasValue &&
+            (currentOnly ? source.PublishedVersion == version.Number :
+                version.Number <= source.PublishedVersion && evidence.RequirementIdentityId != null) &&
+            version.Status == KnowledgeSourceStatus.Published &&
             evidence.Kind == KnowledgeEvidenceKind.Requirement && evidence.Decision == KnowledgeEvidenceDecision.Approved &&
             ((scope.ReadRequirements && source.Kind == KnowledgeSourceKind.Requirements) ||
              (scope.ReadMeetings && source.Kind == KnowledgeSourceKind.MeetingNotes))
         select new TraceableRequirementDTO
         {
-            RequirementId = evidence.Id, ProjectId = scope.ProjectId,
+            RequirementId = evidence.RequirementIdentityId ?? evidence.Id, EvidenceId = evidence.Id,
+            ProjectId = scope.ProjectId,
             SourceId = source.Id, SourceVersion = version.Number, SourceKind = source.Kind,
             SourceTitle = version.Title, Requirement = evidence.Text, Quote = evidence.Quote,
             QuoteOffset = evidence.QuoteOffset, SourceCreatedAtUtc = version.CreatedAtUtc,
             MeetingAtUtc = version.MeetingAtUtc, ApprovedAtUtc = version.ReviewedAtUtc,
             ApprovedByEmployeeId = scope.ReadEmployees ? version.ReviewedByEmployeeId : null
         };
+}

@@ -286,11 +286,49 @@ public sealed class KnowledgeSourceService(
         if (request.Publish && (decisions.Count == 0 || decisions.All(d => !d.Approve)))
             throw Invalid("Approve at least one item before publishing.");
 
+        // Assign lineage only during an authorized publication. Similar wording
+        // is not proof of identity; reviewers must explicitly confirm continuity.
+        var continuations = decisions.Where(d => d.PreviousEvidenceId.HasValue).ToArray();
+        if (continuations.Length > 0)
+        {
+            if (!request.Publish || source.ProjectId is null ||
+                source.Kind is not (KnowledgeSourceKind.Requirements or KnowledgeSourceKind.MeetingNotes) ||
+                continuations.Any(d => !d.Approve || d.PreviousEvidenceId == Guid.Empty ||
+                    entity.Evidence.Single(e => e.Id == d.Id).Kind != KnowledgeEvidenceKind.Requirement) ||
+                continuations.Select(d => d.PreviousEvidenceId).Distinct().Count() != continuations.Length)
+                throw Invalid("Only approved requirement items may continue a distinct published requirement.");
+
+            Require(access.Grants.ReadApproved);
+            if (source.PublishedVersion is not int previousVersion || previousVersion >= version)
+                throw Conflict();
+            var previous = await VersionAsync(id, previousVersion, ct);
+            if (previous.Status != KnowledgeSourceStatus.Published)
+                throw Conflict();
+
+            var previousRequirements = previous.Evidence.Where(e =>
+                e.Kind == KnowledgeEvidenceKind.Requirement && e.Decision == KnowledgeEvidenceDecision.Approved)
+                .ToDictionary(e => e.Id);
+            foreach (var link in continuations)
+            {
+                if (!previousRequirements.TryGetValue(link.PreviousEvidenceId!.Value, out var prior))
+                    throw Invalid("The previous evidence must belong to this source's current approved version.");
+                entity.Evidence.Single(e => e.Id == link.Id).RequirementIdentityId =
+                    prior.RequirementIdentityId ?? prior.Id;
+            }
+        }
+
         var byId = decisions.ToDictionary(d => d.Id, d => d.Approve);
         foreach (var evidence in entity.Evidence)
         {
             evidence.Decision = request.Publish && byId[evidence.Id]
                 ? KnowledgeEvidenceDecision.Approved : KnowledgeEvidenceDecision.Rejected;
+            if (source.ProjectId is not null &&
+                (source.Kind is KnowledgeSourceKind.Requirements or KnowledgeSourceKind.MeetingNotes) &&
+                evidence.Kind == KnowledgeEvidenceKind.Requirement &&
+                evidence.Decision == KnowledgeEvidenceDecision.Approved)
+                evidence.RequirementIdentityId ??= evidence.Id;
+            else
+                evidence.RequirementIdentityId = null;
         }
 
         entity.Status = request.Publish ? KnowledgeSourceStatus.Published : KnowledgeSourceStatus.Rejected;
@@ -758,7 +796,9 @@ public sealed class KnowledgeSourceService(
         new(Summary(s, v, canReadApproved), v.MeetingMode, v.MeetingAtUtc, v.FileName, canEdit ? v.Text : null,
             v.Evidence.Where(e => canEdit || e.Decision == KnowledgeEvidenceDecision.Approved)
                 .OrderBy(e => e.QuoteOffset).ThenBy(e => e.Id)
-                .Select(e => new KnowledgeEvidenceView(e.Id, e.Kind, e.Text, e.Quote, e.QuoteOffset, e.Decision)).ToArray(),
+                .Select(e => new KnowledgeEvidenceView(e.Id, e.Kind, e.Text, e.Quote, e.QuoteOffset, e.Decision,
+                    e.Kind == KnowledgeEvidenceKind.Requirement && e.Decision == KnowledgeEvidenceDecision.Approved &&
+                        s.ProjectId is not null ? e.RequirementIdentityId ?? e.Id : null)).ToArray(),
             canEdit ? v.FailureCode : null, v.MeetingSourceType);
 
     private static KnowledgeSourceException Conflict() => new(StatusCodes.Status409Conflict,

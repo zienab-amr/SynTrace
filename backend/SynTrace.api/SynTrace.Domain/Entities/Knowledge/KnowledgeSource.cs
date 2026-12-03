@@ -60,6 +60,8 @@ public sealed class KnowledgeEvidence
     public Guid Id { get; set; }
     public Guid SourceId { get; set; }
     public int Version { get; set; }
+    // Stable identity is assigned only on project-scoped publication.
+    public Guid? RequirementIdentityId { get; set; }
     public KnowledgeEvidenceKind Kind { get; set; }
     public string Text { get; set; } = null!;
     public string Quote { get; set; } = null!;

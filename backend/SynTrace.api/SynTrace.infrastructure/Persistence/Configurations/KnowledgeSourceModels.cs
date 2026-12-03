@@ -50,6 +50,8 @@ internal sealed class KnowledgeEvidenceModel : IEntityTypeConfiguration<Knowledg
         entity.Property(x => x.Id).ValueGeneratedNever();
         entity.Property(x => x.Text).HasMaxLength(2000);
         entity.Property(x => x.Quote).HasMaxLength(4000);
+        entity.HasIndex(x => new { x.SourceId, x.Version, x.RequirementIdentityId })
+            .IsUnique().HasFilter("[RequirementIdentityId] IS NOT NULL");
         entity.HasOne<KnowledgeSourceVersion>().WithMany(x => x.Evidence)
             .HasForeignKey(x => new { x.SourceId, Number = x.Version }).OnDelete(DeleteBehavior.Cascade);
     }

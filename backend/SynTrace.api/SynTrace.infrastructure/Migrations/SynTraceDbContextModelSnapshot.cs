@@ -1649,6 +1649,9 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<int>("QuoteOffset")
                         .HasColumnType("int");
 
+                    b.Property<Guid?>("RequirementIdentityId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("SourceId")
                         .HasColumnType("uniqueidentifier");
 
@@ -1663,6 +1666,10 @@ namespace SynTrace.Infrastructure.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("SourceId", "Version");
+
+                    b.HasIndex("SourceId", "Version", "RequirementIdentityId")
+                        .IsUnique()
+                        .HasFilter("[RequirementIdentityId] IS NOT NULL");
 
                     b.ToTable("KnowledgeEvidence", (string)null);
                 });
