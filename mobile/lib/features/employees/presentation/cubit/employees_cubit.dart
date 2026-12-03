@@ -128,7 +128,7 @@ class EmployeesCubit extends Cubit<EmployeesState> {
     required String email,
     required String password,
     required String phoneNumber,
-    required String role,
+    required Set<String> roleIds,
   }) {
     return _executeMutation(
       allowed: () => canCreate,
@@ -138,7 +138,7 @@ class EmployeesCubit extends Cubit<EmployeesState> {
         email: email.trim().toLowerCase(),
         password: password,
         phoneNumber: phoneNumber.trim(),
-        role: role,
+        roleIds: roleIds,
       ),
       failureMessage:
           'Unable to create member. Check the details and try again.',

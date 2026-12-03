@@ -1,3 +1,4 @@
+import 'models/employee_create_roles.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/sync/services/connectivity_service.dart';
@@ -203,11 +204,14 @@ class EmployeesRepository {
     required String email,
     required String password,
     required String phoneNumber,
-    required String role,
+    required Set<String> roleIds,
   }) async {
     try {
-      if (role.trim().isEmpty || role.trim().length > 256) {
-        return ApiResponse.failure(message: 'Select a valid workspace role.');
+      final selectedRoles = EmployeeCreateRoles.validate(roleIds);
+      if (selectedRoles == null) {
+        return ApiResponse.failure(
+          message: 'Select one or more valid workspace roles.',
+        );
       }
       final guard = await _prepareMutation('Employees.Create');
       final response = await ApiClient.instance.post(
@@ -221,7 +225,7 @@ class EmployeesRepository {
           'email': email,
           'password': password,
           'phoneNumber': phoneNumber.trim().isEmpty ? null : phoneNumber.trim(),
-          'roleId': role.trim(),
+          'roleIds': selectedRoles,
         },
       );
 

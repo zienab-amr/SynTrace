@@ -27,7 +27,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
   final _phoneController = TextEditingController();
   final _passwordController = TextEditingController();
 
-  String? _selectedRole;
+  final Set<String> _selectedRoles = {};
 
   bool _isSubmitting = false;
   String? _errorMessage;
@@ -61,7 +61,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
     _passwordController.clear();
     setState(() {
       _roles = [];
-      _selectedRole = null;
+      _selectedRoles.clear();
     });
   }
 
@@ -73,7 +73,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
       if (!mounted || !_sessionValid) return;
       setState(() {
         _roles = result.success ? (result.data ?? <RoleModel>[]) : [];
-        _selectedRole = null;
+        _selectedRoles.clear();
         _errorMessage = result.success
             ? null
             : 'Unable to load workspace roles.';
@@ -137,7 +137,10 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
     if (!_sessionValid ||
         _isSubmitting ||
         _loadingRoles ||
-        !_roles.any((role) => role.id == _selectedRole)) {
+        (_selectedRoles.isEmpty ||
+            !_selectedRoles.every(
+              (id) => _roles.any((role) => role.id == id),
+            ))) {
       return;
     }
 
@@ -163,7 +166,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
         email: _emailController.text,
         password: _passwordController.text,
         phoneNumber: _phoneController.text,
-        role: _selectedRole!,
+        roleIds: Set<String>.of(_selectedRoles),
       );
 
       if (!mounted || !_sessionValid) return;
@@ -248,7 +251,10 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
                         label: 'Create member',
                         icon: Icons.person_add_outlined,
                         isLoading: _isSubmitting,
-                        onPressed: _isSubmitting || _selectedRole == null
+                        onPressed:
+                            _isSubmitting ||
+                                _loadingRoles ||
+                                _selectedRoles.isEmpty
                             ? null
                             : _submit,
                       ),
@@ -347,7 +353,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
           const AppSectionHeader(
             title: 'Workspace access',
             subtitle:
-                'Choose the initial role. Add or remove additional roles in Team members after creating the account.',
+                'Choose one or more initial roles. All selected roles are assigned together.',
           ),
           const SizedBox(height: 20),
           if (_loadingRoles) const LinearProgressIndicator(),
@@ -356,26 +362,35 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
               onPressed: _isSubmitting ? null : _loadRoles,
               child: const Text('Load workspace roles'),
             ),
-          DropdownButtonFormField<String>(
-            initialValue: _selectedRole,
-            isExpanded: true,
-            decoration: const InputDecoration(
-              labelText: 'Initial role',
-              prefixIcon: Icon(Icons.shield_outlined),
+          if (_roles.isNotEmpty) ...[
+            Text(
+              '${_selectedRoles.length} selected',
+              style: Theme.of(context).textTheme.labelMedium,
             ),
-            items: _roles.map((role) {
-              return DropdownMenuItem(value: role.id, child: Text(role.name));
-            }).toList(),
-            onChanged: _isSubmitting || _loadingRoles
-                ? null
-                : (value) {
-                    if (value == null) return;
-
-                    setState(() {
-                      _selectedRole = value;
-                    });
-                  },
-          ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final role in _roles)
+                  FilterChip(
+                    label: Text(role.name),
+                    selected: _selectedRoles.contains(role.id),
+                    onSelected: _isSubmitting || _loadingRoles
+                        ? null
+                        : (selected) => setState(() {
+                            if (selected) {
+                              if (_selectedRoles.length < 500) {
+                                _selectedRoles.add(role.id);
+                              }
+                            } else {
+                              _selectedRoles.remove(role.id);
+                            }
+                          }),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );

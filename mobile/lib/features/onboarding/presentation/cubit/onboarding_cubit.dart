@@ -272,7 +272,7 @@ class OnboardingCubit extends Cubit<OnboardingState> {
           email: member['email'] ?? '',
           password: member['password'] ?? '',
           phoneNumber: member['phoneNumber'] ?? '',
-          role: matches.single.id,
+          roleIds: {matches.single.id},
         );
 
         if (isClosed || !guard.isValid) return;
