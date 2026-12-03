@@ -33,7 +33,8 @@ public sealed class ProjectIntegrationsController(
         var projects = await db.Projects.AsNoTracking().Where(x => x.CompanyId == companyId &&
                 (isAdmin || x.EmployeeProjects.Any(p => p.CompanyId == companyId && p.EmployeeId == employeeId)))
             .OrderBy(x => x.ProjectName).ThenBy(x => x.ProjectId).Skip(offset).Take(100)
-            .Select(x => new { x.ProjectId, x.ProjectName, x.ClientId, x.Description, x.JiraProjectId }).ToListAsync(ct);
+            .Select(x => new { x.ProjectId, x.ProjectName, x.ClientId, x.Description, x.JiraProjectId,
+                status = x.ProjectStatus }).ToListAsync(ct);
         return Ok(projects);
     }
 
