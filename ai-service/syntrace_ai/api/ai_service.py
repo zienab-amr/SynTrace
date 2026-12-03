@@ -277,6 +277,35 @@ def _ids(values, upper=False):
     return tuple(sorted({(v.strip().upper() if upper else v.strip()) for v in values or () if v and v.strip()}))
 
 
+_REPLY_BLOCK = re.compile(r"\[\[JARVIS_REPLY_CONTEXT_V1\]\](.*?)\[\[/JARVIS_REPLY_CONTEXT_V1\]\]\s*"
+                          r"(?:\[\[JARVIS_MESSAGE_V1\]\])?(.*)", re.S)
+
+
+def _reply_block(question):
+    """The web client puts the parts the user replied to inside the question:
+    [[JARVIS_REPLY_CONTEXT_V1]][{"text": ...}, ...][[/JARVIS_REPLY_CONTEXT_V1]][[JARVIS_MESSAGE_V1]]message
+    -> (message, [quoted texts]). The quotes then work like quotedExcerpts; anything else: (question, [])."""
+    match = _REPLY_BLOCK.fullmatch(question.strip())
+    if not match:
+        return question, []
+    import json
+    try:
+        parts = json.loads(match.group(1).strip() or "[]")
+    except ValueError:
+        parts = []
+    quoted = [str(p.get("text") or "").strip()[:2000] for p in parts if isinstance(p, dict)] if isinstance(parts, list) else []
+    return match.group(2).strip(), [q for q in quoted if q][-5:]
+
+
+def _typed_keys(question, projects):
+    """ "synt 1115", "synt1115" or "SYNT_1115" -> SYNT-1115, for the asker's own Jira projects only
+    (a number of two digits or more, so "SYNT 2" is not read as a ticket)."""
+    for project in sorted(projects, key=len, reverse=True):
+        question = re.sub(rf"(?<![\w-])({re.escape(project)})(?:\s+|_)?(\d{{2,}})(?![\w-])",
+                          lambda m: f"{m.group(1).upper()}-{m.group(2)}", question, flags=re.I)
+    return question
+
+
 def _ask_context(request):
     """What this question may read, from featureAuthorization only: each source needs its own permission
     and is limited to its own scope (403 when the contract is missing or of another version)."""
@@ -334,6 +363,11 @@ def ask(
     if not question:
         raise HTTPException(400, "question is empty")
     ctx = _ask_context(request)
+    question, replied = _reply_block(question)
+    if not question:
+        raise HTTPException(400, "question is empty")
+    quoted_excerpts = (list(request.quoted_excerpts) + replied)[-5:]
+    question = _typed_keys(question, ctx.allowed_projects)
     history_sent = "history" in request.model_fields_set
     from syntrace_ai.assistant import timing
     timer = timing.begin()
@@ -358,7 +392,7 @@ def ask(
             turns = conversation.recent(request.company_id, request.employee_id, request.conversation_id)
         turns = conversation.authorized_references(turns, ctx)
         from syntrace_ai.assistant import general
-        if not (request.quoted_excerpts or request.added_to):
+        if not (quoted_excerpts or request.added_to):
             if not request.transcript:
                 social = general.social_reply(question, turns[-1][2] if turns else "")
                 if social:
@@ -400,9 +434,9 @@ def ask(
                 timing.end(timer)
                 return AskResponse(status="ok", answer=overview, links=[], correlation_id=correlation,
                                    source="general")
-        if request.quoted_excerpts:
+        if quoted_excerpts:
             turns = turns + conversation.authorized_references(
-                conversation.quoted(request.quoted_excerpts), ctx
+                conversation.quoted(quoted_excerpts), ctx
             )
         asked = conversation.merge([m[:2000] for m in request.added_to] + [question], turns) if request.added_to else question
         cancel.check()

@@ -40,6 +40,10 @@ _SOCIAL = (
     (r"مساء الخير", ("مساء النور!",)),
     (r"عامل [إا]يه|[إا]زيك", ("تمام، أخبارك إيه؟", "الحمد لله، إيه الأخبار؟")),
     (r"ezayak|ezayek|ezzayak|3amel eh", ("Tamam! W enta akhbarak eh?", "Kolo tamam, eh el akhbar?")),
+    # "I'm fine" in Arabizi was read as a sad message ("we all go through hard times")
+    (r"(?:ana |w ana |wana )?(?:zay|zai|zy) el ?fol+|(?:ana |w ana )?(?:tamam|kwayes+|kwayesa|el ?7amdulillah|alhamdulillah)",
+     ("Dayman ya rab!", "Yarab dayman!")),
+    (r"(?:و ?)?(?:أنا|انا) (?:زي الفل|كويس|كويسة|تمام)|الحمد لله|الحمدلله", ("يا رب دايمًا!", "الحمد لله دايمًا!")),
     (r"thanks(?: a lot)?|thank you(?: so much)?", ("You're welcome!", "Anytime!")),
     (r"شكرا|شكرًا|شكراً|ميرسي|تسلم", ("العفو!", "تحت أمرك!")),
 )
@@ -239,7 +243,7 @@ def profile_answer(question, display_name):
     """Answer direct identity questions from the authenticated backend profile."""
     text = " ".join(question.casefold().split()).rstrip("?؟.! ")
     if not re.fullmatch(
-        r"(?:(?:do you|u|you) know (?:my name|who i am)|who am i|what(?: is|'s) my name|"
+        r"(?:(?:do )?(?:you|u) know (?:my name|who (?:i am|am i))|who am i|what(?: is|'s) my name|"
         r"[أا]نا مين|(?:إ|ا)سمي (?:إ|ا)يه|(?:عارف|تعرف) (?:إ|ا)سمي)",
         text,
     ):

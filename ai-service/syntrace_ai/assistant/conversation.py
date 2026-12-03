@@ -254,9 +254,59 @@ def commit_followup_keys(question, turns):
 
 _CAPS = re.compile(r"\b[A-Z][A-Z0-9]{2,}\b")
 
+# Words that point back at the chat ("it", "them", "ده", "بتاعتها"...). "this sprint", "this week" and the
+# like name a time, not an earlier answer, so they are taken out first.
+_TIME = re.compile(r"\b(?:this|that|next|last|previous) (?:sprint|week|month|year|quarter)\b|"
+                   r"(?:ال)?(?:sprint|سبرنت|أسبوع|اسبوع|شهر|سنة)\s+(?:ده|دي|الجاي|اللي فات)", re.I)
+_REFERS = re.compile(
+    r"\b(?:it|its|it'?s|this|that|these|those|them|they|their|he|she|him|her|his|same|above|previous|"
+    r"former|latter|again|also|too|instead|else|one|ones|then|there)\b|"
+    r"(?<![\w])(?:ده|دي|دا|دول|هو|هي|هما|هم|بتاع\w*|علي(?:ها|ه|هم)|في(?:ها|ه|هم)|من(?:ها|ه|هم)|"
+    r"كمان|برضه|برضو|تاني|نفس|السابق\w*|فات)(?![\w])", re.I)
+_CONTINUES = re.compile(r"^\s*(?:and|but|what about|how about|so|و|طب|طيب|بس)\b|^\s*و(?=\S)", re.I)
+STANDALONE_MIN_WORDS = 4
+
+
+def stands_alone(question):
+    """A question that says everything itself: no ticket, person or answer of the chat is pointed at.
+    It is answered as asked, without the rewrite: one model call less in a long chat, and an earlier
+    topic cannot leak into it ("Break down the open tickets by assignee" was answered with the bugs of
+    the previous question)."""
+    words = question.split()
+    if len(words) < STANDALONE_MIN_WORDS or _CONTINUES.search(question):
+        return False
+    if len(words) <= 6 and re.search(r"\bnot\b|(?<![\w])(?:مش|بدل)(?![\w])", question, re.I):
+        return False   # a short correction: "estimation not story point", "syntrace not syndata"
+    return not _REFERS.search(_TIME.sub(" ", question))
+
+
+_YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|correct|right|exactly|"
+                  r"أيوه|ايوه|أيوة|ايوة|اه|آه|ايوا|أيوا|تمام|صح|بالظبط|بالضبط|aywa|aiwa|ah|ahh)[ .!؟?]*", re.I)
+_UNAVAILABLE = "[unavailable ticket]"
+
+
+def accepted_suggestion(question, turns):
+    """ "yes" right after "No ticket X. Did you mean SYNT-2635?": the earlier question about that ticket.
+    The earlier question's unknown key was redacted (authorized_references) and the answer kept only
+    the key it suggested."""
+    if not turns or not _YES.fullmatch(question.strip()):
+        return None
+    _, previous, _, keys = turns[-1]
+    if len(keys) != 1:
+        return None
+    if _UNAVAILABLE in previous:
+        return previous.replace(_UNAVAILABLE, keys[0], 1)
+    typed = [k for k in ag.KEY_RE.findall(previous.upper()) if k != keys[0]]
+    if len(typed) == 1:
+        return re.sub(re.escape(typed[0]), keys[0], previous, count=1, flags=re.I)
+    return None
+
 
 def standalone(question, turns, complete=None):
     """The question to answer: the follow-up rewritten with what it refers to, or the question itself."""
+    suggested = accepted_suggestion(question, turns)
+    if suggested:
+        return suggested
     # "What about B-2?" changes the ticket but retains the preceding question's field.
     topic = re.fullmatch(r"(?:what about |طب و\s*)([A-Z][A-Z0-9_]*-\d+)[?؟.! ]*", question.strip(), re.I)
     if turns and topic:
@@ -291,6 +341,8 @@ def standalone(question, turns, complete=None):
     commit_keys = commit_followup_keys(question, turns)
     if len(commit_keys) == 1:
         return f"{question} ({commit_keys[0]})"
+    if stands_alone(question):   # before the intent check: no Ollama call either
+        return question
     from syntrace_ai.assistant import intent
     if intent.route(question) in ("chat", "thanks"):   # "شكرا" after a ticket question stays a thank-you
         return question
@@ -338,8 +390,7 @@ def _related(question, older):
     if not older:
         return []
     try:
-        from syntrace_ai.graph.embeddings import embed_texts
-        vectors = embed_texts([question] + [f"{q}\n{a[:500]}" for _, q, a, _ in older])
+        vectors = _embed([question] + [f"{q}\n{a[:500]}" for _, q, a, _ in older])
     except Exception as error:
         log.warning("chat memory search failed: %s", type(error).__name__)
         return []
@@ -350,6 +401,22 @@ def _related(question, older):
         return dot / size if size else 0.0
     scored = sorted(((cos(vectors[0], v), n) for n, v in enumerate(vectors[1:])), reverse=True)
     return sorted(n for score, n in scored[:RELATED_TURNS] if score >= RELATED_MIN)
+
+
+_VECTORS = {}          # text -> vector: a long chat sends the same old turns with every question
+VECTOR_CACHE_SIZE = 4000
+
+
+def _embed(texts):
+    """Vectors of the texts, the old turns from the cache: only the new ones go to Ollama."""
+    from syntrace_ai.graph.embeddings import embed_texts
+    missing = [t for t in dict.fromkeys(texts) if t not in _VECTORS]
+    if missing:
+        for text, vector in zip(missing, embed_texts(missing)):
+            if len(_VECTORS) >= VECTOR_CACHE_SIZE:
+                _VECTORS.pop(next(iter(_VECTORS)))
+            _VECTORS[text] = vector
+    return [_VECTORS[t] for t in texts]
 
 
 def history_text(question, turns):
