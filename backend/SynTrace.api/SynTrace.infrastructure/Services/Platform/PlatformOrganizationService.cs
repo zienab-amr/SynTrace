@@ -9,6 +9,7 @@ using SynTrace.Domain.Entities.Audit;
 using SynTrace.Domain.Entities.GitHub;
 using SynTrace.Domain.Entities.Notifications;
 using SynTrace.Domain.Enums;
+using SynTrace.Domain.Enums.Jira;
 using SynTrace.Infrastructure.Persistence.Context;
 
 namespace SynTrace.Infrastructure.Services.Platform;
