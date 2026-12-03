@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Application.Exceptions;
 using SynTrace.Infrastructure.Services.Authorization;
 using SynTrace.Application.Contracts.Integrations.GitHub;
 using SynTrace.Application.Integrations.GitHub;
@@ -63,47 +64,69 @@ public sealed class GitHubOAuthService(
 
     public async Task<GitHubCallbackResponse> CallbackAsync(string state, string? code, string? setupAction, CancellationToken ct)
     {
-        var config = ValidOAuthOptions();
         var flow = await states.TryConsumeAsync(state, IntegrationProvider.GitHub, cancellationToken: ct);
         if (flow is null)
             throw new GitHubIntegrationException("The GitHub linking request expired or has already been used.", 400);
-        await EnsureLinkGrantAsync(flow.CompanyId, flow.EmployeeId, flow.Purpose, ct);
-
-        if (flow.Purpose == OAuthStatePurpose.Company && setupAction == "request" && string.IsNullOrWhiteSpace(code))
-            return new GitHubCallbackResponse("awaiting-approval", null, flow.Platform);
-        if (string.IsNullOrWhiteSpace(code) || code.Length > 1024)
-            throw new GitHubIntegrationException("GitHub did not return an authorization code.", 400);
-
-        var userToken = await github.ExchangeUserCodeAsync(code, flow.CodeVerifier, ct);
-        var user = await github.GetAsync<GitHubAccount>("/user", userToken, ct);
-        if (user.Id <= 0 || !string.Equals(user.Type, "User", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(user.Login))
-            throw new GitHubIntegrationException("GitHub did not identify an eligible user account.", 403);
-
-        IReadOnlyList<VerifiedInstallation> installations = [];
-        if (flow.Purpose == OAuthStatePurpose.Company)
+        try
         {
-            installations = await EligibleInstallationsAsync(config.AppId, userToken, user.Id, ct);
-            if (installations.Count == 0)
-                return new GitHubCallbackResponse("no-eligible-installations", null, flow.Platform);
+            var config = ValidOAuthOptions();
+            await EnsureLinkGrantAsync(flow.CompanyId, flow.EmployeeId, flow.Purpose, ct);
+
+            if (flow.Purpose == OAuthStatePurpose.Company && setupAction == "request" && string.IsNullOrWhiteSpace(code))
+                return new GitHubCallbackResponse("awaiting-approval", null, flow.Platform);
+            if (string.IsNullOrWhiteSpace(code) || code.Length > 1024)
+                throw new GitHubIntegrationException("GitHub did not return an authorization code.", 400);
+
+            var userToken = await github.ExchangeUserCodeAsync(code, flow.CodeVerifier, ct);
+            var user = await github.GetAsync<GitHubAccount>("/user", userToken, ct);
+            if (user.Id <= 0 || !string.Equals(user.Type, "User", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(user.Login))
+                throw new GitHubIntegrationException("GitHub did not identify an eligible user account.", 403);
+
+            IReadOnlyList<VerifiedInstallation> installations = [];
+            if (flow.Purpose == OAuthStatePurpose.Company)
+            {
+                installations = await EligibleInstallationsAsync(config.AppId, userToken, user.Id, ct);
+                if (installations.Count == 0)
+                    return new GitHubCallbackResponse("no-eligible-installations", null, flow.Platform);
+            }
+
+            await EnsureLinkGrantAsync(flow.CompanyId, flow.EmployeeId, flow.Purpose, ct);
+            var proof = GitHubApiClient.Base64Url(RandomNumberGenerator.GetBytes(32));
+            var now = DateTime.UtcNow;
+            await db.Set<GitHubOAuthCompletion>().Where(x => x.ExpiresAt <= now).ExecuteDeleteAsync(ct);
+            db.Set<GitHubOAuthCompletion>().Add(new GitHubOAuthCompletion
+            {
+                ProofHash = Hash(proof),
+                CompanyId = flow.CompanyId,
+                EmployeeId = flow.EmployeeId,
+                Purpose = flow.Purpose,
+                GitHubUserId = user.Id,
+                GitHubLogin = user.Login,
+                EligibleInstallationsJson = JsonSerializer.Serialize(installations),
+                ExpiresAt = now.AddMinutes(5)
+            });
+            await db.SaveChangesAsync(ct);
+            return new GitHubCallbackResponse("confirm", proof, flow.Platform);
         }
-
-        await EnsureLinkGrantAsync(flow.CompanyId, flow.EmployeeId, flow.Purpose, ct);
-        var proof = GitHubApiClient.Base64Url(RandomNumberGenerator.GetBytes(32));
-        var now = DateTime.UtcNow;
-        await db.Set<GitHubOAuthCompletion>().Where(x => x.ExpiresAt <= now).ExecuteDeleteAsync(ct);
-        db.Set<GitHubOAuthCompletion>().Add(new GitHubOAuthCompletion
+        catch (GitHubIntegrationException ex)
         {
-            ProofHash = Hash(proof),
-            CompanyId = flow.CompanyId,
-            EmployeeId = flow.EmployeeId,
-            Purpose = flow.Purpose,
-            GitHubUserId = user.Id,
-            GitHubLogin = user.Login,
-            EligibleInstallationsJson = JsonSerializer.Serialize(installations),
-            ExpiresAt = now.AddMinutes(5)
-        });
-        await db.SaveChangesAsync(ct);
-        return new GitHubCallbackResponse("confirm", proof, flow.Platform);
+            throw new OAuthCallbackFailureException(flow.Platform, ex.StatusCode == 403
+                ? "accessRestricted" : ex.StatusCode == 409 ? "connectionConflict" : "connectionFailed");
+        }
+        catch (GitHubApiException ex)
+        {
+            throw new OAuthCallbackFailureException(flow.Platform,
+                ex.RetryAtUtc is not null ? "providerRateLimited" : "providerFailed");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new OAuthCallbackFailureException(flow.Platform, "providerTimeout");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or JsonException or DbUpdateException or SqlException)
+        {
+            throw new OAuthCallbackFailureException(flow.Platform, "connectionFailed");
+        }
     }
 
     public async Task<GitHubPendingConnection> PendingAsync(string completionId, CancellationToken ct)

@@ -93,6 +93,7 @@ namespace SynTrace_api.Controllers
         [FromQuery] string? error,
         CancellationToken cancellationToken)
         {
+            Response.Headers["Referrer-Policy"] = "no-referrer";
             if (!string.IsNullOrWhiteSpace(error))
             {
                 if (string.IsNullOrWhiteSpace(state)) return BadRequest("Missing OAuth state.");
@@ -101,11 +102,12 @@ namespace SynTrace_api.Controllers
                 var target = OAuthFrontendRedirectResolver.Resolve(_configuration, IntegrationProvider.Jira, cancelled.Platform);
                 if (target is null) return StatusCode(503, new { message = "Jira frontend callback is not configured." });
                 Response.Headers["Referrer-Policy"] = "no-referrer";
-                return Redirect(QueryHelpers.AddQueryString(target, "status", "cancelled"));
+                var status = OAuthFrontendRedirectResolver.ProviderErrorStatus(error);
+                return Redirect(OAuthFrontendRedirectResolver.ResultUrl(target, status,
+                    status == "failed" ? "providerFailed" : null));
             }
 
-            if (string.IsNullOrWhiteSpace(code) ||
-                string.IsNullOrWhiteSpace(state))
+            if (string.IsNullOrWhiteSpace(state) || state.Length > 128)
             {
                 return BadRequest("Missing OAuth callback parameters.");
             }
@@ -115,7 +117,7 @@ namespace SynTrace_api.Controllers
                 var result = await _mediator.Send(
                     new CallBackCommand
                     {
-                        Code = code,
+                        Code = code ?? string.Empty,
                         State = state
                     },
                     cancellationToken);
@@ -130,20 +132,14 @@ namespace SynTrace_api.Controllers
                         new { message = "Frontend redirect URI is not configured." });
                 }
 
-                var redirectUrl = QueryHelpers.AddQueryString(
-                    frontendRedirectUri,
-                    "status",
-                    result.RequiresSiteSelection ? "select-site" : "success");
-
-                if (result.PendingId is not null)
-                {
-                    redirectUrl = QueryHelpers.AddQueryString(
-                        redirectUrl,
-                        "pendingId",
-                        result.PendingId);
-                }
-
-                return Redirect(redirectUrl);
+                return Redirect(OAuthFrontendRedirectResolver.ResultUrl(frontendRedirectUri,
+                    result.RequiresSiteSelection ? "select-site" : "success", pendingId: result.PendingId));
+            }
+            catch (OAuthCallbackFailureException ex)
+            {
+                var target = OAuthFrontendRedirectResolver.Resolve(_configuration, IntegrationProvider.Jira, ex.Platform);
+                if (target is null) return StatusCode(503, new { message = "Jira frontend callback is not configured." });
+                return Redirect(OAuthFrontendRedirectResolver.ResultUrl(target, "failed", ex.Reason));
             }
             catch (CompanyJiraConnectionAlreadyExistsException ex)
             {
