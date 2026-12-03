@@ -20,13 +20,43 @@ void main() {
     expect(source.displayTitle, 'DEMO-1');
     expect(source.hasTicketTitle, isFalse);
   });
-  testWidgets('history delete action targets the selected conversation', (tester) async {
-    final session = ChatSession(id: 'test-id', title: 'Test chat', lastMessageAt: DateTime(2026));
+  testWidgets('history delete action targets the selected conversation', (
+    tester,
+  ) async {
+    final session = ChatSession(
+      id: 'test-id',
+      title: 'Test chat',
+      lastMessageAt: DateTime(2026),
+    );
     ChatSession? selected;
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ChatHistoryPanel(
-      sessions: [session], onNewChat: () {}, onSessionTap: (_) {}, onDelete: (s) => selected = s,
-    ))));
-    await tester.tap(find.byTooltip('Delete chat'));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ChatHistoryPanel(
+            sessions: [
+              ChatSession(
+                id: 'other-id',
+                title: 'Other chat',
+                lastMessageAt: DateTime(2026),
+              ),
+              session,
+            ],
+            onNewChat: () {},
+            onSessionTap: (_) {},
+            onDelete: (s) => selected = s,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Test chat'),
+        matching: find.byTooltip('Conversation actions'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete conversation'));
+    await tester.pumpAndSettle();
     expect(selected?.id, 'test-id');
   });
 }
