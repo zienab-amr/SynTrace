@@ -565,11 +565,13 @@ class Walk:
         query = str(arguments.get("query") or "")[:300]
         hits, knowledge, failed = [], [], 0
         meetings = getattr(self.ctx, "can_read_meetings", True)
-        tried = meetings + bool(getattr(self.ctx, "syntrace_projects", ()))   # knowledge needs allowed SynTrace projects
+        from syntrace_ai.graph.query_engine import knowledge_scopes
+        # knowledge needs a project where the asker may read at least one kind (documents, requirements, notes)
+        tried = meetings + any(knowledge_scopes(self.ctx).values())
         if not tried:
             return NO_MEETINGS
         try:
-            hits = meeting_notes.search_meetings(query, self.ctx) if meetings else []
+            hits = meeting_notes.search_meetings(query, meeting_notes.meeting_ctx(self.ctx)) if meetings else []
         except Exception as error:
             log.warning("meeting search failed: %s", type(error).__name__)
             failed += 1
@@ -767,8 +769,9 @@ class Walk:
             return NO_MEETINGS
         from syntrace_ai.meetings import meeting_notes
         project = (arguments.get("project") or "").upper() or None
+        scope = meeting_notes.meeting_ctx(self.ctx)
         try:
-            found = meeting_notes.open_questions(self.ctx, project if project in self.ctx.allowed_projects else None)
+            found = meeting_notes.open_questions(scope, project if project in scope.allowed_projects else None)
         except Exception as error:
             log.warning("open questions failed: %s", type(error).__name__)
             return "Open questions are unavailable."
@@ -882,13 +885,17 @@ class Walk:
         if not getattr(self.ctx, "can_read_meetings", True):
             return NO_MEETINGS
         from syntrace_ai.graph.query_engine import run_query as _rq
+        from syntrace_ai.meetings import meeting_notes
+        # the link test in brackets: before, AND bound tighter than OR, so the status and project checks
+        # only applied to published drafts and a pending meeting's item could be read
         rows = _rq("MATCH (s:Source {tenant_id: $tenant})-[:HAS_ITEM]->(i:MeetingItem) "
                    "MATCH (w:WorkItem {tenant_id: $tenant, key: $key}) "
-                   "WHERE (i)-[:MENTIONS|SUGGESTS]->(w) OR (i)-[:HAS_DRAFT]->(:DraftTask)-[:PUBLISHED_AS]->(w) "
-                   "AND s.status = 'approved' AND s.project_key IN $allowed AND w.project_key IN $allowed "
+                   "WHERE ((i)-[:MENTIONS|SUGGESTS]->(w) OR (i)-[:HAS_DRAFT]->(:DraftTask)-[:PUBLISHED_AS]->(w)) "
+                   "AND s.status = 'approved' AND s.project_key IN $meetings AND w.project_key IN $allowed "
                    "RETURN i.type AS type, i.text AS text, i.evidence AS said, s.title AS title, s.meeting_date AS date "
                    "ORDER BY s.meeting_date DESC LIMIT 3",
-                   tenant=self.ctx.tenant_id, key=arguments["key"], allowed=list(self.ctx.allowed_projects))
+                   tenant=self.ctx.tenant_id, key=arguments["key"], allowed=list(self.ctx.allowed_projects),
+                   meetings=list(meeting_notes.meeting_ctx(self.ctx).allowed_projects))
         for r in rows:
             self.meetings.add(r["title"] or "untitled")
         return "\n".join(f"{r['date']} {r['title']}: [{r['type']}] {r['text']} (said: \"{r['said']}\")" for r in rows) \
@@ -900,7 +907,7 @@ class Walk:
         from syntrace_ai.meetings import meeting_notes
         from syntrace_ai.meetings import memory as requirement_memory
         try:
-            found = meeting_notes.requirement_history(self.ctx, question=arguments.get("query"),
+            found = meeting_notes.requirement_history(meeting_notes.meeting_ctx(self.ctx), question=arguments.get("query"),
                                                       project=(arguments.get("project") or "").upper() or None)
         except Exception as error:
             log.warning("requirement history failed: %s", type(error).__name__)
@@ -915,7 +922,8 @@ class Walk:
         if not getattr(self.ctx, "can_read_meetings", True):
             return NO_MEETINGS
         from syntrace_ai.assistant import insights
-        result = insights.uncovered_requirements(self.ctx, **self._filters(arguments, ("project",)))
+        from syntrace_ai.meetings import meeting_notes
+        result = insights.uncovered_requirements(meeting_notes.meeting_ctx(self.ctx), **self._filters(arguments, ("project",)))
         if not result["total"]:
             return "Every approved requirement and action item from meetings is linked to a Jira ticket."
         for i in result["items"]:
@@ -928,8 +936,7 @@ class Walk:
     def github_activity(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if (not getattr(self.ctx, "syntrace_projects", ()) or
-                not getattr(self.ctx, "allowed_github_binding_ids", ())):
+        if not github_graph.available(self.ctx, "activity"):
             return "No GitHub repository is available to this user."
         key = arguments.get("key")
         if key and not _key(arguments):
@@ -975,8 +982,7 @@ class Walk:
     def code_progress(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if (not getattr(self.ctx, "syntrace_projects", ()) or
-                not getattr(self.ctx, "allowed_github_binding_ids", ())):
+        if not github_graph.available(self.ctx, "activity"):
             return "No GitHub repository is available to this user."
         key = _key(arguments)
         result = github_graph.code_progress(self.ctx, run_query, key) if key else None
@@ -990,8 +996,7 @@ class Walk:
     def github_status(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if (not getattr(self.ctx, "syntrace_projects", ()) or
-                not getattr(self.ctx, "allowed_github_binding_ids", ())):
+        if not github_graph.available(self.ctx, "activity"):
             return "No GitHub repository is available to this user."
         self.github = True
         return github_graph.indexing_status_context(github_graph.indexing_status(self.ctx, run_query))
@@ -999,8 +1004,7 @@ class Walk:
     def jira_vs_github(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if (not getattr(self.ctx, "syntrace_projects", ()) or
-                not getattr(self.ctx, "allowed_github_binding_ids", ())):
+        if not github_graph.available(self.ctx, "activity"):
             return "No GitHub repository is available to this user."
         result = github_graph.jira_vs_github(self.ctx, run_query, project=arguments.get("project"))
         self.github = True
@@ -1012,8 +1016,7 @@ class Walk:
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.embeddings import embed_texts
         from syntrace_ai.graph.query_engine import run_query
-        if (not getattr(self.ctx, "syntrace_projects", ()) or
-                not getattr(self.ctx, "allowed_github_binding_ids", ())):
+        if not github_graph.available(self.ctx, None):
             return "No GitHub repository is available to this user."
         query = str(arguments.get("query") or "")[:300]
         try:

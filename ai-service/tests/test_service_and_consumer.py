@@ -1,5 +1,6 @@
 """Offline tests for the HTTP service and the consumer's decisions.
 RabbitMQ round trip (opt-in): RABBITMQ_INTEGRATION=1 with a local broker."""
+from feature_auth import AuthClient
 import json
 import os
 import time
@@ -39,7 +40,7 @@ def message(kind="IssueUpdated", **extra):
 
 class ServiceTests(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(ai_service.app)
+        self.client = AuthClient(ai_service.app)
 
     def post(self, result=None, error=None, headers=HEADERS, body=BODY):
         seen = {}
@@ -1137,7 +1138,7 @@ class SprintAndBlockerTests(unittest.TestCase):
         def slow(question, ctx):
             raise cancel.TimeUp()
         with patch.object(ai_service, "_cached_answer", slow):
-            body = TestClient(ai_service.app).post("/ask", headers=self.headers(), json={
+            body = AuthClient(ai_service.app).post("/ask", headers=self.headers(), json={
                 "companyId": "c", "employeeId": "e", "allowedProjects": ["SYNT"], "question": "لخص السبرنت"}).json()
         self.assertEqual(body["status"], "no_results")
         self.assertIn("وقت أطول", body["answer"])

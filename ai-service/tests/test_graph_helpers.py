@@ -1,4 +1,5 @@
 """Risks as grounded facts (SYNT-909) and the helper model that picks tool result lines (SYNT-910)."""
+from feature_auth import AuthClient
 import os
 import json
 import unittest
@@ -235,7 +236,7 @@ class ClarifyTests(unittest.TestCase):
         with patch.dict(os.environ, {"AI_API_KEY": "clarify-key"}), \
                 patch.object(ai_service, "_cached_answer", return_value={
                     "status": "ok", "answer": "BE or DEL?", "links": [], "source": "clarify", "choices": ["BE", "DEL"]}):
-            r = TestClient(ai_service.app).post("/ask", headers={"X-Internal-Api-Key": "clarify-key"}, json={
+            r = AuthClient(ai_service.app).post("/ask", headers={"X-Internal-Api-Key": "clarify-key"}, json={
                 "question": "what is blocked?", "companyId": "acme", "employeeId": "u1", "allowedProjects": ["BE", "DEL"]})
         self.assertEqual(r.json()["choices"], ["BE", "DEL"])
         self.assertEqual(r.json()["source"], "clarify")

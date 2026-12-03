@@ -387,18 +387,23 @@ def search_knowledge(question, ctx, k=5, min_score=SEARCH_MIN_SCORE, embed=None)
     """Approved evidence closest to the question, only in the asker's allowed SynTrace projects."""
     from syntrace_ai.graph.embeddings import embed_texts
     from syntrace_ai.graph.query_engine import run_query
-    projects = list(getattr(ctx, "syntrace_projects", ()) or ())
-    if not projects:
+    from syntrace_ai.graph.query_engine import knowledge_scopes
+    scopes = knowledge_scopes(ctx)
+    if not any(scopes.values()):
         return []
     rows = run_query(
         """
         MATCH (s:KnowledgeSource {tenant_id: $t})-[:HAS_EVIDENCE]->(e:KnowledgeEvidence)
-        WHERE s.syntrace_project_id IN $projects AND e.embedding IS NOT NULL
+        WHERE ((s.kind = 'Documentation' AND s.syntrace_project_id IN $docs)
+            OR (s.kind = 'Requirements' AND s.syntrace_project_id IN $reqs)
+            OR (s.kind = 'MeetingNotes' AND s.syntrace_project_id IN $meetings))
+          AND e.embedding IS NOT NULL
         RETURN s.title AS title, s.kind AS source_kind, s.meeting_at AS meeting_at, s.version AS version,
                s.indexed_at AS indexed_at, s.source_id AS source_id, e.evidence_id AS evidence_id,
                s.meeting_mode AS meeting_mode, s.meeting_source_type AS meeting_source_type, s.media_type AS media_type,
                e.kind AS kind, e.text AS text, e.quote AS quote, e.page AS page, e.embedding AS emb
-        """, t=ctx.tenant_id, projects=projects)
+        """, t=ctx.tenant_id, docs=scopes["Documentation"], reqs=scopes["Requirements"],
+        meetings=scopes["MeetingNotes"])
     if not rows:
         return []
     query = (embed or embed_texts)([question])[0]

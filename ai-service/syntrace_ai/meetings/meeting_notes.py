@@ -1249,7 +1249,8 @@ def live_facts(ctx, text, project):
     from dataclasses import replace
     from syntrace_ai.graph.semantic_search import semantic_search
     project = (project or "").upper()
-    if project not in ctx.allowed_projects:
+    jira = ctx.allowed_projects if getattr(ctx, "jira_projects", None) is None else ctx.jira_projects
+    if project not in jira:
         return []
     scoped = replace(ctx, allowed_projects=(project,))
     facts = []
@@ -1257,8 +1258,8 @@ def live_facts(ctx, text, project):
         if hit.get("restricted") or hit.get("incomplete"):
             continue
         facts.append({"type": "ticket", "key": hit["key"], "text": hit.get("summary"), "status": hit.get("status")})
-    if facts and getattr(ctx, "syntrace_projects", ()):
-        from syntrace_ai.github import github_graph
+    from syntrace_ai.github import github_graph
+    if facts and github_graph.available(ctx, "activity"):
         for ticket in [f["key"] for f in facts]:
             try:
                 prs = github_graph.activity(ctx, run_query, key=ticket, kind="pull_request", limit=2)["pull_requests"]
@@ -1294,6 +1295,11 @@ def meeting_ctx(ctx):
     """The projects a meeting may be about: the Jira projects and the SynTrace projects the backend allows
     (a new project has no Jira project yet)."""
     from dataclasses import replace
+    own = getattr(ctx, "meeting_projects", None)
+    if own is not None:
+        # featureAuthorization: meetings have their own scope (meetingProjectIds, Meetings.ReadApproved);
+        # neither the Jira keys nor the knowledge scopes widen it
+        return replace(ctx, allowed_projects=tuple(own), jira_projects=tuple(ctx.allowed_projects))
     extra = tuple(p.upper() for p in getattr(ctx, "syntrace_projects", ()) or () if p.upper() not in ctx.allowed_projects)
     return replace(ctx, allowed_projects=tuple(ctx.allowed_projects) + extra)
 

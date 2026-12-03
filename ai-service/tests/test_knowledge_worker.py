@@ -274,7 +274,8 @@ class SearchTests(unittest.TestCase):
     def test_scoped_to_tenant_and_projects_and_ranked(self):
         hits, calls = self.run_search(AccessContext("c1", ("SYNT",), None, ("p1",)))
         self.assertEqual(calls[0]["t"], "c1")
-        self.assertEqual(calls[0]["projects"], ["p1"])
+        # without featureAuthorization the shared scope applies to every knowledge kind
+        self.assertEqual((calls[0]["docs"], calls[0]["reqs"], calls[0]["meetings"]), (["p1"], ["p1"], ["p1"]))
         self.assertEqual([h["evidence_id"] for h in hits], ["e1"])
         self.assertNotIn("emb", hits[0])
         context = kw.knowledge_context(hits)

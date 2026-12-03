@@ -1053,7 +1053,7 @@ def _ticket_field_answer(question, ctx):
     links = [{"key": key, "url": card["url"]}] if card.get("url") else []
     if latest:
         from syntrace_ai.github import github_graph
-        if not ctx.syntrace_projects or not ctx.allowed_github_binding_ids:
+        if not github_graph.available(ctx, "activity"):
             extra = "مفيش نطاق GitHub متاح أراجع فيه آخر commit." if ar else "I have no GitHub project scope to verify the latest commit."
         else:
             commits = github_graph.activity(ctx, graph.run_query, key=key, kind="commit", limit=1)["commits"]

@@ -132,6 +132,9 @@ class AskRequest(CamelModel):
     # What this user may do with meetings, by the company's own permissions (the backend decides; no
     # role is hard-coded here). Anything not sent is not allowed.
     permissions: "Permissions" = Field(default_factory=lambda: Permissions())
+    # The backend's versioned authorization (contract 1): the grants and a scope per source. Required:
+    # without it, or with another version, nothing is read (fail closed).
+    feature_authorization: Optional["FeatureAuthorization"] = None
 
 
 class Permissions(CamelModel):
@@ -139,6 +142,35 @@ class Permissions(CamelModel):
     can_use_meeting_agent: bool = False        # meeting help from the chat (live help, wrap-up, end)
     can_approve_meeting: bool = False          # the backend checks it on review; sent for completeness
     can_publish_jira_tasks: bool = False       # the backend checks it when it creates tickets
+
+
+ID_LIST = List[Annotated[str, Field(max_length=200)]]
+
+
+class SourceScopes(CamelModel):
+    jira_project_keys: ID_LIST = Field(default_factory=list, max_length=5000)
+    documentation_project_ids: ID_LIST = Field(default_factory=list, max_length=5000)
+    requirements_project_ids: ID_LIST = Field(default_factory=list, max_length=5000)
+    meeting_knowledge_project_ids: ID_LIST = Field(default_factory=list, max_length=5000)
+    meeting_project_ids: ID_LIST = Field(default_factory=list, max_length=5000)
+    github_project_ids: ID_LIST = Field(default_factory=list, max_length=5000,
+                                        validation_alias=AliasChoices("gitHubProjectIds", "githubProjectIds"))
+    github_binding_ids: ID_LIST = Field(default_factory=list, max_length=5000,
+                                        validation_alias=AliasChoices("gitHubBindingIds", "githubBindingIds"))
+    github_user_id: Optional[Union[str, int]] = Field(
+        default=None, validation_alias=AliasChoices("gitHubUserId", "githubUserId"))
+    github_login: Optional[str] = Field(default=None, max_length=256,
+                                        validation_alias=AliasChoices("gitHubLogin", "githubLogin"))
+
+
+class FeatureAuthorization(CamelModel):
+    contract_version: int
+    authorization_revision: str = Field(default="", max_length=500)
+    effective_permissions: List[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=1000)
+    source_scopes: SourceScopes = Field(default_factory=SourceScopes)
+
+
+FEATURE_AUTHORIZATION_VERSION = 1
 
 
 class Turn(CamelModel):
@@ -198,6 +230,8 @@ def _cached_answer(question, ctx):
            ctx.github_user_id,
            ctx.employee_id,
            ctx.permission_fingerprint,
+           ctx.authorization_revision, ctx.documentation_projects, ctx.requirements_projects,
+           ctx.meeting_knowledge_projects, ctx.github_projects,
            " ".join(question.lower().split()))
     now = time.monotonic()
     cached = _answers.get(key)
@@ -239,6 +273,55 @@ def _authorize(key):
         raise HTTPException(401, "invalid API key")
 
 
+def _ids(values, upper=False):
+    return tuple(sorted({(v.strip().upper() if upper else v.strip()) for v in values or () if v and v.strip()}))
+
+
+def _ask_context(request):
+    """What this question may read, from featureAuthorization only: each source needs its own permission
+    and is limited to its own scope (403 when the contract is missing or of another version)."""
+    auth = request.feature_authorization
+    if (auth is None or auth.contract_version != FEATURE_AUTHORIZATION_VERSION
+            or not auth.authorization_revision.strip()):
+        raise HTTPException(403, "featureAuthorization (contract 1) is required")
+    grants = {p.strip() for p in auth.effective_permissions if p and p.strip()}
+    if "Assistant.Use" not in grants:
+        raise HTTPException(403, "Assistant.Use is not granted")
+    scopes = auth.source_scopes
+
+    def scope(permission, values, upper=False):
+        return _ids(values, upper) if permission in grants else ()
+
+    jira = scope("Jira.Read", scopes.jira_project_keys, upper=True)
+    meetings = scope("Meetings.ReadApproved", scopes.meeting_project_ids, upper=True)
+    documentation = scope("Documentation.ReadApproved", scopes.documentation_project_ids)
+    requirements = scope("Requirements.ReadApproved", scopes.requirements_project_ids)
+    meeting_knowledge = scope("Meetings.ReadApproved", scopes.meeting_knowledge_project_ids)
+    activity, code = "GitHub.ReadActivity" in grants, "GitHub.ReadCode" in grants
+    github = _ids(scopes.github_project_ids) if activity or code else ()
+    return AccessContext(
+        tenant_id=request.company_id,
+        allowed_projects=jira,          # Jira only; meetings have their own scope (meeting_ctx uses it)
+        meeting_projects=meetings,
+        jira_account_id=request.jira_account_id if jira else None,
+        syntrace_projects=tuple(sorted(set(documentation) | set(requirements) | set(meeting_knowledge))),
+        documentation_projects=documentation,
+        requirements_projects=requirements,
+        meeting_knowledge_projects=meeting_knowledge,
+        can_read_meetings=request.permissions.can_read_approved_meetings and bool(meetings),
+        github_projects=github,
+        allowed_github_binding_ids=_ids(scopes.github_binding_ids) if github else (),
+        can_read_github_activity=activity,
+        can_read_github_code=code,
+        github_user_id=str(scopes.github_user_id) if github and scopes.github_user_id is not None else None,
+        github_login=scopes.github_login if github else None,
+        employee_id=request.employee_id,
+        require_fresh=os.getenv("ASK_FRESH_READS", "1") != "0",
+        authorization_revision=auth.authorization_revision.strip(),
+        permission_fingerprint=tuple(sorted(request.permissions.model_dump().items())) + tuple(sorted(grants)),
+    )
+
+
 @app.post("/ask", response_model=Union[AskMeetingResponse, AskResponse], response_model_by_alias=True)
 def ask(
     request: AskRequest,
@@ -250,37 +333,7 @@ def ask(
     question = request.question.strip()
     if not question:
         raise HTTPException(400, "question is empty")
-    ctx = AccessContext(
-        tenant_id=request.company_id,
-        allowed_projects=tuple(sorted({
-            p.strip().upper()
-            for p in request.allowed_projects
-            if p.strip()
-        })),
-        jira_account_id=request.jira_account_id,
-        syntrace_projects=tuple(sorted({
-            p.strip()
-            for p in request.allowed_syntrace_project_ids
-            if p.strip()
-        })),
-        can_read_meetings=request.permissions.can_read_approved_meetings,
-        allowed_github_binding_ids=tuple(sorted({
-            b.strip()
-            for b in request.allowed_github_binding_ids
-            if b.strip()
-        })),
-        github_user_id=(
-            str(request.github_user_id)
-            if request.github_user_id is not None
-            else None
-        ),
-        employee_id=request.employee_id,
-        require_fresh=os.getenv("ASK_FRESH_READS", "1") != "0",
-        github_login=request.github_login,
-        permission_fingerprint=tuple(sorted(
-            request.permissions.model_dump().items()
-        )),
-    )
+    ctx = _ask_context(request)
     history_sent = "history" in request.model_fields_set
     from syntrace_ai.assistant import timing
     timer = timing.begin()

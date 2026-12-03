@@ -408,12 +408,33 @@ def embed_pending(tenant, run_query, embed, batch=64, limit=5000):
 # ---------- 3. Queries for the assistant ----------
 
 def _projects(ctx):
-    return list(getattr(ctx, "syntrace_projects", ()) or ())
+    """SynTrace projects whose repositories the asker may read (featureAuthorization gitHubProjectIds;
+    without it, the shared knowledge scope)."""
+    own = getattr(ctx, "github_projects", None)
+    return list(own if own is not None else (getattr(ctx, "syntrace_projects", ()) or ()))
 
 
-def _bindings(ctx):
-    """Only repository bindings authorized by the backend."""
-    return sorted(set(ctx.allowed_github_binding_ids or ()))
+def can_read(ctx, what):
+    """what: "activity" (commits, pull requests: GitHub.ReadActivity) or "code" (files: GitHub.ReadCode)."""
+    return bool(getattr(ctx, "can_read_github_" + what, True))
+
+
+def _bindings(ctx, need="activity"):
+    """Only repository bindings authorized by the backend, and only with the permission the read needs:
+    "activity", "code", or None (either: the caller keeps only the kinds it may show)."""
+    allowed = can_read(ctx, need) if need else (can_read(ctx, "activity") or can_read(ctx, "code"))
+    return sorted(set(ctx.allowed_github_binding_ids or ())) if allowed else []
+
+
+def available(ctx, need="activity"):
+    """Whether any repository may be read for `need` (the assistant's GitHub tools check it first)."""
+    return bool(_projects(ctx)) and bool(_bindings(ctx, need))
+
+
+def _kinds(ctx):
+    """Labels a code search may show: files with GitHub.ReadCode, pull requests and commits with ReadActivity."""
+    return [(label, kind) for label, kind in _KIND_OF.items()
+            if can_read(ctx, "code" if kind == "code" else "activity")]
 
 
 def _since(days):
@@ -779,14 +800,14 @@ def name_hits(question, ctx, run_query, limit=3):
     """Files named like an identifier in the question (StatementBuilder, user_service, app.js): the
     first lines of each, ahead of anything found by meaning."""
     names = sorted({m.lower().rsplit(".", 1)[0] for m in _IDENT.findall(question)})[:5]
-    if not names or not _projects(ctx) or not _bindings(ctx):
+    if not names or not _projects(ctx) or not _bindings(ctx, "code"):
         return []
     rows = run_query(
         "MATCH (f:CodeFile)-[:HAS_CHUNK]->(c:CodeChunk) WHERE f.tenant_id = $t AND f.syntrace_project_id IN $projects AND f.binding_id IN $bindings AND c.tenant_id = $t AND c.syntrace_project_id IN $projects AND c.binding_id = f.binding_id "
         "AND f.removed IS NULL AND any(n IN $names WHERE toLower(f.name) STARTS WITH n + '.') "
         "WITH f, c ORDER BY c.start_line WITH f, collect(c)[0] AS c "
         "RETURN f.path AS path, c.start_line AS start_line, c.end_line AS end_line, c.text AS text, c.url AS url "
-        "LIMIT $limit", t=ctx.tenant_id, projects=_projects(ctx), bindings=_bindings(ctx), names=names, limit=limit)
+        "LIMIT $limit", t=ctx.tenant_id, projects=_projects(ctx), bindings=_bindings(ctx, "code"), names=names, limit=limit)
     return [dict({k: r[k] for k in r.keys()}, kind="code", number=None, title=None, sha=None, keys=None,
                  author=None, date=None, score=1.0) for r in rows]
 
@@ -795,7 +816,7 @@ def search_code(question, ctx, run_query, embed, k=5, min_score=SEARCH_MIN_SCORE
     """Code chunks, pull requests and commits closest to the question, in the allowed projects.
     Files named in the question come first."""
     projects = _projects(ctx)
-    if not projects or not _bindings(ctx):
+    if not projects or not _bindings(ctx, None):
         return []
     named = name_hits(question, ctx, run_query)
     try:
@@ -822,18 +843,20 @@ def _vectors(ctx, run_query):
     One query per label, so each uses its (tenant_id, syntrace_project_id) index. Cached for a minute,
     like ticket vectors; a node deleted meanwhile is dropped by _live before it is shown."""
     import time
-    if not _projects(ctx) or not _bindings(ctx):
+    if not _projects(ctx) or not _bindings(ctx, None):
         return []
+    kinds = _kinds(ctx)
     key = (
         ctx.tenant_id,
         tuple(sorted(_projects(ctx))),
-        tuple(_bindings(ctx)),
+        tuple(_bindings(ctx, None)),
+        tuple(kind for _, kind in kinds),
     )
     hit = _VECTORS.get(key)
     if hit and time.time() - hit[0] < VECTOR_CACHE_SECONDS:
         return hit[1]
     items = []
-    for label, kind in _KIND_OF.items():
+    for label, kind in kinds:
         rows = run_query(
             f"MATCH (n:{label}) WHERE n.tenant_id = $t AND n.syntrace_project_id IN $projects "
             "AND n.binding_id IN $bindings AND n.embedding IS NOT NULL AND n.removed IS NULL "
@@ -851,14 +874,14 @@ def _vectors(ctx, run_query):
 def _live(hits, ctx, run_query):
     """uids of hits still in the graph, checked per label so the uid index is used."""
     alive = set()
-    if not _projects(ctx) or not _bindings(ctx):
+    if not _projects(ctx) or not _bindings(ctx, None):
         return alive
-    for label, kind in _KIND_OF.items():
+    for label, kind in _kinds(ctx):
         uids = [row["uid"] for k, row in hits if k == kind]
         if uids:
             alive |= {r["uid"] for r in run_query(
                 f"UNWIND $uids AS u MATCH (n:{label} {{uid: u}}) WHERE n.tenant_id = $t AND n.removed IS NULL AND n.syntrace_project_id IN $projects AND n.binding_id IN $bindings "
-                "RETURN n.uid AS uid", uids=uids, t=ctx.tenant_id, projects=_projects(ctx), bindings=_bindings(ctx))}
+                "RETURN n.uid AS uid", uids=uids, t=ctx.tenant_id, projects=_projects(ctx), bindings=_bindings(ctx, None))}
     return alive
 
 

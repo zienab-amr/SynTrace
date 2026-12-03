@@ -66,6 +66,31 @@ class AccessContext:
     permission_fingerprint: tuple = ()
     require_fresh: bool = False
     github_login: str = None
+    # featureAuthorization (contract 1): each knowledge kind and GitHub has its own scope. None = not sent
+    # (tests and tools): the shared `syntrace_projects` scope above applies to all of them.
+    documentation_projects: tuple = None
+    requirements_projects: tuple = None
+    meeting_knowledge_projects: tuple = None
+    github_projects: tuple = None
+    meeting_projects: tuple = None          # approved meetings (meetingProjectIds); Jira stays in allowed_projects
+    jira_projects: tuple = None             # set by meeting_ctx: the Jira scope while allowed_projects holds meetings
+    can_read_github_activity: bool = True   # commits and pull requests (GitHub.ReadActivity)
+    can_read_github_code: bool = True       # files and code (GitHub.ReadCode)
+    authorization_revision: str = None      # the backend's grants revision: part of every cache key
+
+
+KNOWLEDGE_KINDS = ("Documentation", "Requirements", "MeetingNotes")
+
+
+def knowledge_scopes(ctx):
+    """{knowledge source kind: SynTrace project ids the asker may read it in}. Each kind has its own
+    permission (Documentation/Requirements/Meetings.ReadApproved); without featureAuthorization all kinds
+    share `syntrace_projects`. A kind not listed here is never read."""
+    shared = tuple(getattr(ctx, "syntrace_projects", ()) or ())
+    own = {"Documentation": getattr(ctx, "documentation_projects", None),
+           "Requirements": getattr(ctx, "requirements_projects", None),
+           "MeetingNotes": getattr(ctx, "meeting_knowledge_projects", None)}
+    return {kind: list(scope if scope is not None else shared) for kind, scope in own.items()}
 
 
 def default_context():

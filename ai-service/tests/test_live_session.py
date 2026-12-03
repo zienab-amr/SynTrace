@@ -353,7 +353,7 @@ class LiveFactsTests(unittest.TestCase):
         from syntrace_ai.github import github_graph
         from syntrace_ai.meetings import meeting_notes as mn
         from syntrace_ai.graph import semantic_search
-        ctx = AccessContext("acme", ("SYNT", "OTHER"), syntrace_projects=("p1",))
+        ctx = AccessContext("acme", ("SYNT", "OTHER"), syntrace_projects=("p1",), allowed_github_binding_ids=("b1",))
         seen = {}
 
         def search(text, scoped, min_score):

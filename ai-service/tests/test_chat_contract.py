@@ -1,6 +1,7 @@
 """Zeinab's chat contract: history from the backend (an explicit [] means none), addedTo merged into one
 question (a correction wins, an extra question is added), quotedExcerpts as context, and cancellation
 that stops further model calls and never returns, saves or caches the cancelled answer."""
+from feature_auth import AuthClient
 import os
 import unittest
 from unittest.mock import patch
@@ -36,7 +37,7 @@ class Recorder:
 
 class ChatContractTests(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(ai_service.app)
+        self.client = AuthClient(ai_service.app)
         conversation.forget("c1", "e1", "chat-1")
         ai_service._answers.clear()
 

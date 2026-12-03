@@ -1,3 +1,4 @@
+from feature_auth import AuthClient
 import unittest
 from unittest.mock import patch
 
@@ -24,7 +25,7 @@ class Recorder:
 
 class ChatContractTests(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(ai_service.app)
+        self.client = AuthClient(ai_service.app)
 
     def test_standalone_social_messages_do_not_need_workspace_services(self):
         for question in ("hii", "how are you?", "صباح الخير", "ezayak", "thanks"):

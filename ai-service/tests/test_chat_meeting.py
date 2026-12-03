@@ -1,4 +1,5 @@
 """The chat as a way into live meeting help (meetings/chat_meeting.py), with a fake store and live helper."""
+from feature_auth import AuthClient
 import unittest
 
 from syntrace_ai.meetings import chat_meeting as cm
@@ -119,7 +120,7 @@ class AskApiTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         from syntrace_ai.api import ai_service
         from syntrace_ai.meetings import meeting_notes
-        self.client, self.headers = TestClient(ai_service.app), {"X-Internal-Api-Key": "chat-meeting-key"}
+        self.client, self.headers = AuthClient(ai_service.app), {"X-Internal-Api-Key": "chat-meeting-key"}
         c, self.live = chats()
         for target in (patch.dict(os.environ, {"AI_API_KEY": "chat-meeting-key"}),
                        patch.object(meeting_notes, "chat_meetings", return_value=c),
