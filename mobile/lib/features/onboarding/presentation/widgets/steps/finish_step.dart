@@ -13,7 +13,7 @@ class FinishStep extends StatelessWidget {
     final scheme = theme.colorScheme;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Column(
         children: [
           Container(
@@ -29,11 +29,11 @@ class FinishStep extends StatelessWidget {
               color: scheme.primary,
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 14),
           Text(
             'Ready to get started?',
             textAlign: TextAlign.center,
-            style: theme.textTheme.headlineMedium,
+            style: theme.textTheme.headlineSmall,
           ),
           const SizedBox(height: 10),
           Text(
@@ -43,7 +43,7 @@ class FinishStep extends StatelessWidget {
               color: scheme.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 28),
+          const SizedBox(height: 10),
           _SummaryItem(
             icon: Icons.business_outlined,
             label: 'Organization',
@@ -72,7 +72,7 @@ class FinishStep extends StatelessWidget {
               );
             },
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 8),
           Text(
             data.teamMembers.isEmpty
                 ? 'Continue to open your workspace.'
@@ -106,7 +106,7 @@ class _SummaryItem extends StatelessWidget {
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
         borderRadius: BorderRadius.circular(12),

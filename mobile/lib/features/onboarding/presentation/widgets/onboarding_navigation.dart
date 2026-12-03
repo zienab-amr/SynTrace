@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:syntrace/core/theme/app_colors.dart';
 
 class OnboardingNavigation extends StatelessWidget {
   final bool canGoBack;
@@ -21,68 +20,37 @@ class OnboardingNavigation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Row(
-        children: [
-          // ─── Back ───
-          if (canGoBack)
-            TextButton.icon(
-              onPressed: onBack,
-              icon: const Icon(Icons.arrow_back, size: 18),
-              label: const Text('Back'),
-              style: TextButton.styleFrom(
-                foregroundColor: theme.colorScheme.onSurface.withValues(
-                  alpha: 0.7,
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+      child: Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            if (canGoBack)
+              TextButton(onPressed: onBack, child: const Text('Back')),
+            if (onSkip != null)
+              TextButton(onPressed: onSkip, child: const Text('Skip')),
+            FilledButton.icon(
+              onPressed: canGoNext ? onNext : null,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(100, 44),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
                 ),
               ),
-            ),
-
-          const Spacer(),
-
-          // ─── Skip ───
-          if (onSkip != null)
-            TextButton(
-              onPressed: onSkip,
-              style: TextButton.styleFrom(
-                foregroundColor: theme.colorScheme.onSurface.withValues(
-                  alpha: 0.5,
-                ),
+              icon: Icon(
+                isLastStep ? Icons.check : Icons.arrow_forward,
+                size: 18,
               ),
-              child: const Text('Skip'),
+              label: Text(isLastStep ? 'Get Started' : 'Next'),
             ),
-
-          if (onSkip != null) const SizedBox(width: 12),
-
-          // ─── Next / Finish ───
-          ElevatedButton(
-            onPressed: canGoNext ? onNext : null,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  isLastStep ? 'Get Started' : 'Next',
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Icon(isLastStep ? Icons.check : Icons.arrow_forward, size: 18),
-              ],
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

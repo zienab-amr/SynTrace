@@ -96,7 +96,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
     final theme = Theme.of(context);
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 32),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -104,7 +104,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
             'Add team members',
             style: TextStyle(
               color: theme.colorScheme.onSurface,
-              fontSize: 24,
+              fontSize: 21,
               fontWeight: FontWeight.bold,
             ),
           ),
@@ -116,7 +116,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
               fontSize: 14,
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 14),
 
           Row(
             children: [
@@ -139,21 +139,21 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           _buildTextField(
             _phoneController,
             'Phone Number *',
             Icons.phone,
             theme,
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           _buildTextField(
             _emailController,
             'Email Address *',
             Icons.email,
             theme,
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           _buildTextField(
             _passwordController,
             'Password *',
@@ -161,7 +161,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
             theme,
             isPassword: true,
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
 
           DropdownButtonFormField<String>(
             value: _selectedRole,
@@ -186,7 +186,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
             onChanged: (val) => setState(() => _selectedRole = val!),
           ),
 
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
@@ -202,7 +202,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
               ),
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 14),
 
           if (widget.teamMembers.isNotEmpty)
             ...widget.teamMembers.map((member) {

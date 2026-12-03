@@ -8,11 +8,7 @@ class IntroActions extends StatelessWidget {
   final VoidCallback onGetStarted;
   final VoidCallback? onSignIn;
 
-  const IntroActions({
-    super.key,
-    required this.onGetStarted,
-    this.onSignIn,
-  });
+  const IntroActions({super.key, required this.onGetStarted, this.onSignIn});
 
   @override
   Widget build(BuildContext context) {

@@ -17,7 +17,7 @@ import 'package:syntrace/features/onboarding/presentation/widgets/steps/organiza
 import 'package:syntrace/features/onboarding/presentation/widgets/steps/preferences_step.dart';
 import 'package:syntrace/features/onboarding/presentation/widgets/steps/team_setup_step.dart';
 import 'package:syntrace/features/onboarding/presentation/widgets/steps/welcome_step.dart';
-import 'package:syntrace/features/splash/presentation/widgets/network_background.dart';
+import 'package:syntrace/shared/widgets/logo_mark.dart';
 
 class OnboardingWizardScreen extends StatefulWidget {
   const OnboardingWizardScreen({super.key});
@@ -73,11 +73,6 @@ class _OnboardingWizardScreenState extends State<OnboardingWizardScreen> {
             backgroundColor: theme.scaffoldBackgroundColor,
             body: Stack(
               children: [
-                const Positioned.fill(
-                  child: IgnorePointer(
-                    child: Opacity(opacity: 0.35, child: SplashBackground()),
-                  ),
-                ),
                 SafeArea(
                   child: Center(
                     child: ConstrainedBox(
@@ -110,7 +105,9 @@ class _WizardContent extends StatelessWidget {
       children: [
         Expanded(
           child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 250),
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 210),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             transitionBuilder: (child, animation) {
@@ -132,7 +129,7 @@ class _WizardContent extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16),
+          padding: const EdgeInsets.symmetric(vertical: 8),
           child: OnboardingProgress(
             currentStep: state.currentStep,
             totalSteps: OnboardingInProgress.totalSteps,
@@ -207,7 +204,7 @@ class _CenteredStep extends StatelessWidget {
   Widget build(BuildContext context) {
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 520),
           child: child,
@@ -229,7 +226,7 @@ class _WizardLoading extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           const CircularProgressIndicator(),
-          const SizedBox(height: 24),
+          const SizedBox(height: 14),
           Text(
             'Preparing your workspace...',
             style: theme.textTheme.titleMedium,
@@ -289,23 +286,19 @@ class _MemberWelcomeState extends State<_MemberWelcome> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Icon(
-                    Icons.hub_outlined,
-                    size: 48,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  const SizedBox(height: 24),
+                  const LogoMark(size: 66),
+                  const SizedBox(height: 14),
                   Text(
                     'Welcome to SynTrace',
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
                   const Text(
                     'Explore your assigned projects, connect your work and ask the assistant. Your workspace access is managed by your administrator.',
                     textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 18),
                   FilledButton(
                     onPressed: _saving ? null : _finish,
                     child: Text(_saving ? 'Finishing…' : 'Get started'),

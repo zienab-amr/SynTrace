@@ -34,7 +34,7 @@ class OrganizationInfoStep extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text('Your workspace', style: theme.textTheme.headlineMedium),
+        Text('Your workspace', style: theme.textTheme.headlineSmall),
         const SizedBox(height: 8),
         Text(
           'Review the organization connected to your account.',
@@ -42,10 +42,10 @@ class OrganizationInfoStep extends StatelessWidget {
             color: scheme.onSurfaceVariant,
           ),
         ),
-        const SizedBox(height: 28),
+        const SizedBox(height: 10),
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: scheme.surface,
             borderRadius: BorderRadius.circular(16),
@@ -67,7 +67,7 @@ class OrganizationInfoStep extends StatelessWidget {
                   size: 26,
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 8),
               Text('ORGANIZATION', style: theme.textTheme.labelSmall),
               const SizedBox(height: 6),
               Text(
@@ -76,7 +76,7 @@ class OrganizationInfoStep extends StatelessWidget {
                     : 'Organization name unavailable',
                 style: theme.textTheme.titleLarge,
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
               Text(
                 hasOrganization
                     ? 'This workspace is linked to your account.'
@@ -88,7 +88,7 @@ class OrganizationInfoStep extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 8),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
