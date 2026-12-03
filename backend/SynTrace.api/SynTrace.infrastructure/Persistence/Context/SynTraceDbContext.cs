@@ -288,6 +288,8 @@ namespace SynTrace.Infrastructure.Persistence.Context
                 entity.Property(x => x.ProjectExternalId).HasMaxLength(64);
                 entity.Property(x => x.ProjectKey).HasMaxLength(64);
                 entity.Property(x => x.Summary).HasMaxLength(1024);
+                entity.Property(x => x.ParentExternalId).HasMaxLength(64);
+                entity.HasIndex(x => new { x.CompanyId, x.ProjectExternalId, x.ParentExternalId });
                 entity.Property(x => x.IssueTypeId).HasMaxLength(64);
                 entity.Property(x => x.IssueType).HasMaxLength(256);
                 entity.Property(x => x.PriorityId).HasMaxLength(64);

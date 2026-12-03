@@ -1414,6 +1414,13 @@ namespace SynTrace.Infrastructure.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
+                    b.Property<string>("ParentExternalId")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<bool>("ParentKnown")
+                        .HasColumnType("bit");
+
                     b.Property<string>("Priority")
                         .HasMaxLength(256)
                         .HasColumnType("nvarchar(256)");
@@ -1459,6 +1466,8 @@ namespace SynTrace.Infrastructure.Migrations
                     b.HasIndex("CompanyId", "Key");
 
                     b.HasIndex("CompanyId", "ProjectExternalId");
+
+                    b.HasIndex("CompanyId", "ProjectExternalId", "ParentExternalId");
 
                     b.ToTable("JiraIssues");
                 });

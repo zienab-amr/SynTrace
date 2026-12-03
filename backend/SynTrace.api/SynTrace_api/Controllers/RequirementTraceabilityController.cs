@@ -54,4 +54,11 @@ public sealed class RequirementTraceabilityController(RequirementTraceabilityRea
         await traceability.UnlinkJiraAsync(projectId, requirementId, linkId, expectedEvidenceId, ct);
         return NoContent();
     }
+
+    [HttpGet("{requirementId:guid}/jira-hierarchy")]
+    public Task<RequirementJiraHierarchyDTO> JiraHierarchy(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery, Range(1, 5)] int depth = 3,
+        [FromQuery, Range(1, 200)] int limit = 100, CancellationToken ct = default)
+        => traceability.ReadJiraHierarchyAsync(projectId, requirementId, depth, limit, ct);
 }

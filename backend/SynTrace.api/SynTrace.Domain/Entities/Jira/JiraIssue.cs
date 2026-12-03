@@ -10,6 +10,9 @@ public class JiraIssue : ITenantOwned
     public string? ProjectKey { get; set; }
     public string? Summary { get; set; }
     public string? Description { get; set; }
+    // Null parent with ParentKnown=true is an explicitly observed root.
+    public bool ParentKnown { get; set; }
+    public string? ParentExternalId { get; set; }
     public string? IssueTypeId { get; set; }
     public string? IssueType { get; set; }
     public string? PriorityId { get; set; }

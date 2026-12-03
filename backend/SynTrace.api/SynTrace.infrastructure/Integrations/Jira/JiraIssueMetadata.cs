@@ -80,8 +80,56 @@ internal static class JiraIssueMetadata
                 ApplyDueDate(issue, dueTo);
         }
 
+        ApplyParent(issue, fields, changelog);
         ApplySprints(issue, fields, sprintFields, changelog);
     }
+
+    private static void ApplyParent(JiraIssue issue, JsonElement? fields, JsonElement? changelog)
+    {
+        if (Property(fields, "parent", out var parent))
+        {
+            if (parent.ValueKind == JsonValueKind.Null)
+            {
+                issue.ParentKnown = true;
+                issue.ParentExternalId = null;
+            }
+            else if (parent.ValueKind == JsonValueKind.Object && ValidParent(parent.Str("id")) is { } id &&
+                     !string.Equals(id, issue.ExternalId, StringComparison.Ordinal))
+            {
+                issue.ParentKnown = true;
+                issue.ParentExternalId = id;
+            }
+            else
+            {
+                issue.ParentKnown = false;
+                issue.ParentExternalId = null;
+            }
+            return;
+        }
+
+        // Do not guess hierarchy from legacy Epic Link names or arbitrary issue links.
+        if (FindChange(changelog, "parent", "Parent") is not { } change) return;
+        if (change.TryGetProperty("to", out var to) && to.ValueKind == JsonValueKind.Null &&
+            string.IsNullOrWhiteSpace(change.Str("toString")))
+        {
+            issue.ParentKnown = true;
+            issue.ParentExternalId = null;
+        }
+        else if (ValidParent(change.Str("to")) is { } next &&
+                 !string.Equals(next, issue.ExternalId, StringComparison.Ordinal))
+        {
+            issue.ParentKnown = true;
+            issue.ParentExternalId = next;
+        }
+        else
+        {
+            issue.ParentKnown = false;
+            issue.ParentExternalId = null;
+        }
+    }
+
+    private static string? ValidParent(string? id) =>
+        id is { Length: > 0 and <= 64 } && id.All(char.IsAsciiDigit) ? id : null;
 
     private static bool Property(JsonElement? obj, string name, out JsonElement value)
     {
