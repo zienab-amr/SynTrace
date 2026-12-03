@@ -26,6 +26,11 @@ class GitHubSection extends StatelessWidget {
             child: Center(child: CircularProgressIndicator()),
           );
         }
+        if (!cubit.canReadStatus) {
+          return const Text(
+            'Connection status is unavailable under your current permissions.',
+          );
+        }
         final current = cubit.current;
         if (current.isEmpty) {
           return TextButton(
@@ -40,10 +45,10 @@ class GitHubSection extends StatelessWidget {
           children: [
             IntegrationCard(
               integration: integration,
-              onConnect: integration.canModify
+              onConnect: integration.canModify && cubit.canConnect
                   ? () => cubit.connectGitHub()
                   : null,
-              onDisconnect: integration.canModify
+              onDisconnect: integration.canModify && cubit.canDisconnect
                   ? cubit.disconnectGitHub
                   : null,
             ),
@@ -58,6 +63,7 @@ class GitHubSection extends StatelessWidget {
                 ),
               ),
             if (cubit.usesCompanyConnection &&
+                cubit.canConnect &&
                 integration.canModify &&
                 integration.status == IntegrationStatus.disconnected)
               TextButton(
@@ -68,10 +74,11 @@ class GitHubSection extends StatelessWidget {
                 integration.status == IntegrationStatus.unknown ||
                 integration.isFromCache ||
                 integration.status == IntegrationStatus.connecting)
-              TextButton(
-                onPressed: cubit.refresh,
-                child: const Text('Refresh GitHub status'),
-              ),
+              if (MediaQuery.sizeOf(context).width > 760)
+                TextButton(
+                  onPressed: cubit.refresh,
+                  child: const Text('Refresh GitHub status'),
+                ),
           ],
         );
       },

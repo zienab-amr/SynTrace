@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/models/user_model.dart';
+import 'package:syntrace/core/permissions/permission_cubit.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import '../cubit/github/github_cubit.dart';
 import '../cubit/jira/jira_cubit.dart';
@@ -12,13 +13,19 @@ class IntegrationsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final access = context.watch<PermissionCubit>().state;
     return ValueListenableBuilder<UserModel?>(
       valueListenable: CurrentUserService.instance.userNotifier,
       builder: (context, user, _) {
         if (user == null) return const SizedBox.shrink();
+        if (access.snapshot == null) {
+          return const Center(
+            child: Text('Integration access is being verified.'),
+          );
+        }
         return _ScopedIntegrationList(
-          key: ValueKey((user.tenantId, user.id, user.isAdmin)),
-          isAdmin: user.isAdmin,
+          key: ValueKey((user.tenantId, user.id, access.isCompanyAdmin)),
+          isAdmin: access.isCompanyAdmin,
         );
       },
     );
@@ -79,14 +86,14 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
       onRefresh: _refresh,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(4),
         children: [
           if (widget.isAdmin) ...[
             const _SectionHeading('Organization Integrations'),
             const JiraSection(),
             const SizedBox(height: 12),
             const GitHubSection(),
-            const Divider(height: 36),
+            const Divider(height: 20),
             MultiBlocProvider(
               providers: [
                 BlocProvider<JiraCubit>.value(value: _personalJira!),

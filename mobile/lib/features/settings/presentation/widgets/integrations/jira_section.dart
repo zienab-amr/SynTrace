@@ -27,6 +27,11 @@ class JiraSection extends StatelessWidget {
             child: Center(child: CircularProgressIndicator()),
           );
         }
+        if (!cubit.canReadStatus) {
+          return const Text(
+            'Connection status is unavailable under your current permissions.',
+          );
+        }
         final current = cubit.current;
         if (current.isEmpty) {
           return TextButton(
@@ -40,10 +45,10 @@ class JiraSection extends StatelessWidget {
           children: [
             IntegrationCard(
               integration: integration,
-              onConnect: integration.canModify
+              onConnect: integration.canModify && cubit.canConnect
                   ? () => cubit.connectJira()
                   : null,
-              onDisconnect: integration.canModify
+              onDisconnect: integration.canModify && cubit.canDisconnect
                   ? cubit.disconnectJira
                   : null,
             ),
@@ -60,10 +65,11 @@ class JiraSection extends StatelessWidget {
                 integration.status == IntegrationStatus.unknown ||
                 integration.isFromCache ||
                 integration.status == IntegrationStatus.connecting)
-              TextButton(
-                onPressed: cubit.isBusy ? null : cubit.refresh,
-                child: const Text('Refresh Jira status'),
-              ),
+              if (MediaQuery.sizeOf(context).width > 760)
+                TextButton(
+                  onPressed: cubit.isBusy ? null : cubit.refresh,
+                  child: const Text('Refresh Jira status'),
+                ),
           ],
         );
       },
@@ -99,15 +105,17 @@ class _JiraSyncDetails extends StatelessWidget {
             style: theme.textTheme.labelMedium,
           ),
           if (synced != null)
-            Text('Last successful sync: ${_formatDate(context, synced)}',
-                style: theme.textTheme.bodySmall),
+            Text(
+              'Last successful sync: ${_formatDate(context, synced)}',
+              style: theme.textTheme.bodySmall,
+            ),
           const SizedBox(height: 6),
           Text(
             published != null
                 ? 'AI import published: ${_formatDate(context, published)}'
                 : data == null
-                    ? 'AI publication status unavailable'
-                    : 'AI import publication not reported',
+                ? 'AI publication status unavailable'
+                : 'AI import publication not reported',
             style: theme.textTheme.bodySmall,
           ),
           Text(
