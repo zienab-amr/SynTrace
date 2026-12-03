@@ -11,12 +11,12 @@ class ProjectOverviewSurface extends StatelessWidget {
     return Container(
       width: double.infinity,
 
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(12),
 
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
 
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
 
         border: Border.all(color: theme.dividerColor.withValues(alpha: 0.3)),
       ),
