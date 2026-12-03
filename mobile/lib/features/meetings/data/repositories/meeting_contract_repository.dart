@@ -11,6 +11,11 @@ class MeetingContractRepository {
   static const _path = '/meetings';
   final ApiClient _api;
 
+  Options get _requestOptions => Options(
+    receiveTimeout: const Duration(seconds: 190),
+    extra: {'allow_retry': false},
+  );
+
   String _meetingPath(String id) => '$_path/${Uri.encodeComponent(id)}';
 
   Future<Map<String, dynamic>> create({
@@ -25,6 +30,7 @@ class MeetingContractRepository {
   }) async => _body(
     await _api.post(
       _path,
+      options: _requestOptions,
       data: {
         'projectKey': projectId,
         'sourceType': sourceType,
@@ -39,7 +45,7 @@ class MeetingContractRepository {
   );
 
   Future<Map<String, dynamic>> get(String id) async =>
-      _body(await _api.get(_meetingPath(id)));
+      _body(await _api.get(_meetingPath(id), options: _requestOptions));
 
   Future<Map<String, dynamic>> review(
     String id, {
@@ -49,16 +55,22 @@ class MeetingContractRepository {
   }) async => _body(
     await _api.post(
       '${_meetingPath(id)}/review',
+      options: _requestOptions,
       data: {'approve': approve, 'delete': delete, 'links': links},
     ),
   );
 
-  Future<Map<String, dynamic>> document(String id) async =>
-      _body(await _api.get('${_meetingPath(id)}/document'));
+  Future<Map<String, dynamic>> document(String id) async => _body(
+    await _api.get('${_meetingPath(id)}/document', options: _requestOptions),
+  );
 
   Future<Map<String, dynamic>> saveDocument(String id, String text) async =>
       _body(
-        await _api.put('${_meetingPath(id)}/document', data: {'text': text}),
+        await _api.put(
+          '${_meetingPath(id)}/document',
+          options: _requestOptions,
+          data: {'text': text},
+        ),
       );
 
   Future<Map<String, dynamic>> rewrite(
@@ -68,6 +80,7 @@ class MeetingContractRepository {
   }) async => _body(
     await _api.post(
       '${_meetingPath(id)}/document/rewrite',
+      options: _requestOptions,
       data: {'instruction': instruction, 'part': ?part},
     ),
   );
@@ -75,7 +88,7 @@ class MeetingContractRepository {
   Future<Uint8List> requirementsPdf(String id) async {
     final response = await _api.get(
       '${_meetingPath(id)}/requirements.pdf',
-      options: Options(
+      options: _requestOptions.copyWith(
         responseType: ResponseType.bytes,
         headers: {'Accept': 'application/pdf'},
       ),
@@ -92,11 +105,13 @@ class MeetingContractRepository {
   }
 
   /// Reads a failed meeting again from the text it was sent with.
-  Future<Map<String, dynamic>> retry(String id) async =>
-      _body(await _api.post('${_meetingPath(id)}/retry'));
+  Future<Map<String, dynamic>> retry(String id) async => _body(
+    await _api.post('${_meetingPath(id)}/retry', options: _requestOptions),
+  );
 
-  Future<void> delete(String id) async =>
-      _ensureSuccess(await _api.delete(_meetingPath(id)));
+  Future<void> delete(String id) async => _ensureSuccess(
+    await _api.delete(_meetingPath(id), options: _requestOptions),
+  );
 
   /// The project's meetings, newest first, without their text.
   Future<List<Map<String, dynamic>>> list(
@@ -106,6 +121,7 @@ class MeetingContractRepository {
     _body(
       await _api.get(
         _path,
+        options: _requestOptions,
         queryParameters: {'projectKey': projectKey, 'status': ?status},
       ),
     ),
@@ -120,6 +136,7 @@ class MeetingContractRepository {
     _body(
       await _api.get(
         '$_path/projects/${Uri.encodeComponent(projectKey)}/requirements',
+        options: _requestOptions,
         queryParameters: {
           if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
         },
@@ -135,6 +152,7 @@ class MeetingContractRepository {
     _body(
       await _api.patch(
         '$_path/requirements/${Uri.encodeComponent(requirementId)}',
+        options: _requestOptions,
         data: {'text': text},
       ),
     ),
@@ -147,6 +165,7 @@ class MeetingContractRepository {
         _body(
           await _api.get(
             '$_path/projects/${Uri.encodeComponent(projectKey)}/open-questions',
+            options: _requestOptions,
           ),
         ),
         'openQuestions',
@@ -160,12 +179,13 @@ class MeetingContractRepository {
   }) async => _body(
     await _api.post(
       '$_path/live',
+      options: _requestOptions,
       data: {'projectKey': projectKey, 'title': ?title},
     ),
   );
 
   Future<Map<String, dynamic>> getLive(String sessionId) async =>
-      _body(await _api.get(_livePath(sessionId)));
+      _body(await _api.get(_livePath(sessionId), options: _requestOptions));
 
   /// Send the transcript so far (and a question): only help not given before comes back.
   Future<Map<String, dynamic>> assistLive(
@@ -176,6 +196,7 @@ class MeetingContractRepository {
   }) async => _body(
     await _api.post(
       '${_livePath(sessionId)}/assist',
+      options: _requestOptions,
       data: {
         'transcript': transcript,
         'question': ?question,
@@ -190,6 +211,7 @@ class MeetingContractRepository {
   ) async => _body(
     await _api.post(
       '${_livePath(sessionId)}/wrap-up',
+      options: _requestOptions,
       data: {'transcript': transcript},
     ),
   );
@@ -202,6 +224,7 @@ class MeetingContractRepository {
   }) async => _body(
     await _api.post(
       '${_livePath(sessionId)}/end',
+      options: _requestOptions,
       data: {
         'transcript': ?transcript,
         if (transcript != null && date != null)
@@ -210,11 +233,9 @@ class MeetingContractRepository {
     ),
   );
 
-  Future<void> deleteLive(String sessionId) async =>
-      _ensureSuccess(await _api.delete(_livePath(sessionId)));
-
-  Future<Map<String, dynamic>> approveDraft(String meetingId, String draftId) async =>
-      _body(await _api.post('${_meetingPath(meetingId)}/drafts/${Uri.encodeComponent(draftId)}/approve'));
+  Future<void> deleteLive(String sessionId) async => _ensureSuccess(
+    await _api.delete(_livePath(sessionId), options: _requestOptions),
+  );
 
   /// Creates the Jira ticket of an approved draft: {jiraKey, url, subtaskKeys, failedSubtasks}.
   Future<Map<String, dynamic>> publishDraft(
@@ -223,17 +244,20 @@ class MeetingContractRepository {
   ) async => _body(
     await _api.post(
       '${_meetingPath(meetingId)}/drafts/${Uri.encodeComponent(draftId)}/publish',
+      options: _requestOptions,
     ),
   );
 
-  List<Map<String, dynamic>> _list(Map<String, dynamic> body, String field) =>
-      [
-        for (final row in body[field] as List? ?? const [])
-          if (row is Map) Map<String, dynamic>.from(row),
-      ];
+  List<Map<String, dynamic>> _list(Map<String, dynamic> body, String field) => [
+    for (final row in body[field] as List? ?? const [])
+      if (row is Map) Map<String, dynamic>.from(row),
+  ];
 
   Future<Set<String>> permissions() async =>
-      (_body(await _api.get('$_path/permissions'))['permissions'] as List)
+      (_body(
+                await _api.get('$_path/permissions', options: _requestOptions),
+              )['permissions']
+              as List)
           .cast<String>()
           .toSet();
 

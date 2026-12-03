@@ -3,21 +3,33 @@ import 'package:syntrace/features/meetings/data/models/knowledge_source_model.da
 
 void main() {
   Map<String, dynamic> summary() => {
-    'id': 'source', 'clientId': 'client', 'kind': 'MeetingNotes',
-    'title': 'Test', 'version': 1, 'status': 'Processing',
+    'id': 'source',
+    'clientId': 'client',
+    'kind': 'MeetingNotes',
+    'title': 'Test',
+    'version': 1,
+    'status': 'Processing',
   };
 
   test('pending and processing both keep polling', () {
-    expect(KnowledgeSourceStatus.fromJson('PendingExtraction').isProcessing, isTrue);
-    expect(KnowledgeSourceStatus.fromJson('Processing'), KnowledgeSourceStatus.processing);
+    expect(
+      KnowledgeSourceStatus.fromJson('PendingExtraction').isProcessing,
+      isTrue,
+    );
+    expect(
+      KnowledgeSourceStatus.fromJson('Processing'),
+      KnowledgeSourceStatus.processing,
+    );
     expect(KnowledgeSourceStatus.processing.isProcessing, isTrue);
     expect(KnowledgeSourceStatus.awaitingReview.isProcessing, isFalse);
     expect(KnowledgeSourceStatus.extractionFailed.canRetry, isTrue);
   });
 
   test('summary reads meeting metadata', () {
-    final value = KnowledgeSourceSummary.fromJson({...summary(),
-      'meetingMode': 'Online', 'meetingSourceType': 'ManualNotes',
+    final value = KnowledgeSourceSummary.fromJson({
+      ...summary(),
+      'meetingMode': 'Online',
+      'meetingSourceType': 'ManualNotes',
       'meetingAt': '2026-11-30T10:00:00Z',
     });
     expect(value.meetingMode, KnowledgeMeetingMode.online);
@@ -36,16 +48,20 @@ void main() {
   test('details reads live transcript and rate limited failure', () {
     final value = KnowledgeSourceDetails.fromJson({
       'source': {...summary(), 'status': 'ExtractionFailed'},
-      'meetingSourceType': 'LiveTranscript', 'failureCode': 'RateLimited',
+      'meetingSourceType': 'LiveTranscript',
+      'failureCode': 'RateLimited',
     });
     expect(value.meetingSourceType, KnowledgeMeetingSourceType.liveTranscript);
     expect(value.extractionFailureMessage, contains('rate limited'));
   });
 
   test('request source type independent of meeting mode', () {
-    final value = CreateKnowledgeSourceRequest(clientId: 'client', title: 'Test',
+    final value = CreateKnowledgeSourceRequest(
+      clientId: 'client',
+      title: 'Test',
       meetingMode: KnowledgeMeetingMode.inPerson,
-      meetingSourceType: KnowledgeMeetingSourceType.transcript);
+      meetingSourceType: KnowledgeMeetingSourceType.transcript,
+    );
     expect(value.toJson()['meetingMode'], 'InPerson');
     expect(value.toJson()['meetingSourceType'], 'Transcript');
   });
