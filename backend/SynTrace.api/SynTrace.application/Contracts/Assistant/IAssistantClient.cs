@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using SynTrace.Application.Contracts.Meetings;
 
 namespace SynTrace.Application.Contracts.Assistant;
@@ -24,7 +25,17 @@ public sealed record AssistantSourceScopes(
     IReadOnlyList<string> GitHubProjectIds,
     IReadOnlyList<string> GitHubBindingIds,
     long? GitHubUserId,
-    string? GitHubLogin);
+    string? GitHubLogin)
+{
+    // Additive v1 field. Older producers may omit it; new requests always send an array.
+    [JsonPropertyName("gitHubJiraProjectBindings")]
+    public IReadOnlyList<AssistantGitHubJiraProjectBinding> GitHubJiraProjectBindings { get; init; } = [];
+}
+
+public sealed record AssistantGitHubJiraProjectBinding(
+    [property: JsonPropertyName("bindingId")] string BindingId,
+    [property: JsonPropertyName("synTraceProjectId")] string SynTraceProjectId,
+    [property: JsonPropertyName("jiraProjectKey")] string JiraProjectKey);
 
 public sealed record AssistantFeatureAuthorization(
     int ContractVersion,

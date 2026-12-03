@@ -147,6 +147,48 @@ public sealed class AssistantAccessContextProvider(
             GitHubBindingIds: githubBindings,
             GitHubUserId: canReadAnyGitHub ? identity.GitHubUserId : null,
             GitHubLogin: canReadAnyGitHub ? identity.GitHubLogin : null);
+        // Resolve cross-source relationships from the actual project mapping, never
+        // from commit messages, PR references or personal provider identity.
+        // The binding IDs above have already passed the active installation,
+        // non-suspended connection and non-revoked binding checks in this transaction.
+        if (canReadJira && snapshot.Allows(PermissionKeys.GitHub.ReadActivity) &&
+            sourceScopes.GitHubBindingIds.Count > 0 && sourceScopes.JiraProjectKeys.Count > 0)
+        {
+            var allowedBindingIds = sourceScopes.GitHubBindingIds.ToArray();
+            var allowedProjectIds = sourceScopes.GitHubProjectIds.ToArray();
+            var allowedJiraKeys = sourceScopes.JiraProjectKeys.ToArray();
+
+            var candidates = await (
+                from binding in db.Set<GitHubRepositoryBinding>().AsNoTracking()
+                join project in db.Projects.IgnoreQueryFilters().AsNoTracking()
+                    on binding.ProjectId equals project.ProjectId
+                join jira in db.JiraProjects.IgnoreQueryFilters().AsNoTracking()
+                    on project.JiraProjectId equals jira.Id
+                where binding.CompanyId == companyId &&
+                    project.CompanyId == companyId && jira.CompanyId == companyId &&
+                    binding.IsActive && allowedBindingIds.Contains(binding.Id) &&
+                    allowedProjectIds.Contains(project.ProjectId) &&
+                    jira.Key != null && allowedJiraKeys.Contains(jira.Key)
+                select new AssistantGitHubJiraProjectBinding(
+                    binding.Id, project.ProjectId, jira.Key!)).ToArrayAsync(ct);
+
+            // Exact scope membership avoids case-insensitive SQL collation widening
+            // the authorized set. Stable ordering also keeps the history fence deterministic.
+            sourceScopes = sourceScopes with
+            {
+                GitHubJiraProjectBindings = candidates.Where(mapping =>
+                        !string.IsNullOrWhiteSpace(mapping.JiraProjectKey) &&
+                        allowedBindingIds.Contains(mapping.BindingId, StringComparer.Ordinal) &&
+                        allowedProjectIds.Contains(mapping.SynTraceProjectId, StringComparer.Ordinal) &&
+                        allowedJiraKeys.Contains(mapping.JiraProjectKey, StringComparer.Ordinal))
+                    .Distinct()
+                    .OrderBy(mapping => mapping.BindingId, StringComparer.Ordinal)
+                    .ThenBy(mapping => mapping.SynTraceProjectId, StringComparer.Ordinal)
+                    .ThenBy(mapping => mapping.JiraProjectKey, StringComparer.Ordinal)
+                    .ToArray()
+            };
+        }
+
         scope = scope with
         {
             FeatureAuthorization = new AssistantFeatureAuthorization(
