@@ -204,13 +204,22 @@ public sealed class DashboardStatisticsService(SynTraceDbContext db, ICurrentTen
             .Select(g => new DashboardGroupCount(g.Key, g.Count())).ToListAsync(ct);
         var types = await issues.GroupBy(i => i.IssueType)
             .Select(g => new DashboardGroupCount(g.Key, g.Count())).ToListAsync(ct);
-        var categories = await issues.GroupBy(i => i.StatusCategory)
-            .Select(g => new DashboardGroupCount(g.Key, g.Count())).ToListAsync(ct);
-        var overdue = await issues.CountAsync(i => i.DueDate < today &&
-            (i.StatusCategory == "new" || i.StatusCategory == "indeterminate"), ct);
-        var unknownOverdue = await issues.CountAsync(i => i.DueDate < today &&
-            (i.StatusCategory == null || (i.StatusCategory != "new" &&
-             i.StatusCategory != "indeterminate" && i.StatusCategory != "done")), ct);
+        // Compute overdue counters with category grouping in a single SQL aggregate.
+        // Keep the same SQL category comparison semantics (including null values).
+        var categoryRows = await issues.GroupBy(i => i.StatusCategory)
+            .Select(g => new
+            {
+                Key = g.Key,
+                Count = g.Count(),
+                Overdue = g.Count(i => i.DueDate < today &&
+                    (i.StatusCategory == "new" || i.StatusCategory == "indeterminate")),
+                UnknownOverdue = g.Count(i => i.DueDate < today &&
+                    (i.StatusCategory == null || (i.StatusCategory != "new" &&
+                     i.StatusCategory != "indeterminate" && i.StatusCategory != "done")))
+            }).ToListAsync(ct);
+        var categories = categoryRows.Select(g => new DashboardGroupCount(g.Key, g.Count)).ToList();
+        var overdue = categoryRows.Sum(g => g.Overdue);
+        var unknownOverdue = categoryRows.Sum(g => g.UnknownOverdue);
         var bugs = types.Where(g => string.Equals(g.Key, "Bug", StringComparison.OrdinalIgnoreCase)).Sum(g => g.Count);
         static DashboardGroupCount[] Sort(List<DashboardGroupCount> groups) =>
             groups.OrderByDescending(g => g.Count).ThenBy(g => g.Key, StringComparer.Ordinal).ToArray();
@@ -249,8 +258,14 @@ public sealed class DashboardStatisticsService(SynTraceDbContext db, ICurrentTen
             join s in ready on i.BindingId equals s.Id
             where i.Kind == "commit" || i.Kind == "pull_request"
             select new { s.RepositoryId, i.Kind, i.EntityId }).Distinct();
-        var commits = await items.CountAsync(i => i.Kind == "commit", ct);
-        var prs = await items.CountAsync(i => i.Kind == "pull_request", ct);
+        // One grouped count over the distinct authorized repository/entity tuples.
+        var activity = await items.GroupBy(i => 1).Select(g => new
+        {
+            Commits = g.Count(i => i.Kind == "commit"),
+            PullRequests = g.Count(i => i.Kind == "pull_request")
+        }).SingleOrDefaultAsync(ct);
+        var commits = activity?.Commits ?? 0;
+        var prs = activity?.PullRequests ?? 0;
         var oldest = await ready.MinAsync(s => s.LastSuccessAtUtc, ct);
         var incomplete = readyCount != total || await eligible.AnyAsync(s =>
             s.LastFailure != null || s.RequestedVersion > s.CompletedVersion, ct);

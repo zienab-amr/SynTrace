@@ -64,12 +64,18 @@ public sealed class NotificationService(SynTraceDbContext db, ICurrentTenant ten
             throw new RequestFailureException(400, "Invalid notification filter.");
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var visible = await RequireVisibleAsync(ct);
-        var unread = await visible.CountAsync(n => n.ReadAtUtc == null, ct);
         var query = visible.AsNoTracking();
+        var filtered = filter.Source is not null || filter.ProjectId is not null || filter.IsRead.HasValue;
         if (filter.Source is not null) query = query.Where(n => n.Source == filter.Source);
         if (filter.ProjectId is not null) query = query.Where(n => n.ProjectId == filter.ProjectId);
         if (filter.IsRead is bool read) query = query.Where(n => (n.ReadAtUtc != null) == read);
-        var total = await query.CountAsync(ct);
+        var totals = await visible.GroupBy(n => 1).Select(g => new
+        {
+            Total = g.Count(),
+            Unread = g.Count(n => n.ReadAtUtc == null)
+        }).SingleOrDefaultAsync(ct);
+        var unread = totals?.Unread ?? 0;
+        var total = filtered ? await query.CountAsync(ct) : totals?.Total ?? 0;
         var items = await query.OrderByDescending(n => n.CreatedAtUtc).ThenBy(n => n.Id)
             .Skip(filter.Offset).Take(filter.Limit).Select(n => new NotificationDTO(n.Id,
                 n.Source, n.EventType, n.Title, n.Description, n.ProjectId, n.ResourceId,
@@ -152,9 +158,12 @@ public sealed class NotificationService(SynTraceDbContext db, ICurrentTenant ten
         if (visible is null) return null;
         var latest = await visible.OrderByDescending(n => n.CreatedAtUtc).ThenBy(n => n.Id)
             .Select(n => n.Id).FirstOrDefaultAsync(ct);
-        var count = await visible.CountAsync(ct);
-        var unread = await visible.CountAsync(n => n.ReadAtUtc == null, ct);
+        var counts = await visible.GroupBy(n => 1).Select(g => new
+        {
+            Total = g.Count(),
+            Unread = g.Count(n => n.ReadAtUtc == null)
+        }).SingleOrDefaultAsync(ct);
         await tx.CommitAsync(ct);
-        return $"{latest}:{count}:{unread}";
+        return $"{latest}:{counts?.Total ?? 0}:{counts?.Unread ?? 0}";
     }
 }
