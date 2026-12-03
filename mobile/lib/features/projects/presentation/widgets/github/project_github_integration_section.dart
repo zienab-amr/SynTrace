@@ -296,13 +296,13 @@ class _ProjectGitHubIntegrationViewState
             isRefreshing: state.isRefreshing,
           ),
 
-          if (_cubit.canManage) ...[
+          if (_cubit.canManage || _cubit.canSync) ...[
             const SizedBox(height: 8),
 
             GitHubManagementActions(
               state: state,
-              onSync: _requestSync,
-              onUnlink: _unlinkRepository,
+              onSync: _cubit.canSync ? _requestSync : null,
+              onUnlink: _cubit.canManage ? _unlinkRepository : null,
             ),
           ],
         ] else

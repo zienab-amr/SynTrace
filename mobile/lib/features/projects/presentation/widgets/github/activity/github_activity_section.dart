@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -130,14 +132,19 @@ class _ActivityContentState extends State<_ActivityContent>
     }
 
     final verifiedItem = currentItem;
+    final access = PermissionRuntime.instance.cubit.state;
+    if (!access.allows('GitHub.ReadActivity')) return;
 
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => _ProtectedActivityDetails(
-          identity: widget.identity,
-          item: verifiedItem,
-          cubit: cubit,
-          bindingId: bindingId,
+        builder: (_) => PermissionDetailBoundary(
+          access: access,
+          child: _ProtectedActivityDetails(
+            identity: widget.identity,
+            item: verifiedItem,
+            cubit: cubit,
+            bindingId: bindingId,
+          ),
         ),
       ),
     );

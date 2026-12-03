@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 
 import '../../../../data/models/github_activity_model.dart';
 
@@ -138,7 +139,8 @@ class GitHubActivityCard extends StatelessWidget {
                   ],
                 ),
               ],
-              if (item.hasJiraEvidence) ...[
+              if (PermissionRuntime.instance.cubit.allows('Jira.Read') &&
+                  item.hasJiraEvidence) ...[
                 const SizedBox(height: 12),
                 Divider(height: 1, color: colors.outlineVariant),
                 const SizedBox(height: 12),
