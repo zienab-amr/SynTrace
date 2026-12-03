@@ -19,6 +19,9 @@ public interface IConversationRepository
     Task<ConversationMessage?> GetMessageByIdAsync(string conversationId, string messageId, CancellationToken ct);
     Task<List<ConversationMessage>> GetMessagesFromSequenceAsync(string conversationId, long sequenceNumber, CancellationToken ct);
     Task AddMessageAsync(ConversationMessage message, CancellationToken ct);
+    Task MarkBackgroundAsync(string messageId, string correlationId, string metadata, CancellationToken ct);
+    Task<bool> RefreshForCompletionAsync(Conversation conversation, ConversationMessage message,
+        string correlationId, CancellationToken ct);
     void RemoveMessages(IEnumerable<ConversationMessage> messages);
     Task<bool> RemoveConversationAsync(string conversationId, CancellationToken ct);
 }

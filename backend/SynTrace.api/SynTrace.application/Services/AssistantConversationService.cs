@@ -25,6 +25,7 @@ public sealed class AssistantConversationService(
 {
     private const int MaxQuestionLength = 2000;
     private const int MaxPendingQuestions = 6;
+    private static readonly TimeSpan MergeWindow = TimeSpan.FromSeconds(20);
     private const int MaxQuotedExcerpts = 5;
     private const int MaxQuotedExcerptLength = 1000;
     private const int MaxTotalQuotedCharacters = 4000;
@@ -123,10 +124,10 @@ public sealed class AssistantConversationService(
                         if (conversation is null ||
                             (conversationId is not null && conversation.Id != conversationId))
                             throw new RequestFailureException(404, "Conversation not found.");
-                        if (!AssistantHistoryAuthorization.CanRead(message, fingerprint))
-                            throw new RequestFailureException(403, "The referenced message is restricted.");
-                        if (message.Status == "pending" && !pending.Completed && !pending.Failed)
+                        if (CanMerge(message) && !pending.Completed && !pending.Failed)
                         {
+                            if (!AssistantHistoryAuthorization.CanRead(message, fingerprint))
+                                throw new RequestFailureException(403, "The referenced message is restricted.");
                             if (pending.Questions.Count >= MaxPendingQuestions)
                                 throw new RequestFailureException(400, "Too many appended messages.");
                             quotes = ValidateQuotes(pending.QuotedExcerpts.Concat(quotes));
@@ -169,10 +170,10 @@ public sealed class AssistantConversationService(
                     if (conversation is null ||
                         (conversationId is not null && conversation.Id != conversationId))
                         throw new RequestFailureException(404, "Conversation not found.");
-                    if (!AssistantHistoryAuthorization.CanRead(message, fingerprint))
-                        throw new RequestFailureException(403, "The referenced message is restricted.");
-                    if (message.Status == "pending")
+                    if (CanMerge(message))
                     {
+                        if (!AssistantHistoryAuthorization.CanRead(message, fingerprint))
+                            throw new RequestFailureException(403, "The referenced message is restricted.");
                         var original = message.Question;
                         pending = pendingTurns.Create(companyId, employeeId, appendToMessageId,
                             conversation.Id, false, null, original, quotes);
@@ -206,7 +207,7 @@ public sealed class AssistantConversationService(
             }
             if (!isAppend)
             {
-                // If the first answer completed already, ignore append and create a new turn.
+                // Accepted background work, expired merge windows and completed answers start a new turn.
                 conversationId = message?.ConversationId ?? conversationId;
                 pending = null;
                 message = null;
@@ -228,6 +229,9 @@ public sealed class AssistantConversationService(
                     throw new RequestFailureException(403, "The referenced message is restricted.");
                 if (edited.Status != "answered")
                     throw new RequestFailureException(409, "Only answered messages can be edited.");
+                if ((await repository.GetConversationMessagesAsync(conversation.Id, persistCt))
+                    .Any(m => m.Status == "pending"))
+                    throw new RequestFailureException(409, "Finish pending questions before editing history.");
             }
 
             // The in-memory registry expires and is lost on restart. Reject a replay of
@@ -336,16 +340,45 @@ public sealed class AssistantConversationService(
             // Do not dispatch context that became unauthorized during pending-turn registration.
             await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, linked.Token);
 
+            var dispatchedAt = DateTime.UtcNow;
             var result = await assistant.AskAsync(questions[^1], companyId, employeeId, access.Scope,
                 correlation, access.JiraAccountId, chat.Id, turns, questions.Take(questions.Count - 1).ToArray(),
                 quotes, clearAiMemory: turns.Length == 0, cancellationToken: linked.Token,
                 transcript: transcript, meetingDate: meetingDate);
+
+            // A 202 is a durable handoff. Finish registering it even if the app
+            // disconnects after receiving the AI's acceptance. Never cancel accepted work
+            // merely because the originating HTTP request was cancelled.
+            if (result.IsWorking)
+            {
+                using var handoff = CancellationTokenSource.CreateLinkedTokenSource(currentGenerationToken);
+                handoff.CancelAfter(TimeSpan.FromSeconds(10));
+                await pending!.Gate.WaitAsync(handoff.Token);
+                try
+                {
+                    if (pending.Revision != revision || pending.Completed || pending.Failed ||
+                        root.Status != "pending" || root.CorrelationId != correlation)
+                        throw new OperationCanceledException("Superseded AI result", handoff.Token);
+                    // Update only the owned pending message; unrelated questions may have
+                    // updated the conversation since it was registered.
+                    await repository.MarkBackgroundAsync(root.ConversationMessageId, correlation,
+                        AssistantHistoryAuthorization.StoreBackground(fingerprint,
+                            dispatchedAt.AddMinutes(11), edited?.SequenceNumber), handoff.Token);
+                    pending.Completed = true;
+                    pendingTurns.Discard(pending);
+                    return new AssistantAskResponseDTO(chat.Id, root.ConversationMessageId,
+                        "working", string.Empty, [], correlation);
+                }
+                finally { pending.Gate.Release(); }
+            }
 
             linked.Token.ThrowIfCancellationRequested();
             if (result.Failure != AssistantFailure.None || result.Answer is null)
                 throw result.Failure switch
                 {
                     AssistantFailure.Cancelled => new RequestFailureException(409, "AI request cancelled."),
+                    AssistantFailure.RateLimited => new RequestFailureException(429, "Two questions are already working. Wait for an answer before asking again."),
+                    AssistantFailure.Forbidden => new RequestFailureException(403, "Assistant access is restricted."),
                     AssistantFailure.BadRequest => new RequestFailureException(400, "Question rejected by the AI service."),
                     AssistantFailure.Misconfigured => new RequestFailureException(500, "AI service is not configured."),
                     _ => new RequestFailureException(503, "AI service is unavailable.")
@@ -364,9 +397,13 @@ public sealed class AssistantConversationService(
                 var committed = await accessProvider.CommitIfCurrentAsync(companyId, employeeId,
                     fingerprint, async commitCt =>
                     {
+                        // Refresh the chat concurrency token only for independent turns;
+                        // an edit must retain its original optimistic concurrency guard.
+                        if (edited is null && !await repository.RefreshForCompletionAsync(chat, root, correlation, commitCt))
+                            throw new RequestFailureException(409, "Conversation changed. Refresh and retry.");
                         root.Answer = result.Answer.Answer;
                         root.Status = "answered";
-                        root.LinksJson = AssistantHistoryAuthorization.Store(fingerprint, result.Answer.Links ?? []);
+                        root.LinksJson = AssistantHistoryAuthorization.StoreAnswer(fingerprint, result.Answer);
                         // Delete the old tail only as part of the authorized replacement.
                         if (edited is not null)
                         {
@@ -416,6 +453,11 @@ public sealed class AssistantConversationService(
             throw;
         }
     }
+
+    private static bool CanMerge(ConversationMessage message) =>
+        message.Status == "pending" &&
+        DateTime.UtcNow - message.CreatedAt < MergeWindow &&
+        AssistantHistoryAuthorization.ReadBackground(message.LinksJson) is null;
 
     private async Task RequireUnchangedAuthorityAsync(
         string companyId, string employeeId, string expectedFingerprint, CancellationToken ct)

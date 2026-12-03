@@ -63,6 +63,7 @@ public sealed class AssistantClient : IAssistantClient
 
         var payload = new Dictionary<string, object>
         {
+            ["background"] = true,
             ["question"] = question,
             ["companyId"] = companyId,
             ["employeeId"] = employeeId,
@@ -111,11 +112,8 @@ public sealed class AssistantClient : IAssistantClient
             client.Timeout = Timeout.InfiniteTimeSpan;   // the linked token above is the only timeout
             using var response = await client.SendAsync(request, timeout.Token);
 
-            if (response.IsSuccessStatusCode)
-            {
-                var answer = await response.Content.ReadFromJsonAsync<AssistantAnswer>(timeout.Token);
-                return answer is null ? new(null, AssistantFailure.Unavailable) : new(answer, AssistantFailure.None);
-            }
+            if (response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Accepted)
+                return await ReadAnswerAsync(response, correlationId, timeout.Token);
 
             _logger.LogWarning("AI service returned {Status} (correlation {CorrelationId}).",
                 (int)response.StatusCode, correlationId);
@@ -125,6 +123,8 @@ public sealed class AssistantClient : IAssistantClient
                 HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity => new(null, AssistantFailure.BadRequest),
                 HttpStatusCode.Unauthorized => new(null, AssistantFailure.Misconfigured),
                 HttpStatusCode.Conflict => new(null, AssistantFailure.Cancelled),
+                HttpStatusCode.TooManyRequests => new(null, AssistantFailure.RateLimited),
+                HttpStatusCode.Forbidden => new(null, AssistantFailure.Forbidden),
                 _ => new(null, AssistantFailure.Unavailable)
             };
         }
@@ -145,6 +145,63 @@ public sealed class AssistantClient : IAssistantClient
                 ex.GetType().Name, correlationId);
             return new(null, AssistantFailure.Unavailable);
         }
+    }
+
+    private static async Task<AssistantResult> ReadAnswerAsync(HttpResponseMessage response,
+        string correlationId, CancellationToken ct)
+    {
+        if (response.StatusCode == HttpStatusCode.Accepted)
+        {
+            var accepted = await response.Content.ReadFromJsonAsync<WorkingResponse>(ct);
+            return accepted is { Status: "working" } &&
+                string.Equals(accepted.CorrelationId, correlationId, StringComparison.Ordinal)
+                ? new AssistantResult(null, AssistantFailure.None) { IsWorking = true }
+                : new(null, AssistantFailure.Unavailable);
+        }
+        var answer = await response.Content.ReadFromJsonAsync<AssistantAnswer>(ct);
+        return answer is not null && answer.Answer is not null &&
+            string.Equals(answer.CorrelationId, correlationId, StringComparison.Ordinal)
+            ? new(answer, AssistantFailure.None) : new(null, AssistantFailure.Unavailable);
+    }
+
+    private sealed record WorkingResponse(string Status, string CorrelationId);
+
+    public async Task<AssistantResult> PollAsync(string correlationId, string companyId,
+        string employeeId, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(_options.BaseUrl) || string.IsNullOrWhiteSpace(_options.ApiKey))
+            return new(null, AssistantFailure.Misconfigured);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        var url = $"{_options.BaseUrl.TrimEnd('/')}/ask/{Uri.EscapeDataString(correlationId)}" +
+            $"?companyId={Uri.EscapeDataString(companyId)}&employeeId={Uri.EscapeDataString(employeeId)}";
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Add("X-Internal-Api-Key", _options.ApiKey);
+        request.Headers.Add("X-Correlation-Id", correlationId);
+        try
+        {
+            var client = _httpClientFactory.CreateClient(HttpClientName);
+            client.Timeout = Timeout.InfiniteTimeSpan;
+            using var response = await client.SendAsync(request, timeout.Token);
+            if (response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Accepted)
+                return await ReadAnswerAsync(response, correlationId, timeout.Token);
+            return response.StatusCode switch
+            {
+                HttpStatusCode.NotFound => new(null, AssistantFailure.NotFound),
+                HttpStatusCode.Conflict => new(null, AssistantFailure.Cancelled),
+                HttpStatusCode.ServiceUnavailable => new(null, AssistantFailure.Unavailable),
+                HttpStatusCode.Forbidden => new(null, AssistantFailure.Forbidden),
+                HttpStatusCode.Unauthorized => new(null, AssistantFailure.Misconfigured),
+                _ => new(null, AssistantFailure.Unavailable)
+            };
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        { return new(null, AssistantFailure.Retryable); }
+        catch (HttpRequestException)
+        { return new(null, AssistantFailure.Retryable); }
+        catch (JsonException)
+        { return new(null, AssistantFailure.Unavailable); }
     }
 
     public async Task CancelAsync(string correlationId, CancellationToken cancellationToken)

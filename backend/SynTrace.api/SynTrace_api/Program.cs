@@ -65,6 +65,7 @@ builder.Services.AddSignalR();
 builder.Services.AddSingleton<ProjectStatusSubscriptions>();
 builder.Services.AddHostedService<ProjectStatusNotifier>();
 builder.Services.AddHostedService<PendingAssistantCleanupHostedService>();
+builder.Services.AddHostedService<AssistantBackgroundNotifier>();
 builder.Services.AddScoped<IAuthorizationHandler, CurrentCompanyAdminHandler>();
 builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
 builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();

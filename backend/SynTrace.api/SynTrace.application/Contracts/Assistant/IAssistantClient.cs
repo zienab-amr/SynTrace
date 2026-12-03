@@ -12,8 +12,11 @@ public sealed record AssistantAnswer(string Status, string Answer, IReadOnlyList
     // Only when the message was about a meeting in this chat (live help, or which project).
     public System.Text.Json.JsonElement? Meeting { get; init; }
 }
-public enum AssistantFailure { None, BadRequest, Misconfigured, Unavailable, Cancelled }
-public sealed record AssistantResult(AssistantAnswer? Answer, AssistantFailure Failure);
+public enum AssistantFailure { None, BadRequest, Misconfigured, Unavailable, Cancelled, RateLimited, NotFound, Forbidden, Retryable }
+public sealed record AssistantResult(AssistantAnswer? Answer, AssistantFailure Failure)
+{
+    public bool IsWorking { get; init; }
+}
 // Versioned internal authorization contract. Every source scope is deny-by-default;
 // the receiving service must enforce both the matching grant and the resource scope.
 public sealed record AssistantSourceScopes(
@@ -75,6 +78,9 @@ public interface IAssistantClient
         CancellationToken cancellationToken,
         string? transcript = null,
         string? meetingDate = null);
+
+    Task<AssistantResult> PollAsync(string correlationId, string companyId, string employeeId,
+        CancellationToken cancellationToken);
 
     // Best-effort server-side cancellation of in-flight AI generation.
     Task CancelAsync(string correlationId, CancellationToken cancellationToken);

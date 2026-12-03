@@ -11,8 +11,50 @@ public static class AssistantHistoryAuthorization
 {
     public const string RestrictedText = "Content is unavailable under your current permissions.";
 
+    public sealed record BackgroundTurn(string AuthorizationFingerprint, DateTime DeadlineUtc,
+        long? EditedSequenceNumber);
+
     private sealed record StoredTurn(int Version, string AuthorizationFingerprint,
-        IReadOnlyList<AssistantLink> Links);
+        IReadOnlyList<AssistantLink> Links)
+    {
+        public DateTime? BackgroundDeadlineUtc { get; init; }
+        public long? EditedSequenceNumber { get; init; }
+        public IReadOnlyList<string>? Choices { get; init; }
+        public JsonElement? Meeting { get; init; }
+    }
+
+    public static string StoreBackground(string fingerprint, DateTime deadlineUtc, long? editedSequenceNumber) =>
+        JsonSerializer.Serialize(new StoredTurn(1, fingerprint, [])
+        {
+            BackgroundDeadlineUtc = deadlineUtc, EditedSequenceNumber = editedSequenceNumber
+        });
+
+    public static BackgroundTurn? ReadBackground(string? metadata)
+    {
+        if (string.IsNullOrWhiteSpace(metadata)) return null;
+        try
+        {
+            var stored = JsonSerializer.Deserialize<StoredTurn>(metadata);
+            return stored is { Version: 1, BackgroundDeadlineUtc: { } deadline } &&
+                !string.IsNullOrWhiteSpace(stored.AuthorizationFingerprint)
+                ? new(stored.AuthorizationFingerprint, deadline, stored.EditedSequenceNumber) : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    public static string StoreAnswer(string fingerprint, AssistantAnswer answer) =>
+        JsonSerializer.Serialize(new StoredTurn(1, fingerprint, answer.Links ?? [])
+        {
+            Choices = answer.Choices, Meeting = answer.Meeting
+        });
+
+    public static (IReadOnlyList<string> Choices, JsonElement? Meeting) ReadAnswerExtras(
+        string? metadata, string? fingerprint)
+    {
+        if (!TryRead(metadata, fingerprint, out _)) return ([], null);
+        var stored = JsonSerializer.Deserialize<StoredTurn>(metadata!);
+        return (stored?.Choices ?? [], stored?.Meeting);
+    }
 
     public static string? Fingerprint(AssistantAccessContext access)
     {

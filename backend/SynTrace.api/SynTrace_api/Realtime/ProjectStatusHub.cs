@@ -15,6 +15,18 @@ public sealed class ProjectStatusHub(ProjectStatusSubscriptions subscriptions, P
 {
     public const string Path = "/hubs/project-status";
 
+    public static string AssistantGroup(string companyId, string employeeId) =>
+        "assistant:" + companyId.Length + ":" + companyId + ":" + employeeId;
+
+    public override async Task OnConnectedAsync()
+    {
+        var company = Context.User?.FindFirstValue("CompanyId");
+        var employee = Context.User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!string.IsNullOrWhiteSpace(company) && !string.IsNullOrWhiteSpace(employee))
+            await Groups.AddToGroupAsync(Context.ConnectionId, AssistantGroup(company, employee), Context.ConnectionAborted);
+        await base.OnConnectedAsync();
+    }
+
     public async Task WatchProject(string projectId)
     {
         var company = Context.User?.FindFirstValue("CompanyId");

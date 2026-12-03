@@ -18,6 +18,13 @@ public sealed class EmployeePermissionReader(SynTraceDbContext db)
             snapshot.Allows(PermissionKeys.GitHub.ReadActivity);
     }
 
+    // Used only for notifications to the owner of an already persisted background job.
+    public async Task<bool> CanReadAssistantHistoryAsync(string companyId, string employeeId, CancellationToken ct)
+    {
+        var snapshot = await LoadAsync(companyId, employeeId, ct);
+        return snapshot is not null && snapshot.Allows(PermissionKeys.Assistant.ReadHistory);
+    }
+
     internal async Task<EffectivePermissionSnapshot?> LoadAsync(
         string companyId, string employeeId, CancellationToken ct)
     {

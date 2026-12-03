@@ -60,6 +60,15 @@ public sealed class AssistantAccessContextProvider(
             !string.Equals(caller.EmployeeId, employeeId, StringComparison.Ordinal))
             return new AssistantAccessContext(new([], []), null, false);
 
+        return await ReadTrustedScopeAsync(companyId, employeeId, ct);
+    }
+
+    // Infrastructure-only entry for persisted pending jobs. The caller must load
+    // the company/employee from the owned SQL row, never from a client payload.
+    // Caller holds the short serializable transaction through the guarded write.
+    internal async Task<AssistantAccessContext> ReadTrustedScopeAsync(
+        string companyId, string employeeId, CancellationToken ct)
+    {
         var snapshot = await permissionReader.LoadAsync(companyId, employeeId, ct);
         if (snapshot is null ||
             !string.Equals(snapshot.CompanyId, companyId, StringComparison.Ordinal) ||

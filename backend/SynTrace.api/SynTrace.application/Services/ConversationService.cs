@@ -40,10 +40,14 @@ public sealed class ConversationService(IConversationRepository repository, IUni
         return messages.Select(m =>
         {
             var allowed = AssistantHistoryAuthorization.TryRead(m.LinksJson, fingerprint, out var links);
+            var extras = AssistantHistoryAuthorization.ReadAnswerExtras(m.LinksJson, fingerprint);
             return new ConversationMessageDTO(m.ConversationMessageId,
                 allowed ? m.Question : AssistantHistoryAuthorization.RestrictedText,
                 allowed ? m.Answer : AssistantHistoryAuthorization.RestrictedText,
-                m.Status, links, m.CreatedAt, m.SequenceNumber);
+                m.Status, links, m.CreatedAt, m.SequenceNumber)
+            {
+                Choices = extras.Choices, Meeting = extras.Meeting
+            };
         }).ToList();
     }
 

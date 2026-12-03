@@ -88,6 +88,28 @@ public sealed class ConversationRepository(
         => OwnedMessages(conversationId)
             .Where(m => m.SequenceNumber >= sequenceNumber).ToListAsync(ct);
 
+    public async Task MarkBackgroundAsync(string messageId, string correlationId, string metadata, CancellationToken ct)
+    {
+        var changed = await db.ConversationMessages.Where(m =>
+                m.ConversationMessageId == messageId && m.CorrelationId == correlationId &&
+                m.Status == "pending" && m.Conversation.CompanyId == tenant.CompanyId &&
+                m.Conversation.EmployeeId == employee.EmployeeId)
+            .ExecuteUpdateAsync(u => u.SetProperty(m => m.LinksJson, metadata), ct);
+        if (changed != 1)
+            throw new SynTrace.Application.Exceptions.RequestFailureException(409, "Conversation changed during background handoff.");
+    }
+
+    public async Task<bool> RefreshForCompletionAsync(Conversation conversation, ConversationMessage message,
+        string correlationId, CancellationToken ct)
+    {
+        await db.Entry(conversation).ReloadAsync(ct);
+        return db.Entry(conversation).State != EntityState.Detached &&
+            conversation.CompanyId == tenant.CompanyId && conversation.EmployeeId == employee.EmployeeId &&
+            await OwnedMessages(conversation.Id).AsNoTracking().AnyAsync(m =>
+                m.ConversationMessageId == message.ConversationMessageId &&
+                m.CorrelationId == correlationId && m.Status == "pending", ct);
+    }
+
     public Task AddMessageAsync(ConversationMessage message, CancellationToken ct)
         => db.ConversationMessages.AddAsync(message, ct).AsTask();
 

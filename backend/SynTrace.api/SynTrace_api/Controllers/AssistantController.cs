@@ -23,7 +23,10 @@ public sealed class AssistantController(IMediator mediator) : ControllerBase
     [HttpPost("ask")]
     [EnableRateLimiting(RateLimitPolicy)]
     public async Task<IActionResult> Ask([FromBody] AskAssistantCommand request, CancellationToken ct)
-        => Ok(await mediator.Send(request, ct));
+    {
+        var result = await mediator.Send(request, ct);
+        return result.Status == "working" ? Accepted(result) : Ok(result);
+    }
 
     [HasPermission(PermissionKeys.Assistant.ReadHistory)]
     [HttpGet("conversations")]

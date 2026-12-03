@@ -139,7 +139,9 @@ namespace SynTrace.Infrastructure
             services.AddScoped<SynTrace.Application.Contracts.Knowledge.IKnowledgeCompanyRepository,
                 KnowledgeCompanyRepository>();
             services.AddScoped<IEmployeeIdentityLookupRepository, EmployeeIdentityLookupRepository>();
-            services.AddScoped<IAssistantAccessContextProvider, AssistantAccessContextProvider>();
+            services.AddScoped<AssistantAccessContextProvider>();
+            services.AddScoped<AssistantBackgroundJobStore>();
+            services.AddScoped<IAssistantAccessContextProvider>(sp => sp.GetRequiredService<AssistantAccessContextProvider>());
             services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingPermissionService,
                 SynTrace.Infrastructure.Services.Meetings.MeetingPermissionService>();
             services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingGateway,
