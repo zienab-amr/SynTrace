@@ -106,6 +106,11 @@ public static class PermissionKeys
         public const string Manage = "Onboarding.Manage";
     }
 
+    public static class KnowledgeGraph
+    {
+        public const string Read = "KnowledgeGraph.Read";
+    }
+
     public static class Audit
     {
         public const string Read = "Audit.Read";
@@ -241,6 +246,9 @@ public static class PermissionCatalog
 
         new(PermissionKeys.Onboarding.Manage, "Onboarding", "Manage organization onboarding", ClaimType,
             "Read and save company setup progress, view basic setup readiness, and complete or dismiss the company wizard. Does not grant employee creation, project creation, integration management or personal preference access."),
+
+        new(PermissionKeys.KnowledgeGraph.Read, "Knowledge Graph", "Explore authorized knowledge graph", ClaimType,
+            "Explore graph nodes and relationships within allowed projects and independently authorized Jira, GitHub and approved knowledge sources. Requires Projects.Read."),
 
         new(PermissionKeys.Audit.Read, "Audit", "Read company audit history", ClaimType,
             "Inspect the security and authorization audit history available for your own company."),

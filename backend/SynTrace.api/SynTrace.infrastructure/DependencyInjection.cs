@@ -155,6 +155,9 @@ namespace SynTrace.Infrastructure
 
             //Http Client
             services.AddHttpClient();
+            services.AddScoped<SynTrace.Infrastructure.Services.Knowledge.KnowledgeGraphReadService>();
+            services.AddHttpClient(SynTrace.Infrastructure.Services.Knowledge.KnowledgeGraphReadService.HttpClientName)
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
             //AI service
             services.Configure<AiServiceOptions>(configuration.GetSection(AiServiceOptions.SectionName));
