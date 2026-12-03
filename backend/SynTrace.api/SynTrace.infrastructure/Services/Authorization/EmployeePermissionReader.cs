@@ -67,16 +67,16 @@ public sealed class EmployeePermissionReader(SynTraceDbContext db)
             .OrderBy(role => role.Id, StringComparer.Ordinal)
             .ToArray();
 
-        var isCompanyAdmin = rows.Any(row => row.RoleId is not null &&
+        var isCompanyManager = rows.Any(row => row.RoleId is not null &&
             string.Equals(row.NormalizedName, "MANAGER", StringComparison.Ordinal));
 
         var permissions = PermissionGrantRules.ResolveEffectiveGrants(
-            isCompanyAdmin,
+            isCompanyManager,
             rows.Where(row => row.RoleId is not null)
                 .Select(row => (row.ClaimType, row.ClaimValue)));
 
         return new EffectivePermissionSnapshot(
-            rows[0].CompanyId, rows[0].EmployeeId, isCompanyAdmin,
+            rows[0].CompanyId, rows[0].EmployeeId, isCompanyManager,
             Array.AsReadOnly(roles), permissions);
     }
 }

@@ -12,6 +12,10 @@ public sealed record CurrentPermissionsResponseDTO(
     IReadOnlyList<string> Permissions,
     string Revision)
 {
+    // Preferred name for new clients. Preserve the old wire field and revision
+    // algorithm for clients already deployed; neither is an authorization grant.
+    public bool IsCompanyManager => IsCompanyAdmin;
+
     public static CurrentPermissionsResponseDTO From(EffectivePermissionSnapshot snapshot)
     {
         var roles = snapshot.Roles.OrderBy(r => r.Id, StringComparer.Ordinal)

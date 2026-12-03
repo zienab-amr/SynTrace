@@ -3,7 +3,7 @@ using SynTrace.Application.Contracts.Meetings;
 namespace SynTrace.Application.Contracts.Authorization;
 
 // Templates are proposals, not authorization rules. The effective resolver only
-// recognizes persisted claims (and independently verified reserved manager grants).
+// recognizes persisted, valid claims only; the manager name confers no implicit grants.
 public static class DefaultRolePermissions
 {
     private static readonly IReadOnlyList<string> ManagerDefaults =
