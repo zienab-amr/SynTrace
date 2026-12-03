@@ -1,5 +1,5 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:dio/dio.dart';
-import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/sync/services/connectivity_service.dart';
 import 'package:syntrace/core/sync/services/sync_runtime.dart';
 import 'package:syntrace/core/cache/cache_service.dart';
@@ -8,15 +8,19 @@ import 'package:syntrace/core/network/api_client.dart';
 import 'package:syntrace/core/network/api_endpoints.dart';
 import 'package:syntrace/core/network/api_response.dart';
 import 'models/employee_model.dart';
+import 'models/employee_update_request.dart';
 import 'models/employee_role_set.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 
 class EmployeesRepository {
-  Future<CacheSessionGuard> _prepareMutation([String? employeeId]) async {
+  Future<CacheSessionGuard> _prepareMutation(
+    String permission, [
+    String? employeeId,
+  ]) async {
     final scope = CacheScope.fromCurrentUser();
     if (scope == null ||
-        CurrentUserService.instance.user?.isAdmin != true ||
+        !PermissionRuntime.instance.cubit.allows(permission) ||
         employeeId == scope.userId) {
       throw StateError('Operation not permitted.');
     }
@@ -38,6 +42,9 @@ class EmployeesRepository {
       );
     }
     guard.ensureValid();
+    if (!PermissionRuntime.instance.cubit.allows(permission)) {
+      throw StateError('Operation not permitted.');
+    }
     return guard;
   }
 
@@ -65,8 +72,12 @@ class EmployeesRepository {
     CancelToken? cancelToken,
   }) async {
     final scope = CacheScope.fromCurrentUser();
-    if (scope == null) {
-      return ApiResponse.failure(message: 'Session unavailable.');
+    if (scope == null ||
+        !PermissionRuntime.instance.cubit.allows('Employees.Read')) {
+      return ApiResponse.failure(
+        message: 'Employee read access unavailable.',
+        statusCode: 403,
+      );
     }
     final guard = CacheSessionGuard.capture(scope);
     try {
@@ -198,7 +209,7 @@ class EmployeesRepository {
       if (role.trim().isEmpty || role.trim().length > 256) {
         return ApiResponse.failure(message: 'Select a valid workspace role.');
       }
-      final guard = await _prepareMutation();
+      final guard = await _prepareMutation('Employees.Create');
       final response = await ApiClient.instance.post(
         ApiEndpoints.createEmployee,
         options: Options(
@@ -232,9 +243,52 @@ class EmployeesRepository {
     }
   }
 
+  Future<ApiResponse<bool>> updateEmployee(
+    EmployeeUpdateRequest request,
+  ) async {
+    try {
+      final guard = await _prepareMutation(
+        'Employees.Update',
+        request.employeeId,
+      );
+      final response = await ApiClient.instance.put(
+        ApiEndpoints.updateEmployee,
+        data: request.toJson(),
+        options: Options(
+          extra: {'auth_generation': guard.generation, 'allow_retry': false},
+        ),
+      );
+      guard.ensureValid();
+      if (response.statusCode != 200 || response.data is! Map) {
+        return ApiResponse.failure(
+          message: 'Update not confirmed. Refresh before retrying.',
+          statusCode: response.statusCode,
+        );
+      }
+      final updated = EmployeeModel.fromJson(
+        Map<String, dynamic>.from(response.data as Map),
+      );
+      if (updated.id != request.employeeId ||
+          updated.companyId != guard.scope.tenantId) {
+        return ApiResponse.failure(
+          message: 'Employee identity could not be verified.',
+        );
+      }
+      try {
+        await _afterMutation(guard);
+      } catch (_) {}
+      guard.ensureValid();
+      return ApiResponse.success(data: true);
+    } catch (_) {
+      return ApiResponse.failure(
+        message: 'Update not confirmed. Refresh before retrying.',
+      );
+    }
+  }
+
   Future<ApiResponse<bool>> deleteEmployee(String employeeId) async {
     try {
-      final guard = await _prepareMutation(employeeId);
+      final guard = await _prepareMutation('Employees.Delete', employeeId);
       final response = await ApiClient.instance.delete(
         ApiEndpoints.deleteEmployee,
         options: Options(
@@ -265,33 +319,46 @@ class EmployeesRepository {
   String _roleSetPath(String employeeId) =>
       '/employees/${Uri.encodeComponent(employeeId)}/roles';
 
-  ApiResponse<EmployeeRoleSet> _roleSetFailure(int? status) => ApiResponse.failure(
+  ApiResponse<EmployeeRoleSet> _roleSetFailure(
+    int? status,
+  ) => ApiResponse.failure(
     statusCode: status,
     message: switch (status) {
       401 => 'Your session has expired. Sign in again.',
       403 => 'Access denied. You cannot manage this member’s roles.',
       404 => 'Employee, role or role-management endpoint not found.',
-      409 => 'The role set changed or the change is not allowed. Review the refreshed roles.',
+      409 =>
+        'The role set changed or the change is not allowed. Review the refreshed roles.',
       400 => 'The role selection was rejected. Review the available roles.',
       _ => 'Request not confirmed. Refresh before trying again.',
     },
   );
 
-  Future<ApiResponse<EmployeeRoleSet>> getAssignedRoles(String employeeId) async {
+  Future<ApiResponse<EmployeeRoleSet>> getAssignedRoles(
+    String employeeId,
+  ) async {
     try {
       final scope = CacheScope.fromCurrentUser();
-      if (scope == null || CurrentUserService.instance.user?.isAdmin != true ||
-          employeeId.isEmpty || employeeId == scope.userId) {
+      if (scope == null ||
+          !PermissionRuntime.instance.cubit.allows('Employees.AssignRoles') ||
+          employeeId.isEmpty ||
+          employeeId == scope.userId) {
         return _roleSetFailure(403);
       }
       final guard = CacheSessionGuard.capture(scope);
       final response = await ApiClient.instance.get(
         _roleSetPath(employeeId),
-        options: Options(extra: {'auth_generation': guard.generation, 'allow_retry': false}),
+        options: Options(
+          extra: {'auth_generation': guard.generation, 'allow_retry': false},
+        ),
       );
       guard.ensureValid();
-      if (response.statusCode != 200) return _roleSetFailure(response.statusCode);
-      return ApiResponse.success(data: EmployeeRoleSet.fromJson(response.data, employeeId: employeeId));
+      if (response.statusCode != 200) {
+        return _roleSetFailure(response.statusCode);
+      }
+      return ApiResponse.success(
+        data: EmployeeRoleSet.fromJson(response.data, employeeId: employeeId),
+      );
     } on DioException catch (e) {
       return _roleSetFailure(e.response?.statusCode);
     } catch (_) {
@@ -300,20 +367,34 @@ class EmployeesRepository {
   }
 
   Future<ApiResponse<EmployeeRoleSet>> replaceAssignedRoles(
-      EmployeeRoleSet snapshot, Set<String> roleIds) async {
+    EmployeeRoleSet snapshot,
+    Set<String> roleIds,
+  ) async {
     try {
       final body = snapshot.replacementBody(roleIds);
-      final guard = await _prepareMutation(snapshot.employeeId);
+      final guard = await _prepareMutation(
+        'Employees.AssignRoles',
+        snapshot.employeeId,
+      );
       guard.ensureValid();
       final response = await ApiClient.instance.put(
         _roleSetPath(snapshot.employeeId),
         data: body,
-        options: Options(extra: {'auth_generation': guard.generation, 'allow_retry': false}),
+        options: Options(
+          extra: {'auth_generation': guard.generation, 'allow_retry': false},
+        ),
       );
       guard.ensureValid();
-      if (response.statusCode != 200) return _roleSetFailure(response.statusCode);
-      final saved = EmployeeRoleSet.fromJson(response.data, employeeId: snapshot.employeeId);
-      try { await _afterMutation(guard); } catch (_) {}
+      if (response.statusCode != 200) {
+        return _roleSetFailure(response.statusCode);
+      }
+      final saved = EmployeeRoleSet.fromJson(
+        response.data,
+        employeeId: snapshot.employeeId,
+      );
+      try {
+        await _afterMutation(guard);
+      } catch (_) {}
       guard.ensureValid();
       return ApiResponse.success(data: saved);
     } on DioException catch (e) {
@@ -330,7 +411,7 @@ class EmployeesRepository {
     String? previousRoleId,
   }) async {
     try {
-      final guard = await _prepareMutation(employeeId);
+      final guard = await _prepareMutation('Employees.AssignRoles', employeeId);
       final response = await ApiClient.instance.put(
         ApiEndpoints.changeRole,
         options: Options(
@@ -339,7 +420,7 @@ class EmployeesRepository {
         data: {
           'employeeId': employeeId,
           'newRoleId': newRole,
-          if (previousRoleId != null) 'previousRoleId': previousRoleId,
+          'previousRoleId': ?previousRoleId,
         },
       );
 

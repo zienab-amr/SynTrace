@@ -1,3 +1,5 @@
+import 'package:syntrace/core/permissions/management_permission_policy.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
@@ -6,6 +8,7 @@ import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/network/api_response.dart';
 
 import '../../data/employees_repository.dart';
+import '../../data/models/employee_update_request.dart';
 import 'employees_state.dart';
 
 class EmployeesCubit extends Cubit<EmployeesState> {
@@ -39,8 +42,25 @@ class EmployeesCubit extends Cubit<EmployeesState> {
 
   bool get isBusy => _isBusy;
 
-  bool get canManage =>
-      _sessionValid && CurrentUserService.instance.user?.isAdmin == true;
+  bool get canCreate =>
+      _sessionValid &&
+      ManagementPermissionPolicy.canCreateEmployee(
+        PermissionRuntime.instance.cubit.allows,
+      );
+  bool get canAssign =>
+      _sessionValid &&
+      ManagementPermissionPolicy.canAssignRoles(
+        PermissionRuntime.instance.cubit.allows,
+      );
+  bool get canDelete =>
+      _sessionValid &&
+      ManagementPermissionPolicy.canDeleteEmployee(
+        PermissionRuntime.instance.cubit.allows,
+      );
+  bool get canUpdate =>
+      _sessionValid &&
+      PermissionRuntime.instance.cubit.allows('Employees.Update');
+  bool get canManage => canCreate || canAssign || canDelete || canUpdate;
 
   bool _sameAccount(UserModel user) {
     final current = CurrentUserService.instance.user;
@@ -111,6 +131,7 @@ class EmployeesCubit extends Cubit<EmployeesState> {
     required String role,
   }) {
     return _executeMutation(
+      allowed: () => canCreate,
       operation: () => _repository.createEmployee(
         firstName: firstName.trim(),
         lastName: lastName.trim(),
@@ -124,12 +145,23 @@ class EmployeesCubit extends Cubit<EmployeesState> {
     );
   }
 
+  Future<bool> updateEmployee(EmployeeUpdateRequest request) {
+    if (!_canModifyMember(request.employeeId)) return Future.value(false);
+    return _executeMutation(
+      allowed: () => canUpdate,
+      operation: () => _repository.updateEmployee(request),
+      failureMessage:
+          'Employee update was not confirmed. Refresh before retrying.',
+    );
+  }
+
   Future<bool> deleteEmployee(String employeeId) {
     if (!_canModifyMember(employeeId)) {
       return Future.value(false);
     }
 
     return _executeMutation(
+      allowed: () => canDelete,
       operation: () => _repository.deleteEmployee(employeeId),
       failureMessage: 'Unable to delete member.',
     );
@@ -145,6 +177,7 @@ class EmployeesCubit extends Cubit<EmployeesState> {
     }
 
     return _executeMutation(
+      allowed: () => canAssign,
       operation: () => _repository.changeRole(
         employeeId,
         newRole,
@@ -164,6 +197,7 @@ class EmployeesCubit extends Cubit<EmployeesState> {
   }
 
   Future<bool> _executeMutation({
+    required bool Function() allowed,
     required Future<ApiResponse<bool>> Function() operation,
     required String failureMessage,
   }) async {
@@ -176,7 +210,7 @@ class EmployeesCubit extends Cubit<EmployeesState> {
 
     final user = CurrentUserService.instance.user;
 
-    if (user == null || !canManage) {
+    if (user == null || !allowed()) {
       emit(
         const EmployeesError('You do not have permission to manage members.'),
       );
