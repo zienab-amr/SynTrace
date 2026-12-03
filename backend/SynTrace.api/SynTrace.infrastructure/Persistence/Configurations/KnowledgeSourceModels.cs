@@ -103,3 +103,35 @@ internal sealed class RequirementGitHubLinkModel : IEntityTypeConfiguration<Requ
         b.HasIndex(x => new { x.SourceId, x.RequirementId });
     }
 }
+
+internal sealed class RequirementTestCaseModel : IEntityTypeConfiguration<RequirementTestCase>
+{
+    public void Configure(EntityTypeBuilder<RequirementTestCase> b)
+    {
+        b.ToTable("RequirementTestCases");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).ValueGeneratedNever();
+        b.Property(x => x.CompanyId).HasMaxLength(450);
+        b.Property(x => x.ProjectId).HasMaxLength(450);
+        b.Property(x => x.Title).HasMaxLength(200);
+        b.Property(x => x.Steps).HasMaxLength(4000);
+        b.Property(x => x.ExpectedResult).HasMaxLength(2000);
+        b.Property(x => x.CreatedByEmployeeId).HasMaxLength(450);
+        b.HasIndex(x => new { x.SourceId, x.RequirementId });
+    }
+}
+
+internal sealed class RequirementTestExecutionModel : IEntityTypeConfiguration<RequirementTestExecution>
+{
+    public void Configure(EntityTypeBuilder<RequirementTestExecution> b)
+    {
+        b.ToTable("RequirementTestExecutions");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).ValueGeneratedNever();
+        b.Property(x => x.Outcome).HasMaxLength(16);
+        b.Property(x => x.ObservedResult).HasMaxLength(2000);
+        b.Property(x => x.EvidenceNote).HasMaxLength(4000);
+        b.Property(x => x.RecordedByEmployeeId).HasMaxLength(450);
+        b.HasIndex(x => new { x.TestCaseId, x.Sequence }).IsUnique();
+    }
+}

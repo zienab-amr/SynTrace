@@ -1639,6 +1639,40 @@ namespace SynTrace.Infrastructure.Migrations
                     b.ToTable("JiraUsers");
                 });
 
+            modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.RequirementTestCase", b =>
+                {
+                    b.Property<Guid>("Id").HasColumnType("uniqueidentifier");
+                    b.Property<string>("CompanyId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("ProjectId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<Guid>("SourceId").HasColumnType("uniqueidentifier");
+                    b.Property<Guid>("RequirementId").HasColumnType("uniqueidentifier");
+                    b.Property<Guid>("EvidenceId").HasColumnType("uniqueidentifier");
+                    b.Property<int>("SourceVersion").HasColumnType("int");
+                    b.Property<string>("Title").IsRequired().HasMaxLength(200).HasColumnType("nvarchar(200)");
+                    b.Property<string>("Steps").IsRequired().HasMaxLength(4000).HasColumnType("nvarchar(4000)");
+                    b.Property<string>("ExpectedResult").IsRequired().HasMaxLength(2000).HasColumnType("nvarchar(2000)");
+                    b.Property<string>("CreatedByEmployeeId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
+                    b.HasKey("Id");
+                    b.HasIndex("SourceId", "RequirementId");
+                    b.ToTable("RequirementTestCases", (string)null);
+                });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.RequirementTestExecution", b =>
+                {
+                    b.Property<Guid>("Id").HasColumnType("uniqueidentifier");
+                    b.Property<Guid>("TestCaseId").HasColumnType("uniqueidentifier");
+                    b.Property<int>("Sequence").HasColumnType("int");
+                    b.Property<string>("Outcome").IsRequired().HasMaxLength(16).HasColumnType("nvarchar(16)");
+                    b.Property<string>("ObservedResult").IsRequired().HasMaxLength(2000).HasColumnType("nvarchar(2000)");
+                    b.Property<string>("EvidenceNote").IsRequired().HasMaxLength(4000).HasColumnType("nvarchar(4000)");
+                    b.Property<string>("RecordedByEmployeeId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<DateTime>("RecordedAtUtc").HasColumnType("datetime2");
+                    b.HasKey("Id");
+                    b.HasIndex("TestCaseId", "Sequence").IsUnique();
+                    b.ToTable("RequirementTestExecutions", (string)null);
+                });
+
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.RequirementGitHubLink", b =>
                 {
                     b.Property<string>("Id").HasMaxLength(64).IsUnicode(false).HasColumnType("varchar(64)");

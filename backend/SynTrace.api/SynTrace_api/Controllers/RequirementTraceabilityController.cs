@@ -83,4 +83,30 @@ public sealed class RequirementTraceabilityController(RequirementTraceabilityRea
         await traceability.UnlinkGitHubAsync(projectId, requirementId, linkId, expectedEvidenceId, ct);
         return NoContent();
     }
+
+    [HttpGet("{requirementId:guid}/test-cases")]
+    public Task<RequirementTestCasesPageDTO> TestCases(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
+        [FromQuery, Range(1, 100)] int limit = 30, CancellationToken ct = default)
+        => traceability.ListTestCasesAsync(projectId, requirementId, offset, limit, ct);
+
+    [HttpPost("{requirementId:guid}/test-cases")]
+    public Task<RequirementTestCaseDTO> CreateTestCase(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromBody] CreateRequirementTestCaseRequest request, CancellationToken ct)
+        => traceability.CreateTestCaseAsync(projectId, requirementId, request, ct);
+
+    [HttpGet("{requirementId:guid}/test-cases/{testCaseId:guid}/executions")]
+    public Task<RequirementTestExecutionsPageDTO> TestExecutions(Guid requirementId, Guid testCaseId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
+        [FromQuery, Range(1, 100)] int limit = 30, CancellationToken ct = default)
+        => traceability.ListTestExecutionsAsync(projectId, requirementId, testCaseId, offset, limit, ct);
+
+    [HttpPost("{requirementId:guid}/test-cases/{testCaseId:guid}/executions")]
+    public Task<RequirementTestExecutionDTO> RecordTestExecution(Guid requirementId, Guid testCaseId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromBody] RecordRequirementTestExecutionRequest request, CancellationToken ct)
+        => traceability.RecordTestExecutionAsync(projectId, requirementId, testCaseId, request, ct);
 }
