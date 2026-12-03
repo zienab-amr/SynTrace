@@ -1,3 +1,6 @@
+import 'package:syntrace/core/cache/cache_authorization_fence.dart';
+import 'package:syntrace/core/permissions/project_permission_policy.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -22,6 +25,7 @@ class CreateProjectCubit extends Cubit<CreateProjectState> {
 
   final UserModel? _owner = CurrentUserService.instance.user;
   final int _generation = CacheSession.instance.generation;
+  final int _authorizationEpoch = CacheAuthorizationFence.instance.epoch;
 
   CancelToken? _clientsToken;
 
@@ -40,11 +44,14 @@ class CreateProjectCubit extends Cubit<CreateProjectState> {
 
     return !isClosed &&
         CacheSession.instance.generation == _generation &&
+        CacheAuthorizationFence.instance.epoch == _authorizationEpoch &&
         _owner != null &&
         _owner.tenantId?.isNotEmpty == true &&
         current?.id == _owner.id &&
         current?.tenantId == _owner.tenantId &&
-        current?.role == UserRole.admin;
+        ProjectPermissionPolicy.canCreateProject(
+          PermissionRuntime.instance.cubit.allows,
+        );
   }
 
   bool get _isLocked =>
@@ -146,7 +153,20 @@ class CreateProjectCubit extends Cubit<CreateProjectState> {
 
     final validClient = clients.any((client) => client.id == request.clientId);
 
-    if (!request.isValid || !validClient) {
+    if (!request.isValid ||
+        !validClient ||
+        (members.isNotEmpty &&
+            !ProjectPermissionPolicy.canSelectMembers(
+              PermissionRuntime.instance.cubit.allows,
+            )) ||
+        (githubRepositoryId != null &&
+            !ProjectPermissionPolicy.canMapGitHub(
+              PermissionRuntime.instance.cubit.allows,
+            )) ||
+        (jiraProjectId != null &&
+            !ProjectPermissionPolicy.canMapJira(
+              PermissionRuntime.instance.cubit.allows,
+            ))) {
       emit(
         CreateProjectState(
           status: CreateProjectStatus.failure,

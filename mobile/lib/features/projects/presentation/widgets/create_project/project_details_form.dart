@@ -15,7 +15,7 @@ class ProjectDetailsForm extends StatelessWidget {
   final String? selectedClientId;
   final ValueChanged<String?> onClientChanged;
 
-  final VoidCallback onCreateClient;
+  final VoidCallback? onCreateClient;
 
   final bool enabled;
 
@@ -90,7 +90,7 @@ class _ClientSelector extends StatelessWidget {
   final List<ProjectClientModel> clients;
   final String? selectedClientId;
   final ValueChanged<String?> onChanged;
-  final VoidCallback onCreateClient;
+  final VoidCallback? onCreateClient;
   final bool enabled;
 
   const _ClientSelector({
@@ -158,7 +158,7 @@ class _ClientSelector extends StatelessWidget {
 }
 
 class _EmptyClientsCard extends StatelessWidget {
-  final VoidCallback onCreateClient;
+  final VoidCallback? onCreateClient;
   final bool enabled;
 
   const _EmptyClientsCard({
