@@ -160,7 +160,7 @@ class AuthResponse extends Equatable {
 
       final name = (fallbackName != null && fallbackName.trim().isNotEmpty)
           ? fallbackName.trim()
-          : (claims['name'] as String? ?? _nameFromEmail(email));
+          : (claims['name'] as String? ?? 'User');
 
       return UserModel(
         id: userId,
@@ -174,16 +174,6 @@ class AuthResponse extends Equatable {
     } catch (_) {
       return null;
     }
-  }
-
-  String _nameFromEmail(String email) {
-    if (email.isEmpty) return 'User';
-    final prefix = email.split('@').first;
-    return prefix
-        .split(RegExp(r'[._-]'))
-        .where((part) => part.isNotEmpty)
-        .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
-        .join(' ');
   }
 
   @override
