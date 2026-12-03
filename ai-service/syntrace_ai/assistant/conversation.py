@@ -63,6 +63,10 @@ Rules:
 - When the user quoted parts of earlier answers ("QUOTED" below), words such as "this", "these", "ده",
   "دي", "the second one" refer to the quoted text first.
 - Keep the language and wording of the follow-up. Copy ticket keys and names exactly.
+- If the follow-up is a short reply (yes, ok, تمام, a choice) to a question the assistant asked at the end
+  of its last answer, return the request the user agreed to or chose, as one question. Keep the project,
+  sprint or ticket of the earlier question it follows ("summarize APIKIT", then "the open tickets of Ethan
+  Kim only?", "yes" -> "Show the open tickets of Ethan Kim in APIKIT").
 - Do not answer the question and do not add anything it does not ask.
 Return only the rewritten question."""
 
@@ -174,8 +178,22 @@ def from_history(pairs):
     return turns
 
 
+ASKED_CHARS = 300
+
+
+def _asked(answer, redact):
+    """The question the assistant ended its answer with ("Want me to list them?", "تقصد SYNT-2635؟"), keys
+    the asker may not see hidden; "" when it asked nothing. Without it a "yes" or "no" has nothing to answer."""
+    lines = [line.strip() for line in (answer or "").strip().splitlines() if line.strip()]
+    if not lines or not lines[-1].rstrip(" *_)").endswith(("?", "؟")):
+        return ""
+    last = re.split(r"(?<=[.!؟?])\s+(?=\S)", lines[-1])[-1]   # its last sentence only
+    return re.sub(ag.KEY_RE.pattern, redact, last, flags=re.IGNORECASE)[:ASKED_CHARS]
+
+
 def authorized_references(turns, ctx):
-    """Retain permitted references, not previous answer bodies."""
+    """Retain permitted references, not previous answer bodies: only the answer's ticket keys the asker
+    may still see, and the question it ended with, if any (SYNT-1232)."""
     projects = {
         str(p).upper() for p in ctx.allowed_projects
     }
@@ -210,10 +228,11 @@ def authorized_references(turns, ctx):
             flags=re.IGNORECASE,
         )
 
+        asked = _asked(answer, redact)
         safe.append((
             timestamp,
             safe_question,
-            ", ".join(visible),
+            "\n".join(part for part in (", ".join(visible), asked) if part),
             visible,
         ))
 
@@ -280,8 +299,15 @@ def stands_alone(question):
     return not _REFERS.search(_TIME.sub(" ", question))
 
 
-_YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|correct|right|exactly|"
-                  r"أيوه|ايوه|أيوة|ايوة|اه|آه|ايوا|أيوا|تمام|صح|بالظبط|بالضبط|aywa|aiwa|ah|ahh)[ .!؟?]*", re.I)
+_YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|correct|right|exactly|of course|go ahead|please do|do it|"
+                  r"أيوه|ايوه|أيوة|ايوة|اه|آه|ايوا|أيوا|تمام|صح|بالظبط|بالضبط|ماشي|طبعا|طبعًا|يلا|اكيد|أكيد|"
+                  r"aywa|aiwa|ah|ahh|tamam|mashy|mashi|akid|ok tamam)"
+                  r"(?:[ ,]+(?:please|thanks|it is|that'?s it|that one|that'?s right|exactly|do it|"
+                  r"هي دي|هو ده|قصدي كده|قصدي|بالظبط|من فضلك|لو سمحت|اعمل كده|يلا|hya di|howa da))?[ .!؟?]*", re.I)
+_NO = re.compile(r"(?:no|nope|nah|not really|no thanks|no thank you|not that one|wrong one|"
+                 r"لا|لأ|لاء|لا شكرا|لا شكرًا|لا مش دي|مش دي|مش ده|لا مش ده|مش عايز|مش محتاج|"
+                 r"la|la2|la2a|msh di|msh da)[ .!؟?]*", re.I)
+_SUGGESTED = re.compile(r"did you mean|do you mean|تقصد|قصدك", re.I)
 _UNAVAILABLE = "[unavailable ticket]"
 
 
@@ -300,6 +326,33 @@ def accepted_suggestion(question, turns):
     if len(typed) == 1:
         return re.sub(re.escape(typed[0]), keys[0], previous, count=1, flags=re.I)
     return None
+
+
+def asked_back(turns):
+    """The assistant's last answer ended with a question to the user ("Did you mean SYNT-2635?",
+    "Want me to list them?", "Which project, SYNT or SYNDATA?")."""
+    if not turns:
+        return False
+    lines = [line.strip() for line in (turns[-1][2] or "").strip().splitlines() if line.strip()]
+    return bool(lines) and lines[-1].rstrip(" *_)").endswith(("?", "؟"))
+
+
+def answers_last(question, turns):
+    """A short yes or no to the question the assistant asked last: a reply to it, never a new message
+    (the server answered "yes" after "تقصد SYNT-2635؟" with "Great! What do you need help with today?")."""
+    text = question.strip()
+    return asked_back(turns) and bool(_YES.fullmatch(text) or _NO.fullmatch(text))
+
+
+def declined(question, turns):
+    """The reply to a "no" to the assistant's last question, said by code; None for anything else."""
+    if not asked_back(turns) or not _NO.fullmatch(question.strip()):
+        return None
+    arabic = ag._is_arabic(question) or ag._is_arabic(turns[-1][2])
+    if _SUGGESTED.search(turns[-1][2]):
+        return ("تمام، اكتبلي رقم التذكرة اللي تقصدها." if arabic
+                else "OK. Which ticket do you mean? Send me its key.")
+    return "تمام." if arabic else "OK."
 
 
 def standalone(question, turns, complete=None):
@@ -347,10 +400,11 @@ def standalone(question, turns, complete=None):
     commit_keys = commit_followup_keys(question, turns)
     if len(commit_keys) == 1:
         return f"{question} ({commit_keys[0]})"
-    if stands_alone(question):   # before the intent check: no Ollama call either
+    reply = answers_last(question, turns)   # "yes" to the assistant's own question: never small talk
+    if not reply and stands_alone(question):   # before the intent check: no Ollama call either
         return question
     from syntrace_ai.assistant import intent
-    if intent.route(question) in ("chat", "thanks"):   # "شكرا" after a ticket question stays a thank-you
+    if not reply and intent.route(question) in ("chat", "thanks"):   # "شكرا" after a ticket question stays a thank-you
         return question
     history = history_text(question, turns)
     try:
@@ -363,7 +417,7 @@ def standalone(question, turns, complete=None):
         return _fallback(question, turns)
     # A project or name written in capitals stays exactly as the user wrote it (the lab saw DURACLOUD
     # rewritten as DURANLOUD): a rewrite that drops one is not trusted.
-    if any(word not in rewritten for word in _CAPS.findall(question)):
+    if not reply and any(word not in rewritten for word in _CAPS.findall(question)):
         return question
     # The model must not invent tickets: every key it writes was in the chat or the question.
     known = set(ag.KEY_RE.findall(question.upper()))

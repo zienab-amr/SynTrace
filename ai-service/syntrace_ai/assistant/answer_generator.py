@@ -1064,7 +1064,10 @@ def _ticket_field_answer(question, ctx):
                           r"TICKET(?:'s)? (?:jira )?status|status of TICKET|"
                           r"and what is its status now[?]? \(TICKET\)|والـ? ?status بتاعتها إيه دلوقتي[؟]? \(TICKET\)|"
                           r"(?:إيه )?حالة TICKET(?: إيه)?|TICKET حالتها إيه)", text, re.I)
-    owner = re.fullmatch(r"who is assigned to TICKET|مين المسؤول عن TICKET|مين المسند ليه TICKET", text, re.I)
+    owner = re.fullmatch(r"who(?:'s| is) assigned to (?:the )?(?:ticket )?TICKET|who (?:has|owns|is working on) (?:the )?(?:ticket )?TICKET|"
+                         r"who is the assignee of (?:the )?(?:ticket )?TICKET|TICKET(?:'s)? assignee|"
+                         r"مين (?:المسؤول عن|المسند ليه|معاه|ماسك|شغال على|بيشتغل على) (?:ال)?(?:ticket |تذكرة |التذكرة )?TICKET",
+                         text, re.I)
     latest = re.fullmatch(r"what is the jira status of TICKET and what was its (?:last|latest) commit|"
                           r"TICKET حالتها إيه في jira،? وإيه آخر commit اتعمل عليها", text, re.I)
     # "and the comments?" after a ticket answer arrives as "and the comments? (TICKET)": the comments are

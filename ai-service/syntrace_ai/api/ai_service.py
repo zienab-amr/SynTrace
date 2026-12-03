@@ -412,7 +412,13 @@ def _answer(request, correlation, deadline=None, background=False):
         turns = conversation.authorized_references(turns, ctx)
         from syntrace_ai.assistant import general
         if not (quoted_excerpts or request.added_to):
-            if not request.transcript:
+            # A "no" to the assistant's own last question is answered here; a "yes" or "تمام" to it is a
+            # reply, not small talk, so it goes on to be read with that question.
+            no_thanks = conversation.declined(question, turns)
+            if no_thanks:
+                return local_reply(no_thanks, "chat")
+            replying = conversation.answers_last(question, turns)
+            if not request.transcript and not replying:
                 social = general.social_reply(question, turns[-1][2] if turns else "")
                 if social:
                     return local_reply(social, "chat")
@@ -481,6 +487,12 @@ def _answer(request, correlation, deadline=None, background=False):
                                choices=[f"Commits for {key}" for key in commit_keys[:4]])
         if not request.added_to:
             asked = conversation.standalone(question, turns)
+            if asked.strip() == question.strip() and conversation.answers_last(question, turns):
+                # A "yes" the rewrite could not tie to what was offered: ask, rather than small talk.
+                return local_reply("مش متأكد تقصد أعمل إيه بالظبط، ممكن تكتب طلبك كامل؟" if _is_arabic(question)
+                                   or _is_arabic(turns[-1][2]) else
+                                   "I'm not sure what you'd like me to do. Could you write the full request?",
+                                   "clarification")
         result = _cached_answer(asked, ctx)
         cancel.check()   # cancelled while answering: this answer must not be returned or remembered
         try:
