@@ -33,6 +33,13 @@ namespace SynTrace.Infrastructure.Persistence.Context
             modelBuilder.ApplyConfigurationsFromAssembly(
                 typeof(SynTraceDbContext).Assembly);
 
+            modelBuilder.Entity<Company>(entity =>
+            {
+                entity.Property(c => c.OnboardingIndustry).HasMaxLength(120);
+                entity.Property(c => c.OnboardingTeamSize).HasMaxLength(32);
+                entity.Property(c => c.OnboardingOutcome).HasMaxLength(16);
+                entity.Property(c => c.OnboardingRevision).HasMaxLength(32);
+            });
             ConfigureRole(modelBuilder);
             ConfigureClient(modelBuilder);
             ConfigureProject(modelBuilder);

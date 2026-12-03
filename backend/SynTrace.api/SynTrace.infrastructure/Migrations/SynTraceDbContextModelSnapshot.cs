@@ -214,6 +214,31 @@ namespace SynTrace.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<int?>("OnboardingCurrentStep")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("OnboardingFinishedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("OnboardingIndustry")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("OnboardingOutcome")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("OnboardingRevision")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("OnboardingTeamSize")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTimeOffset?>("OnboardingUpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.HasKey("CompanyId");
 
                     b.ToTable("Companies");

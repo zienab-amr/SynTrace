@@ -101,6 +101,11 @@ public static class PermissionKeys
         public const string Read = "Dashboard.Read";
     }
 
+    public static class Onboarding
+    {
+        public const string Manage = "Onboarding.Manage";
+    }
+
     public static class Audit
     {
         public const string Read = "Audit.Read";
@@ -233,6 +238,9 @@ public static class PermissionCatalog
 
         new(PermissionKeys.Dashboard.Read, "Dashboard", "Read dashboard statistics", ClaimType,
             "View aggregated workspace statistics. Each metric also requires its underlying feature permission and authorized resource scope."),
+
+        new(PermissionKeys.Onboarding.Manage, "Onboarding", "Manage organization onboarding", ClaimType,
+            "Read and save company setup progress, view basic setup readiness, and complete or dismiss the company wizard. Does not grant employee creation, project creation, integration management or personal preference access."),
 
         new(PermissionKeys.Audit.Read, "Audit", "Read company audit history", ClaimType,
             "Inspect the security and authorization audit history available for your own company."),
