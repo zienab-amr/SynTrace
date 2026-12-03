@@ -39,16 +39,16 @@ class MeetingHeader extends StatelessWidget {
         children: [
           Text(
             details.title,
-            style: theme.textTheme.headlineSmall?.copyWith(
+            style: theme.textTheme.titleLarge?.copyWith(
               fontWeight: FontWeight.bold,
             ),
           ),
 
-          const SizedBox(height: 14),
+          const SizedBox(height: 8),
 
           MeetingStatusBadge(status: details.status),
 
-          const SizedBox(height: 20),
+          const SizedBox(height: 8),
 
           if (clientName != null)
             _buildInfoRow(
@@ -115,7 +115,7 @@ class MeetingHeader extends StatelessWidget {
     final theme = Theme.of(context);
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -146,7 +146,7 @@ class MeetingHeader extends StatelessWidget {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(10),
 
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,

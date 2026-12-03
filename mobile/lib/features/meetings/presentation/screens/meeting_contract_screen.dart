@@ -1,5 +1,9 @@
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
+import 'package:syntrace/core/permissions/permission_state.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
+
 import '../../data/models/knowledge_source_model.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -9,7 +13,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
-import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/features/projects/data/models/project_api_model.dart';
 import 'package:syntrace/features/projects/data/projects_repository.dart';
 
@@ -32,6 +35,7 @@ class MeetingContractScreen extends StatefulWidget {
     this.savedNote,
     this.repository,
     this.loadProjects,
+    this.access,
   }) : _page = _MeetingPage.projects,
        _initialProject = null;
 
@@ -39,6 +43,7 @@ class MeetingContractScreen extends StatefulWidget {
     this._page, {
     required this.repository,
     required this.loadProjects,
+    required this.access,
     this.initialMeetingId,
     String? project,
   }) : _initialProject = project,
@@ -52,6 +57,7 @@ class MeetingContractScreen extends StatefulWidget {
   final KnowledgeSourceDetails? savedNote;
   final MeetingContractRepository? repository;
   final Future<List<ProjectApiModel>> Function()? loadProjects;
+  final PermissionState? access;
 
   @override
   State<MeetingContractScreen> createState() => _MeetingContractScreenState();
@@ -126,8 +132,19 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     super.dispose();
   }
 
+  Widget _protected(Widget child) {
+    final access = widget.access;
+    return access == null
+        ? child
+        : PermissionDetailBoundary(access: access, child: child);
+  }
+
   Future<void> _load() => _perform(() async {
-    final permissions = await _api.permissions();
+    final permissions = (await _api.permissions()).toSet();
+    final access = widget.access;
+    if (access != null) {
+      permissions.removeWhere((key) => !access.allows(key));
+    }
     final needsProjects = {
       'Meetings.Create',
       'Meetings.ReadPending',
@@ -158,8 +175,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                           p.id == note.source.projectId),
                 )
                 .toList();
-      if (_projects.any((p) => p.id == widget._initialProject))
+      if (_projects.any((p) => p.id == widget._initialProject)) {
         _project = widget._initialProject;
+      }
       if (note != null && _projects.length == 1) _project = _projects.single.id;
     });
     if (_page == _MeetingPage.projects && _canRead && _projects.isNotEmpty) {
@@ -177,7 +195,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   });
 
   Future<void> _perform(Future<void> Function() action) async {
-    if (_busy) return;
+    if (_busy || (widget.access != null && widget.access!.snapshot == null)) {
+      return;
+    }
     _poll?.cancel();
     setState(() {
       _busy = true;
@@ -268,12 +288,15 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     final result = await Navigator.push<Map<String, dynamic>>(
       context,
       MaterialPageRoute(
-        builder: (_) => MeetingDocumentScreen(
-          repository: _api,
-          meetingId: id,
-          canEdit: canEdit,
-          canRewrite:
-              canEdit && (_permissions?.contains('Meetings.UseAgent') ?? false),
+        builder: (_) => _protected(
+          MeetingDocumentScreen(
+            repository: _api,
+            meetingId: id,
+            canEdit: canEdit,
+            canRewrite:
+                canEdit &&
+                (_permissions?.contains('Meetings.UseAgent') ?? false),
+          ),
         ),
       ),
     );
@@ -352,12 +375,15 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   Future<void> _navigate(_MeetingPage page, {String? meetingId}) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => MeetingContractScreen._page(
-          page,
-          repository: _api,
-          loadProjects: widget.loadProjects,
-          initialMeetingId: meetingId,
-          project: _listProject ?? _project,
+        builder: (_) => _protected(
+          MeetingContractScreen._page(
+            page,
+            repository: _api,
+            loadProjects: widget.loadProjects,
+            initialMeetingId: meetingId,
+            project: _listProject ?? _project,
+            access: widget.access,
+          ),
         ),
       ),
     );
@@ -524,7 +550,11 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                       Wrap(
                         spacing: 8,
                         children: [
-                          if (CurrentUserService.instance.user?.isAdmin == true)
+                          if (widget.access?.allows('Roles.Read') == true &&
+                              widget.access?.allows(
+                                    'Roles.ManagePermissions',
+                                  ) ==
+                                  true)
                             TextButton(
                               onPressed: _busy
                                   ? null
@@ -670,18 +700,21 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) => requirements
-            ? ProjectRequirementsScreen(
-                repository: _api,
-                projectKey: project,
-                projectName: _projectName(project),
-                canEdit: _can('Meetings.Edit'),
-              )
-            : OpenQuestionsScreen(
-                repository: _api,
-                projectKey: project,
-                projectName: _projectName(project),
-              ),
+        builder: (_) => _protected(
+          requirements
+              ? ProjectRequirementsScreen(
+                  repository: _api,
+                  projectKey: project,
+                  projectName: _projectName(project),
+                  canEdit: _can('Meetings.Edit'),
+                  access: widget.access,
+                )
+              : OpenQuestionsScreen(
+                  repository: _api,
+                  projectKey: project,
+                  projectName: _projectName(project),
+                ),
+        ),
       ),
     );
   }
@@ -690,16 +723,18 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     final sourceId = await Navigator.push<String>(
       context,
       MaterialPageRoute(
-        builder: (_) => LiveMeetingScreen(
-          repository: _api,
-          projects: [
-            for (final p in _projects)
-              if (_page != _MeetingPage.projects ||
-                  _listProject == null ||
-                  p.id == _listProject)
-                (key: p.id, name: p.name),
-          ],
-          canSendForReview: _canCreate,
+        builder: (_) => _protected(
+          LiveMeetingScreen(
+            repository: _api,
+            projects: [
+              for (final p in _projects)
+                if (_page != _MeetingPage.projects ||
+                    _listProject == null ||
+                    p.id == _listProject)
+                  (key: p.id, name: p.name),
+            ],
+            canSendForReview: _canCreate,
+          ),
         ),
       ),
     );
@@ -1011,8 +1046,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
             maxLength: 400000,
             decoration: const InputDecoration(
               labelText: 'Transcript or notes',
-              helperText:
-                  'Emails and detected sensitive numbers are masked before AI analysis.',
+              helperText: 'Emails and detected sensitive numbers are masked before AI analysis.',
               helperMaxLines: 3,
             ),
             validator: (value) => value?.trim().isNotEmpty == true
@@ -1233,8 +1267,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                     ),
                   ),
                 );
-                if (constraints.maxWidth < 760)
+                if (constraints.maxWidth < 760) {
                   return Column(children: [overview, cards]);
+                }
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1297,32 +1332,12 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                                   final id = draft['id'] as String;
                                   _approve.remove(id);
                                   _remove.remove(id);
-                                  if (selected)
+                                  if (selected) {
                                     (approve ? _approve : _remove).add(id);
+                                  }
                                 }),
                         ),
                     ],
-                  )
-                else if (status == 'approved' &&
-                    draft['status'] == 'pending' &&
-                    draft['id'] is String &&
-                    draft['stale'] != true &&
-                    item['needsReview'] != true &&
-                    _can('Meetings.ReadApproved') &&
-                    _can('Meetings.Approve'))
-                  OutlinedButton(
-                    onPressed: _busy
-                        ? null
-                        : () => _perform(() async {
-                            _show(
-                              await _api.approveDraft(
-                                id,
-                                draft['id'] as String,
-                              ),
-                              reset: true,
-                            );
-                          }),
-                    child: Text('Approve draft: ${draft['title']}'),
                   )
                 else if (_publishedKeys[draft['id']] case final key?)
                   SelectableText('Published to Jira: $key')

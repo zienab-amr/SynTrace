@@ -67,7 +67,9 @@ class _OpenQuestionsScreenState extends State<OpenQuestionsScreen> {
               TextButton(onPressed: _load, child: const Text('Retry')),
             ],
             if (questions != null && questions.isEmpty)
-              const Text('Every question from approved meetings has an answer.'),
+              const Text(
+                'Every question from approved meetings has an answer.',
+              ),
             if (questions != null && questions.isNotEmpty)
               Text(
                 '${questions.length} question${questions.length == 1 ? '' : 's'} to ask in the next meeting',

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:syntrace/features/chat/presentation/widgets/message_bubble.dart';
+
 import '../../../tool/meeting_preview.dart' as preview;
 
 void main() {
@@ -23,13 +24,36 @@ void main() {
       await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
       await tester.pumpAndSettle();
     }
-    final messages = tester
-        .widgetList<MessageBubble>(find.byType(MessageBubble))
-        .map((bubble) => bubble.message.content)
-        .toList();
-    expect(messages, hasLength(4));
-    expect(messages.last, contains('What is missing?'));
-    await tester.scrollUntilVisible(find.text('Meeting transcript'), -200, scrollable: find.byType(Scrollable).first);
+    // ListView lazily unmounts off-screen rows. Verify all four messages,
+    // including the original question, by their stable conversation keys.
+    final expected = <String>[
+      'What is missing?',
+      'Sample answer: Ask who owns acceptance criteria.',
+      'How do I ask that?',
+      'What is missing?',
+    ];
+    final scrollable = find.byType(Scrollable).first;
+    for (var i = 3; i >= 0; i--) {
+      final finder = find.byKey(ValueKey('$i'));
+      await tester.scrollUntilVisible(
+        finder,
+        i == 3 ? 150 : -150,
+        scrollable: scrollable,
+      );
+      expect(finder, findsOneWidget);
+      final bubble = tester.widget<MessageBubble>(finder);
+      expect(bubble.message.id, '$i');
+      expect(
+        bubble.message.content,
+        i == 3 ? contains(expected[i]) : equals(expected[i]),
+      );
+    }
+
+    await tester.scrollUntilVisible(
+      find.text('Meeting transcript'),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.tap(find.text('Meeting transcript'));
     await tester.pumpAndSettle();
     await tester.enterText(

@@ -34,7 +34,7 @@ class MeetingEvidenceSection extends StatelessWidget {
           ],
         ),
 
-        const SizedBox(height: 12),
+        const SizedBox(height: 8),
 
         if (details.isProcessing ||
             details.status == KnowledgeSourceStatus.extractionFailed ||
@@ -90,7 +90,7 @@ class MeetingEvidenceSection extends StatelessWidget {
                 'requirements or Jira drafts.',
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             _buildEvidenceGroup(
               context,
               KnowledgeEvidenceKind.openQuestion,
@@ -228,7 +228,7 @@ class MeetingEvidenceSection extends StatelessWidget {
           if (item.quote.trim().isNotEmpty)
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(10),
 
               decoration: BoxDecoration(
                 color: theme.colorScheme.surfaceContainerHighest.withValues(
@@ -404,7 +404,7 @@ class MeetingEvidenceSection extends StatelessWidget {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(10),
 
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,

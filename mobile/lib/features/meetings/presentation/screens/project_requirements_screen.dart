@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
+import 'package:syntrace/core/permissions/permission_state.dart';
 
 import '../../data/repositories/meeting_contract_repository.dart';
 import '../../data/repositories/meeting_notes_repository.dart';
@@ -16,12 +18,14 @@ class ProjectRequirementsScreen extends StatefulWidget {
     required this.projectKey,
     required this.projectName,
     required this.canEdit,
+    this.access,
   });
 
   final MeetingContractRepository repository;
   final String projectKey;
   final String projectName;
   final bool canEdit;
+  final PermissionState? access;
 
   @override
   State<ProjectRequirementsScreen> createState() =>
@@ -134,11 +138,17 @@ class _ProjectRequirementsScreenState extends State<ProjectRequirementsScreen> {
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute<void>(
-                builder: (_) => OpenQuestionsScreen(
-                  repository: widget.repository,
-                  projectKey: widget.projectKey,
-                  projectName: widget.projectName,
-                ),
+                builder: (_) {
+                  final child = OpenQuestionsScreen(
+                    repository: widget.repository,
+                    projectKey: widget.projectKey,
+                    projectName: widget.projectName,
+                  );
+                  final access = widget.access;
+                  return access == null
+                      ? child
+                      : PermissionDetailBoundary(access: access, child: child);
+                },
               ),
             ),
           ),
