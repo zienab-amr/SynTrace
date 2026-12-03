@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Options;
 using SynTrace.Application.Exceptions;
+using SynTrace.Api.Errors;
 using SynTrace.Infrastructure.Options;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -50,9 +51,9 @@ public sealed class AssistantController(IMediator mediator) : ControllerBase
         [FromServices] ILogger<AssistantController> logger, CancellationToken ct)
     {
         if (!options.Value.EnableAssistantStreaming)
-            return StatusCode(503, new { message = "Assistant streaming is unavailable." });
+            return Problem(statusCode: 503, title: "Assistant streaming is unavailable.");
         if (!Guid.TryParse(request.ClientMessageId, out _))
-            return BadRequest(new { message = "clientMessageId must be a UUID." });
+            return Problem(statusCode: 400, title: "clientMessageId must be a UUID.");
 
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         async Task SendAsync(string name, object value, CancellationToken token)
@@ -88,13 +89,21 @@ public sealed class AssistantController(IMediator mediator) : ControllerBase
         }
         catch (RequestFailureException ex) when (Response.HasStarted)
         {
-            await SendAsync("error", new { status = ex.StatusCode, message = ex.Message }, ct);
+            await SendAsync("error", new
+            {
+                status = ex.StatusCode, code = ApiProblems.Code(ex.StatusCode),
+                message = ex.Message, traceId = HttpContext.TraceIdentifier
+            }, ct);
         }
         catch (Exception ex) when (Response.HasStarted)
         {
             logger.LogWarning("Assistant stream failed ({ErrorType}).", ex.GetType().Name);
             if (!ct.IsCancellationRequested)
-                await SendAsync("error", new { status = 500, message = "Assistant stream failed." }, ct);
+                await SendAsync("error", new
+                {
+                    status = 500, code = ApiProblems.Code(500),
+                    message = "Assistant stream failed.", traceId = HttpContext.TraceIdentifier
+                }, ct);
         }
         return new EmptyResult();
     }

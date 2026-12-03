@@ -53,7 +53,8 @@ builder.Services.AddApplicationDI();
 builder.Services.AddInfrastructureDI(builder.Configuration);
 builder.Services.AddKnowledgeSources();
 builder.Services.AddControllers();
-builder.Services.AddProblemDetails();
+builder.Services.AddProblemDetails(options =>
+    options.CustomizeProblemDetails = context => ApiProblems.Enrich(context.HttpContext, context.ProblemDetails));
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
 builder.Services.AddScoped<AssistantProjectAccess>();
 builder.Services.AddHttpClient(AssistantClient.HttpClientName)
@@ -92,7 +93,7 @@ builder.Services.AddCors(options =>
         policy.AllowAnyOrigin()
               .AllowAnyMethod()
               .AllowAnyHeader()
-              .WithExposedHeaders(PermissionRefreshMiddleware.RefreshHeader);
+              .WithExposedHeaders(PermissionRefreshMiddleware.RefreshHeader, "Retry-After", ApiProblems.TraceHeader);
     });
     options.AddPolicy("ProjectStatusFrontend", policy =>
     {
@@ -120,6 +121,15 @@ builder.Services.AddOpenApi(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, ct) =>
+    {
+        var response = context.HttpContext.Response;
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+            response.Headers["Retry-After"] = Math.Max(1, (long)Math.Ceiling(retryAfter.TotalSeconds))
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (context.HttpContext.Request.Path.StartsWithSegments("/api") && !ct.IsCancellationRequested)
+            await ApiProblems.WriteAsync(context.HttpContext, 429, ct);
+    };
     options.AddPolicy("platform-login", context =>
         RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -150,6 +160,16 @@ if (!string.IsNullOrWhiteSpace(trustedProxy))
 // receive the same refresh and cache-control headers as middleware-generated responses.
 app.UseMiddleware<PermissionRefreshMiddleware>();
 app.UseExceptionHandler();
+// Fill only empty API error responses. Existing JSON contracts, redirects,
+// webhook acknowledgements, streaming responses and successful 204s stay intact.
+app.UseStatusCodePages(async status =>
+{
+    var http = status.HttpContext;
+    if (http.Request.Path.StartsWithSegments("/api") &&
+        !http.Request.Path.StartsWithSegments("/api/internal") &&
+        !http.RequestAborted.IsCancellationRequested)
+        await ApiProblems.WriteAsync(http, http.Response.StatusCode, http.RequestAborted);
+});
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
