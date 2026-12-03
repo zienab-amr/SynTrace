@@ -74,6 +74,7 @@ builder.Services.AddHostedService<CompaniesSnapshotHostedService>();
 builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
 builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
 builder.Services.AddScoped<SynTrace.Infrastructure.Services.Platform.PlatformOrganizationService>();
+builder.Services.AddSingleton<PlatformBrowserSessions>();
 builder.Services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, PlatformOperatorAuthenticationHandler>(
     PlatformOperatorAuthenticationHandler.SchemeName, _ => { });
 builder.Services.AddAuthorizationBuilder().AddPolicy(PlatformOperatorAuthenticationHandler.PolicyName, policy =>
@@ -119,6 +120,10 @@ builder.Services.AddOpenApi(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("platform-login", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1) }));
     options.AddPolicy("platform-admin", context =>
         RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

@@ -12,7 +12,7 @@ namespace SynTrace.Api.Authorization;
 // only its SHA-256 digest in trusted server config. Not a browser login scheme.
 public sealed class PlatformOperatorAuthenticationHandler(
     IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger,
-    UrlEncoder encoder, IConfiguration configuration)
+    UrlEncoder encoder, IConfiguration configuration, PlatformBrowserSessions browser)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     public const string SchemeName = "PlatformOperator";
@@ -22,6 +22,19 @@ public sealed class PlatformOperatorAuthenticationHandler(
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var values = Request.Headers.Authorization;
+        // Browser sessions are accepted only by this dedicated platform scheme.
+        // A normal employee bearer token cannot be combined with a platform cookie.
+        if (values.Count == 0)
+        {
+            var session = browser.Authenticate(Request);
+            if (session is null)
+                return Task.FromResult(AuthenticateResult.NoResult());
+            if (!PlatformBrowserSessions.IsSafeMethod(Request.Method) && !browser.IsTrustedMutation(Request))
+                return Failed();
+            var principal = new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(OperatorClaim, session.OperatorId)], SchemeName));
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, SchemeName)));
+        }
         if (values.Count != 1 || values[0] is not { } header ||
             !header.StartsWith("Platform ", StringComparison.Ordinal))
             return Task.FromResult(AuthenticateResult.NoResult());
