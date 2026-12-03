@@ -35,7 +35,8 @@ public sealed class AssistantConversationService(
         string question, string? conversationId, string? editedMessageId,
         string? appendToMessageId, string? clientMessageId,
         IReadOnlyList<string>? quotedExcerpts, CancellationToken ct,
-        string? transcript = null, string? meetingDate = null)
+        string? transcript = null, string? meetingDate = null,
+        Func<string, object, CancellationToken, Task>? stream = null)
     {
         transcript = string.IsNullOrWhiteSpace(transcript) ? null : transcript;
         if (transcript?.Length > MaxTranscriptLength)
@@ -339,17 +340,32 @@ public sealed class AssistantConversationService(
             // Do not dispatch context that became unauthorized during pending-turn registration.
             await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, linked.Token);
 
+            if (stream is not null)
+                await stream("started", new
+                {
+                    conversationId = chat.Id, messageId = root.ConversationMessageId,
+                    clientMessageId = root.ClientMessageId, correlationId = correlation
+                }, linked.Token);
+
             var dispatchedAt = DateTime.UtcNow;
             var result = await assistant.AskAsync(questions[^1], companyId, employeeId, access.Scope,
                 correlation, access.JiraAccountId, chat.Id, turns, questions.Take(questions.Count - 1).ToArray(),
                 quotes, clearAiMemory: turns.Length == 0, cancellationToken: linked.Token,
-                transcript: transcript, meetingDate: meetingDate);
+                transcript: transcript, meetingDate: meetingDate,
+                onDelta: stream is null ? null : async (text, deltaCt) =>
+                {
+                    deltaCt.ThrowIfCancellationRequested();
+                    await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, deltaCt);
+                    await stream("delta", new { correlationId = correlation, text }, deltaCt);
+                });
 
             // A 202 is a durable handoff. Finish registering it even if the app
             // disconnects after receiving the AI's acceptance. Never cancel accepted work
             // merely because the originating HTTP request was cancelled.
             if (result.IsWorking)
             {
+                if (stream is not null)
+                    throw new RequestFailureException(503, "The AI service did not provide a streaming response.");
                 using var handoff = CancellationTokenSource.CreateLinkedTokenSource(currentGenerationToken);
                 handoff.CancelAfter(TimeSpan.FromSeconds(10));
                 await pending!.Gate.WaitAsync(handoff.Token);
@@ -444,7 +460,10 @@ public sealed class AssistantConversationService(
             if (pending!.Cancelled && !ct.IsCancellationRequested)
                 return new AssistantAskResponseDTO(chat.Id, root.ConversationMessageId,
                     "cancelled", string.Empty, [], correlation);
-            // A disconnected browser or superseded append may still leave a pending turn.
+            // Streaming has no durable background handoff. Mark only the current
+            // disconnected generation failed; never overwrite a newer append.
+            if (stream is not null && !pending!.Cancelled)
+                await MarkFailedIfLatestAsync(pending, root, chat, correlation, revision);
             throw;
         }
         catch (ConversationConcurrencyException)
@@ -454,11 +473,20 @@ public sealed class AssistantConversationService(
         }
         catch (RequestFailureException)
         {
+            if (stream is not null)
+                await assistant.CancelAsync(correlation, CancellationToken.None);
             // Do not overwrite a newer append's record when our AI attempt fails.
             await MarkFailedIfLatestAsync(pending!, root, chat, correlation, revision);
             if (pending!.Cancelled && !ct.IsCancellationRequested)
                 return new AssistantAskResponseDTO(chat.Id, root.ConversationMessageId,
                     "cancelled", string.Empty, [], correlation);
+            throw;
+        }
+        catch (Exception) when (stream is not null)
+        {
+            await assistant.CancelAsync(correlation, CancellationToken.None);
+            if (!pending!.Cancelled)
+                await MarkFailedIfLatestAsync(pending, root, chat, correlation, revision);
             throw;
         }
     }

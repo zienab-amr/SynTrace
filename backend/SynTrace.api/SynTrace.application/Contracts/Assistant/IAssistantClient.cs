@@ -87,7 +87,8 @@ public interface IAssistantClient
         bool clearAiMemory,
         CancellationToken cancellationToken,
         string? transcript = null,
-        string? meetingDate = null);
+        string? meetingDate = null,
+        Func<string, CancellationToken, Task>? onDelta = null);
 
     Task<AssistantResult> PollAsync(string correlationId, string companyId, string employeeId,
         CancellationToken cancellationToken);

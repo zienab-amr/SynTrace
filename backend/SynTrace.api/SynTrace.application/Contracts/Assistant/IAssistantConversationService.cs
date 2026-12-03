@@ -8,5 +8,6 @@ public interface IAssistantConversationService
         string question, string? conversationId, string? editedMessageId,
         string? appendToMessageId, string? clientMessageId,
         IReadOnlyList<string>? quotedExcerpts, CancellationToken cancellationToken,
-        string? transcript = null, string? meetingDate = null);
+        string? transcript = null, string? meetingDate = null,
+        Func<string, object, CancellationToken, Task>? stream = null);
 }

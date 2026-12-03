@@ -1,5 +1,10 @@
 using System.ComponentModel.DataAnnotations;
 using MediatR;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Options;
+using SynTrace.Application.Exceptions;
+using SynTrace.Infrastructure.Options;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -35,6 +40,63 @@ public sealed class AssistantController(IMediator mediator) : ControllerBase
     {
         var result = await mediator.Send(request, ct);
         return result.Status == "working" ? Accepted(result) : Ok(result);
+    }
+
+    [HasPermission(PermissionKeys.Assistant.Use)]
+    [HttpPost("ask/stream")]
+    [EnableRateLimiting(RateLimitPolicy)]
+    public async Task<IActionResult> AskStream([FromBody] AskAssistantCommand request,
+        [FromServices] IOptions<AiServiceOptions> options,
+        [FromServices] ILogger<AssistantController> logger, CancellationToken ct)
+    {
+        if (!options.Value.EnableAssistantStreaming)
+            return StatusCode(503, new { message = "Assistant streaming is unavailable." });
+        if (!Guid.TryParse(request.ClientMessageId, out _))
+            return BadRequest(new { message = "clientMessageId must be a UUID." });
+
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        async Task SendAsync(string name, object value, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Response.HasStarted)
+            {
+                Response.ContentType = "text/event-stream";
+                Response.Headers["Cache-Control"] = "no-store, no-transform";
+                Response.Headers["X-Accel-Buffering"] = "no";
+                HttpContext.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+            }
+            await Response.WriteAsync($"event: {name}\ndata: {JsonSerializer.Serialize(value, json)}\n\n", token);
+            await Response.Body.FlushAsync(token);
+        }
+
+        try
+        {
+            var result = await mediator.Send(request with { Stream = SendAsync }, ct);
+            if (result.Status == "cancelled")
+                await SendAsync("cancelled", result, ct);
+            else
+            {
+                // Final citations are enriched and authorization-checked by the
+                // same persisted lifecycle used by the existing JSON endpoint.
+                await SendAsync("completed", result, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (Response.HasStarted)
+        {
+            await SendAsync("cancelled", new { status = "cancelled" }, ct);
+        }
+        catch (RequestFailureException ex) when (Response.HasStarted)
+        {
+            await SendAsync("error", new { status = ex.StatusCode, message = ex.Message }, ct);
+        }
+        catch (Exception ex) when (Response.HasStarted)
+        {
+            logger.LogWarning("Assistant stream failed ({ErrorType}).", ex.GetType().Name);
+            if (!ct.IsCancellationRequested)
+                await SendAsync("error", new { status = 500, message = "Assistant stream failed." }, ct);
+        }
+        return new EmptyResult();
     }
 
     // The client UUID is available before the first ask response, even in a new chat.

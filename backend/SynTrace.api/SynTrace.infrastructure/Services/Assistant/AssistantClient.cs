@@ -40,7 +40,8 @@ public sealed class AssistantClient : IAssistantClient
         bool clearAiMemory,
         CancellationToken cancellationToken,
         string? transcript = null,
-        string? meetingDate = null)
+        string? meetingDate = null,
+        Func<string, CancellationToken, Task>? onDelta = null)
     {
         if (string.IsNullOrWhiteSpace(_options.BaseUrl) || string.IsNullOrWhiteSpace(_options.ApiKey))
         {
@@ -63,7 +64,7 @@ public sealed class AssistantClient : IAssistantClient
 
         var payload = new Dictionary<string, object>
         {
-            ["background"] = true,
+            ["background"] = onDelta is null,
             ["question"] = question,
             ["companyId"] = companyId,
             ["employeeId"] = employeeId,
@@ -96,12 +97,17 @@ public sealed class AssistantClient : IAssistantClient
         if (_options.EnableSynTraceProjectScope || _options.EnableMeetingContract)
             payload["allowedSynTraceProjectIds"] = scope.SynTraceProjectIds;
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/ask")
+        if (onDelta is not null && !_options.EnableAssistantStreaming)
+            return new(null, AssistantFailure.Misconfigured);
+        var endpoint = onDelta is null ? "ask" : "ask/stream";
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/{endpoint}")
         {
             Content = JsonContent.Create(payload)
         };
         request.Headers.Add("X-Internal-Api-Key", _options.ApiKey);
         request.Headers.Add("X-Correlation-Id", correlationId);
+        if (onDelta is not null)
+            request.Headers.Accept.ParseAdd("text/event-stream");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_options.TimeoutSeconds, 1, 180)));
@@ -110,7 +116,13 @@ public sealed class AssistantClient : IAssistantClient
         {
             var client = _httpClientFactory.CreateClient(HttpClientName);
             client.Timeout = Timeout.InfiniteTimeSpan;   // the linked token above is the only timeout
-            using var response = await client.SendAsync(request, timeout.Token);
+            using var response = await client.SendAsync(request, onDelta is null
+                ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+
+            if (onDelta is not null && response.StatusCode == HttpStatusCode.OK)
+                return await ReadStreamingAnswerAsync(response, correlationId, onDelta, timeout.Token);
+            if (onDelta is not null && response.StatusCode == HttpStatusCode.Accepted)
+                return new(null, AssistantFailure.Unavailable);
 
             if (response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Accepted)
                 return await ReadAnswerAsync(response, correlationId, timeout.Token);
@@ -145,6 +157,76 @@ public sealed class AssistantClient : IAssistantClient
                 ex.GetType().Name, correlationId);
             return new(null, AssistantFailure.Unavailable);
         }
+    }
+
+    // Internal SSE v1: one JSON data line per event, explicit correlation on
+    // every event. No replay, synthetic chunks, or fallback to a full JSON response.
+    private static async Task<AssistantResult> ReadStreamingAnswerAsync(HttpResponseMessage response,
+        string correlationId, Func<string, CancellationToken, Task> onDelta, CancellationToken ct)
+    {
+        if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream",
+                StringComparison.OrdinalIgnoreCase))
+            return new(null, AssistantFailure.Unavailable);
+
+        await using var body = await response.Content.ReadAsStreamAsync(ct);
+        using var reader = new StreamReader(body);
+        var collected = new System.Text.StringBuilder();
+        var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        string? eventName = null, data = null;
+        bool started = false;
+        int events = 0;
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            if (line.Length > 1_000_000)
+                return new(null, AssistantFailure.Unavailable);
+            if (line.StartsWith(':')) continue; // heartbeat
+            if (line.StartsWith("event:", StringComparison.Ordinal) && eventName is null)
+                eventName = line[6..].Trim();
+            else if (line.StartsWith("data:", StringComparison.Ordinal) && data is null)
+                data = line[5..].TrimStart();
+            else if (line.Length == 0)
+            {
+                if (eventName is null && data is null) continue;
+                if (eventName is null || data is null || ++events > 100_000)
+                    return new(null, AssistantFailure.Unavailable);
+                using var json = JsonDocument.Parse(data);
+                var value = json.RootElement;
+                if (value.ValueKind != JsonValueKind.Object ||
+                    !value.TryGetProperty("correlationId", out var id) ||
+                    id.ValueKind != JsonValueKind.String || id.GetString() != correlationId)
+                    return new(null, AssistantFailure.Unavailable);
+
+                if (eventName == "started" && !started)
+                    started = true;
+                else if (eventName == "delta" && started &&
+                    value.TryGetProperty("text", out var token) && token.ValueKind == JsonValueKind.String)
+                {
+                    var text = token.GetString()!;
+                    if (text.Length == 0 || text.Length > 16_384 || collected.Length + text.Length > 500_000)
+                        return new(null, AssistantFailure.Unavailable);
+                    collected.Append(text);
+                    await onDelta(text, ct);
+                }
+                else if (eventName == "completed" && started)
+                {
+                    var answer = value.Deserialize<AssistantAnswer>(jsonOptions);
+                    if (answer is null || answer.Answer is null ||
+                        !string.Equals(answer.Answer, collected.ToString(), StringComparison.Ordinal))
+                        return new(null, AssistantFailure.Unavailable);
+                    return new(answer, AssistantFailure.None);
+                }
+                else if (eventName == "cancelled")
+                    return new(null, AssistantFailure.Cancelled);
+                else if (eventName == "error")
+                    return new(null, AssistantFailure.Unavailable);
+                else
+                    return new(null, AssistantFailure.Unavailable);
+                eventName = data = null;
+            }
+            else
+                return new(null, AssistantFailure.Unavailable);
+        }
+        return new(null, AssistantFailure.Unavailable); // truncated stream
     }
 
     private static async Task<AssistantResult> ReadAnswerAsync(HttpResponseMessage response,

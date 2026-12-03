@@ -10,5 +10,7 @@ public sealed class AiServiceOptions
     // Enable only after the AI service implements the new permissions/scope contract.
     public bool EnableMeetingContract { get; set; }
     public int MeetingHistoryCount { get; set; } = 20;
+    // Enable only after the internal AI SSE contract is deployed and verified.
+    public bool EnableAssistantStreaming { get; set; }
     public int TimeoutSeconds { get; set; } = 90;
 }
