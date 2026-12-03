@@ -3,7 +3,11 @@ using SynTrace.Application.Contracts.Assistant;
 namespace SynTrace.Application.DTOs.Responses;
 
 public sealed record ConversationSummaryDTO(
-    string Id, string Title, DateTime CreatedAt, DateTime UpdatedAt, string? Preview = null);
+    string Id, string Title, DateTime CreatedAt, DateTime UpdatedAt, string? Preview = null)
+{
+    public DateTimeOffset? PinnedAt { get; init; }
+    public bool IsPinned => PinnedAt.HasValue;
+}
 
 public sealed record ConversationMessageDTO(
     string Id, string Question, string Answer, string Status,

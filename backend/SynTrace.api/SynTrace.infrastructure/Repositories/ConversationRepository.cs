@@ -1,5 +1,10 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using SynTrace.Application.Contracts;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Application.Exceptions;
+using SynTrace.Infrastructure.Services.Authorization;
 using SynTrace.Application.Contracts.Repositories;
 using SynTrace.Domain.Entities;
 using SynTrace.Infrastructure.Persistence.Context;
@@ -7,7 +12,8 @@ using SynTrace.Infrastructure.Persistence.Context;
 namespace SynTrace.Infrastructure.Repositories;
 
 public sealed class ConversationRepository(
-    SynTraceDbContext db, ICurrentEmployee employee, ICurrentTenant tenant) : IConversationRepository
+    SynTraceDbContext db, ICurrentEmployee employee, ICurrentTenant tenant,
+    EmployeePermissionReader permissions) : IConversationRepository
 {
     public Task AddConversationAsync(Conversation conversation, CancellationToken ct)
         => db.Conversations.AddAsync(conversation, ct).AsTask();
@@ -21,7 +27,8 @@ public sealed class ConversationRepository(
     public Task<List<Conversation>> GetEmployeeConversationsAsync(CancellationToken ct)
         => db.Conversations.AsNoTracking()
             .Where(c => c.CompanyId == tenant.CompanyId && c.EmployeeId == employee.EmployeeId)
-            .OrderByDescending(c => c.UpdatedAt).ThenByDescending(c => c.Id)
+            .OrderByDescending(c => c.PinnedAt != null).ThenByDescending(c => c.PinnedAt)
+            .ThenByDescending(c => c.UpdatedAt).ThenByDescending(c => c.Id)
             .ToListAsync(ct);
 
     public async Task<Dictionary<string, ConversationPreview>> GetEmployeeConversationPreviewsAsync(CancellationToken ct)
@@ -137,6 +144,41 @@ public sealed class ConversationRepository(
             .ExecuteUpdateAsync(u => u.SetProperty(c => c.Title, title)
                 .SetProperty(c => c.TitleAuthorizationFingerprint, authorizationFingerprint), ct);
         return changed == 1;
+    }
+
+    public async Task<bool> SetPinnedAsync(string conversationId, bool isPinned, CancellationToken ct)
+    {
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var companyId = tenant.CompanyId;
+            var employeeId = employee.EmployeeId;
+            var authority = await permissions.LoadAsync(companyId, employeeId, ct);
+            if (authority is null || !authority.Allows(PermissionKeys.Assistant.ReadHistory))
+                throw new RequestFailureException(403, "Conversation history access is restricted.");
+
+            var owned = db.Conversations.Where(c => c.Id == conversationId &&
+                c.CompanyId == companyId && c.EmployeeId == employeeId);
+            if (!await owned.AnyAsync(ct))
+                return false;
+
+            // A repeated request changes neither PinnedAt nor the rowversion. Updates
+            // touch only the pin column, preserving titles, messages and last activity.
+            var needsChange = isPinned ? owned.Where(c => c.PinnedAt == null)
+                : owned.Where(c => c.PinnedAt != null);
+            DateTimeOffset? pinnedAt = isPinned ? DateTimeOffset.UtcNow : null;
+            await needsChange.ExecuteUpdateAsync(u => u.SetProperty(c => c.PinnedAt, pinnedAt), ct);
+            await tx.CommitAsync(ct);
+            return true;
+        }
+        catch (SqlException ex) when (ex.Number == 1205)
+        {
+            throw new RequestFailureException(409, "The conversation changed. Refresh and retry.");
+        }
+        catch (DbUpdateException ex) when (ex.GetBaseException() is SqlException { Number: 1205 })
+        {
+            throw new RequestFailureException(409, "The conversation changed. Refresh and retry.");
+        }
     }
 
     public async Task<bool> RemoveConversationAsync(string conversationId, CancellationToken ct)

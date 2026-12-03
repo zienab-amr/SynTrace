@@ -29,7 +29,10 @@ public sealed class ConversationService(IConversationRepository repository, IUni
                 question.Length > 100 ? question[..100] : question;
             var answer = AssistantHistoryAuthorization.TryRead(preview?.AnswerMetadata, fingerprint, out _)
                 ? preview?.Answer : null;
-            return new ConversationSummaryDTO(c.Id, title, c.CreatedAt, c.UpdatedAt, answer);
+            return new ConversationSummaryDTO(c.Id, title, c.CreatedAt, c.UpdatedAt, answer)
+            {
+                PinnedAt = c.PinnedAt
+            };
         }).ToList();
     }
 
@@ -81,6 +84,17 @@ public sealed class ConversationService(IConversationRepository repository, IUni
             }, ct);
         if (!committed)
             throw new RequestFailureException(403, "Authorization changed. Refresh and retry.");
+    }
+
+    public async Task SetPinnedAsync(string conversationId, bool isPinned, CancellationToken ct)
+    {
+        if (!Guid.TryParse(conversationId, out var id))
+            throw new RequestFailureException(400, "A valid conversation ID is required.");
+
+        // Pinning is owner-only metadata; it neither reveals nor changes protected
+        // titles/messages. The repository revalidates ReadHistory in the write transaction.
+        if (!await repository.SetPinnedAsync(id.ToString("D"), isPinned, ct))
+            throw new RequestFailureException(404, "Conversation not found.");
     }
 
     public async Task DeleteConversationAsync(string conversationId, CancellationToken ct)

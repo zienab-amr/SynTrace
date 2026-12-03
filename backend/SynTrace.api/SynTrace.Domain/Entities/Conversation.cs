@@ -17,6 +17,9 @@ namespace SynTrace.Domain.Entities
         // the authorization context in which the owner saved them.
         public string? TitleAuthorizationFingerprint { get; set; }
 
+        // Null means unpinned; derive IsPinned rather than storing a second flag.
+        public DateTimeOffset? PinnedAt { get; set; }
+
         public long NextSequenceNumber { get; set; } = 1;
 
         public byte[] RowVersion { get; set; } = null!;

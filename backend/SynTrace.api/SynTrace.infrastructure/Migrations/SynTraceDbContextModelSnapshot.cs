@@ -239,6 +239,9 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<long>("NextSequenceNumber")
                         .HasColumnType("bigint");
 
+                    b.Property<DateTimeOffset?>("PinnedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
                         .IsRequired()

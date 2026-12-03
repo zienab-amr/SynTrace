@@ -25,5 +25,6 @@ public interface IConversationRepository
         string correlationId, CancellationToken ct);
     void RemoveMessages(IEnumerable<ConversationMessage> messages);
     Task<bool> RenameConversationAsync(string conversationId, string title, string authorizationFingerprint, CancellationToken ct);
+    Task<bool> SetPinnedAsync(string conversationId, bool isPinned, CancellationToken ct);
     Task<bool> RemoveConversationAsync(string conversationId, CancellationToken ct);
 }

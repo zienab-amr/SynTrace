@@ -14,6 +14,7 @@ using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Features.Assistant.Commands.AskAssistant;
 using SynTrace.Application.Features.Assistant.Commands.DeleteConversation;
 using SynTrace.Application.Features.Assistant.Commands.RenameConversation;
+using SynTrace.Application.Features.Assistant.Commands.SetConversationPinned;
 using SynTrace.Application.Features.Assistant.Queries.GetConversationMessages;
 using SynTrace.Application.Features.Assistant.Queries.GetConversations;
 
@@ -106,6 +107,19 @@ public sealed class AssistantController(IMediator mediator) : ControllerBase
         [FromBody] RenameConversationRequest request, CancellationToken ct)
     {
         await mediator.Send(new RenameConversationCommand(id, request.Title), ct);
+        return NoContent();
+    }
+
+    public sealed record SetConversationPinnedRequest([Required] bool? IsPinned);
+
+    [HasPermission(PermissionKeys.Assistant.ReadHistory)]
+    [HttpPut("conversations/{id}/pin")]
+    public async Task<IActionResult> SetConversationPinned(string id,
+        [FromBody] SetConversationPinnedRequest request, CancellationToken ct)
+    {
+        if (request.IsPinned is not bool isPinned)
+            return BadRequest(new { message = "isPinned is required." });
+        await mediator.Send(new SetConversationPinnedCommand(id, isPinned), ct);
         return NoContent();
     }
 
