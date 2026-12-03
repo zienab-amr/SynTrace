@@ -7,7 +7,7 @@ namespace SynTrace.Application.Contracts.Authorization;
 public static class DefaultRolePermissions
 {
     private static readonly IReadOnlyList<string> AdministratorDefaults =
-        Array.AsReadOnly(PermissionCatalog.All.Where(p => !p.RequiresCompanyAdmin)
+        Array.AsReadOnly(PermissionCatalog.All
             .Select(p => p.Key).OrderBy(p => p, StringComparer.Ordinal).ToArray());
 
     // Only a freshly created company's first administrator is seeded automatically.

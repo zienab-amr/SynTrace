@@ -67,11 +67,9 @@ builder.Services.AddHostedService<ProjectStatusNotifier>();
 builder.Services.AddHostedService<PendingAssistantCleanupHostedService>();
 builder.Services.AddHostedService<AssistantBackgroundNotifier>();
 builder.Services.AddHostedService<CompaniesSnapshotHostedService>();
-builder.Services.AddScoped<IAuthorizationHandler, CurrentCompanyAdminHandler>();
 builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
 builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
-builder.Services.AddAuthorizationBuilder().AddPolicy(CurrentCompanyAdminHandler.Policy, policy =>
-    policy.RequireAuthenticatedUser().AddRequirements(new CurrentCompanyAdminRequirement()));
+builder.Services.AddAuthorizationBuilder();
 
 var frontendOrigins = builder.Configuration.GetSection("Cors:FrontendOrigins").Get<string[]>() ?? [];
 builder.Services.AddCors(options =>

@@ -155,7 +155,7 @@ public sealed class GitHubOAuthService(
 
     public async Task<GitHubCompanyStatus> CompanyStatusAsync(CancellationToken ct)
     {
-        await EnsureActorAsync(tenant.CompanyId, employee.EmployeeId, OAuthStatePurpose.Company, ct);
+        await EnsureLinkGrantAsync(tenant.CompanyId, employee.EmployeeId, OAuthStatePurpose.Company, ct);
         var connection = await db.Set<GitHubConnection>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.CompanyId == tenant.CompanyId, ct);
         return new GitHubCompanyStatus(connection is { IsActive: true, IsSuspended: false },
@@ -168,7 +168,7 @@ public sealed class GitHubOAuthService(
 
     public async Task<GitHubEmployeeStatus> EmployeeStatusAsync(CancellationToken ct)
     {
-        await EnsureActorAsync(tenant.CompanyId, employee.EmployeeId, OAuthStatePurpose.Employee, ct);
+        await EnsureLinkGrantAsync(tenant.CompanyId, employee.EmployeeId, OAuthStatePurpose.Employee, ct);
         var link = await db.Set<GitHubEmployeeIdentity>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.CompanyId == tenant.CompanyId && x.EmployeeId == employee.EmployeeId, ct);
         return new GitHubEmployeeStatus(link is not null, link?.GitHubUserId, link?.GitHubLogin);
@@ -178,7 +178,7 @@ public sealed class GitHubOAuthService(
     {
         var company = tenant.CompanyId;
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        await EnsureActorAsync(company, employee.EmployeeId, OAuthStatePurpose.Company, ct);
+        await EnsureLinkGrantAsync(company, employee.EmployeeId, OAuthStatePurpose.Company, ct);
         var connection = await db.Set<GitHubConnection>().SingleOrDefaultAsync(x => x.CompanyId == company, ct);
         var now = DateTime.UtcNow;
         // A confirmation opened before disconnect must not silently reconnect the company.
@@ -204,7 +204,7 @@ public sealed class GitHubOAuthService(
     {
         var company = tenant.CompanyId;
         var actor = employee.EmployeeId;
-        await EnsureActorAsync(company, actor, OAuthStatePurpose.Employee, ct);
+        await EnsureLinkGrantAsync(company, actor, OAuthStatePurpose.Employee, ct);
         await db.Set<GitHubEmployeeIdentity>()
             .Where(x => x.CompanyId == company && x.EmployeeId == actor).ExecuteDeleteAsync(ct);
     }
@@ -212,7 +212,7 @@ public sealed class GitHubOAuthService(
     public async Task<IReadOnlyList<GitHubRepositoryOption>> RepositoriesAsync(CancellationToken ct)
     {
         var company = tenant.CompanyId;
-        await EnsureActorAsync(company, employee.EmployeeId, OAuthStatePurpose.Company, ct);
+        await EnsureOperationGrantAsync(company, employee.EmployeeId, PermissionKeys.GitHub.ManageBindings, ct);
         var connection = await GetConnectionAsync(company, ct);
         var providerToken = await github.GetInstallationTokenAsync(connection.InstallationId, null, ct);
         var repositories = await github.ListRepositoriesAsync("/installation/repositories", providerToken, ct);
@@ -258,7 +258,7 @@ public sealed class GitHubOAuthService(
             throw new GitHubIntegrationException("A valid repository ID is required.", 400);
         var company = tenant.CompanyId;
         var actor = employee.EmployeeId;
-        await EnsureActorAsync(company, actor, OAuthStatePurpose.Company, ct);
+        await EnsureOperationGrantAsync(company, actor, PermissionKeys.GitHub.ManageBindings, ct);
         if (await access.ReadProjectAsync(company, actor, projectId, ct) is null)
             throw new GitHubIntegrationException("Project was not found.", 404);
 
@@ -272,7 +272,7 @@ public sealed class GitHubOAuthService(
 
         await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
         {
-            await EnsureActorAsync(company, actor, OAuthStatePurpose.Company, ct);
+            await EnsureOperationGrantAsync(company, actor, PermissionKeys.GitHub.ManageBindings, ct);
             var current = await GetConnectionAsync(company, ct);
             if (current.InstallationId != connection.InstallationId)
                 throw new GitHubIntegrationException("The GitHub connection changed. Select the repository again.", 409);
@@ -309,12 +309,12 @@ public sealed class GitHubOAuthService(
     public async Task UnmapRepositoryAsync(string projectId, CancellationToken ct)
     {
         var company = tenant.CompanyId;
-        await EnsureActorAsync(company, employee.EmployeeId, OAuthStatePurpose.Company, ct);
+        await EnsureOperationGrantAsync(company, employee.EmployeeId, PermissionKeys.GitHub.ManageBindings, ct);
         if (await access.ReadProjectAsync(company, employee.EmployeeId, projectId, ct) is null)
             throw new GitHubIntegrationException("Project was not found.", 404);
 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        await EnsureActorAsync(company, employee.EmployeeId, OAuthStatePurpose.Company, ct);
+        await EnsureOperationGrantAsync(company, employee.EmployeeId, PermissionKeys.GitHub.ManageBindings, ct);
         await GitHubRevocation.RevokeAsync(db, db.Set<GitHubRepositoryBinding>()
             .Where(x => x.CompanyId == company && x.ProjectId == projectId && x.IsActive), ct);
         await transaction.CommitAsync(ct);
@@ -323,7 +323,9 @@ public sealed class GitHubOAuthService(
     public async Task RequestProjectSyncAsync(string projectId, CancellationToken ct)
     {
         var company = tenant.CompanyId;
-        await EnsureActorAsync(company, employee.EmployeeId, OAuthStatePurpose.Company, ct);
+        await EnsureOperationGrantAsync(company, employee.EmployeeId, PermissionKeys.GitHub.Sync, ct);
+        if (await access.ReadProjectAsync(company, employee.EmployeeId, projectId, ct) is null)
+            throw new GitHubIntegrationException("Project was not found.", 404);
         var binding = await db.Set<GitHubRepositoryBinding>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.CompanyId == company && x.ProjectId == projectId && x.IsActive, ct)
             ?? throw new GitHubIntegrationException("No active GitHub repository is mapped to this project.", 404);
@@ -441,13 +443,11 @@ public sealed class GitHubOAuthService(
             throw new GitHubIntegrationException("You do not have permission to make this GitHub connection.", 403);
     }
 
-    private async Task EnsureActorAsync(string company, string actor, OAuthStatePurpose purpose, CancellationToken ct)
+    private async Task EnsureOperationGrantAsync(string company, string actor, string permission, CancellationToken ct)
     {
-        var allowed = purpose == OAuthStatePurpose.Company
-            ? await access.IsCompanyAdminAsync(company, actor, ct)
-            : await db.Employees.AnyAsync(x => x.Id == actor && x.CompanyId == company, ct);
-        if (!allowed)
-            throw new GitHubIntegrationException("You do not have permission to make this GitHub connection.", 403);
+        var snapshot = await permissionReader.LoadAsync(company, actor, ct);
+        if (snapshot is null || !snapshot.Allows(permission))
+            throw new GitHubIntegrationException("The required GitHub permission is missing.", 403);
     }
 
     private async Task<GitHubConnection> GetConnectionAsync(string company, CancellationToken ct) =>

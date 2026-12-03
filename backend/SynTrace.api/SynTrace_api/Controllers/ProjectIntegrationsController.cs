@@ -29,9 +29,9 @@ public sealed class ProjectIntegrationsController(
     {
         var companyId = tenant.CompanyId;
         var employeeId = employee.EmployeeId;
-        var isAdmin = await access.IsCompanyAdminAsync(companyId, employeeId, ct);
+        var allProjects = await access.CanAccessAllProjectsAsync(companyId, employeeId, ct);
         var projects = await db.Projects.AsNoTracking().Where(x => x.CompanyId == companyId &&
-                (isAdmin || x.EmployeeProjects.Any(p => p.CompanyId == companyId && p.EmployeeId == employeeId)))
+                (allProjects || x.EmployeeProjects.Any(p => p.CompanyId == companyId && p.EmployeeId == employeeId)))
             .OrderBy(x => x.ProjectName).ThenBy(x => x.ProjectId).Skip(offset).Take(100)
             .Select(x => new { x.ProjectId, x.ProjectName, x.ClientId, x.Description, x.JiraProjectId,
                 status = x.ProjectStatus }).ToListAsync(ct);
@@ -57,7 +57,7 @@ public sealed class ProjectIntegrationsController(
 
         // A delegated creator must not create a project that they cannot access.
         // Keep existing admin behavior and create the membership atomically with the project.
-        if (!await access.IsCompanyAdminAsync(companyId, employee.EmployeeId, ct))
+        if (!await access.CanAccessAllProjectsAsync(companyId, employee.EmployeeId, ct))
         {
             db.EmployeeProjects.Add(new EmployeeProject
             {
@@ -90,9 +90,9 @@ public sealed class ProjectIntegrationsController(
         if (name.Length == 0)
             return BadRequest(new { message = "A project name is required." });
         var employeeId = employee.EmployeeId;
-        var isAdmin = await access.IsCompanyAdminAsync(companyId, employeeId, ct);
+        var allProjects = await access.CanAccessAllProjectsAsync(companyId, employeeId, ct);
         var updated = await db.Projects.Where(x => x.CompanyId == companyId && x.ProjectId == projectId &&
-                (isAdmin || x.EmployeeProjects.Any(m => m.CompanyId == companyId && m.EmployeeId == employeeId)))
+                (allProjects || x.EmployeeProjects.Any(m => m.CompanyId == companyId && m.EmployeeId == employeeId)))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.ProjectName, name)
                 .SetProperty(x => x.Description, request.Description)
                 .SetProperty(x => x.ProjectStatus, request.Status), ct);
@@ -122,7 +122,10 @@ public sealed class ProjectIntegrationsController(
         if (request.JiraProjectId is not null && !await HasJiraConnectionAsync(companyId, ct))
             return Conflict(new { message = "Connect the company to Jira first." });
 
-        var updated = await db.Projects.Where(x => x.ProjectId == projectId && x.CompanyId == companyId)
+        var allProjects = await access.CanAccessAllProjectsAsync(companyId, employee.EmployeeId, ct);
+        var employeeId = employee.EmployeeId;
+        var updated = await db.Projects.Where(x => x.ProjectId == projectId && x.CompanyId == companyId &&
+                (allProjects || x.EmployeeProjects.Any(m => m.CompanyId == companyId && m.EmployeeId == employeeId)))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.JiraProjectId, request.JiraProjectId), ct);
         return updated == 0 ? NotFound() : NoContent();
     }
@@ -177,8 +180,9 @@ public sealed class ProjectIntegrationsController(
         try
         {
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            if (!await access.IsCompanyAdminAsync(companyId, employee.EmployeeId, ct))
-                throw new RequestFailureException(403, "A current company administrator is required.");
+            await access.RequirePermissionAsync(companyId, employee.EmployeeId, PermissionKeys.Projects.ManageMembers, ct);
+            if (await access.ReadProjectAsync(companyId, employee.EmployeeId, projectId, ct) is null)
+                return NotFound();
 
             if (!await db.Projects.AnyAsync(x => x.ProjectId == projectId && x.CompanyId == companyId, ct)
                 || !await db.Employees.AnyAsync(x => x.Id == employeeId && x.CompanyId == companyId, ct))

@@ -35,7 +35,7 @@ public sealed class KnowledgeSourceService(
 
     private sealed record KindGrants(bool Create, bool ReadPending, bool ReadApproved, bool Edit, bool Approve, bool Delete);
 
-    private sealed record Actor(string Company, string Employee, bool Admin, bool CanAccessUnlinkedKnowledge,
+    private sealed record Actor(string Company, string Employee, bool AllProjects, bool CanAccessUnlinkedKnowledge,
         EffectivePermissionSnapshot Permissions)
     {
         public KindGrants Grants(KnowledgeSourceKind kind) => kind switch
@@ -170,7 +170,7 @@ public sealed class KnowledgeSourceService(
             .Where(x => x.CompanyId == actor.Company && x.EmployeeId == actor.Employee);
         var clients = db.Clients.AsNoTracking().Where(c => c.CompanyId == actor.Company);
         var scopedProjects = db.Projects.AsNoTracking().Where(p => p.CompanyId == actor.Company &&
-            (actor.Admin || memberships.Any(m => m.ProjectId == p.ProjectId)));
+            (actor.AllProjects || memberships.Any(m => m.ProjectId == p.ProjectId)));
 
         // Choose exactly one visible version per source before pagination. An explicit
         // Published filter selects the approved version even when a newer draft exists.
@@ -578,9 +578,9 @@ public sealed class KnowledgeSourceService(
         // The client model has company ownership, not per-employee client assignments.
         // This explicit tenant-wide scope grant replaces the former PO/PM-name rule.
         // Scope alone grants no ability to create, read, edit, approve or withdraw a source.
-        var canAccessUnlinkedKnowledge = snapshot.IsCompanyAdmin ||
-            snapshot.Allows(PermissionKeys.Clients.AccessUnlinkedKnowledge);
-        return new Actor(company, actor, snapshot.IsCompanyAdmin, canAccessUnlinkedKnowledge, snapshot);
+        var canAccessUnlinkedKnowledge = snapshot.Allows(PermissionKeys.Clients.AccessUnlinkedKnowledge);
+        return new Actor(company, actor, snapshot.Allows(PermissionKeys.Projects.AccessAll),
+            canAccessUnlinkedKnowledge, snapshot);
     }
 
     private async Task EnsureScopeAsync(Actor actor, string clientId, string? projectId, CancellationToken ct)

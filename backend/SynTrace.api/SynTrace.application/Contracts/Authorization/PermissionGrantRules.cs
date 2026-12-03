@@ -2,57 +2,28 @@ using System.Collections.Frozen;
 
 namespace SynTrace.Application.Contracts.Authorization;
 
-// These rules evaluate grants already loaded for the current authenticated employee and company.
-// They do not authenticate requests or establish tenant, project, or resource ownership.
+// Only persisted, recognized grants confer authority. Role names are never business permissions.
 public static class PermissionGrantRules
 {
-    public static bool IsAssignable(string? key) =>
-        PermissionCatalog.Find(key) is { RequiresCompanyAdmin: false };
+    public static bool IsAssignable(string? key) => PermissionCatalog.IsKnown(key);
 
     public static bool IsValidStoredGrant(string? claimType, string? key) =>
-        PermissionCatalog.Find(key) is { RequiresCompanyAdmin: false } definition
-        && string.Equals(definition.ClaimType, claimType, StringComparison.Ordinal);
+        PermissionCatalog.Find(key) is { } definition &&
+        string.Equals(definition.ClaimType, claimType, StringComparison.Ordinal);
 
-    // Reserved operations require independently verified current company-admin authority.
-    // Non-reserved operations (including meeting actions) require an explicit role grant,
-    // even for an administrator. The rollout must preserve existing legitimate grants.
+    // The bool is retained for source compatibility; the role name does not grant permissions.
     public static IReadOnlySet<string> ResolveEffectiveGrants(
-        bool isCurrentCompanyAdmin,
-        IEnumerable<(string? ClaimType, string? Key)> roleClaims)
+        bool isCurrentCompanyAdmin, IEnumerable<(string? ClaimType, string? Key)> roleClaims)
     {
         ArgumentNullException.ThrowIfNull(roleClaims);
-        var grants = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var (claimType, key) in roleClaims)
-        {
-            if (IsValidStoredGrant(claimType, key))
-                grants.Add(key!);
-        }
-
-        if (isCurrentCompanyAdmin)
-        {
-            foreach (var definition in PermissionCatalog.All)
-            {
-                if (definition.RequiresCompanyAdmin)
-                    grants.Add(definition.Key);
-            }
-        }
-
-        return grants.ToFrozenSet(StringComparer.Ordinal);
+        return roleClaims.Where(c => IsValidStoredGrant(c.ClaimType, c.Key))
+            .Select(c => c.Key!).ToFrozenSet(StringComparer.Ordinal);
     }
 
-    // Only user-permission policies use this evaluator. Public auth endpoints, signed webhooks,
-    // OAuth callbacks and internal service-key endpoints keep their own authentication rules.
-    public static bool Allows(
-        string? key, bool isCurrentCompanyAdmin, IReadOnlySet<string> effectiveGrants)
-    {
-        ArgumentNullException.ThrowIfNull(effectiveGrants);
-        var definition = PermissionCatalog.Find(key);
-        if (definition is null)
-            return false;
+    public static bool Allows(string? key, bool isCurrentCompanyAdmin, IReadOnlySet<string> effectiveGrants) =>
+        PermissionCatalog.IsKnown(key) && effectiveGrants.Contains(key!);
 
-        return definition.RequiresCompanyAdmin
-            ? isCurrentCompanyAdmin
-            : effectiveGrants.Contains(definition.Key);
-    }
+    // Delegation is an explicit high-trust permission, not an implicit role-name bypass.
+    public static bool CanDelegate(EffectivePermissionSnapshot actor, IEnumerable<string> keys) =>
+        actor.Allows(PermissionKeys.Roles.DelegateAll) || keys.All(actor.Allows);
 }

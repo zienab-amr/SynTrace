@@ -64,9 +64,9 @@ public sealed class RolePermissionService(
         foreach (var key in permissions)
         {
             var definition = PermissionCatalog.Find(key);
-            if (definition is null || definition.RequiresCompanyAdmin ||
+            if (definition is null ||
                 (module is not null && !string.Equals(definition.Module, module, StringComparison.Ordinal)))
-                throw new RequestFailureException(400, "Unknown, reserved or out-of-module permission.");
+                throw new RequestFailureException(400, "Unknown or out-of-module permission.");
             if (!requested.Add(key))
                 throw new RequestFailureException(400, "Duplicate permission.");
         }
@@ -80,6 +80,22 @@ public sealed class RolePermissionService(
                     (c.ClaimType == PermissionCatalog.ClaimType || c.ClaimType == MeetingPermission.ClaimType))
                 .OrderBy(c => c.Id).ToListAsync(ct);
             var before = CreateSnapshot(role, current.Select(c => new StoredPermissionClaim(c.Id, c.ClaimType, c.ClaimValue)));
+            var actorSnapshot = await access.RequirePermissionAsync(role.CompanyId, actor.EmployeeId,
+                PermissionKeys.Roles.ManagePermissions, ct);
+            var next = before.Permissions.Where(key => module is not null &&
+                    !string.Equals(PermissionCatalog.Find(key)!.Module, module, StringComparison.Ordinal))
+                .Concat(requested).ToHashSet(StringComparer.Ordinal);
+            var changedKeys = before.Permissions.Except(next, StringComparer.Ordinal)
+                .Concat(next.Except(before.Permissions, StringComparer.Ordinal));
+            if (!PermissionGrantRules.CanDelegate(actorSnapshot, changedKeys))
+                throw new RequestFailureException(403, "You cannot change grants outside your delegation authority.");
+
+            // The original administrator role is a recovery anchor, not a business authorization rule.
+            // Never remove its ability to restore and assign organization permissions.
+            if (role.NormalizedName == "ADMIN" && !new[] { PermissionKeys.Roles.ManagePermissions,
+                    PermissionKeys.Roles.DelegateAll, PermissionKeys.Roles.Create,
+                    PermissionKeys.Employees.Create, PermissionKeys.Employees.AssignRoles }.All(next.Contains))
+                throw new RequestFailureException(409, "The recovery role must retain organization access recovery permissions.");
             if (revision is not null && !string.Equals(before.Revision, revision, StringComparison.Ordinal))
                 throw new RequestFailureException(409, "Role permissions changed; refresh and retry.");
 
@@ -151,8 +167,7 @@ public sealed class RolePermissionService(
     private async Task<Role> RequireRoleAsync(string roleId, CancellationToken ct)
     {
         var companyId = tenant.CompanyId;
-        if (!await access.IsCompanyAdminAsync(companyId, actor.EmployeeId, ct))
-            throw new RequestFailureException(403, "A current company administrator is required.");
+        await access.RequirePermissionAsync(companyId, actor.EmployeeId, PermissionKeys.Roles.ManagePermissions, ct);
 
         var role = await db.Roles.AsNoTracking()
             .SingleOrDefaultAsync(r => r.CompanyId == companyId && r.Id == roleId, ct);

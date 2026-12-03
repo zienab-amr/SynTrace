@@ -23,6 +23,7 @@ public static class PermissionKeys
         public const string Update = "Roles.Update";
         public const string Delete = "Roles.Delete";
         public const string ManagePermissions = "Roles.ManagePermissions";
+        public const string DelegateAll = "Roles.DelegateAll";
     }
 
     public static class Clients
@@ -39,6 +40,7 @@ public static class PermissionKeys
         public const string Create = "Projects.Create";
         public const string Update = "Projects.Update";
         public const string ManageMembers = "Projects.ManageMembers";
+        public const string AccessAll = "Projects.AccessAll";
     }
 
     public static class Documentation
@@ -103,31 +105,34 @@ public static class PermissionCatalog
     // New non-meeting grants use this claim type; the resolver must match both key and claim type.
     public const string ClaimType = "syntrace:permission";
 
-    // RequiresCompanyAdmin marks security administration that is not delegated by a role grant.
-    // Resource scope and existing authorization checks remain independent of this catalog.
+    // All organization permissions are delegatable. RequiresCompanyAdmin remains false
+    // for legacy clients; feature grants and project scope are independent.
     public static IReadOnlyList<PermissionDefinition> All { get; } =
         Array.AsReadOnly<PermissionDefinition>([
         new(PermissionKeys.Employees.Read, "Employees", "Read employees", ClaimType,
             "List and view employee profiles within your own company, including their assigned roles."),
         new(PermissionKeys.Employees.Create, "Employees", "Create employees", ClaimType,
-            "Create employee accounts in your company and assign their initial organization roles. Requires current company administrator authority.", RequiresCompanyAdmin: true),
+            "Create employee accounts in your company and assign their initial organization roles."),
         new(PermissionKeys.Employees.Update, "Employees", "Update employees", ClaimType,
-            "Update other employee profiles in your company. Editing your own profile is available through the separate self-profile endpoint.", RequiresCompanyAdmin: true),
+            "Update other employee profiles in your company. Editing your own profile is available through the separate self-profile endpoint."),
         new(PermissionKeys.Employees.Delete, "Employees", "Delete employees", ClaimType,
-            "Delete employee accounts in your company when their dependent records permit it. The company must retain at least one administrator.", RequiresCompanyAdmin: true),
+            "Delete employee accounts in your company when their dependent records permit it. The company must retain at least one administrator."),
         new(PermissionKeys.Employees.AssignRoles, "Employees", "Manage employee role assignments", ClaimType,
-            "View and change employee role assignments within your company, subject to current administrator authority and last-administrator safeguards.", RequiresCompanyAdmin: true),
+            "View and change employee role assignments within your company, subject to delegation and last-administrator safeguards."),
 
         new(PermissionKeys.Roles.Read, "Roles", "Read company roles", ClaimType,
-            "List and inspect the roles defined within your company.", RequiresCompanyAdmin: true),
+            "List and inspect the roles defined within your company."),
         new(PermissionKeys.Roles.Create, "Roles", "Create roles", ClaimType,
-            "Create new company-specific roles. Role creation does not automatically grant permissions.", RequiresCompanyAdmin: true),
+            "Create new company-specific roles. Role creation does not automatically grant permissions."),
         new(PermissionKeys.Roles.Update, "Roles", "Update roles", ClaimType,
-            "Update existing company roles, subject to protections for the reserved administrator role.", RequiresCompanyAdmin: true),
+            "Update existing company roles, subject to protections for the reserved administrator role."),
         new(PermissionKeys.Roles.Delete, "Roles", "Delete roles", ClaimType,
-            "Delete company roles subject to the reserved administrator and assigned-role safeguards.", RequiresCompanyAdmin: true),
+            "Delete company roles subject to the reserved administrator and assigned-role safeguards."),
         new(PermissionKeys.Roles.ManagePermissions, "Roles", "Manage role permissions", ClaimType,
-            "Read the permission catalog and role grants, review suggested defaults, and replace assignable grants using the current revision. Reserved administrator permissions cannot be delegated.", RequiresCompanyAdmin: true),
+            "Read the permission catalog and role grants, review suggested defaults, and replace assignable grants using the current revision. Grant changes beyond your own permissions require Roles.DelegateAll."),
+
+        new(PermissionKeys.Roles.DelegateAll, "Roles", "Delegate any organization permission", ClaimType,
+            "High-trust delegation authority. Together with the relevant role management or assignment permission, permits granting or assigning permissions you do not personally hold. Grant only to trusted organization security managers."),
 
         new(PermissionKeys.Clients.Read, "Clients", "Read clients", ClaimType,
             "List and view client records within the company according to existing client and resource access rules."),
@@ -146,7 +151,10 @@ public static class PermissionCatalog
         new(PermissionKeys.Projects.Update, "Projects", "Update projects", ClaimType,
             "Change the name, description and status of a project you are authorized to access."),
         new(PermissionKeys.Projects.ManageMembers, "Projects", "Manage project members", ClaimType,
-            "Add, remove or change project memberships for employees in your company. Requires current company administrator authority.", RequiresCompanyAdmin: true),
+            "Add, remove or change project memberships for employees in your company."),
+
+        new(PermissionKeys.Projects.AccessAll, "Projects", "Access all organization projects", ClaimType,
+            "Extends project scope to every project in your company, including synced Jira projects not yet mapped to SynTrace. Separate operation and source permissions are still required."),
 
         new(PermissionKeys.Documentation.Create, "Documentation", "Create documentation sources", ClaimType,
             "Submit documentation as text or supported files for an authorized client or project and initiate its processing."),
@@ -177,28 +185,28 @@ public static class PermissionCatalog
         new(PermissionKeys.Jira.Read, "Jira", "Read authorized Jira information", ClaimType,
             "Read Jira information available through authorized project mappings, including assistant Jira context and permitted ticket references in GitHub activity. Does not grant Jira write access."),
         new(PermissionKeys.Jira.ManageCompanyConnection, "Jira", "Manage the company Jira connection", ClaimType,
-            "Connect, select or disconnect the company Jira integration using authorized OAuth flows.", RequiresCompanyAdmin: true),
+            "Connect, select or disconnect the company Jira integration using authorized OAuth flows."),
         new(PermissionKeys.Jira.ConnectPersonal, "Jira", "Connect own Jira account", ClaimType,
             "Connect your own Jira identity to your employee account on the company's connected Jira site."),
         new(PermissionKeys.Jira.Sync, "Jira", "Synchronize company Jira data", ClaimType,
-            "Start company Jira synchronization, view synchronization status and request webhook re-registration.", RequiresCompanyAdmin: true),
+            "Start company Jira synchronization, view synchronization status and request webhook re-registration."),
         new(PermissionKeys.Jira.ManageWebhooks, "Jira", "Manage company Jira webhooks", ClaimType,
-            "Configure and inspect the company Jira administrator webhook integration.", RequiresCompanyAdmin: true),
+            "Configure and inspect the company Jira administrator webhook integration."),
         new(PermissionKeys.Jira.ManageProjectMapping, "Jira", "Manage project Jira mapping", ClaimType,
-            "List available Jira projects and map or unmap them to projects within your company.", RequiresCompanyAdmin: true),
+            "List available Jira projects and map or unmap them to projects within your company."),
 
         new(PermissionKeys.GitHub.ReadActivity, "GitHub", "Read repository status, commits and pull requests", ClaimType,
             "Read repository status, synchronized commits and pull requests for authorized active repository bindings. Does not grant code-reading access."),
         new(PermissionKeys.GitHub.ReadCode, "GitHub", "Read authorized repository code", ClaimType,
             "Allow the assistant to use authorized indexed repository code within active project bindings. Does not grant GitHub activity access or repository administration."),
         new(PermissionKeys.GitHub.ManageCompanyConnection, "GitHub", "Manage the company GitHub connection", ClaimType,
-            "Connect, authorize, inspect or disconnect the company's GitHub App installation.", RequiresCompanyAdmin: true),
+            "Connect, authorize, inspect or disconnect the company's GitHub App installation."),
         new(PermissionKeys.GitHub.ConnectPersonal, "GitHub", "Connect own GitHub account", ClaimType,
             "Connect your own GitHub identity to your employee account using the personal OAuth flow."),
         new(PermissionKeys.GitHub.ManageBindings, "GitHub", "Manage repository bindings", ClaimType,
-            "List available repositories and map or unmap repository bindings for projects within your company.", RequiresCompanyAdmin: true),
+            "List available repositories and map or unmap repository bindings for projects within your company."),
         new(PermissionKeys.GitHub.Sync, "GitHub", "Synchronize bound repositories", ClaimType,
-            "Request synchronization of an authorized bound repository within your company.", RequiresCompanyAdmin: true),
+            "Request synchronization of an authorized bound repository within your company."),
 
         new(PermissionKeys.Assistant.Use, "Assistant", "Ask the assistant", ClaimType,
             "Submit questions to the assistant. Projects.Read and the relevant source permissions and resource scopes are also required."),
@@ -208,7 +216,7 @@ public static class PermissionCatalog
             "Delete your own saved conversations. Does not grant access to other employees' conversation history."),
 
         new(PermissionKeys.Audit.Read, "Audit", "Read company audit history", ClaimType,
-            "Inspect the security and authorization audit history available for your own company.", RequiresCompanyAdmin: true),
+            "Inspect the security and authorization audit history available for your own company."),
 
         new(MeetingPermission.ReadApproved, "Meetings", "Read approved meetings", MeetingPermission.ClaimType,
             "Read approved meetings and their requirements or open questions within your authorized scope."),
