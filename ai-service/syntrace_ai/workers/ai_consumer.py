@@ -13,12 +13,13 @@ import json
 from syntrace_ai.assistant import cache_version
 import logging
 import os
+import re
 import signal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pika
 from dotenv import load_dotenv
@@ -251,7 +252,7 @@ class EventProcessor:
                 tenant, kind = event.get("companyId"), event.get("eventType")
             except (ValueError, AttributeError):
                 tenant = kind = None
-            if tenant and kind != "FieldCatalog":
+            if tenant and kind not in ("FieldCatalog",) + COMPANY_EVENTS:
                 cache_version.bump(tenant, self.session_factory)
         return decision
 
@@ -268,6 +269,10 @@ class EventProcessor:
             return Decision("dead", "companyId and eventType are required")
         if kind == "CompanyDisconnected":
             return self._guard(lambda: self._disconnect(tenant))
+        if kind == "CompanyDeleted":
+            return self._guard(lambda: self._delete_company(tenant))
+        if kind == "CompaniesSnapshot":
+            return self._companies_snapshot(event)
         if not site:
             return Decision("dead", "cloudId is required (schemaVersion 2)")
         if kind == "FieldCatalog":
@@ -338,12 +343,71 @@ class EventProcessor:
                 "c.names = $names, c.updated_at = $now", uid=f"{tenant}:site:{site}:priority-catalog",
                 t=tenant, s=site, names=names[:100], now=datetime.now(timezone.utc).isoformat()))
 
+    def _delete_company(self, tenant):
+        """The company was deleted in SynTrace: all of its graph goes, meetings, knowledge and GitHub included."""
+        while True:
+            with self.session_factory() as session:
+                if not session.execute_write(lambda tx: ingest.delete_tenant(tx, tenant)):
+                    break
+        self.catalog.forget(tenant)
+
+    def _companies_snapshot(self, event):
+        """The backend's full list of companies (sent when it starts and once a day): the graph of every
+        company not in it is deleted, for a company removed without CompanyDeleted (a database reset).
+        A company whose data changed here after the list was made is spared (the list could predate it)."""
+        payload = event.get("payload") or {}
+        ids = payload.get("companyIds")
+        if payload.get("complete") is not True or not isinstance(ids, list) \
+                or not all(isinstance(i, str) and i.strip() for i in ids):
+            return Decision("dead", "CompaniesSnapshot needs payload.companyIds (strings) and complete: true")
+        made = _parse_time(payload.get("generatedAtUtc") or event.get("receivedAtUtc"))
+        if made is None:
+            return Decision("dead", "CompaniesSnapshot needs payload.generatedAtUtc")
+        if datetime.now(timezone.utc) - made > SNAPSHOT_MAX_AGE:
+            log.warning("companies snapshot from %s is too old: ignored", made.isoformat())
+            return Decision("ack")
+        keep = {i.strip() for i in ids}
+
+        def sweep():
+            with self.session_factory() as session:
+                found = session.execute_read(lambda tx: ingest.tenants_in_graph(tx))
+            for tenant in sorted(set(found) - keep):
+                with self.session_factory() as session:
+                    row = session.execute_read(lambda tx: tx.run(cache_version.CHANGED, tenant=tenant).single())
+                changed = _parse_time(row["at"]) if row else None
+                if changed is not None and changed > made:
+                    log.warning("company %s changed after the snapshot: kept", tenant)
+                    continue
+                log.warning("company %s is not in the backend any more: deleting its graph", tenant)
+                self._delete_company(tenant)
+        return self._guard(sweep)
+
     def _disconnect(self, tenant):
         while True:
             with self.session_factory() as session:
                 if not session.execute_write(lambda tx: ingest.delete_tenant(tx, tenant, keep_labels=ingest.MEETING_LABELS)):
                     break
         self.catalog.forget(tenant)
+
+
+# CompanyDeleted removes the company and CompaniesSnapshot is about all companies: no cache bump after them
+COMPANY_EVENTS = ("CompanyDeleted", "CompaniesSnapshot")
+# a snapshot read long after it was made (a backlog) may miss companies created since: it is skipped
+SNAPSHOT_MAX_AGE = timedelta(minutes=int(os.getenv("AI_COMPANIES_SNAPSHOT_MAX_AGE_MINUTES", "30")))
+
+
+def _parse_time(value):
+    """An ISO time (Z or offset; Neo4j's toString(datetime) included) -> aware datetime, or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    text = re.sub(r"\[[^\]]*\]$", "", text)   # Neo4j may add a zone name: 2026-12-03T10:00:00Z[UTC]
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text)   # Python takes at most microseconds
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def _is_retryable(exc):

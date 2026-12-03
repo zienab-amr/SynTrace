@@ -1138,6 +1138,11 @@ def delete_tenant(tx, tenant_id, limit=1000, keep_labels=()):
                   "DETACH DELETE n RETURN count(*) AS n", t=tenant_id, limit=limit, keep=list(keep_labels)).single()["n"]
 
 
+def tenants_in_graph(tx):
+    """Every company id that owns at least one node (the snapshot sweep compares them with the backend's)."""
+    return [r["t"] for r in tx.run("MATCH (n) WHERE n.tenant_id IS NOT NULL RETURN DISTINCT n.tenant_id AS t")]
+
+
 def upsert_project(tx, project, tenant_id, site_id=None):
     p = normalize_project(project, tenant_id, site_id)
     site = p["props"]["jira_site_id"]
