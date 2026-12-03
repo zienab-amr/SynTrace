@@ -1,54 +1,55 @@
 import 'package:flutter/material.dart';
-
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 
 class DashboardHeader extends StatelessWidget {
   final String name;
   final String? companyName;
-
   const DashboardHeader({super.key, required this.name, this.companyName});
-
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final text = context.appText;
-
-    final firstName = name.trim().split(RegExp(r'\s+')).first;
-
+    final displayName = name.trim();
     final company = companyName?.trim();
-
+    final compact = MediaQuery.sizeOf(context).width <= 760;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'YOUR ENGINEERING HUB',
+          'COMPANY WORKSPACE / OVERVIEW',
           style: text.labelSmall?.copyWith(
-            fontSize: 9,
-            letterSpacing: 1.6,
-            fontWeight: FontWeight.w600,
+            fontSize: 10,
+            letterSpacing: 1.1,
             color: colors.textSecondary,
           ),
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: compact ? 3 : 6),
         Text(
-          company != null && company.isNotEmpty ? company : 'Dashboard',
-          style: text.headlineSmall?.copyWith(
-            fontSize: 25,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.9,
+          displayName.isEmpty ? 'Welcome back' : 'Welcome back, $displayName',
+          style: text.headlineLarge?.copyWith(
+            fontSize: compact ? 21 : 32,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -1,
             color: colors.textPrimary,
           ),
         ),
-        if (firstName.isNotEmpty) ...[
+        if (company != null && company.isNotEmpty) ...[
           const SizedBox(height: 4),
           Text(
-            'Welcome back, $firstName.',
-            style: text.bodySmall?.copyWith(
-              fontSize: 12,
-              color: colors.textSecondary,
-            ),
+            company,
+            style: text.bodySmall?.copyWith(color: colors.textSecondary),
           ),
         ],
+        SizedBox(height: compact ? 3 : 6),
+        Text(
+          compact
+              ? 'Your workspace, organized in one place.'
+              : 'Your workspace, organized in one place. Jump into any area when you need the full detail.',
+          style: text.bodyMedium?.copyWith(
+            color: colors.textSecondary,
+            fontSize: compact ? 12 : 14,
+          ),
+        ),
       ],
     );
   }

@@ -9,11 +9,13 @@ import '../../data/models/dashboard_models.dart';
 class DashboardWorkspaceSummary extends StatelessWidget {
   final DashboardData data;
   final bool isAdmin;
+  final bool canReadProjects;
 
   const DashboardWorkspaceSummary({
     super.key,
     required this.data,
     required this.isAdmin,
+    this.canReadProjects = true,
   });
 
   @override
@@ -35,37 +37,40 @@ class DashboardWorkspaceSummary extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
           ),
           child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: _Metric(
-                label: 'Projects',
-                value: data.totalProjects,
-                onTap: () => context.go(AppRoutes.projects),
-              ),
-            ),
-            _divider(colors.border),
-            Expanded(
-              child: _Metric(
-                label: 'Jira linked',
-                value: jiraCount,
-                onTap: () => context.go(AppRoutes.projects),
-              ),
-            ),
-            if (isAdmin) ...[
-              _divider(colors.border),
-              Expanded(
-                child: _Metric(
-                  label: 'Members',
-                  value: data.teamMembersCount,
-                  onTap: () => context.push(AppRoutes.employees),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (canReadProjects) ...[
+                Expanded(
+                  child: _Metric(
+                    label: 'Projects',
+                    value: data.totalProjects,
+                    onTap: () => context.go(AppRoutes.projects),
+                  ),
                 ),
-              ),
+                _divider(colors.border),
+                Expanded(
+                  child: _Metric(
+                    label: 'Jira linked',
+                    value: jiraCount,
+                    onTap: () => context.go(AppRoutes.projects),
+                  ),
+                ),
+              ],
+              if (isAdmin) ...[
+                if (canReadProjects) _divider(colors.border),
+                Expanded(
+                  child: _Metric(
+                    label: 'Members',
+                    value: data.teamMembersCount,
+                    onTap: () => context.push(AppRoutes.employees),
+                  ),
+                ),
+              ],
             ],
-          ],
           ),
         ),
-        if (data.hasProjectsError || (isAdmin && data.hasTeamError)) ...[
+        if ((canReadProjects && data.hasProjectsError) ||
+            (isAdmin && data.hasTeamError)) ...[
           const SizedBox(height: 10),
           Text(
             'Some workspace data is unavailable.',

@@ -1,3 +1,6 @@
+import 'package:syntrace/core/permissions/permission_cubit.dart';
+import 'package:syntrace/core/permissions/permission_state.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -9,10 +12,10 @@ import '../cubit/dashboard_cubit.dart';
 import '../cubit/dashboard_state.dart';
 
 import '../widgets/dashboard_header.dart';
-import '../widgets/dashboard_workspace_map.dart';
-import '../widgets/dashboard_workspace_summary.dart';
-import '../widgets/dashboard_projects_section.dart';
+import '../widgets/web_dashboard_overview.dart';
 import '../widgets/dashboard_feedback.dart';
+
+import 'package:syntrace/shared/widgets/design_system/workspace_loading_placeholder.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -47,12 +50,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
             );
           }
 
-          return BlocBuilder<DashboardCubit, DashboardState>(
-            builder: (context, state) {
-              return _DashboardContent(
-                user: user,
-                state: state,
-                onRefresh: context.read<DashboardCubit>().refresh,
+          return BlocBuilder<PermissionCubit, PermissionState>(
+            bloc: PermissionRuntime.instance.cubit,
+            builder: (context, access) {
+              if (access.snapshot == null) {
+                if (access.status == PermissionStatus.loading) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                return Center(
+                  child: DashboardFeedback(
+                    icon: Icons.lock_outline,
+                    message: 'Workspace access could not be verified.',
+                    actionLabel: 'Refresh access',
+                    onAction: () => PermissionRuntime.instance.refresh(),
+                  ),
+                );
+              }
+              return BlocBuilder<DashboardCubit, DashboardState>(
+                builder: (context, state) => _DashboardContent(
+                  user: user,
+                  state: state,
+                  onRefresh: context.read<DashboardCubit>().refresh,
+                ),
               );
             },
           );
@@ -66,7 +85,6 @@ class _DashboardContent extends StatelessWidget {
   final UserModel user;
   final DashboardState state;
   final Future<void> Function() onRefresh;
-
   const _DashboardContent({
     required this.user,
     required this.state,
@@ -75,154 +93,107 @@ class _DashboardContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: onRefresh,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          return SingleChildScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1180),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    DashboardHeader(
-                      name: user.name,
-                      companyName: user.companyName,
-                    ),
-
-                    const SizedBox(height: 24),
-
-                    if (state is DashboardLoaded)
-                      _buildLoaded(context, state as DashboardLoaded)
-                    else if (state is DashboardError)
-                      _buildError(context, state as DashboardError)
-                    else
-                      const _DashboardLoadingView(),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildLoaded(BuildContext context, DashboardLoaded loaded) {
-    final summary = DashboardWorkspaceSummary(data: loaded.data, isAdmin: user.isAdmin);
-    final projects = DashboardProjectsSection(data: loaded.data,
-        isAdmin: user.isAdmin, onRetry: onRefresh);
-    final map = DashboardWorkspaceMap(projectCount: loaded.data.totalProjects);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (loaded.isRefreshing) ...[
-          const LinearProgressIndicator(minHeight: 2),
-          const SizedBox(height: 12),
-        ],
-        if (loaded.isFromCache && (loaded.data.projects != null || loaded.data.teamMembersCount != null)) ...[
-          const Text('Workspace may include saved data · Pull to refresh'),
-          const SizedBox(height: 12),
-        ],
-        summary,
-        const SizedBox(height: 20),
-        LayoutBuilder(builder: (context, constraints) {
-          if (constraints.maxWidth >= 740) {
-            return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Expanded(flex: 6, child: projects),
-              const SizedBox(width: 20),
-              Expanded(flex: 4, child: map),
-            ]);
-          }
-          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            projects,
-            const SizedBox(height: 20),
-            map,
-          ]);
-        }),
-      ],
-    );
-  }
-
-  Widget _buildError(BuildContext context, DashboardError error) {
-    return Column(
-      children: [
-        const DashboardWorkspaceMap(projectCount: null),
-
-        const SizedBox(height: 16),
-
-        DashboardFeedback(
-          icon: Icons.cloud_off_outlined,
-          message: error.message,
-          actionLabel: 'Try again',
-          onAction: onRefresh,
-        ),
-      ],
-    );
-  }
-}
-
-class _DashboardLoadingView extends StatelessWidget {
-  const _DashboardLoadingView();
-
-  @override
-  Widget build(BuildContext context) {
+    final loaded = state is DashboardLoaded ? state as DashboardLoaded : null;
+    final refreshing = loaded?.isRefreshing ?? (state is! DashboardError);
     final colors = context.appColors;
-
-    return Column(
-      children: [
-        Container(
-          height: 260,
-          width: double.infinity,
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: colors.border),
-          ),
-          child: const Center(
-            child: SizedBox(
-              height: 22,
-              width: 22,
-              child: CircularProgressIndicator(strokeWidth: 1.8),
+    final error = state is DashboardError
+        ? (state as DashboardError).message
+        : null;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth <= 760;
+        return RefreshIndicator(
+          onRefresh: onRefresh,
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: EdgeInsets.fromLTRB(
+              compact ? 11 : 20,
+              compact ? 8 : 16,
+              compact ? 11 : 20,
+              compact ? 10 : 18,
             ),
-          ),
-        ),
-
-        const SizedBox(height: 24),
-
-        Row(
-          children: List.generate(
-            3,
-            (index) => Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 8,
                   children: [
-                    _placeholder(colors.surfaceMuted, 38, 24),
-                    const SizedBox(height: 8),
-                    _placeholder(colors.surfaceMuted, 55, 7),
+                    SizedBox(
+                      width: compact
+                          ? (constraints.maxWidth - 22)
+                                .clamp(0.0, double.infinity)
+                                .toDouble()
+                          : (constraints.maxWidth - 260)
+                                .clamp(220.0, 900.0)
+                                .toDouble(),
+                      child: DashboardHeader(
+                        name: user.name,
+                        companyName: user.companyName,
+                      ),
+                    ),
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      children: [
+                        Text(
+                          refreshing
+                              ? 'Syncing workspace data'
+                              : error != null ||
+                                    loaded?.isFromCache == true ||
+                                    loaded?.data.hasProjectsError == true ||
+                                    loaded?.data.hasTeamError == true ||
+                                    loaded?.data.counts.hasError == true
+                              ? 'Some data is unavailable'
+                              : 'Workspace snapshot',
+                          style: context.appText.bodySmall?.copyWith(
+                            color: colors.textSecondary,
+                            fontSize: 11,
+                          ),
+                        ),
+                        if (!compact)
+                          OutlinedButton.icon(
+                            onPressed: refreshing ? null : onRefresh,
+                            icon: const Icon(Icons.refresh, size: 16),
+                            label: Text(refreshing ? 'Updating' : 'Refresh'),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
-              ),
+                SizedBox(height: compact ? 8 : 13),
+                if (refreshing) const LinearProgressIndicator(minHeight: 2),
+                if (error != null)
+                  DashboardFeedback(
+                    icon: Icons.cloud_off_outlined,
+                    message: error,
+                    actionLabel: 'Try again',
+                    onAction: onRefresh,
+                  ),
+                if (loaded?.isFromCache == true)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      compact
+                          ? 'Saved data · Pull down to refresh'
+                          : 'Showing saved data · Refresh to update',
+                      style: context.appText.bodySmall,
+                    ),
+                  ),
+                if (loaded == null && error == null)
+                  const WorkspaceLoadingPlaceholder()
+                else
+                  WebDashboardOverview(
+                    data: loaded?.data,
+                    allows: PermissionRuntime.instance.cubit.allows,
+                  ),
+              ],
             ),
           ),
-        ),
-      ],
-    );
-  }
-
-  Widget _placeholder(Color color, double width, double height) {
-    return Container(
-      width: width,
-      height: height,
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(5),
-      ),
+        );
+      },
     );
   }
 }
