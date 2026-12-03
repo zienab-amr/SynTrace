@@ -20,7 +20,7 @@ public sealed class RolePermissionsController(IRolePermissionService permissions
                 module = module.Key,
                 permissions = module.Select(p => new
                 {
-                    p.Key, p.Label, p.RequiresCompanyAdmin,
+                    p.Key, p.Label, p.Description, p.RequiresCompanyAdmin,
                     assignable = PermissionGrantRules.IsAssignable(p.Key)
                 }).ToArray()
             }).ToArray()
