@@ -82,9 +82,12 @@ enum GitHubCleanupStatus {
       this == localCleanupPending || this == notificationPending;
 
   String get label => switch (this) {
-    GitHubCleanupStatus.localCleanupPending => 'Previous repository: local cleanup pending',
-    GitHubCleanupStatus.notificationPending => 'Previous repository: removal notification pending',
-    GitHubCleanupStatus.notificationPublished => 'Removal notification published; AI cleanup not confirmed',
+    GitHubCleanupStatus.localCleanupPending =>
+      'Previous repository: local cleanup pending',
+    GitHubCleanupStatus.notificationPending =>
+      'Previous repository: removal notification pending',
+    GitHubCleanupStatus.notificationPublished =>
+      'Removal notification published; AI cleanup not confirmed',
     GitHubCleanupStatus.unknown => 'Repository cleanup status unknown',
   };
 }
@@ -290,18 +293,23 @@ class GitHubProjectStatus {
           syncStatus == GitHubSyncStatus.retrying);
 
   /// An active binding can remain readable during a synchronization retry.
-  bool get canReadActivity => isMapped &&
-      (syncStatus.isSynced || syncStatus.isProcessing);
+  bool get canReadActivity =>
+      isMapped && (syncStatus.isSynced || syncStatus.isProcessing);
 
   bool matchesActivitySource(GitHubSyncCoverage source) =>
-      canReadActivity && bindingId == source.bindingId &&
-      repositoryId == source.repositoryId && fullName == source.fullName &&
+      canReadActivity &&
+      bindingId == source.bindingId &&
+      repositoryId == source.repositoryId &&
+      fullName == source.fullName &&
       lastSuccessAtUtc == source.lastSuccessAtUtc;
 
   bool hasSameActivityRevision(GitHubProjectStatus other) =>
-      projectId == other.projectId && bindingId == other.bindingId &&
-      repositoryId == other.repositoryId && fullName == other.fullName &&
-      defaultBranch == other.defaultBranch && syncStatus == other.syncStatus &&
+      projectId == other.projectId &&
+      bindingId == other.bindingId &&
+      repositoryId == other.repositoryId &&
+      fullName == other.fullName &&
+      defaultBranch == other.defaultBranch &&
+      syncStatus == other.syncStatus &&
       lastSuccessAtUtc == other.lastSuccessAtUtc;
 
   bool get canUnlink => isMapped;

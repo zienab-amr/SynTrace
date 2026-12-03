@@ -1,3 +1,5 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/integration_permission_policy.dart';
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -6,7 +8,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
-import 'package:syntrace/core/models/user_model.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/sync/services/connectivity_service.dart';
 
@@ -21,6 +22,7 @@ import '../integration_support.dart';
 class GitHubCubit extends Cubit<GitHubState> {
   final GitHubRepository repository;
   final bool personalOnly;
+  final bool callbackOnly;
 
   final _githubSync = GitHubStatusSyncService.instance;
   final _connectivity = ConnectivityService();
@@ -36,6 +38,7 @@ class GitHubCubit extends Cubit<GitHubState> {
   bool? _adminAtCapture;
 
   StreamSubscription<bool>? _connectionSubscription;
+  StreamSubscription<dynamic>? _permissionSubscription;
 
   Timer? _githubExpiryTimer;
   Timer? _refreshTimer;
@@ -44,10 +47,26 @@ class GitHubCubit extends Cubit<GitHubState> {
   bool _mutating = false;
   bool _awaitingSelection = false;
 
-  GitHubCubit({GitHubRepository? repository, this.personalOnly = false})
-    : repository = repository ?? GitHubRepository(),
-      super(const GitHubInitial()) {
+  GitHubCubit({
+    GitHubRepository? repository,
+    this.personalOnly = false,
+    this.callbackOnly = false,
+  }) : repository = repository ?? GitHubRepository(),
+       super(const GitHubInitial()) {
     _session.userNotifier.addListener(_onSessionChanged);
+    _permissionSubscription = PermissionRuntime.instance.cubit.stream.listen((
+      state,
+    ) {
+      if (isClosed) return;
+      if (state.snapshot == null || !canReadStatus) {
+        // Invalidate the view immediately. Old responses cannot publish.
+        _invalidatePermissionView();
+      } else if (_guard?.isValid != true) {
+        if (!callbackOnly) unawaited(loadIntegrations());
+      } else {
+        _emitLoaded();
+      }
+    });
 
     _connectionSubscription = _connectivity.connectionChanges.listen((
       connected,
@@ -83,9 +102,22 @@ class GitHubCubit extends Cubit<GitHubState> {
 
   bool get isBusy => _loading || _mutating || _awaitingSelection;
 
-  bool get isAdmin => _session.user?.role == UserRole.admin;
+  bool get isAdmin => PermissionRuntime.instance.cubit.state.isCompanyAdmin;
 
   bool get usesCompanyConnection => isAdmin && !personalOnly;
+  bool get canConnect => IntegrationPermissionPolicy.canConnect(
+    'GitHub',
+    company: usesCompanyConnection,
+    allows: PermissionRuntime.instance.cubit.allows,
+  );
+  bool get canDisconnect => IntegrationPermissionPolicy.canDisconnect(
+    'GitHub',
+    company: usesCompanyConnection,
+    allows: PermissionRuntime.instance.cubit.allows,
+  );
+  bool get canReadStatus =>
+      !usesCompanyConnection ||
+      PermissionRuntime.instance.cubit.allows('GitHub.ManageCompanyConnection');
 
   bool _canPublish(CacheSessionGuard guard) {
     return !isClosed &&
@@ -121,6 +153,16 @@ class GitHubCubit extends Cubit<GitHubState> {
     }
   }
 
+  void _invalidatePermissionView() {
+    _guard = null;
+    _adminAtCapture = null;
+    _current = [];
+    _loading = false;
+    _mutating = false;
+    _awaitingSelection = false;
+    emit(const GitHubInitial());
+  }
+
   void _onSessionChanged() {
     if (_guard?.isValid == true && _adminAtCapture == isAdmin) return;
     final wasActive = _guard != null;
@@ -137,7 +179,9 @@ class GitHubCubit extends Cubit<GitHubState> {
 
     if (!isClosed) {
       emit(const GitHubInitial());
-      if (wasActive && _session.user != null) unawaited(loadIntegrations());
+      if (!callbackOnly && wasActive && _session.user != null) {
+        unawaited(loadIntegrations());
+      }
     }
   }
 
@@ -155,6 +199,10 @@ class GitHubCubit extends Cubit<GitHubState> {
   }
 
   Future<void> loadIntegrations({bool publishIntermediate = true}) async {
+    if (PermissionRuntime.instance.cubit.state.snapshot == null ||
+        !canReadStatus) {
+      return;
+    }
     if (isClosed || _loading || _mutating || _awaitingSelection) {
       return;
     }
@@ -479,6 +527,7 @@ class GitHubCubit extends Cubit<GitHubState> {
   }
 
   Future<void> connectGitHub({bool authorizeExisting = false}) async {
+    if (!canConnect) return;
     await _openConnectUrl(
       type: IntegrationType.github,
       provider: 'GitHub',
@@ -725,6 +774,7 @@ class GitHubCubit extends Cubit<GitHubState> {
   }
 
   Future<void> disconnectGitHub() async {
+    if (!canDisconnect) return;
     await _disconnect(
       type: IntegrationType.github,
       provider: 'GitHub',
@@ -838,6 +888,7 @@ class GitHubCubit extends Cubit<GitHubState> {
   @override
   Future<void> close() async {
     _session.userNotifier.removeListener(_onSessionChanged);
+    await _permissionSubscription?.cancel();
 
     _guard = null;
 

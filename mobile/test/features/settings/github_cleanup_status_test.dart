@@ -34,14 +34,23 @@ void main() {
         'cleanupStatus': status.value,
       });
       expect(parsed.cleanupStatus, status);
-      expect(GitHubCompanyStatus.fromJson(parsed.toJson()).cleanupStatus, status);
+      expect(
+        GitHubCompanyStatus.fromJson(parsed.toJson()).cleanupStatus,
+        status,
+      );
     }
   });
 
   test('missing, null and future cleanup values are safe', () {
-    expect(GitHubCompanyStatus.fromJson({'connected': true}).cleanupStatus, isNull);
+    expect(
+      GitHubCompanyStatus.fromJson({'connected': true}).cleanupStatus,
+      isNull,
+    );
     expect(GitHubCleanupStatus.fromJson(null), isNull);
-    expect(GitHubCleanupStatus.fromJson('future_status'), GitHubCleanupStatus.unknown);
+    expect(
+      GitHubCleanupStatus.fromJson('future_status'),
+      GitHubCleanupStatus.unknown,
+    );
   });
 
   test('project cleanup status round trips independently of sync', () {
@@ -54,24 +63,53 @@ void main() {
 
   test('publication is not confirmation of AI cleanup', () {
     expect(GitHubCleanupStatus.notificationPublished.isPending, isFalse);
-    expect(GitHubCleanupStatus.notificationPublished.label, contains('not confirmed'));
+    expect(
+      GitHubCleanupStatus.notificationPublished.label,
+      contains('not confirmed'),
+    );
     expect(GitHubCleanupStatus.notificationPending.isPending, isTrue);
     expect(GitHubCleanupStatus.localCleanupPending.isPending, isTrue);
   });
 
   test('unmapped, revoked or unknown binding cannot expose old activity', () {
-    expect(project(binding: null, sync: GitHubSyncStatus.notMapped).matchesActivitySource(source), isFalse);
-    expect(project(sync: GitHubSyncStatus.unavailable).matchesActivitySource(source), isFalse);
-    expect(project(sync: GitHubSyncStatus.unknown).matchesActivitySource(source), isFalse);
-    expect(project(binding: 'binding-2').matchesActivitySource(source), isFalse);
+    expect(
+      project(
+        binding: null,
+        sync: GitHubSyncStatus.notMapped,
+      ).matchesActivitySource(source),
+      isFalse,
+    );
+    expect(
+      project(sync: GitHubSyncStatus.unavailable).matchesActivitySource(source),
+      isFalse,
+    );
+    expect(
+      project(sync: GitHubSyncStatus.unknown).matchesActivitySource(source),
+      isFalse,
+    );
+    expect(
+      project(binding: 'binding-2').matchesActivitySource(source),
+      isFalse,
+    );
   });
 
   test('rename, default branch and sync transitions invalidate a revision', () {
     final original = project();
     expect(project(name: 'org/renamed').matchesActivitySource(source), isFalse);
-    expect(project(branch: 'develop').hasSameActivityRevision(original), isFalse);
-    expect(project(sync: GitHubSyncStatus.pending).hasSameActivityRevision(original), isFalse);
-    expect(project(sync: GitHubSyncStatus.retrying).hasSameActivityRevision(original), isFalse);
+    expect(
+      project(branch: 'develop').hasSameActivityRevision(original),
+      isFalse,
+    );
+    expect(
+      project(sync: GitHubSyncStatus.pending).hasSameActivityRevision(original),
+      isFalse,
+    );
+    expect(
+      project(
+        sync: GitHubSyncStatus.retrying,
+      ).hasSameActivityRevision(original),
+      isFalse,
+    );
     expect(project().hasSameActivityRevision(original), isTrue);
   });
 }
