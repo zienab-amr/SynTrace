@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+
+import os
+import sys
+import json
+import re
+import fcntl
+import subprocess
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+ROOT = Path("/home/ubuntu/projects/SynTrace")
+STATE = Path.home() / ".syntrace-deployment"
+CURRENT = STATE / "current-release"
+BLOCKED = STATE / "deployment-blocked"
+
+API = "https://api.github.com/repos/zienab-amr/SynTrace"
+BRANCH = "sprint-5"
+
+STATE.mkdir(mode=0o700, exist_ok=True)
+
+os.chdir(ROOT)
+os.environ["GIT_TERMINAL_PROMPT"] = "0"
+
+def api_get(path):
+    request = Request(
+        API + path,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "SynTrace-Release-Monitor"
+        }
+    )
+
+    with urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+def run(*args):
+    subprocess.run(args, check=True)
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+def main():
+    if BLOCKED.exists():
+        print("Deployment blocked. Manual review required.")
+        return
+
+    current = CURRENT.read_text().strip()
+
+    data = api_get(
+        "/actions/workflows/ci.yml/runs"
+        "?branch=sprint-5&event=push&per_page=1"
+    )
+
+    runs = data.get("workflow_runs", [])
+
+    if not runs:
+        print("No workflow runs found.")
+        return
+
+    release = runs[0]
+    sha = release["head_sha"]
+
+    if release["status"] != "completed":
+        print("CI is still running.")
+        return
+
+    if release["conclusion"] != "success":
+        print("CI did not succeed. Deployment skipped.")
+        return
+
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RuntimeError("Invalid release SHA.")
+
+    if sha == current:
+        print("Already running the latest release.")
+        return
+
+    jobs = api_get(
+        f"/actions/runs/{release['id']}/jobs?per_page=100"
+    )["jobs"]
+
+    required = {
+        "Backend and EF Validation",
+        "Docker Compose Validation"
+    }
+
+    for service in [
+        "Backend", "Worker", "Migration",
+        "AI", "React", "Flutter"
+    ]:
+        required.add(f"Build {service}")
+        required.add(f"Publish {service} to GHCR")
+
+    passed = {
+        job["name"] for job in jobs
+        if job["conclusion"] == "success"
+    }
+
+    if not required.issubset(passed):
+        print("CI or image publishing incomplete.")
+        return
+
+    print(f"Current release: {current}", flush=True)
+    print(f"New release:     {sha}", flush=True)
+
+    if "--apply" not in sys.argv:
+        print("Dry run: deployment available.")
+        return
+
+    if output("git", "branch", "--show-current") != BRANCH:
+        raise RuntimeError("Unexpected Git branch.")
+
+    if output("git", "status", "--porcelain"):
+        raise RuntimeError("Working directory is not clean.")
+
+    run("git", "fetch", "origin", BRANCH)
+
+    remote = output("git", "rev-parse", "FETCH_HEAD")
+
+    if remote != sha:
+        print("Branch changed. Deployment postponed.")
+        return
+
+    run("git", "merge-base", "--is-ancestor", current, sha)
+    run("git", "merge-base", "--is-ancestor", "HEAD", sha)
+    run("git", "merge", "--ff-only", sha)
+
+    BLOCKED.write_text(sha + "\n")
+    BLOCKED.chmod(0o600)
+
+    run("bash", "scripts/deployment/deploy.sh", sha)
+
+    BLOCKED.unlink()
+
+    print("Automatic deployment successful.")
+
+with open(STATE / "monitor.lock", "a") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+
+    main()
