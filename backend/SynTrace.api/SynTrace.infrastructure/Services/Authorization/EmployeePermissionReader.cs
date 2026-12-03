@@ -68,7 +68,7 @@ public sealed class EmployeePermissionReader(SynTraceDbContext db)
             .ToArray();
 
         var isCompanyAdmin = rows.Any(row => row.RoleId is not null &&
-            string.Equals(row.NormalizedName, "ADMIN", StringComparison.Ordinal));
+            string.Equals(row.NormalizedName, "MANAGER", StringComparison.Ordinal));
 
         var permissions = PermissionGrantRules.ResolveEffectiveGrants(
             isCompanyAdmin,

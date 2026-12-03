@@ -37,23 +37,23 @@ public sealed class RegisterService(
         };
         EnsureSuccess(await users.CreateAsync(employee, request.Password));
 
-        var admin = new Role { Name = "Admin", CompanyId = company.CompanyId };
-        EnsureSuccess(await roles.CreateAsync(admin));
+        var manager = new Role { Name = "Manager", CompanyId = company.CompanyId };
+        EnsureSuccess(await roles.CreateAsync(manager));
 
         // Only seed the freshly created role, in the registration transaction.
         // Never run this on existing roles: even an empty permission set may be intentional.
-        foreach (var key in DefaultRolePermissions.NewCompanyAdministrator)
+        foreach (var key in DefaultRolePermissions.NewCompanyManager)
         {
             var definition = PermissionCatalog.Find(key)!;
             db.RoleClaims.Add(new IdentityRoleClaim<string>
             {
-                RoleId = admin.Id,
+                RoleId = manager.Id,
                 ClaimType = definition.ClaimType,
                 ClaimValue = definition.Key
             });
         }
 
-        db.UserRoles.Add(new IdentityUserRole<string> { UserId = employee.Id, RoleId = admin.Id });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = employee.Id, RoleId = manager.Id });
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
 

@@ -3,23 +3,23 @@ using SynTrace.Application.Contracts.Meetings;
 namespace SynTrace.Application.Contracts.Authorization;
 
 // Templates are proposals, not authorization rules. The effective resolver only
-// recognizes persisted claims (and independently verified reserved admin grants).
+// recognizes persisted claims (and independently verified reserved manager grants).
 public static class DefaultRolePermissions
 {
-    private static readonly IReadOnlyList<string> AdministratorDefaults =
+    private static readonly IReadOnlyList<string> ManagerDefaults =
         Array.AsReadOnly(PermissionCatalog.All
             .Select(p => p.Key).OrderBy(p => p, StringComparer.Ordinal).ToArray());
 
-    // Only a freshly created company's first administrator is seeded automatically.
-    public static IReadOnlyList<string> NewCompanyAdministrator => AdministratorDefaults;
+    // Only a freshly created company's first manager is seeded automatically.
+    public static IReadOnlyList<string> NewCompanyManager => ManagerDefaults;
 
     // Existing tenants may deliberately have no grants. Never infer a denial's
     // absence from an empty claim set or restore a removed grant on startup.
-    // These suggestions require explicit, revision-checked administrator approval.
+    // These suggestions require explicit, revision-checked manager approval.
     public static IReadOnlyList<string> SuggestForExistingRole(string? roleName)
     {
-        if (string.Equals(roleName, "Admin", StringComparison.OrdinalIgnoreCase))
-            return Array.AsReadOnly(AdministratorDefaults.Where(key =>
+        if (string.Equals(roleName, "Manager", StringComparison.OrdinalIgnoreCase))
+            return Array.AsReadOnly(ManagerDefaults.Where(key =>
                 PermissionCatalog.Find(key)!.ClaimType != MeetingPermission.ClaimType).ToArray());
 
         if (roleName is null || !StandardEmployeeRoles.Contains(roleName))

@@ -103,8 +103,8 @@ public sealed class EmployeeRepository(
         var authority = await RequirePermissionAsync(employee, PermissionKeys.Employees.Delete);
         var assigned = await EmployeeRoles(employee.Id).AsNoTracking().ToListAsync();
         await RequireDelegationAsync(authority, assigned.Select(x => x.Role.Id), CancellationToken.None);
-        if (assigned.Any(x => x.Role.NormalizedName == "ADMIN"))
-            await RequireAnotherAdminAsync(employee.Id);
+        if (assigned.Any(x => x.Role.NormalizedName == "MANAGER"))
+            await RequireAnotherManagerAsync(employee.Id);
 
         try
         {
@@ -144,8 +144,8 @@ public sealed class EmployeeRepository(
 
         if (previous is not null)
         {
-            if (previous.Role.NormalizedName == "ADMIN")
-                await RequireAnotherAdminAsync(employee.Id);
+            if (previous.Role.NormalizedName == "MANAGER")
+                await RequireAnotherManagerAsync(employee.Id);
 
             db.UserRoles.Remove(previous.Assignment);
         }
@@ -289,9 +289,9 @@ public sealed class EmployeeRepository(
 
             await RequireDelegationAsync(authority, currentIds.Except(requested, StringComparer.Ordinal)
                 .Concat(requested.Except(currentIds, StringComparer.Ordinal)), ct);
-            if (current.Any(x => x.Role.NormalizedName == "ADMIN") &&
-                !targets.Any(r => r.NormalizedName == "ADMIN"))
-                await RequireAnotherAdminAsync(employee.Id, ct);
+            if (current.Any(x => x.Role.NormalizedName == "MANAGER") &&
+                !targets.Any(r => r.NormalizedName == "MANAGER"))
+                await RequireAnotherManagerAsync(employee.Id, ct);
 
             if (!currentIds.SetEquals(requested))
             {
@@ -386,15 +386,15 @@ public sealed class EmployeeRepository(
             throw new RequestFailureException(403, "One or more roles exceed your delegation authority.");
     }
 
-    private async Task RequireAnotherAdminAsync(string employeeId, CancellationToken ct = default)
+    private async Task RequireAnotherManagerAsync(string employeeId, CancellationToken ct = default)
     {
         var exists = await (from employee in CompanyEmployees
                             join assignment in db.UserRoles on employee.Id equals assignment.UserId
                             join role in CompanyRoles on assignment.RoleId equals role.Id
-                            where employee.Id != employeeId && role.NormalizedName == "ADMIN"
+                            where employee.Id != employeeId && role.NormalizedName == "MANAGER"
                             select employee.Id).AnyAsync(ct);
         if (!exists)
-            throw new RequestFailureException(409, "The company must keep at least one administrator.");
+            throw new RequestFailureException(409, "The company must keep at least one manager.");
     }
 
     private sealed class EmployeeRole

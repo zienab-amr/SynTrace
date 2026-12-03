@@ -90,9 +90,9 @@ public sealed class RolePermissionService(
             if (!PermissionGrantRules.CanDelegate(actorSnapshot, changedKeys))
                 throw new RequestFailureException(403, "You cannot change grants outside your delegation authority.");
 
-            // The original administrator role is a recovery anchor, not a business authorization rule.
+            // The original manager role is a recovery anchor, not a business authorization rule.
             // Never remove its ability to restore and assign organization permissions.
-            if (role.NormalizedName == "ADMIN" && !new[] { PermissionKeys.Roles.ManagePermissions,
+            if (role.NormalizedName == "MANAGER" && !new[] { PermissionKeys.Roles.ManagePermissions,
                     PermissionKeys.Roles.DelegateAll, PermissionKeys.Roles.Create,
                     PermissionKeys.Employees.Create, PermissionKeys.Employees.AssignRoles }.All(next.Contains))
                 throw new RequestFailureException(409, "The recovery role must retain organization access recovery permissions.");

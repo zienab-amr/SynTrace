@@ -20,6 +20,8 @@ public sealed class RoleService(RoleManager<Role> roles, ICurrentTenant tenant, 
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         await access.RequirePermissionAsync(tenant.CompanyId, actor.EmployeeId, PermissionKeys.Roles.Create, CancellationToken.None);
+        if (string.Equals(name.Trim(), "Manager", StringComparison.OrdinalIgnoreCase))
+            throw new RequestFailureException(409, "The company manager role is reserved.");
         if (await GetRoleByNameAsync(name) is not null)
             throw new RequestFailureException(409, "A role with this name already exists.");
 
@@ -56,6 +58,8 @@ public sealed class RoleService(RoleManager<Role> roles, ICurrentTenant tenant, 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         await access.RequirePermissionAsync(tenant.CompanyId, actor.EmployeeId, PermissionKeys.Roles.Update, CancellationToken.None);
         var role = await GetModifiableRoleAsync(roleId, legacyName);
+        if (string.Equals(newName.Trim(), "Manager", StringComparison.OrdinalIgnoreCase))
+            throw new RequestFailureException(409, "The company manager role is reserved.");
         var existing = await GetRoleByNameAsync(newName);
         if (existing is not null && existing.Id != role.Id)
             throw new RequestFailureException(409, "A role with this name already exists.");
@@ -77,8 +81,8 @@ public sealed class RoleService(RoleManager<Role> roles, ICurrentTenant tenant, 
         if (role is null)
             throw new RequestFailureException(404, "Role was not found in this company.");
 
-        if (role.NormalizedName == "ADMIN")
-            throw new RequestFailureException(409, "The company administrator role is reserved.");
+        if (role.NormalizedName == "MANAGER")
+            throw new RequestFailureException(409, "The company manager role is reserved.");
 
         return role;
     }
