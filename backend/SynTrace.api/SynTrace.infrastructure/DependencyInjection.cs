@@ -38,11 +38,11 @@ namespace SynTrace.Infrastructure
         public static IServiceCollection AddInfrastructureDI(this IServiceCollection services, IConfiguration configuration)
         {
             // Connection DataBase
-            services.AddDbContext<SynTraceDbContext>(options =>
-            options.UseSqlServer(
-                configuration.GetConnectionString("ConnectionDB")
-                )
-            );
+            services.AddScoped<CompanyLifecycleEvents>();
+            services.AddScoped<CompanyDeletionEventInterceptor>();
+            services.AddDbContext<SynTraceDbContext>((sp, options) =>
+                options.UseSqlServer(configuration.GetConnectionString("ConnectionDB"))
+                    .AddInterceptors(sp.GetRequiredService<CompanyDeletionEventInterceptor>()));
 
             // Identity
             services.AddIdentity<Employee, Role>()

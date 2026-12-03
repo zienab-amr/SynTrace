@@ -21,6 +21,8 @@ public sealed class JiraRoutingKeyResolver
             JiraEventType.IssueSnapshot => "ai.import.issue",
             JiraEventType.ImportCompleted => "ai.import.completed",
             JiraEventType.CompanyDisconnected => "ai.company.disconnected",
+            JiraEventType.CompanyDeleted => "ai.company.deleted",
+            JiraEventType.CompaniesSnapshot => "ai.company.snapshot",
             _ => null
         };
         if (aiRoutingKey is not null)
