@@ -112,6 +112,9 @@ _COOLDOWN_LOCK = Lock()
 COOLDOWN_MAX_WAIT = float(
     os.getenv("GROQ_COOLDOWN_MAX_WAIT", "30")
 )
+# A background question (cancel.patient) waits up to this long for a rate limit: a tokens-per-minute
+# limit is over within a minute.
+PATIENT_COOLDOWN_MAX_WAIT = float(os.getenv("GROQ_PATIENT_COOLDOWN_MAX_WAIT", "70"))
 
 
 def record_cooldown(error, route):
@@ -147,7 +150,7 @@ def cooldown_remaining(route):
 def pick_ready_route(models):
     from syntrace_ai.assistant import cancel, timing
 
-    stop = monotonic() + COOLDOWN_MAX_WAIT
+    stop = monotonic() + (PATIENT_COOLDOWN_MAX_WAIT if cancel.patient() else COOLDOWN_MAX_WAIT)
 
     while models:
         cancel.check()
@@ -474,7 +477,7 @@ def _complete(prompt):
     """The answer text, or None. A rate limit moves on to the fallback (fallback_model) when one is set."""
     from syntrace_ai.assistant import cancel
     pending = routes()
-    retried_limits = set()
+    retried_limits = {}
     while pending:
         route = pick_ready_route(pending)
         if route is None:
@@ -497,8 +500,9 @@ def _complete(prompt):
             if type(e).__name__ != "RateLimitError":
                 return None
             note_limit(e, route)
-            if cooldown_remaining(route) > 0 and route not in retried_limits:
-                retried_limits.add(route)
+            # A background question (cancel.patient) tries the same model again after a few limits.
+            if cooldown_remaining(route) > 0 and retried_limits.get(route, 0) < (4 if cancel.patient() else 1):
+                retried_limits[route] = retried_limits.get(route, 0) + 1
                 pending.append(route)
             if route == GROQ_MODEL and fallback_model():
                 log.warning("rate limited: moving to the fallback %s", fallback_model())

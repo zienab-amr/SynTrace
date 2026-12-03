@@ -1118,17 +1118,20 @@ def _fit(result, limit=None):
 
 
 RATE_WAIT_MAX = float(os.getenv("AGENT_RATE_WAIT_MAX", "20"))
+# A background question (cancel.patient) waits out a tokens-per-minute limit, several times if needed.
+PATIENT_RATE_WAIT_MAX = float(os.getenv("AGENT_PATIENT_RATE_WAIT_MAX", "65"))
+PATIENT_LIMIT_RETRIES = 4
 _TRY_AGAIN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)s")
 
 
-def _short_wait(error):
+def _short_wait(error, longest=None):
     """Seconds to wait when a rate limit says "try again in 6.5s" and that is short (a tokens-per-minute
     limit); None for a long wait (the day's limit), which moves on to the fallback model instead."""
     found = _TRY_AGAIN.search(str(error))
     if not found:
         return None
     seconds = int(found.group(1) or 0) * 60 + float(found.group(2))
-    return seconds + 0.5 if seconds <= RATE_WAIT_MAX else None
+    return seconds + 0.5 if seconds <= (longest or RATE_WAIT_MAX) else None
 
 
 def _ask(messages, last_step):
@@ -1139,8 +1142,9 @@ def _ask(messages, last_step):
     from syntrace_ai.assistant import cancel
     from syntrace_ai.assistant import timing
     models = ag.routes()
-    retried = waited = False
-    retried_limits = set()
+    retried = False
+    waits = 0
+    limit_retries = {}
     if last_step:   # asked in words: tool_choice stays "auto", so Groq's cached prefix still matches
         messages = messages + [{"role": "user", "content": FINAL_NUDGE}]
     while models:
@@ -1168,22 +1172,22 @@ def _ask(messages, last_step):
             if type(error).__name__ == "RateLimitError":
                 ag.note_limit(error, models[0])
                 route = models[0]
+                patient = cancel.patient()
                 if ag.cooldown_remaining(route) > 0:
-                    if route in retried_limits:
+                    if limit_retries.get(route, 0) >= (PATIENT_LIMIT_RETRIES if patient else 1):
                         models.pop(0)
                     else:
-                        retried_limits.add(route)
+                        limit_retries[route] = limit_retries.get(route, 0) + 1
                     continue
 
-
-                wait = _short_wait(error)
+                wait = _short_wait(error, PATIENT_RATE_WAIT_MAX if patient else RATE_WAIT_MAX)
                 remaining = cancel.left()
                 if (
                     wait is not None
-                    and not waited
+                    and waits < (PATIENT_LIMIT_RETRIES if patient else 1)
                     and (remaining is None or wait + 2 < remaining)
                 ):
-                    waited = True
+                    waits += 1
                     time.sleep(wait)
                     cancel.check()
                     continue

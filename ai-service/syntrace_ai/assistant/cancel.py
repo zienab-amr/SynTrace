@@ -81,6 +81,16 @@ def left():
     return None if deadline is None else deadline - time.monotonic()
 
 
+# A question with this much time left (a background question, SYNT-1227) waits out rate limits instead of
+# giving up on a model: nobody is waiting on the line, and the answer comes back when it is ready.
+PATIENT_SECONDS = 120
+
+
+def patient():
+    remaining = left()
+    return remaining is not None and remaining > PATIENT_SECONDS
+
+
 def finish(token):
     current, deadline, scope, found = token
     _partial.reset(found)

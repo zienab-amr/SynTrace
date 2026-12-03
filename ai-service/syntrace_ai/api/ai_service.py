@@ -71,6 +71,10 @@ async def _lifespan(_app):
 
     threading.Thread(target=_resume_meetings, daemon=True).start()
     yield
+    with _jobs_lock:   # background questions stop at their next step instead of holding the shutdown
+        for correlation, job in _jobs.items():
+            if not job.future.done():
+                cancel.cancel(correlation)
 
 
 app = FastAPI(title="SynTrace AI", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
@@ -135,6 +139,11 @@ class AskRequest(CamelModel):
     # The backend's versioned authorization (contract 1): the grants and a scope per source. Required:
     # without it, or with another version, nothing is read (fail closed).
     feature_authorization: Optional["FeatureAuthorization"] = None
+    # The backend can take a late answer (SYNT-1227): a question still working after ASK_FOREGROUND_SECONDS
+    # gets 202 {"status": "working"} and goes on in the background for up to ASK_BACKGROUND_SECONDS. The
+    # backend then reads it with GET /ask/{correlationId}. A newer message in the same chat does not stop
+    # it; only DELETE /ask/{correlationId} does. Without the flag nothing changes.
+    background: bool = False
 
 
 class Permissions(CamelModel):
@@ -359,6 +368,16 @@ def ask(
 ):
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
+    if len(correlation) > 200:
+        raise HTTPException(400, "bad correlation id")
+    if request.background:
+        return _ask_in_background(request, correlation)
+    return _answer(request, correlation)
+
+
+def _answer(request, correlation, deadline=None, background=False):
+    """One question, start to end. In the background it has its own longer deadline and no chat scope:
+    "latest message wins" would stop it the moment the user asks something else, which is the point."""
     question = request.question.strip()
     if not question:
         raise HTTPException(400, "question is empty")
@@ -372,7 +391,7 @@ def ask(
     from syntrace_ai.assistant import timing
     timer = timing.begin()
     scope = (request.company_id, request.employee_id, request.conversation_id) if request.conversation_id else None
-    started = cancel.start(correlation, ASK_DEADLINE, scope=scope)
+    started = cancel.start(correlation, deadline or ASK_DEADLINE, scope=None if background else scope)
     def local_reply(text, source):
         cancel.check()
         if not history_sent:
@@ -967,6 +986,89 @@ def delete_live_session(session_id: str, company_id: str = Query(alias="companyI
     ctx = _meeting_ctx(company_id, allowed_projects.split(","))
     _meeting_call(lambda m: m.live_sessions().delete(ctx, session_id), correlation)
     return Response(status_code=204)
+
+
+# ---------- Late answers (SYNT-1227) ----------
+ASK_FOREGROUND_SECONDS = float(os.getenv("ASK_FOREGROUND_SECONDS", "20"))
+ASK_BACKGROUND_SECONDS = float(os.getenv("ASK_BACKGROUND_SECONDS", "600"))
+BACKGROUND_KEEP_SECONDS = float(os.getenv("ASK_BACKGROUND_KEEP_SECONDS", "1800"))   # a finished answer waits this long
+BACKGROUND_PER_EMPLOYEE = int(os.getenv("ASK_BACKGROUND_PER_EMPLOYEE", "2"))
+BACKGROUND_WORKERS = int(os.getenv("ASK_BACKGROUND_WORKERS", "8"))
+_jobs = {}             # correlation -> Job
+_jobs_lock = threading.Lock()
+_pool = None
+
+
+class Job:
+    def __init__(self, company_id, employee_id, future):
+        self.company_id, self.employee_id, self.future = company_id, employee_id, future
+        self.finished_at = None
+
+
+def _executor():
+    global _pool
+    if _pool is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _pool = ThreadPoolExecutor(BACKGROUND_WORKERS, thread_name_prefix="ask-background")
+    return _pool
+
+
+def _forget_old_jobs(now):
+    for correlation, job in list(_jobs.items()):
+        if job.future.done() and job.finished_at is None:
+            job.finished_at = now
+        if job.finished_at is not None and now - job.finished_at > BACKGROUND_KEEP_SECONDS:
+            del _jobs[correlation]
+
+
+def _working(correlation):
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=202, content={"status": "working", "correlationId": correlation})
+
+
+def _job_result(job, correlation):
+    """The finished question as /ask would have answered it, or 202 while it is still working."""
+    if not job.future.done():
+        return _working(correlation)
+    return job.future.result()   # an HTTPException (403, 409 cancelled, 503) is raised as /ask would
+
+
+def _ask_in_background(request, correlation):
+    import contextvars
+    from concurrent.futures import wait
+    now = time.monotonic()
+    with _jobs_lock:
+        _forget_old_jobs(now)
+        job = _jobs.get(correlation)
+        if job is not None:   # the backend sent the same question again (a retry): the same job
+            if (job.company_id, job.employee_id) != (request.company_id, request.employee_id):
+                raise HTTPException(409, "correlation id in use")
+        else:
+            running = sum(1 for j in _jobs.values() if not j.future.done()
+                          and (j.company_id, j.employee_id) == (request.company_id, request.employee_id))
+            if running >= BACKGROUND_PER_EMPLOYEE:
+                # They share one model limit: more at once only makes every one of them slower.
+                raise HTTPException(429, "too many questions in progress")
+            future = _executor().submit(contextvars.copy_context().run, _answer, request, correlation,
+                                        ASK_BACKGROUND_SECONDS, True)
+            job = _jobs[correlation] = Job(request.company_id, request.employee_id, future)
+    wait([job.future], timeout=ASK_FOREGROUND_SECONDS)
+    return _job_result(job, correlation)
+
+
+@app.get("/ask/{correlation_id}", response_model=Union[AskMeetingResponse, AskResponse], response_model_by_alias=True)
+def get_ask(correlation_id: str, company_id: str = Query(alias="companyId", min_length=1),
+            employee_id: str = Query(alias="employeeId", min_length=1),
+            x_internal_api_key: Optional[str] = Header(default=None)):
+    """A background question: 202 while it works, then its answer (kept ASK_BACKGROUND_KEEP_SECONDS).
+    404 when it is unknown: never asked, expired, asked by someone else, or lost in a restart."""
+    _authorize(x_internal_api_key)
+    with _jobs_lock:
+        _forget_old_jobs(time.monotonic())
+        job = _jobs.get(correlation_id)
+    if job is None or (job.company_id, job.employee_id) != (company_id, employee_id):
+        raise HTTPException(404, "unknown question")
+    return _job_result(job, correlation_id)
 
 
 @app.delete("/ask/{correlation_id}", status_code=204)
