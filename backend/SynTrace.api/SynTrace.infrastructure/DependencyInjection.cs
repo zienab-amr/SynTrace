@@ -141,6 +141,7 @@ namespace SynTrace.Infrastructure
             services.AddScoped<IEmployeeIdentityLookupRepository, EmployeeIdentityLookupRepository>();
             services.AddScoped<AssistantAccessContextProvider>();
             services.AddScoped<AssistantBackgroundJobStore>();
+            services.AddScoped<AssistantCancellationService>();
             services.AddScoped<IAssistantAccessContextProvider>(sp => sp.GetRequiredService<AssistantAccessContextProvider>());
             services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingPermissionService,
                 SynTrace.Infrastructure.Services.Meetings.MeetingPermissionService>();

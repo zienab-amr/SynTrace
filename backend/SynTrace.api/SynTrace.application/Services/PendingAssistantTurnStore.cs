@@ -74,6 +74,7 @@ public sealed class PendingAssistantTurn(
     public string CorrelationId { get; set; } = Guid.NewGuid().ToString("N");
     public CancellationTokenSource ActiveCancellation { get; set; } = new();
     public bool Completed { get; set; }
+    public bool Cancelled { get; set; }
     public bool Failed { get; set; }
     public DateTime LastTouchedUtc { get; set; } = DateTime.UtcNow;
 }

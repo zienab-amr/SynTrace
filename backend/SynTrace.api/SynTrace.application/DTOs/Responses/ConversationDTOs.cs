@@ -20,3 +20,7 @@ public sealed record AssistantAskResponseDTO(
     public IReadOnlyList<string> Choices { get; init; } = [];
     public System.Text.Json.JsonElement? Meeting { get; init; }
 }
+
+public sealed record AssistantCancellationResponseDTO(
+    string ConversationId, string MessageId, string? ClientMessageId,
+    string Status, bool AiCancellationAcknowledged);

@@ -436,8 +436,12 @@ public sealed class AssistantConversationService(
         catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
             await assistant.CancelAsync(correlation, CancellationToken.None);
-            // Pending row intentionally remains pending: an incoming append may already
-            // be racing to replace its correlation; no obsolete answer can be committed.
+            // Explicit Stop Generation is different from a browser CancelToken.
+            // Only the cancellation API has already committed the terminal SQL state.
+            if (pending!.Cancelled && !ct.IsCancellationRequested)
+                return new AssistantAskResponseDTO(chat.Id, root.ConversationMessageId,
+                    "cancelled", string.Empty, [], correlation);
+            // A disconnected browser or superseded append may still leave a pending turn.
             throw;
         }
         catch (ConversationConcurrencyException)
@@ -449,6 +453,9 @@ public sealed class AssistantConversationService(
         {
             // Do not overwrite a newer append's record when our AI attempt fails.
             await MarkFailedIfLatestAsync(pending!, root, chat, correlation, revision);
+            if (pending!.Cancelled && !ct.IsCancellationRequested)
+                return new AssistantAskResponseDTO(chat.Id, root.ConversationMessageId,
+                    "cancelled", string.Empty, [], correlation);
             throw;
         }
     }

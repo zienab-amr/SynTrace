@@ -204,10 +204,10 @@ public sealed class AssistantClient : IAssistantClient
         { return new(null, AssistantFailure.Unavailable); }
     }
 
-    public async Task CancelAsync(string correlationId, CancellationToken cancellationToken)
+    public async Task<bool> CancelAsync(string correlationId, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(_options.BaseUrl) || string.IsNullOrWhiteSpace(_options.ApiKey))
-            return;
+            return false;
         // Independent timeout: the user's original HTTP request is often already cancelled.
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(3));
@@ -223,15 +223,18 @@ public sealed class AssistantClient : IAssistantClient
             if (!response.IsSuccessStatusCode)
                 _logger.LogWarning("AI cancellation rejected for {CorrelationId} with {StatusCode}",
                     correlationId, (int)response.StatusCode);
+            return response.IsSuccessStatusCode;
         }
         catch (OperationCanceledException)
         {
             _logger.LogWarning("AI cancellation timed out for {CorrelationId}", correlationId);
+            return false;
         }
         catch (HttpRequestException ex)
         {
             _logger.LogWarning("AI cancellation failed ({ExceptionType}) for {CorrelationId}",
                 ex.GetType().Name, correlationId);
+            return false;
         }
     }
 }

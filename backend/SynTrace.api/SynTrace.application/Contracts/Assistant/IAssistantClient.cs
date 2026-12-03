@@ -82,6 +82,7 @@ public interface IAssistantClient
     Task<AssistantResult> PollAsync(string correlationId, string companyId, string employeeId,
         CancellationToken cancellationToken);
 
-    // Best-effort server-side cancellation of in-flight AI generation.
-    Task CancelAsync(string correlationId, CancellationToken cancellationToken);
+    // True means the AI service acknowledged cancellation, not that a provider's
+    // already executing model call was synchronously interrupted.
+    Task<bool> CancelAsync(string correlationId, CancellationToken cancellationToken);
 }
