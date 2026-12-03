@@ -162,6 +162,7 @@ namespace SynTrace.Infrastructure
             //Http Client
             services.AddHttpClient();
             services.AddScoped<SynTrace.Infrastructure.Services.Knowledge.KnowledgeGraphReadService>();
+            services.AddScoped<SynTrace.Infrastructure.Services.Knowledge.RequirementTraceabilityReadService>();
             services.AddHttpClient(SynTrace.Infrastructure.Services.Knowledge.KnowledgeGraphReadService.HttpClientName)
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
