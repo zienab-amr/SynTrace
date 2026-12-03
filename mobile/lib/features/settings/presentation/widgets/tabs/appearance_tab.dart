@@ -23,7 +23,7 @@ class AppearanceTab extends StatelessWidget {
             subtitle: 'Personalize your SynTrace experience.',
           ),
 
-          const SizedBox(height: AppSpacing.xl),
+          const SizedBox(height: 10),
 
           AppCard(
             child: Column(
@@ -40,7 +40,7 @@ class AppearanceTab extends StatelessWidget {
                   ),
                 ),
 
-                const SizedBox(height: AppSpacing.xl),
+                const SizedBox(height: 10),
 
                 ValueListenableBuilder<ThemeMode>(
                   valueListenable: ThemeController.themeMode,

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
-import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/core/services/self_profile_session_guard.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/services/self_profile_service.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
@@ -26,7 +26,7 @@ class _ProfileTabState extends State<ProfileTab> {
     final scope = CacheScope.fromCurrentUser();
     if (scope == null) return;
 
-    final guard = CacheSessionGuard.capture(scope);
+    final guard = SelfProfileSessionGuard.capture(scope);
     setState(() => _openingEditor = true);
 
     try {
@@ -81,32 +81,32 @@ class _ProfileTabState extends State<ProfileTab> {
             : '${parts.first[0]}${parts.last[0]}'.toUpperCase();
 
         return ListView(
-          padding: const EdgeInsets.fromLTRB(12, 16, 12, 32),
+          padding: const EdgeInsets.fromLTRB(0, 6, 0, 16),
           children: [
             _ProfileCard(
               children: [
                 Row(
                   children: [
                     CircleAvatar(
-                      radius: 30,
+                      radius: 22,
                       backgroundColor: colors.selected,
                       child: Text(
                         initials,
                         style: TextStyle(
                           color: colors.textPrimary,
-                          fontSize: 20,
+                          fontSize: 16,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 16),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
                             name.isEmpty ? 'Name unavailable' : name,
-                            style: Theme.of(context).textTheme.titleLarge,
+                            style: Theme.of(context).textTheme.titleMedium,
                           ),
                           const SizedBox(height: 6),
                           Text(
@@ -120,16 +120,16 @@ class _ProfileTabState extends State<ProfileTab> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 12),
                 _ProfileField(label: 'Full name', value: user.name),
-                const SizedBox(height: 18),
+                const SizedBox(height: 10),
                 _ProfileField(label: 'Email address', value: user.email),
-                const SizedBox(height: 18),
+                const SizedBox(height: 10),
                 _ProfileField(
                   label: 'Phone number',
                   value: user.phoneNumber ?? '',
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 10),
                 _ProfileField(
                   label: 'Organization',
                   value: user.companyName?.trim().isNotEmpty == true
@@ -158,20 +158,24 @@ class _ProfileTabState extends State<ProfileTab> {
                   const Text('No verified roles available.'),
                 const SizedBox(height: 20),
                 WorkspaceAccessSummary(
-                  key: ValueKey((user.tenantId, user.id, user.roleNames.join('|'))),
+                  key: ValueKey((
+                    user.tenantId,
+                    user.id,
+                    user.roleNames.join('|'),
+                  )),
                   user: user,
                 ),
               ],
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 12),
             Align(
               alignment: Alignment.centerLeft,
               child: FilledButton(
                 onPressed: _openingEditor ? null : _editProfile,
                 style: FilledButton.styleFrom(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 32,
-                    vertical: 16,
+                    horizontal: 18,
+                    vertical: 10,
                   ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
@@ -186,7 +190,7 @@ class _ProfileTabState extends State<ProfileTab> {
                     : const Text('Edit Profile'),
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 12),
             OutlinedButton.icon(
               onPressed: () => _confirmLogout(context),
               icon: Icon(Icons.logout_rounded, color: colors.error, size: 18),
@@ -235,10 +239,10 @@ class _ProfileCard extends StatelessWidget {
     final colors = context.appColors;
 
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: colors.surface,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: colors.border),
       ),
       child: Column(
@@ -269,7 +273,7 @@ class _ProfileField extends StatelessWidget {
         const SizedBox(height: 8),
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           decoration: BoxDecoration(
             color: colors.surfaceMuted,
             borderRadius: BorderRadius.circular(10),

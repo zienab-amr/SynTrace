@@ -50,11 +50,11 @@ class ThemeOptionCard extends StatelessWidget {
               children: [
                 ThemePreview(mode: mode),
 
-                const SizedBox(height: AppSpacing.md),
+                const SizedBox(height: 5),
 
                 Icon(
                   icon,
-                  size: 20,
+                  size: 17,
                   color: selected ? primary : colors.textSecondary,
                 ),
 

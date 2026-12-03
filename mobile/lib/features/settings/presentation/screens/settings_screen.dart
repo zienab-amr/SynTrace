@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:syntrace/core/models/user_model.dart';
+import 'package:syntrace/core/permissions/permission_cubit.dart';
 import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/theme/app_icons.dart';
@@ -42,7 +43,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   _SettingsSection _selectedSection = _SettingsSection.profile;
 
-  List<_SettingsTabData> _tabs(UserModel? user) {
+  List<_SettingsTabData> _tabs(bool isCompanyAdmin) {
     return [
       const _SettingsTabData(
         section: _SettingsSection.profile,
@@ -54,11 +55,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         icon: AppIcons.sun,
         label: 'Appearance',
       ),
-      const _SettingsTabData(
-        section: _SettingsSection.integrations,
-        icon: AppIcons.integrations,
-        label: 'Integrations',
-      ),
+
       const _SettingsTabData(
         section: _SettingsSection.notifications,
         icon: AppIcons.notifications,
@@ -69,7 +66,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         icon: AppIcons.security,
         label: 'Security',
       ),
-      if (user?.isAdmin ?? false)
+      if (isCompanyAdmin)
         const _SettingsTabData(
           section: _SettingsSection.organization,
           icon: AppIcons.organization,
@@ -92,6 +89,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final access = context.watch<PermissionCubit>().state;
     return BlocListener<SettingsCubit, SettingsState>(
       listener: (context, state) {
         if (state is SettingsLoggedOut) {
@@ -101,7 +99,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: ValueListenableBuilder<UserModel?>(
         valueListenable: CurrentUserService.instance.userNotifier,
         builder: (context, user, _) {
-          final tabs = _tabs(user);
+          if (widget.openIntegrations) {
+            return const AppPageScaffold(
+              title: 'Integrations',
+              subtitle: 'Manage personal and organization connections',
+              scrollable: false,
+              child: IntegrationsTab(),
+            );
+          }
+          final tabs = _tabs(access.isCompanyAdmin);
 
           final selected = tabs.any((tab) => tab.section == _selectedSection)
               ? _selectedSection
@@ -124,7 +130,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   },
                 ),
 
-                const SizedBox(height: AppSpacing.xl),
+                const SizedBox(height: 8),
 
                 Expanded(child: _buildContent(selected)),
               ],
@@ -225,14 +231,11 @@ class _SettingsTabButton extends StatelessWidget {
               minHeight: AppSpacing.minTouchTarget,
             ),
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.md,
-                vertical: AppSpacing.sm,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(tab.icon, size: 18, color: foreground),
+                  Icon(tab.icon, size: 16, color: foreground),
                   const SizedBox(width: AppSpacing.sm),
                   Text(
                     tab.label,
