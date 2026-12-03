@@ -355,11 +355,12 @@ class _GraphScreenState extends State<GraphScreen> {
                                     details.localPosition,
                                     visible,
                                   );
-                                  if (node != null)
+                                  if (node != null) {
                                     setState(() {
                                       _draggingId = node.id;
                                       _selectedId = node.id;
                                     });
+                                  }
                                 },
                                 onLongPressMoveUpdate: (details) =>
                                     _moveNode(details.localPosition),
@@ -626,8 +627,9 @@ class _GraphScreenState extends State<GraphScreen> {
         ),
       ),
     );
-    if (!mounted || picked == null || !_positions.containsKey(picked.id))
+    if (!mounted || picked == null || !_positions.containsKey(picked.id)) {
       return;
+    }
     setState(() => _selectedId = picked.id);
     _setView(
       _positions[picked.id]!,
@@ -701,8 +703,9 @@ class _GraphScreenState extends State<GraphScreen> {
         ),
       ),
     );
-    if (!mounted || picked == null || !_positions.containsKey(picked.id))
+    if (!mounted || picked == null || !_positions.containsKey(picked.id)) {
       return;
+    }
     _search.clear();
     setState(() {
       _query = '';
