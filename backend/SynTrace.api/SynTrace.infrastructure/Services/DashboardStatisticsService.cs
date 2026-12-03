@@ -235,7 +235,8 @@ public sealed class DashboardStatisticsService(SynTraceDbContext db, ICurrentTen
             join s in db.Set<GitHubRepositorySync>().AsNoTracking() on b.Id equals s.BindingId
             where !s.Revoked
             select new { b.Id, b.RepositoryId, s.LastSuccessAtUtc, s.LastFailure, s.CompletedVersion, s.RequestedVersion };
-        var total = await bindings.Select(b => b.RepositoryId).Distinct().CountAsync(ct);
+        // Revoked or missing sync bindings are outside the activity-read scope.
+        var total = await eligible.Select(b => b.RepositoryId).Distinct().CountAsync(ct);
         if (total == 0) return Unavailable<DashboardGitHubCounts>("noAuthorizedGitHubRepositories");
 
         var ready = eligible.Where(s => s.LastSuccessAtUtc != null && s.CompletedVersion > 0);
