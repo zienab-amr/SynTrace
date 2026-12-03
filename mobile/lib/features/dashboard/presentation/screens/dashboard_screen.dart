@@ -6,6 +6,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'package:syntrace/core/models/user_model.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
+import 'package:syntrace/core/services/self_profile_service.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 
 import '../cubit/dashboard_cubit.dart';
@@ -30,6 +31,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
     super.initState();
 
     context.read<DashboardCubit>().loadDashboard();
+  }
+
+  Future<void> _refreshWorkspace() async {
+    final dashboard = context.read<DashboardCubit>();
+    await Future.wait<void>([dashboard.refresh(), _refreshProfile()]);
+  }
+
+  Future<void> _refreshProfile() async {
+    try {
+      await SelfProfileService().refresh();
+    } catch (_) {
+      debugPrint('Profile refresh unavailable.');
+    }
   }
 
   @override
@@ -70,7 +84,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 builder: (context, state) => _DashboardContent(
                   user: user,
                   state: state,
-                  onRefresh: context.read<DashboardCubit>().refresh,
+                  onRefresh: _refreshWorkspace,
                 ),
               );
             },
@@ -95,7 +109,6 @@ class _DashboardContent extends StatelessWidget {
   Widget build(BuildContext context) {
     final loaded = state is DashboardLoaded ? state as DashboardLoaded : null;
     final refreshing = loaded?.isRefreshing ?? (state is! DashboardError);
-    final colors = context.appColors;
     final error = state is DashboardError
         ? (state as DashboardError).message
         : null;
@@ -107,63 +120,27 @@ class _DashboardContent extends StatelessWidget {
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: EdgeInsets.fromLTRB(
-              compact ? 11 : 20,
-              compact ? 8 : 16,
-              compact ? 11 : 20,
-              compact ? 10 : 18,
+              compact ? 12 : 28,
+              compact ? 12 : 24,
+              compact ? 12 : 28,
+              compact ? 18 : 28,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
-                  runSpacing: 8,
-                  children: [
-                    SizedBox(
-                      width: compact
-                          ? (constraints.maxWidth - 22)
-                                .clamp(0.0, double.infinity)
-                                .toDouble()
-                          : (constraints.maxWidth - 260)
-                                .clamp(220.0, 900.0)
-                                .toDouble(),
-                      child: DashboardHeader(
-                        name: user.name,
-                        companyName: user.companyName,
-                      ),
-                    ),
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 8,
-                      children: [
-                        Text(
-                          refreshing
-                              ? 'Syncing workspace data'
-                              : error != null ||
-                                    loaded?.isFromCache == true ||
-                                    loaded?.data.hasProjectsError == true ||
-                                    loaded?.data.hasTeamError == true ||
-                                    loaded?.data.counts.hasError == true
-                              ? 'Some data is unavailable'
-                              : 'Workspace snapshot',
-                          style: context.appText.bodySmall?.copyWith(
-                            color: colors.textSecondary,
-                            fontSize: 11,
-                          ),
-                        ),
-                        if (!compact)
-                          OutlinedButton.icon(
-                            onPressed: refreshing ? null : onRefresh,
-                            icon: const Icon(Icons.refresh, size: 16),
-                            label: Text(refreshing ? 'Updating' : 'Refresh'),
-                          ),
-                      ],
-                    ),
-                  ],
+                _OverviewHeading(
+                  name: user.name,
+                  companyName: user.companyName,
+                  refreshing: refreshing,
+                  partial:
+                      error != null ||
+                      loaded?.isFromCache == true ||
+                      loaded?.data.hasProjectsError == true ||
+                      loaded?.data.hasTeamError == true ||
+                      loaded?.data.counts.hasError == true,
+                  onRefresh: onRefresh,
                 ),
-                SizedBox(height: compact ? 8 : 13),
+                SizedBox(height: compact ? 10 : 20),
                 if (refreshing) const LinearProgressIndicator(minHeight: 2),
                 if (error != null)
                   DashboardFeedback(
@@ -187,11 +164,97 @@ class _DashboardContent extends StatelessWidget {
                 else
                   WebDashboardOverview(
                     data: loaded?.data,
+                    refreshing: refreshing,
                     allows: PermissionRuntime.instance.cubit.allows,
                   ),
               ],
             ),
           ),
+        );
+      },
+    );
+  }
+}
+
+class _OverviewHeading extends StatelessWidget {
+  final String name;
+  final String? companyName;
+  final bool refreshing, partial;
+  final Future<void> Function() onRefresh;
+
+  const _OverviewHeading({
+    required this.name,
+    required this.companyName,
+    required this.refreshing,
+    required this.partial,
+    required this.onRefresh,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final tone = refreshing || partial
+        ? colors.textSecondary
+        : const Color(0xFF0A987D);
+    final status = refreshing
+        ? 'Syncing workspace'
+        : partial
+        ? 'Some data is unavailable'
+        : 'Workspace snapshot';
+    final heading = DashboardHeader(name: name, companyName: companyName);
+    final actions = Wrap(
+      spacing: 10,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            border: Border.all(color: colors.border),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                partial ? Icons.info_outline : Icons.circle,
+                size: partial ? 15 : 8,
+                color: tone,
+              ),
+              const SizedBox(width: 7),
+              Text(
+                status,
+                style: context.appText.bodySmall?.copyWith(
+                  color: colors.textSecondary,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+        ),
+        OutlinedButton.icon(
+          onPressed: refreshing ? null : onRefresh,
+          icon: const Icon(Icons.refresh, size: 17),
+          label: Text(refreshing ? 'Updating' : 'Refresh'),
+        ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 940) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(child: heading),
+              const SizedBox(width: 16),
+              actions,
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [heading, const SizedBox(height: 10), actions],
         );
       },
     );

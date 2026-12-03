@@ -25,10 +25,12 @@ class DashboardHeader extends StatelessWidget {
         ),
         SizedBox(height: compact ? 3 : 6),
         Text(
-          displayName.isEmpty ? 'Welcome back' : 'Welcome back, $displayName',
+          displayName.isEmpty || displayName.toLowerCase() == 'user'
+              ? 'Welcome back'
+              : 'Welcome back, $displayName',
           style: text.headlineLarge?.copyWith(
-            fontSize: compact ? 21 : 32,
-            fontWeight: FontWeight.w600,
+            fontSize: compact ? 23 : 34,
+            fontWeight: FontWeight.w700,
             letterSpacing: -1,
             color: colors.textPrimary,
           ),

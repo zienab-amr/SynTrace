@@ -12,10 +12,13 @@ import 'package:syntrace/features/projects/data/models/project_api_model.dart';
 import 'package:syntrace/features/projects/data/knowledge/project_knowledge_policy.dart';
 
 import '../../data/models/dashboard_models.dart';
+import 'dashboard_supplementary_panels.dart';
+import 'package:syntrace/core/cache/cache_session.dart';
+import 'package:syntrace/core/cache/cache_authorization_fence.dart';
 
 /// Web dashboard palette/layout constants; no fabricated metric values.
 class OverviewTokens {
-  static const double gap = 11;
+  static const double gap = 16;
   static const double radius = 14;
   static const double shortcutRadius = 12;
   static const navy = Color(0xFF7FA8DC);
@@ -60,11 +63,13 @@ class OverviewHealth {
 
 class WebDashboardOverview extends StatelessWidget {
   final DashboardData? data;
+  final bool refreshing;
   final bool Function(String) allows;
   const WebDashboardOverview({
     super.key,
     required this.data,
     required this.allows,
+    this.refreshing = false,
   });
 
   @override
@@ -147,7 +152,7 @@ class WebDashboardOverview extends StatelessWidget {
           AppColors.brandMint,
           AppRoutes.knowledgeLibrary,
         ),
-      if (canProjects)
+      if (can(AppRoutes.graph))
         const _Shortcut(
           'Knowledge Graph',
           'Connections across projects and knowledge',
@@ -202,24 +207,26 @@ class WebDashboardOverview extends StatelessWidget {
                   _MetricCard(metric: metrics[i], index: i, maxCount: maxCount),
               ],
             ),
-            SizedBox(height: width < 600 ? 8 : 13),
+            SizedBox(height: width < 600 ? 10 : 16),
             if (width >= 820)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    flex: 165,
-                    child: _Footprint(metrics: metrics, maxCount: maxCount),
-                  ),
-                  const SizedBox(width: OverviewTokens.gap),
-                  Expanded(
-                    flex: 85,
-                    child: _Health(
-                      projects: canProjects ? data?.projects : null,
-                      restricted: !canProjects,
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: _Footprint(metrics: metrics, maxCount: maxCount),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: OverviewTokens.gap),
+                    Expanded(
+                      flex: 2,
+                      child: _Health(
+                        projects: canProjects ? data?.projects : null,
+                        restricted: !canProjects,
+                      ),
+                    ),
+                  ],
+                ),
               )
             else ...[
               _Footprint(metrics: metrics, maxCount: maxCount),
@@ -229,7 +236,15 @@ class WebDashboardOverview extends StatelessWidget {
                 restricted: !canProjects,
               ),
             ],
-            SizedBox(height: width < 600 ? 10 : 16),
+            SizedBox(height: width < 600 ? 12 : 18),
+            DashboardSupplementaryPanels(
+              key: ValueKey((
+                CacheSession.instance.generation,
+                CacheAuthorizationFence.instance.epoch,
+              )),
+              refreshing: refreshing,
+            ),
+            SizedBox(height: width < 600 ? 12 : 20),
             Text(
               'QUICK ACCESS',
               style: context.appText.labelSmall?.copyWith(
@@ -278,11 +293,37 @@ class _AdaptiveWrap extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
-      return Wrap(
-        spacing: gap,
-        runSpacing: gap,
+      if (constraints.maxWidth < 730) {
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final child in children) SizedBox(width: width, child: child),
+          ],
+        );
+      }
+      // A small, bounded number of cards: align each desktop row's height
+      // without fixed heights that would clip translated or scaled text.
+      return Column(
         children: [
-          for (final child in children) SizedBox(width: width, child: child),
+          for (var start = 0; start < children.length; start += columns) ...[
+            if (start > 0) SizedBox(height: gap),
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = 0; i < columns; i++) ...[
+                    if (i > 0) SizedBox(width: gap),
+                    Expanded(
+                      child: start + i < children.length
+                          ? children[start + i]
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ],
       );
     },
@@ -319,7 +360,7 @@ class _Panel extends StatelessWidget {
     required this.child,
     this.gradient = false,
     this.radius = OverviewTokens.radius,
-    this.padding = const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+    this.padding = const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
   });
   @override
   Widget build(BuildContext context) {
@@ -361,7 +402,7 @@ class _MetricCard extends StatelessWidget {
       gradient: true,
       padding: compact
           ? const EdgeInsets.all(9)
-          : const EdgeInsets.fromLTRB(13, 12, 13, 12),
+          : const EdgeInsets.fromLTRB(18, 16, 18, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -383,7 +424,8 @@ class _MetricCard extends StatelessWidget {
             metric.label,
             maxLines: 2,
             style: context.appText.labelSmall?.copyWith(
-              fontSize: 10,
+              fontSize: compact ? 10 : 11,
+              fontWeight: FontWeight.w600,
               letterSpacing: .45,
               color: context.appColors.textSecondary,
             ),
@@ -391,7 +433,7 @@ class _MetricCard extends StatelessWidget {
           Text(
             metric.displayValue,
             style: context.appText.headlineSmall?.copyWith(
-              fontSize: compact ? 23 : 27,
+              fontSize: compact ? 25 : 32,
               fontWeight: FontWeight.w800,
               letterSpacing: -.8,
             ),
@@ -401,11 +443,11 @@ class _MetricCard extends StatelessWidget {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: context.appText.bodySmall?.copyWith(
-              fontSize: 10,
+              fontSize: compact ? 11 : 12,
               color: context.appColors.textSecondary,
             ),
           ),
-          SizedBox(height: compact ? 5 : 8),
+          SizedBox(height: compact ? 7 : 12),
           _Track(
             value: metric.fraction(maxCount),
             color: metric.color,
@@ -423,8 +465,8 @@ class _ToneIcon extends StatelessWidget {
   const _ToneIcon({required this.icon, required this.color});
   @override
   Widget build(BuildContext context) => Container(
-    width: MediaQuery.sizeOf(context).width <= 760 ? 29 : 34,
-    height: MediaQuery.sizeOf(context).width <= 760 ? 29 : 34,
+    width: MediaQuery.sizeOf(context).width <= 760 ? 32 : 38,
+    height: MediaQuery.sizeOf(context).width <= 760 ? 32 : 38,
     decoration: BoxDecoration(
       color: Color.lerp(context.appColors.surface, color, .12),
       border: Border.all(color: color.withValues(alpha: .28)),
@@ -491,7 +533,7 @@ class _Footprint extends StatelessWidget {
             child: Row(
               children: [
                 Expanded(
-                  flex: 5,
+                  flex: 3,
                   child: Row(
                     children: [
                       Icon(
@@ -504,7 +546,7 @@ class _Footprint extends StatelessWidget {
                         child: Text(
                           metric.label,
                           style: context.appText.bodySmall?.copyWith(
-                            fontSize: 10,
+                            fontSize: 11,
                             color: context.appColors.textSecondary,
                           ),
                         ),
@@ -571,7 +613,7 @@ class _PanelHeading extends StatelessWidget {
         title,
         style: context.appText.titleSmall?.copyWith(
           fontWeight: FontWeight.w700,
-          fontSize: 15,
+          fontSize: 17,
         ),
       ),
       const SizedBox(height: 3),
@@ -608,7 +650,7 @@ class _Health extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               SizedBox.square(
-                dimension: 96,
+                dimension: 104,
                 child: Stack(
                   alignment: Alignment.center,
                   children: [
@@ -757,7 +799,7 @@ class _ShortcutCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _Panel(
     radius: OverviewTokens.shortcutRadius,
-    padding: const EdgeInsets.all(11),
+    padding: const EdgeInsets.all(15),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -770,7 +812,7 @@ class _ShortcutCard extends StatelessWidget {
               Text(
                 item.title,
                 style: context.appText.titleSmall?.copyWith(
-                  fontSize: 12,
+                  fontSize: 14,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -778,7 +820,7 @@ class _ShortcutCard extends StatelessWidget {
               Text(
                 item.description,
                 style: context.appText.bodySmall?.copyWith(
-                  fontSize: 10,
+                  fontSize: 12,
                   color: context.appColors.textSecondary,
                 ),
               ),
