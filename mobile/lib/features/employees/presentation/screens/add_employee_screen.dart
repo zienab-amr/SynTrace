@@ -1,3 +1,5 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
@@ -33,6 +35,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
   List<RoleModel> _roles = [];
   CacheSessionGuard? _guard;
   bool _loadingRoles = false;
+  StreamSubscription<dynamic>? _permissions;
   bool get _sessionValid => _guard?.isValid == true;
   @override
   void initState() {
@@ -40,11 +43,17 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
     final scope = CacheScope.fromCurrentUser();
     if (scope != null) _guard = CacheSessionGuard.capture(scope);
     CurrentUserService.instance.userNotifier.addListener(_sessionChanged);
+    _permissions = PermissionRuntime.instance.cubit.stream.listen(
+      (_) => _sessionChanged(),
+    );
     _loadRoles();
   }
 
   void _sessionChanged() {
-    if (_sessionValid || !mounted) return;
+    if (!mounted ||
+        (_sessionValid && context.read<EmployeesCubit>().canCreate)) {
+      return;
+    }
     _firstNameController.clear();
     _lastNameController.clear();
     _emailController.clear();
@@ -80,6 +89,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
 
   @override
   void dispose() {
+    _permissions?.cancel();
     CurrentUserService.instance.userNotifier.removeListener(_sessionChanged);
     _firstNameController.dispose();
     _lastNameController.dispose();
@@ -133,7 +143,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
 
     final cubit = context.read<EmployeesCubit>();
 
-    if (!cubit.canManage || cubit.isBusy) return;
+    if (!cubit.canCreate || cubit.isBusy) return;
 
     if (!(_formKey.currentState?.validate() ?? false)) {
       return;
@@ -189,7 +199,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    if (!_sessionValid || !context.read<EmployeesCubit>().canManage) {
+    if (!_sessionValid || !context.read<EmployeesCubit>().canCreate) {
       return Scaffold(
         appBar: AppBar(title: const Text('Add member')),
         body: const Center(
@@ -336,7 +346,8 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
         children: [
           const AppSectionHeader(
             title: 'Workspace access',
-            subtitle: 'Choose the initial role. Add or remove additional roles in Team members after creating the account.',
+            subtitle:
+                'Choose the initial role. Add or remove additional roles in Team members after creating the account.',
           ),
           const SizedBox(height: 20),
           if (_loadingRoles) const LinearProgressIndicator(),

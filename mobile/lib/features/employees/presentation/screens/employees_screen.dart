@@ -1,4 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:syntrace/shared/widgets/layouts/compact_refresh_list.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
+import '../../data/models/employee_update_request.dart';
+import '../widgets/employee_edit_dialog.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
@@ -54,7 +59,7 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
 
     final scope = CacheScope.fromCurrentUser();
     if (scope == null ||
-        !cubit.canManage ||
+        !cubit.canCreate ||
         cubit.isBusy ||
         cubit.state is! EmployeesLoaded ||
         (cubit.state as EmployeesLoaded).isFromCache) {
@@ -87,39 +92,76 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
   Future<void> _changeRole(EmployeeModel employee) async {
     final cubit = context.read<EmployeesCubit>();
     final scope = CacheScope.fromCurrentUser();
-    if (scope == null || !cubit.canManage || cubit.isBusy) return;
+    if (scope == null || !cubit.canAssign || cubit.isBusy) return;
     final guard = CacheSessionGuard.capture(scope);
-    if (employee.id.isEmpty || employee.id == scope.userId ||
-        cubit.state is! EmployeesLoaded || (cubit.state as EmployeesLoaded).isFromCache) return;
+    if (employee.id.isEmpty ||
+        employee.id == scope.userId ||
+        cubit.state is! EmployeesLoaded ||
+        (cubit.state as EmployeesLoaded).isFromCache) {
+      return;
+    }
     final repository = EmployeesRepository();
     final success = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => EmployeeRolesDialog(
         memberName: employee.fullName,
-        isAuthorized: () => guard.isValid && cubit.canManage,
+        isAuthorized: () => guard.isValid && cubit.canAssign,
         loadAssigned: () => repository.getAssignedRoles(employee.id),
         loadAvailable: () async {
           guard.ensureValid();
           final result = await RolesRepository().getAllRoles();
           guard.ensureValid();
-          if (!result.success || result.data == null) throw StateError(result.message);
+          if (!result.success || result.data == null) {
+            throw StateError(result.message);
+          }
           return {for (final role in result.data!) role.id: role.name};
         },
         save: (snapshot, ids) => repository.replaceAssignedRoles(snapshot, ids),
       ),
     );
-    if (!mounted || !guard.isValid || !cubit.canManage) return;
+    if (!mounted || !guard.isValid || !cubit.canAssign) return;
     await cubit.refresh();
     if (!mounted || !guard.isValid) return;
     if (success == true) _showMessage('Member roles updated.');
+  }
+
+  Future<void> _editMember(EmployeeModel employee) async {
+    final cubit = context.read<EmployeesCubit>();
+    final scope = CacheScope.fromCurrentUser();
+    final access = PermissionRuntime.instance.cubit.state;
+    if (scope == null ||
+        scope.userId == employee.id ||
+        !cubit.canUpdate ||
+        cubit.isBusy ||
+        !access.allows('Employees.Update')) {
+      return;
+    }
+    final guard = CacheSessionGuard.capture(scope);
+    final request = await showDialog<EmployeeUpdateRequest>(
+      context: context,
+      builder: (_) => PermissionDetailBoundary(
+        access: access,
+        child: EmployeeEditDialog(employee: employee),
+      ),
+    );
+    if (!mounted || request == null || !guard.isValid || !cubit.canUpdate) {
+      return;
+    }
+    final success = await cubit.updateEmployee(request);
+    if (!mounted || !guard.isValid) return;
+    _showMessage(
+      success
+          ? 'Member updated.'
+          : 'Update not confirmed. Refresh before retrying.',
+    );
   }
 
   Future<void> _deleteMember(EmployeeModel employee) async {
     final cubit = context.read<EmployeesCubit>();
 
     final scope = CacheScope.fromCurrentUser();
-    if (scope == null || !cubit.canManage || cubit.isBusy) return;
+    if (scope == null || !cubit.canDelete || cubit.isBusy) return;
     final guard = CacheSessionGuard.capture(scope);
 
     final confirmed = await showDialog<bool>(
@@ -148,7 +190,7 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
       },
     );
 
-    if (!mounted || !guard.isValid || confirmed != true || !cubit.canManage) {
+    if (!mounted || !guard.isValid || confirmed != true || !cubit.canDelete) {
       return;
     }
 
@@ -172,7 +214,7 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
           );
         }
 
-        final isAdmin = user.role == UserRole.admin;
+        final canCreate = context.read<EmployeesCubit>().canCreate;
 
         return Scaffold(
           appBar: AppBar(
@@ -180,8 +222,11 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
               tooltip: 'Back',
               icon: const Icon(Icons.arrow_back_rounded),
               onPressed: () {
-                if (context.canPop()) { context.pop(); }
-                else { context.go(AppRoutes.workspace); }
+                if (context.canPop()) {
+                  context.pop();
+                } else {
+                  context.go(AppRoutes.workspace);
+                }
               },
             ),
             title: const Text('Team members'),
@@ -192,7 +237,7 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
                 return Column(
                   children: [
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                      padding: const EdgeInsets.fromLTRB(11, 8, 11, 10),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -203,8 +248,8 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
                                       'workspace members'
                                 : 'Manage workspace access',
                           ),
-                          if (isAdmin) ...[
-                            const SizedBox(height: 16),
+                          if (canCreate) ...[
+                            const SizedBox(height: 8),
                             AppButton(
                               label: 'Add member',
                               icon: Icons.person_add_outlined,
@@ -214,7 +259,7 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
                                   : null,
                             ),
                           ],
-                          const SizedBox(height: 20),
+                          const SizedBox(height: 9),
                           TextField(
                             controller: _searchController,
                             onChanged: (value) {
@@ -276,10 +321,20 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
       return _query.isEmpty ||
           employee.fullName.toLowerCase().contains(_query) ||
           employee.email.toLowerCase().contains(_query) ||
-          employee.roleNames.any((role) => workspaceRoleLabel(role).toLowerCase().contains(_query));
+          employee.roleNames.any(
+            (role) => workspaceRoleLabel(role).toLowerCase().contains(_query),
+          );
     }).toList();
 
     if (employees.isEmpty) {
+      if (_query.isEmpty && MediaQuery.sizeOf(context).width <= 760) {
+        return CompactRefreshList(
+          onRefresh: context.read<EmployeesCubit>().refresh,
+          itemCount: 0,
+          itemBuilder: (context, index) => const SizedBox.shrink(),
+          empty: const Text('No members yet. Pull down to refresh.'),
+        );
+      }
       return _EmployeesFeedback(
         icon: _query.isEmpty ? Icons.people_outline : Icons.search_off,
         title: _query.isEmpty ? 'No members yet' : 'No matching members',
@@ -309,9 +364,14 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
             onRefresh: context.read<EmployeesCubit>().refresh,
             child: ListView.separated(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              padding: EdgeInsets.fromLTRB(
+                MediaQuery.sizeOf(context).width <= 760 ? 10 : 20,
+                0,
+                MediaQuery.sizeOf(context).width <= 760 ? 10 : 20,
+                16,
+              ),
               itemCount: employees.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 12),
+              separatorBuilder: (_, _) => const SizedBox(height: 8),
               itemBuilder: (context, index) {
                 final employee = employees[index];
 
@@ -320,11 +380,22 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
                 return _EmployeeCard(
                   employee: employee,
                   isCurrentUser: isCurrentUser,
-                  canManage:
+                  canUpdate:
                       !state.isFromCache &&
-                      user.role == UserRole.admin &&
                       !isCurrentUser &&
-                      employee.id.isNotEmpty,
+                      employee.id.isNotEmpty &&
+                      context.read<EmployeesCubit>().canUpdate,
+                  onEdit: () => _editMember(employee),
+                  canAssign:
+                      !state.isFromCache &&
+                      !isCurrentUser &&
+                      employee.id.isNotEmpty &&
+                      context.read<EmployeesCubit>().canAssign,
+                  canDelete:
+                      !state.isFromCache &&
+                      !isCurrentUser &&
+                      employee.id.isNotEmpty &&
+                      context.read<EmployeesCubit>().canDelete,
                   onChangeRole: () => _changeRole(employee),
                   onDelete: () => _deleteMember(employee),
                 );
@@ -340,14 +411,20 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
 class _EmployeeCard extends StatelessWidget {
   final EmployeeModel employee;
   final bool isCurrentUser;
-  final bool canManage;
+  final bool canAssign;
+  final bool canDelete;
+  final bool canUpdate;
+  final VoidCallback onEdit;
   final VoidCallback onChangeRole;
   final VoidCallback onDelete;
 
   const _EmployeeCard({
     required this.employee,
     required this.isCurrentUser,
-    required this.canManage,
+    required this.canAssign,
+    required this.canDelete,
+    required this.canUpdate,
+    required this.onEdit,
     required this.onChangeRole,
     required this.onDelete,
   });
@@ -358,11 +435,12 @@ class _EmployeeCard extends StatelessWidget {
     final scheme = theme.colorScheme;
 
     return AppCard(
+      padding: const EdgeInsets.all(10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           CircleAvatar(
-            radius: 23,
+            radius: 17,
             backgroundColor: scheme.primary.withValues(alpha: 0.12),
             child: Text(
               employee.initials.isEmpty ? '?' : employee.initials,
@@ -372,7 +450,7 @@ class _EmployeeCard extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 9),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -390,17 +468,23 @@ class _EmployeeCard extends StatelessWidget {
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 6),
                 Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
+                  spacing: 5,
+                  runSpacing: 4,
                   children: [
                     if (employee.roleNames.isEmpty)
-                      const AppStatusBadge(label: 'No roles', tone: AppStatusTone.neutral, showDot: false),
+                      const AppStatusBadge(
+                        label: 'No roles',
+                        tone: AppStatusTone.neutral,
+                        showDot: false,
+                      ),
                     for (final role in employee.roleNames)
                       AppStatusBadge(
                         label: workspaceRoleLabel(role),
-                        tone: role.trim().toLowerCase() == 'admin' ? AppStatusTone.info : AppStatusTone.neutral,
+                        tone: role.trim().toLowerCase() == 'admin'
+                            ? AppStatusTone.info
+                            : AppStatusTone.neutral,
                         showDot: false,
                       ),
                     if (isCurrentUser)
@@ -414,23 +498,34 @@ class _EmployeeCard extends StatelessWidget {
               ],
             ),
           ),
-          if (canManage)
+          if (canAssign || canDelete || canUpdate)
             PopupMenuButton<String>(
               tooltip: 'Manage member',
               icon: const Icon(Icons.more_vert),
               onSelected: (value) {
+                if (value == 'edit') onEdit();
                 if (value == 'role') onChangeRole();
                 if (value == 'delete') onDelete();
               },
               itemBuilder: (_) => [
-                const PopupMenuItem(value: 'role', child: Text('Manage roles')),
-                PopupMenuItem(
-                  value: 'delete',
-                  child: Text(
-                    'Remove member',
-                    style: TextStyle(color: scheme.error),
+                if (canUpdate)
+                  const PopupMenuItem(
+                    value: 'edit',
+                    child: Text('Edit member'),
                   ),
-                ),
+                if (canAssign)
+                  const PopupMenuItem(
+                    value: 'role',
+                    child: Text('Manage roles'),
+                  ),
+                if (canDelete)
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Text(
+                      'Remove member',
+                      style: TextStyle(color: scheme.error),
+                    ),
+                  ),
               ],
             ),
         ],
