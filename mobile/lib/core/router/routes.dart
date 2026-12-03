@@ -28,6 +28,8 @@ class AppRoutes {
 
   // Roles
   static const String roles = '/roles';
+  static const String knowledgeLibrary = '/knowledge-library';
+  static const String audit = '/audit';
 
   static const String employees = '/employees';
   static const String addEmployee = '/employees/add';

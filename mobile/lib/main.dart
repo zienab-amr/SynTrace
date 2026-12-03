@@ -1,11 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 
 import 'package:syntrace/core/cache/cache_service.dart';
 import 'package:syntrace/core/network/api_client.dart';
+import 'package:syntrace/core/network/interceptors/permission_refresh_interceptor.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/router/app_router.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
+import 'package:syntrace/core/services/self_profile_service.dart';
+import 'package:syntrace/core/services/chat_local_storage_service.dart';
 import 'package:syntrace/core/sync/services/sync_runtime.dart';
 import 'package:syntrace/core/sync/services/sync_task_registration.dart';
 import 'package:syntrace/core/theme/app_theme.dart';
@@ -17,6 +23,12 @@ Future<void> main() async {
   usePathUrlStrategy();
 
   ApiClient.instance.init();
+  ApiClient.instance.dio.interceptors.insert(
+    1,
+    PermissionRefreshInterceptor(
+      onRefreshRequired: PermissionRuntime.instance.onRefreshRequired,
+    ),
+  );
 
   try {
     await CacheService.instance.initialize();
@@ -29,12 +41,31 @@ Future<void> main() async {
     CurrentUserService.instance.loadFromStorage(),
   ]);
 
+  try {
+    await ChatLocalStorageService.purgeLegacyHistory();
+  } catch (_) {
+    debugPrint('Legacy conversation cleanup could not be confirmed.');
+  }
+
+  PermissionRuntime.instance.initialize();
+
   if (CacheService.instance.isInitialized) {
     SyncTaskRegistration.registerAll();
     SyncRuntime.instance.initialize();
   }
 
   runApp(const SynTraceApp());
+  if (CurrentUserService.instance.user != null) {
+    unawaited(_refreshRestoredProfile());
+  }
+}
+
+Future<void> _refreshRestoredProfile() async {
+  try {
+    await SelfProfileService().refresh();
+  } catch (_) {
+    debugPrint('Profile refresh unavailable.');
+  }
 }
 
 class SynTraceApp extends StatelessWidget {
@@ -42,8 +73,11 @@ class SynTraceApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return BlocProvider.value(
-      value: SyncRuntime.instance.cubit,
+    return MultiBlocProvider(
+      providers: [
+        BlocProvider.value(value: SyncRuntime.instance.cubit),
+        BlocProvider.value(value: PermissionRuntime.instance.cubit),
+      ],
       child: ValueListenableBuilder<ThemeMode>(
         valueListenable: ThemeController.themeMode,
         builder: (context, mode, _) {
