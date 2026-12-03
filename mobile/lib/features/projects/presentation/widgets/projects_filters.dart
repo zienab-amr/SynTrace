@@ -29,7 +29,7 @@ class ProjectStatusFilter extends StatelessWidget {
             onTap: () => onChanged(null),
           ),
           for (final status in statuses) ...[
-            const SizedBox(width: 8),
+            const SizedBox(width: 5),
             _buildChip(
               context,
               label: status.label,
@@ -54,6 +54,8 @@ class ProjectStatusFilter extends StatelessWidget {
       label: Text(label),
       selected: selected,
       showCheckmark: false,
+      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       onSelected: (_) => onTap(),
       selectedColor: scheme.primaryContainer,
       backgroundColor: scheme.surface,
@@ -64,6 +66,7 @@ class ProjectStatusFilter extends StatelessWidget {
       ),
       labelStyle: TextStyle(
         color: selected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+        fontSize: 11,
         fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
       ),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),

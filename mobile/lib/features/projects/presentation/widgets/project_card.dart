@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:syntrace/shared/widgets/design_system/design_system.dart';
+import 'package:syntrace/shared/widgets/design_system/workspace_record_row.dart';
 
 import '../../data/models/project_api_model.dart';
 
@@ -12,79 +13,14 @@ class ProjectCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final description = project.description?.trim() ?? '';
-
-    return AppCard(
+    return WorkspaceRecordRow(
+      title: project.name,
+      subtitle: description.isEmpty ? 'No description provided.' : description,
+      icon: Icons.folder_outlined,
+      status: _ProjectStatusBadge(status: project.status),
+      metadata: _ProjectIntegration(isLinked: project.hasJiraProject),
       onTap: onTap,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const _ProjectIcon(),
-              const Spacer(),
-              _ProjectStatusBadge(status: project.status),
-            ],
-          ),
-          const SizedBox(height: 18),
-          Text(
-            project.name,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            description.isEmpty ? 'No description provided.' : description,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-              height: 1.5,
-            ),
-          ),
-          const SizedBox(height: 16),
-          const Divider(height: 1),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: _ProjectIntegration(isLinked: project.hasJiraProject),
-              ),
-              Icon(
-                Icons.arrow_forward_rounded,
-                size: 18,
-                color: scheme.primary,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ProjectIcon extends StatelessWidget {
-  const _ProjectIcon();
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-
-    return Container(
-      width: 46,
-      height: 46,
-      decoration: BoxDecoration(
-        color: scheme.primary.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: scheme.primary.withValues(alpha: 0.15)),
-      ),
-      child: Icon(Icons.folder_copy_outlined, color: scheme.primary, size: 23),
     );
   }
 }
@@ -107,6 +43,7 @@ class _ProjectStatusBadge extends StatelessWidget {
     return AppStatusBadge(
       label: status?.label ?? 'Status unavailable',
       tone: tone,
+      showDot: false,
     );
   }
 }
@@ -122,10 +59,11 @@ class _ProjectIntegration extends StatelessWidget {
     final scheme = theme.colorScheme;
 
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Icon(
           isLinked ? Icons.link_rounded : Icons.link_off_rounded,
-          size: 18,
+          size: 15,
           color: isLinked ? scheme.primary : scheme.onSurfaceVariant,
         ),
         const SizedBox(width: 7),
@@ -134,6 +72,7 @@ class _ProjectIntegration extends StatelessWidget {
             isLinked ? 'Jira linked' : 'Jira not linked',
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.labelMedium?.copyWith(
+              fontSize: 11,
               color: isLinked ? scheme.primary : scheme.onSurfaceVariant,
             ),
           ),

@@ -23,12 +23,12 @@ class ProjectsGrid extends StatelessWidget {
     final list = ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
 
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(vertical: 4),
 
       itemCount: projects.length,
 
       separatorBuilder: (context, index) {
-        return const SizedBox(height: 12);
+        return const SizedBox(height: 6);
       },
 
       itemBuilder: (context, index) {

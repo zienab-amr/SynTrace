@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'package:syntrace/core/cache/cache_session.dart';
+import 'package:syntrace/core/cache/cache_authorization_fence.dart';
+import 'package:syntrace/core/permissions/project_permission_policy.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
 
-import 'package:syntrace/core/models/user_model.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 
 import 'package:syntrace/features/employees/data/employees_repository.dart';
@@ -34,6 +38,9 @@ class _AddProjectMemberDialogState extends State<AddProjectMemberDialog> {
   final _searchController = TextEditingController();
 
   final _owner = CurrentUserService.instance.user;
+  final _generation = CacheSession.instance.generation;
+  final _authorizationEpoch = CacheAuthorizationFence.instance.epoch;
+  StreamSubscription<dynamic>? _permissions;
 
   List<EmployeeModel> _employees = [];
 
@@ -48,12 +55,16 @@ class _AddProjectMemberDialogState extends State<AddProjectMemberDialog> {
   bool get _hasValidSession {
     final current = CurrentUserService.instance.user;
 
-    return _owner != null &&
+    return CacheSession.instance.generation == _generation &&
+        CacheAuthorizationFence.instance.epoch == _authorizationEpoch &&
+        _owner != null &&
         _owner.id.isNotEmpty &&
         _owner.tenantId?.isNotEmpty == true &&
         current?.id == _owner.id &&
         current?.tenantId == _owner.tenantId &&
-        current?.role == UserRole.admin;
+        ProjectPermissionPolicy.canSelectMembers(
+          PermissionRuntime.instance.cubit.allows,
+        );
   }
 
   @override
@@ -61,6 +72,9 @@ class _AddProjectMemberDialogState extends State<AddProjectMemberDialog> {
     super.initState();
 
     CurrentUserService.instance.userNotifier.addListener(_onSessionChanged);
+    _permissions = PermissionRuntime.instance.cubit.stream.listen(
+      (_) => _onSessionChanged(),
+    );
 
     _loadEmployees();
   }
@@ -78,6 +92,7 @@ class _AddProjectMemberDialogState extends State<AddProjectMemberDialog> {
 
   @override
   void dispose() {
+    _permissions?.cancel();
     CurrentUserService.instance.userNotifier.removeListener(_onSessionChanged);
 
     _searchController.dispose();

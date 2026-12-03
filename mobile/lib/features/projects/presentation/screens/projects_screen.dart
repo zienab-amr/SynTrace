@@ -1,4 +1,7 @@
+import 'package:syntrace/core/permissions/project_permission_policy.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
+import 'package:syntrace/shared/widgets/layouts/compact_refresh_list.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 
@@ -46,7 +49,9 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     return ValueListenableBuilder<UserModel?>(
       valueListenable: CurrentUserService.instance.userNotifier,
       builder: (context, user, _) {
-        final isAdmin = user?.isAdmin ?? false;
+        final canCreate = ProjectPermissionPolicy.canCreateProject(
+          PermissionRuntime.instance.cubit.allows,
+        );
 
         return BlocBuilder<ProjectsCubit, ProjectsState>(
           builder: (context, state) {
@@ -55,12 +60,15 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
               subtitle: 'Your engineering workspace',
               scrollable: false,
               actions: [
-                IconButton(
-                  tooltip: 'Clients',
-                  icon: const Icon(Icons.business_outlined),
-                  onPressed: () => context.push('/projects/clients'),
-                ),
-                if (isAdmin) const CreateButton(),
+                if (ProjectPermissionPolicy.canReadClients(
+                  PermissionRuntime.instance.cubit.allows,
+                ))
+                  IconButton(
+                    tooltip: 'Clients',
+                    icon: const Icon(Icons.business_outlined),
+                    onPressed: () => context.push('/projects/clients'),
+                  ),
+                if (canCreate) const CreateButton(),
               ],
               searchBar: _buildSearchBar(),
               filterBar: state is ProjectsLoaded
@@ -69,7 +77,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       onChanged: context.read<ProjectsCubit>().filterByStatus,
                     )
                   : null,
-              child: _buildContent(state, isAdmin),
+              child: _buildContent(state, canCreate),
             );
           },
         );
@@ -77,7 +85,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     );
   }
 
-  Widget _buildContent(ProjectsState state, bool isAdmin) {
+  Widget _buildContent(ProjectsState state, bool canCreate) {
     if (state is ProjectsInitial || state is ProjectsLoading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -91,7 +99,12 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
 
     if (state is ProjectsLoaded) {
       if (state.projects.isEmpty) {
-        return _buildEmptyState(state, isAdmin);
+        return CompactRefreshList(
+          onRefresh: context.read<ProjectsCubit>().refresh,
+          itemCount: 0,
+          itemBuilder: (context, index) => const SizedBox.shrink(),
+          empty: _buildEmptyState(state, canCreate),
+        );
       }
 
       return Column(
@@ -103,13 +116,15 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
             hasFilters: state.hasActiveFilters,
             onRefresh: context.read<ProjectsCubit>().refresh,
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 6),
           Expanded(
             child: ProjectsGrid(
               projects: state.projects,
               onRefresh: context.read<ProjectsCubit>().refresh,
               onProjectTap: (project) {
-                context.push(AppRoutes.projectDetailsById(Uri.encodeComponent(project.id)));
+                context.push(
+                  AppRoutes.projectDetailsById(Uri.encodeComponent(project.id)),
+                );
               },
             ),
           ),
@@ -120,7 +135,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     return const SizedBox.shrink();
   }
 
-  Widget _buildEmptyState(ProjectsLoaded state, bool isAdmin) {
+  Widget _buildEmptyState(ProjectsLoaded state, bool canCreate) {
     final hasFilters = state.hasActiveFilters;
 
     return EmptyStateView(
@@ -128,10 +143,14 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       title: hasFilters ? 'No matching projects' : 'No projects yet',
       message: hasFilters
           ? 'Try another search or change the status filter.'
-          : isAdmin
+          : canCreate
           ? 'Create a project to get started.'
           : 'No projects are currently available to you.',
-      actionLabel: hasFilters ? 'Clear filters' : 'Refresh',
+      actionLabel: hasFilters
+          ? 'Clear filters'
+          : MediaQuery.sizeOf(context).width > 760
+          ? 'Refresh'
+          : null,
       onAction: () {
         if (hasFilters) {
           _clearFilters();
@@ -205,11 +224,12 @@ class _ProjectsResultHeader extends StatelessWidget {
             ),
           ),
         ),
-        IconButton(
-          tooltip: 'Refresh projects',
-          onPressed: onRefresh,
-          icon: const Icon(Icons.refresh_rounded, size: 20),
-        ),
+        if (MediaQuery.sizeOf(context).width > 760)
+          IconButton(
+            tooltip: 'Refresh projects',
+            onPressed: onRefresh,
+            icon: const Icon(Icons.refresh_rounded, size: 20),
+          ),
       ],
     );
   }
