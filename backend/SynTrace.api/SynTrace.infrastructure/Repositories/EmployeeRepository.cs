@@ -21,27 +21,66 @@ public sealed class EmployeeRepository(
     private IQueryable<Employee> CompanyEmployees => db.Employees.Where(e => e.CompanyId == tenant.CompanyId);
     private IQueryable<Role> CompanyRoles => db.Roles.Where(r => r.CompanyId == tenant.CompanyId);
 
-    public async Task<IdentityResult> CreateEmployeeAsync(Employee employee, string password, string roleId)
+    public async Task<IdentityResult> CreateEmployeeAsync(Employee employee, string password,
+        IReadOnlyList<string> roleIds, CancellationToken ct)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        await RequireAdminAsync(employee);
-        var role = await CompanyRoles.SingleOrDefaultAsync(r => r.Id == roleId)
-            ?? throw new RequestFailureException(404, "Role was not found in this company.");
+        if (roleIds is null || roleIds.Count is < 1 or > 500 ||
+            roleIds.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 450 || id != id.Trim()) ||
+            roleIds.Distinct(StringComparer.Ordinal).Count() != roleIds.Count)
+            throw new RequestFailureException(400, "Provide between 1 and 500 distinct valid role IDs.");
 
-        if (await users.FindByNameAsync(employee.UserName!) is not null)
-            throw new RequestFailureException(409, "An account already exists for this email.");
+        var requested = roleIds.ToHashSet(StringComparer.Ordinal);
+        try
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
-        var result = await users.CreateAsync(employee, password);
-        if (!result.Succeeded)
+            // Check current company-admin authority in the write transaction.
+            // The reserved Admin role is only assignable by a current company admin,
+            // as in the existing single-role and role-set flows.
+            if (employee.CompanyId != tenant.CompanyId ||
+                !await access.IsCompanyAdminAsync(tenant.CompanyId, actor.EmployeeId, ct))
+                throw new RequestFailureException(403, "A current company administrator is required.");
+
+            var roles = await CompanyRoles.AsNoTracking()
+                .Where(r => requested.Contains(r.Id)).ToListAsync(ct);
+
+            // Match exact IDs after the SQL query as well (SQL collation can be case-insensitive).
+            // Reject the entire request before creating an account if any role is missing.
+            if (!requested.SetEquals(roles.Select(r => r.Id)))
+                throw new RequestFailureException(404, "One or more roles were not found in this company.");
+
+            if (await users.FindByNameAsync(employee.UserName!) is not null)
+                throw new RequestFailureException(409, "An account already exists for this email.");
+
+            ct.ThrowIfCancellationRequested();
+            var result = await users.CreateAsync(employee, password);
+            if (!result.Succeeded)
+                return result;
+
+            // Identity's user creation and the assignments use the same scoped
+            // SynTraceDbContext and participate in the same transaction.
+            db.UserRoles.AddRange(roles.Select(role =>
+                new IdentityUserRole<string> { UserId = employee.Id, RoleId = role.Id }));
+            AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
+                "Authorization.EmployeeRolesChanged", "Employee", employee.Id,
+                Array.Empty<string>(), requested);
+
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
             return result;
-
-        db.UserRoles.Add(new IdentityUserRole<string> { UserId = employee.Id, RoleId = role.Id });
-        AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
-            "Authorization.EmployeeRolesChanged", "Employee", employee.Id,
-            Array.Empty<string>(), new[] { role.Id });
-        await db.SaveChangesAsync();
-        await transaction.CommitAsync();
-        return result;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new RequestFailureException(409, "Employee creation conflicted with a concurrent change. Refresh and retry.");
+        }
+        catch (DbUpdateException ex) when (ex.GetBaseException() is SqlException { Number: 1205 or 2601 or 2627 })
+        {
+            throw new RequestFailureException(409, "Employee creation conflicted with a concurrent change. Refresh and retry.");
+        }
+        catch (SqlException ex) when (ex.Number == 1205)
+        {
+            throw new RequestFailureException(409, "Employee creation conflicted with a concurrent change. Refresh and retry.");
+        }
     }
 
     public async Task<IdentityResult> UpdateEmployeeAsync(Employee employee)
