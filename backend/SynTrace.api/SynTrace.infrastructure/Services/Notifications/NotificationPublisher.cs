@@ -92,6 +92,43 @@ public sealed class NotificationPublisher(SynTraceDbContext db, EmployeePermissi
             removed ? null : project, null, null, null, null, ct);
     }
 
+    // Personal notices carry no role name, grant list, answer text or project data.
+    // The source transaction owns the event revision and saves notification + push jobs.
+    public Task EmployeeRolesChangedAsync(string company, string employee, string revision, CancellationToken ct) =>
+        PersonalAsync(company, employee, revision, "authorization.roles.changed",
+            "Your assigned roles changed", "Sign in again to refresh your workspace access.", false, ct);
+
+    public async Task RolePermissionsChangedAsync(string company, string roleId, string revision, CancellationToken ct)
+    {
+        var employees = await (from assignment in db.UserRoles.AsNoTracking()
+            join role in db.Roles.IgnoreQueryFilters().AsNoTracking() on assignment.RoleId equals role.Id
+            join employee in db.Employees.IgnoreQueryFilters().AsNoTracking() on assignment.UserId equals employee.Id
+            where role.Id == roleId && role.CompanyId == company && employee.CompanyId == company
+            select employee.Id).Distinct().ToArrayAsync(ct);
+        foreach (var actor in employees)
+            await PersonalAsync(company, actor, revision, "authorization.permissions.changed",
+                "Your permissions changed", "Refresh your workspace access to see the latest permissions.", false, ct);
+    }
+
+    public Task AssistantCompletedAsync(string company, string employee, string correlation, CancellationToken ct) =>
+        PersonalAsync(company, employee, correlation, "assistant.completed", "Assistant answer ready",
+            "Open your assistant history to check your answer.", true, ct);
+
+    private async Task PersonalAsync(string company, string actor, string eventId,
+        string type, string title, string description, bool requireAssistantHistory, CancellationToken ct)
+    {
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Notification requires source transaction.");
+        var grants = await permissions.LoadAsync(company, actor, ct);
+        if (grants is null || !grants.Allows(PermissionKeys.Notifications.Read) ||
+            (requireAssistantHistory && !grants.Allows(PermissionKeys.Assistant.ReadHistory))) return;
+        var pref = await db.Set<NotificationPreference>().AsNoTracking()
+            .SingleOrDefaultAsync(p => p.CompanyId == company && p.EmployeeId == actor, ct);
+        if (pref?.InternalEnabled == false) return;
+        await StageAsync(company, actor, "internal", eventId, type, title, description,
+            null, null, null, null, null, ct);
+    }
+
     private async Task StageAsync(string company, string actor, string source, string eventId,
         string type, string title, string description, string? project, string? resource,
         string? connection, string? jiraProject, string? binding, CancellationToken ct)

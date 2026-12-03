@@ -2,13 +2,14 @@ using System.Data;
 using Microsoft.EntityFrameworkCore;
 using SynTrace.Application.Contracts.Assistant;
 using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Infrastructure.Services.Notifications;
 
 namespace SynTrace.Infrastructure.Services.Assistant;
 
 // Only the server-side poller uses this store. All identity values originate in SQL,
 // and writes are conditional on the same owned pending message and correlation.
 public sealed class AssistantBackgroundJobStore(
-    SynTraceDbContext db, AssistantAccessContextProvider access)
+    SynTraceDbContext db, AssistantAccessContextProvider access, NotificationPublisher notifications)
 {
     public sealed record Job(string CompanyId, string EmployeeId, string ConversationId,
         string MessageId, string CorrelationId, string Metadata,
@@ -86,6 +87,11 @@ public sealed class AssistantBackgroundJobStore(
         await db.Conversations.IgnoreQueryFilters().Where(c => c.Id == job.ConversationId &&
             c.CompanyId == job.CompanyId && c.EmployeeId == job.EmployeeId)
             .ExecuteUpdateAsync(u => u.SetProperty(c => c.UpdatedAt, DateTime.UtcNow), ct);
+        if (successful)
+        {
+            await notifications.AssistantCompletedAsync(job.CompanyId, job.EmployeeId, job.CorrelationId, ct);
+            await db.SaveChangesAsync(ct);
+        }
         await tx.CommitAsync(ct);
         return new Completion(status);
     }

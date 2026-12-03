@@ -12,12 +12,13 @@ using SynTrace.Domain.Interfaces;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
 using SynTrace.Infrastructure.Services.Authorization;
+using SynTrace.Infrastructure.Services.Notifications;
 
 namespace SynTrace.Infrastructure.Repositories;
 
 public sealed class EmployeeRepository(
     SynTraceDbContext db, UserManager<Employee> users, ICurrentTenant tenant,
-    ICurrentEmployee actor, ProjectIntegrationAccess access) : IEmployeeRepository
+    ICurrentEmployee actor, ProjectIntegrationAccess access, NotificationPublisher notifications) : IEmployeeRepository
 {
     private IQueryable<Employee> CompanyEmployees => db.Employees.Where(e => e.CompanyId == tenant.CompanyId);
     private IQueryable<Role> CompanyRoles => db.Roles.Where(r => r.CompanyId == tenant.CompanyId);
@@ -165,6 +166,8 @@ public sealed class EmployeeRepository(
         AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
             "Authorization.EmployeeRolesChanged", "Employee", employee.Id, before, after);
         await db.SaveChangesAsync();
+        await notifications.EmployeeRolesChangedAsync(employee.CompanyId, employee.Id, employee.SecurityStamp!, CancellationToken.None);
+        await db.SaveChangesAsync();
         await transaction.CommitAsync();
     }
 
@@ -311,6 +314,8 @@ public sealed class EmployeeRepository(
                     .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RevokedOn, now), ct);
                 AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
                     "Authorization.EmployeeRolesChanged", "Employee", employee.Id, currentIds, requested);
+                await db.SaveChangesAsync(ct);
+                await notifications.EmployeeRolesChangedAsync(employee.CompanyId, employee.Id, employee.SecurityStamp!, ct);
                 await db.SaveChangesAsync(ct);
             }
 

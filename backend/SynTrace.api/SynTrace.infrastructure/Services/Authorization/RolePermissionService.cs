@@ -11,12 +11,13 @@ using SynTrace.Application.Exceptions;
 using SynTrace.Domain.Entities;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Infrastructure.Services.Notifications;
 
 namespace SynTrace.Infrastructure.Services.Authorization;
 
 public sealed class RolePermissionService(
     SynTraceDbContext db, ICurrentTenant tenant, ICurrentEmployee actor,
-    ProjectIntegrationAccess access) : IRolePermissionService
+    ProjectIntegrationAccess access, NotificationPublisher notifications) : IRolePermissionService
 {
     public async Task<RolePermissionSnapshot> GetForRoleAsync(string roleId, CancellationToken ct)
     {
@@ -146,6 +147,7 @@ public sealed class RolePermissionService(
             AuthorizationAudit.StageDelta(db, role.CompanyId, actor.EmployeeId,
                 "Authorization.RolePermissionsChanged", "Role", role.Id,
                 before.Permissions, after.Permissions, module);
+            await notifications.RolePermissionsChangedAsync(role.CompanyId, role.Id, nextStamp, ct);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
             return after;

@@ -31,6 +31,7 @@ public sealed class NotificationService(SynTraceDbContext db, ICurrentTenant ten
         var jira = canProject && grants.Allows(PermissionKeys.Jira.Read) && (pref?.JiraEnabled ?? true);
         var github = canProject && grants.Allows(PermissionKeys.GitHub.ReadActivity) && (pref?.GitHubEnabled ?? true);
         var inside = pref?.InternalEnabled ?? true;
+        var assistantHistory = grants.Allows(PermissionKeys.Assistant.ReadHistory);
         var projects = db.Projects.IgnoreQueryFilters().Where(p => p.CompanyId == company &&
             (all || p.EmployeeProjects.Any(m => m.CompanyId == company && m.EmployeeId == actor)));
         var jiraProjects = db.JiraProjects.IgnoreQueryFilters().Where(j => j.CompanyId == company);
@@ -42,6 +43,7 @@ public sealed class NotificationService(SynTraceDbContext db, ICurrentTenant ten
             select b;
         return Rows.Where(n => n.CompanyId == company && n.EmployeeId == actor &&
             ((inside && n.Source == "internal" &&
+                (n.EventType != "assistant.completed" || assistantHistory) &&
                 (n.ProjectId == null || (canProject && projects.Any(p => p.ProjectId == n.ProjectId)))) ||
              (jira && n.Source == "jira" && db.JiraConnections.Any(c => c.CompanyId == company &&
                 c.Id == n.JiraConnectionId && c.status && c.JiraConnectionType == JiraConnectionType.Company) &&
