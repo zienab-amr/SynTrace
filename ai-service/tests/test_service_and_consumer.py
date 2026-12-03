@@ -88,7 +88,9 @@ class StructuredAnswerTests(unittest.TestCase):
     CTX = SimpleNamespace(tenant_id=T, allowed_projects=("FIX",))
 
     def test_not_found_is_in_the_language_of_the_question(self):
-        with patch.object(ag, "answer_key_question", lambda q, c: [{"type": "not_found", "key": "FIX-9", "message": "No ticket found with key FIX-9."}]):
+        from syntrace_ai.graph import query_engine as qe
+        with patch.object(ag, "answer_key_question", lambda q, c: [{"type": "not_found", "key": "FIX-9", "message": "No ticket found with key FIX-9."}]), \
+                patch.object(qe, "get_workitem_card", return_value=None):   # the direct status lookup finds no card
             self.assertEqual(ag.generate_answer_result("What about FIX-9?", self.CTX),
                              {"status": "not_found", "answer": "No ticket found with key FIX-9.", "links": []})
             arabic = ag.generate_answer_result("حالة FIX-9؟", self.CTX)
@@ -157,7 +159,7 @@ class AggregateTests(unittest.TestCase):
         text = analytics.format_answer(plan, {"total": 11, "groups": groups, "tickets": [],
                                               "any_due_date": True}, False)
         self.assertIn("Number of tickets: 11.", text)
-        self.assertIn("Most: A and B (5).", text)
+        self.assertIn("Most: A and B (5 each).", text)
 
     def test_no_due_dates_is_not_reported_as_all_on_time(self):
         from syntrace_ai.assistant import analytics
@@ -784,7 +786,7 @@ class ProcessorTests(unittest.TestCase):
             if "AAA-1" in question:
                 return [{"type": "not_found", "key": "AAA-1", "message": "No ticket found with key AAA-1."}]
             return real(question, c)
-        with patch.object(ag, "answer_key_question", keys):
+        with patch.object(ag, "answer_key_question", keys), patch.object(qe, "get_workitem_card", return_value=None):
             result = ag._compound_result(["status of AAA-1?"], ctx)
         self.assertEqual(calls, ["status of AAA-1?"])
         self.assertIn("No ticket found", result["answer"])

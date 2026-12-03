@@ -836,12 +836,15 @@ def format_answer(plan, result, arabic):
     ranked = _ranked(groups)
     if ranked:
         edge = ranked[0]["count"]
-        names = " و".join(g["name"] for g in ranked if g["count"] == edge) if arabic else \
-            " and ".join(g["name"] for g in ranked if g["count"] == edge)
+        tied = [g["name"] for g in ranked if g["count"] == edge]
+        # "A, B and C (1 each)": a tie reads as a list, and the count is each one's, not the sum
+        names = " و".join(tied) if arabic else \
+            (tied[0] if len(tied) == 1 else ", ".join(tied[:-1]) + " and " + tied[-1])
+        each = "" if len(tied) == 1 else (" لكل واحد" if arabic else " each")
         if arabic:
-            lines.append(f"{'الأقل' if plan['order'] == 'ASC' else 'الأكتر'}: {names} ({edge}).")
+            lines.append(f"{'الأقل' if plan['order'] == 'ASC' else 'الأكتر'}: {names} ({edge}{each}).")
         else:
-            lines.append(f"{'Fewest' if plan['order'] == 'ASC' else 'Most'}: {names} ({edge}).")
+            lines.append(f"{'Fewest' if plan['order'] == 'ASC' else 'Most'}: {names} ({edge}{each}).")
     if groups:
         lines.extend(f"- {g['name']}: {g['count']}" for g in groups)
     for ticket in result["tickets"]:

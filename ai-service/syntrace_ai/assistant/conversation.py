@@ -310,9 +310,15 @@ def standalone(question, turns, complete=None):
     # "What about B-2?" changes the ticket but retains the preceding question's field.
     topic = re.fullmatch(r"(?:what about |طب و\s*)([A-Z][A-Z0-9_]*-\d+)[?؟.! ]*", question.strip(), re.I)
     if turns and topic:
-        previous = turns[-1][1]
+        previous, new_key = turns[-1][1], topic.group(1).upper()
         if len(ag.KEY_RE.findall(previous.upper())) == 1:
-            return re.sub(ag.KEY_RE.pattern, topic.group(1).upper(), previous, flags=re.I)
+            return re.sub(ag.KEY_RE.pattern, new_key, previous, flags=re.I)
+        # The previous question was itself a follow-up ("who is assigned to it?") about one ticket:
+        # ask it again about the new ticket instead of sending a bare key to the agent.
+        if len(turns[-1][3]) == 1 and not ag.KEY_RE.search(previous.upper()) and not stands_alone(previous):
+            if re.search(r"\bit\b", previous, re.I):
+                return re.sub(r"\bit\b", new_key, previous, count=1, flags=re.I)
+            return f"{previous.strip()} ({new_key})"
     # A question that names a ticket already says what it is about, and needs no model call.
     if not turns or ag.KEY_RE.search(question.upper()):
         return question

@@ -997,7 +997,7 @@ def _github_checked(result, question, ctx):
         return {
             "status": "search_unavailable",
             "answer": (
-                "???? ?????? ?? ??????? ???????."
+                "معرفتش أتأكد من صلاحية المصادر."
                 if _is_arabic(question)
                 else "Source authorization could not be verified."
             ),
@@ -1013,13 +1013,39 @@ def _github_checked(result, question, ctx):
     return {
         "status": "no_results",
         "answer": (
-            "?????? ????? ?? ????????? ?? ?? ????? GitHub ??????? ???."
+            "معرفتش أتأكد من المعلومة دي في مصادر GitHub المسموح لك بيها."
             if _is_arabic(question)
             else "I could not verify this information in your authorized GitHub sources."
         ),
         "source": "github",
         "links": [],
     }
+
+
+COMMENTS_SHOWN = 5
+COMMENT_CHARS = 300
+
+
+def _comments_answer(key, card, found, arabic):
+    """The latest comments of one ticket, written by code from the graph rows."""
+    links = [{"key": key, "url": card["url"]}] if card.get("url") else []
+    total, latest = found.get("total") or 0, found.get("latest") or []
+    if not total:
+        answer = f"مفيش comments على {key}." if arabic else f"{key} has no comments."
+        return {"status": "ok", "source": "ticket", "answer": answer, "links": links}
+    if arabic:
+        lines = [f"على {key} {total} comment" + (f"، آخر {len(latest)}:" if total > len(latest) else ":")]
+    else:
+        lines = [f"{key} has {total} comment{'s' if total != 1 else ''}"
+                 + (f"; the latest {len(latest)}:" if total > len(latest) else ":")]
+    for c in latest:
+        text = " ".join((c.get("text") or "").split())
+        if len(text) > COMMENT_CHARS:
+            text = text[:COMMENT_CHARS].rstrip() + "…"
+        day = str(c.get("created") or "")[:10]
+        who = c.get("author") or ("مش معروف" if arabic else "Unknown")
+        lines.append(f"- {day} {who}: {text}" if day else f"- {who}: {text}")
+    return {"status": "ok", "source": "ticket", "answer": "\n".join(lines), "links": links}
 
 
 def _ticket_field_answer(question, ctx):
@@ -1030,12 +1056,22 @@ def _ticket_field_answer(question, ctx):
     text = re.sub(re.escape(keys[0]), "TICKET", question, flags=re.I).strip().rstrip("?؟.! ")
     # The bank's source hints are optional; only accept the specific Jira + GitHub hint.
     text = re.sub(r"\s*\(jira \+ github\)$", "", text, flags=re.I).rstrip("?؟ ")
-    status = re.fullmatch(r"(?:what(?: is|'s) (?:the )?(?:jira )?status of TICKET|"
-                          r"and what is its status now[?]? \(TICKET\)|والـ? ?status بتاعتها إيه دلوقتي[؟]? \(TICKET\))", text, re.I)
+    status = re.fullmatch(r"(?:what(?: is|'s) (?:the )?(?:current )?(?:jira )?status of TICKET|"
+                          r"TICKET(?:'s)? (?:jira )?status|status of TICKET|"
+                          r"and what is its status now[?]? \(TICKET\)|والـ? ?status بتاعتها إيه دلوقتي[؟]? \(TICKET\)|"
+                          r"(?:إيه )?حالة TICKET(?: إيه)?|TICKET حالتها إيه)", text, re.I)
     owner = re.fullmatch(r"who is assigned to TICKET|مين المسؤول عن TICKET|مين المسند ليه TICKET", text, re.I)
     latest = re.fullmatch(r"what is the jira status of TICKET and what was its (?:last|latest) commit|"
                           r"TICKET حالتها إيه في jira،? وإيه آخر commit اتعمل عليها", text, re.I)
-    if not (status or owner or latest):
+    # "and the comments?" after a ticket answer arrives as "and the comments? (TICKET)": the comments are
+    # read from the graph, not sent to the agent (the lab chat spent 96 s there and timed out).
+    comments = re.fullmatch(r"(?:and )?(?:what are |show (?:me )?)?(?:the )?(?:latest |last )?comments"
+                            r"(?: (?:on|of|for|in) TICKET)?(?:[?]? \(TICKET\))?|"
+                            r"(?:و)?(?:الـ? ?)?(?:كومنتس|كومنتات|تعليقات)(?: (?:على|بتاعة) TICKET)?(?:[؟?]? \(TICKET\))?",
+                            text, re.I)
+    if comments and "TICKET" not in text:
+        comments = None
+    if not (status or owner or latest or comments):
         return None
     from syntrace_ai.graph import query_engine as graph
     card = graph.get_workitem_card(keys[0], ctx)
@@ -1043,6 +1079,8 @@ def _ticket_field_answer(question, ctx):
         return None
     ar = _is_arabic(question)
     key = card["key"]
+    if comments:
+        return _comments_answer(key, card, graph.get_recent_comments(key, ctx, limit=COMMENTS_SHOWN), ar)
     if owner:
         name = card.get("assignee")
         if not name or name == "Unassigned":
