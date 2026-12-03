@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -12,6 +13,7 @@ using SynTrace.Api.Authorization;
 using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Features.Assistant.Commands.AskAssistant;
 using SynTrace.Application.Features.Assistant.Commands.DeleteConversation;
+using SynTrace.Application.Features.Assistant.Commands.RenameConversation;
 using SynTrace.Application.Features.Assistant.Queries.GetConversationMessages;
 using SynTrace.Application.Features.Assistant.Queries.GetConversations;
 
@@ -95,6 +97,17 @@ public sealed class AssistantController(IMediator mediator) : ControllerBase
     [HttpGet("conversations/{id}/messages")]
     public async Task<IActionResult> GetMessages(string id, CancellationToken ct)
         => Ok(await mediator.Send(new GetConversationMessagesQuery(id), ct));
+
+    public sealed record RenameConversationRequest([Required] string Title);
+
+    [HasPermission(PermissionKeys.Assistant.ReadHistory)]
+    [HttpPut("conversations/{id}/title")]
+    public async Task<IActionResult> RenameConversation(string id,
+        [FromBody] RenameConversationRequest request, CancellationToken ct)
+    {
+        await mediator.Send(new RenameConversationCommand(id, request.Title), ct);
+        return NoContent();
+    }
 
     [HasPermission(PermissionKeys.Assistant.DeleteHistory)]
     [HttpDelete("conversations/{id}")]

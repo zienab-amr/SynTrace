@@ -417,6 +417,8 @@ namespace SynTrace.Infrastructure.Persistence.Context
                     .IsRequired()
                     .HasMaxLength(200);
 
+                entity.Property(x => x.TitleAuthorizationFingerprint).HasMaxLength(64);
+
                 entity.HasIndex(x => new
                 {
                     x.CompanyId,

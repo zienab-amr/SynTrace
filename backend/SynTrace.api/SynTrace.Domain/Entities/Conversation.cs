@@ -13,6 +13,10 @@ namespace SynTrace.Domain.Entities
 
         public string Title { get; set; } = null!;
 
+        // Null for legacy/automatic titles. Custom titles are visible only under
+        // the authorization context in which the owner saved them.
+        public string? TitleAuthorizationFingerprint { get; set; }
+
         public long NextSequenceNumber { get; set; } = 1;
 
         public byte[] RowVersion { get; set; } = null!;

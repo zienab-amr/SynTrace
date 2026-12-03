@@ -21,7 +21,11 @@ public sealed class ConversationService(IConversationRepository repository, IUni
             var preview = previews.GetValueOrDefault(c.Id);
             var question = AssistantHistoryAuthorization.TryRead(preview?.QuestionMetadata, fingerprint, out _)
                 ? preview?.Question : null;
-            var title = string.IsNullOrEmpty(question) ? "Conversation" :
+            // A custom title may contain excerpts from protected source data.
+            // Do not expose it after a scope change, or trust legacy stored titles.
+            var canReadCustomTitle = fingerprint is not null &&
+                string.Equals(c.TitleAuthorizationFingerprint, fingerprint, StringComparison.Ordinal);
+            var title = canReadCustomTitle ? c.Title : string.IsNullOrEmpty(question) ? "Conversation" :
                 question.Length > 100 ? question[..100] : question;
             var answer = AssistantHistoryAuthorization.TryRead(preview?.AnswerMetadata, fingerprint, out _)
                 ? preview?.Answer : null;
@@ -49,6 +53,34 @@ public sealed class ConversationService(IConversationRepository repository, IUni
                 Choices = extras.Choices, Meeting = extras.Meeting
             };
         }).ToList();
+    }
+
+    public async Task RenameConversationAsync(string conversationId, string title, CancellationToken ct)
+    {
+        if (!Guid.TryParse(conversationId, out var id))
+            throw new RequestFailureException(400, "A valid conversation ID is required.");
+        conversationId = id.ToString("D");
+        title = title?.Trim() ?? string.Empty;
+        if (title.Length is < 1 or > 200 || title.Any(char.IsControl))
+            throw new RequestFailureException(400, "Title must contain 1-200 characters without control characters.");
+
+        if (await repository.GetConversationByIdAsync(conversationId, ct) is null)
+            throw new RequestFailureException(404, "Conversation not found.");
+
+        var fingerprint = await CurrentFingerprintAsync(ct);
+        if (fingerprint is null)
+            throw new RequestFailureException(403, "Conversation history access is restricted.");
+
+        // The same fresh authority check and short serializable transaction used by
+        // answer persistence also protects the new title's authorization metadata.
+        var committed = await accessProvider.CommitIfCurrentAsync(tenant.CompanyId, employee.EmployeeId,
+            fingerprint, async commitCt =>
+            {
+                if (!await repository.RenameConversationAsync(conversationId, title, fingerprint, commitCt))
+                    throw new RequestFailureException(404, "Conversation not found.");
+            }, ct);
+        if (!committed)
+            throw new RequestFailureException(403, "Authorization changed. Refresh and retry.");
     }
 
     public async Task DeleteConversationAsync(string conversationId, CancellationToken ct)

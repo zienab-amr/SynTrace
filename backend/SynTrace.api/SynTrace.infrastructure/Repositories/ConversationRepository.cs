@@ -127,6 +127,18 @@ public sealed class ConversationRepository(
     public void RemoveMessages(IEnumerable<ConversationMessage> messages)
         => db.ConversationMessages.RemoveRange(messages);
 
+    // Change metadata only; never overwrite messages, sequence allocation, or activity timestamps.
+    // The SQL rowversion still advances, fencing concurrent history edits.
+    public async Task<bool> RenameConversationAsync(string conversationId, string title,
+        string authorizationFingerprint, CancellationToken ct)
+    {
+        var changed = await db.Conversations.Where(c => c.Id == conversationId &&
+                c.CompanyId == tenant.CompanyId && c.EmployeeId == employee.EmployeeId)
+            .ExecuteUpdateAsync(u => u.SetProperty(c => c.Title, title)
+                .SetProperty(c => c.TitleAuthorizationFingerprint, authorizationFingerprint), ct);
+        return changed == 1;
+    }
+
     public async Task<bool> RemoveConversationAsync(string conversationId, CancellationToken ct)
     {
         var conversation = await GetConversationByIdAsync(conversationId, ct);
