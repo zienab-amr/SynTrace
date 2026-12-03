@@ -1,3 +1,4 @@
+import '../../data/models/role_delegation_policy.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/permissions/permission_cubit.dart';
@@ -40,11 +41,27 @@ class _RolePermissionsDialogState extends State<RolePermissionsDialog> {
         module.permissions.any(
           (permission) =>
               permission.label.toLowerCase().contains(query) ||
-              permission.key.toLowerCase().contains(query),
+              permission.key.toLowerCase().contains(query) ||
+              (permission.description?.toLowerCase().contains(query) ?? false),
         );
   }
 
   bool get _allowed => widget.repository.canManage;
+  bool _canChange(
+    RolePermissionDefinition permission,
+    RolePermissionSnapshot snapshot,
+  ) => RoleDelegationPolicy.canChange(
+    permission,
+    snapshot,
+    context.read<PermissionCubit>().state.allows,
+  );
+  Set<String> _editable(
+    RolePermissionModule module,
+    RolePermissionSnapshot snapshot,
+  ) => {
+    for (final permission in module.permissions)
+      if (_canChange(permission, snapshot)) permission.key,
+  };
   Set<String> get _original =>
       _snapshot?.permissions.intersection(
         _module?.assignableKeys ?? <String>{},
@@ -124,6 +141,15 @@ class _RolePermissionsDialogState extends State<RolePermissionsDialog> {
     }
     final epoch = ++_epoch;
     final requested = Set<String>.of(_selected);
+    final changedKeys = _original
+        .difference(requested)
+        .union(requested.difference(_original));
+    if (!_editable(module, snapshot).containsAll(changedKeys)) {
+      await _load(
+        notice: 'Delegation authority changed. Review the refreshed grants.',
+      );
+      return;
+    }
     setState(() {
       _busy = true;
       _message = null;
@@ -407,14 +433,28 @@ class _RolePermissionsDialogState extends State<RolePermissionsDialog> {
                 spacing: 8,
                 children: [
                   TextButton(
-                    onPressed: ready && item.assignableKeys.isNotEmpty
-                        ? () => setState(() => _selected = item.assignableKeys)
+                    onPressed: ready && _editable(item, snapshot).isNotEmpty
+                        ? () => setState(
+                            () => _selected =
+                                RoleDelegationPolicy.replaceEditable(
+                                  _selected,
+                                  _editable(item, snapshot),
+                                  select: true,
+                                ),
+                          )
                         : null,
                     child: const Text('Select all'),
                   ),
                   TextButton(
-                    onPressed: ready && item.assignableKeys.isNotEmpty
-                        ? () => setState(() => _selected = {})
+                    onPressed: ready && _editable(item, snapshot).isNotEmpty
+                        ? () => setState(
+                            () => _selected =
+                                RoleDelegationPolicy.replaceEditable(
+                                  _selected,
+                                  _editable(item, snapshot),
+                                  select: false,
+                                ),
+                          )
                         : null,
                     child: const Text('Clear all'),
                   ),
@@ -431,18 +471,19 @@ class _RolePermissionsDialogState extends State<RolePermissionsDialog> {
                   style: theme.textTheme.bodyMedium,
                 ),
                 subtitle: Text(
-                  permission.assignable
-                      ? permission.key
-                      : '${permission.key} · Company admin only',
+                  (permission.description ?? permission.key) +
+                      (_canChange(permission, snapshot)
+                          ? ''
+                          : ' · Locked by delegation or recovery policy'),
                   style: theme.textTheme.bodySmall,
                 ),
-                secondary: permission.assignable
+                secondary: _canChange(permission, snapshot)
                     ? null
                     : const Icon(Icons.lock_outline, size: 17),
                 value: permission.assignable
                     ? _selected.contains(permission.key)
                     : snapshot.permissions.contains(permission.key),
-                onChanged: ready && permission.assignable
+                onChanged: ready && _canChange(permission, snapshot)
                     ? (checked) => setState(() {
                         if (checked == true) {
                           _selected.add(permission.key);

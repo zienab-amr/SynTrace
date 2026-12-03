@@ -8,12 +8,14 @@ String _requiredString(Object? value) {
 class RolePermissionDefinition {
   final String key;
   final String label;
+  final String? description;
   final bool requiresCompanyAdmin;
   final bool assignable;
 
   const RolePermissionDefinition._(
     this.key,
     this.label,
+    this.description,
     this.requiresCompanyAdmin,
     this.assignable,
   );
@@ -32,6 +34,7 @@ class RolePermissionDefinition {
     return RolePermissionDefinition._(
       _requiredString(raw['key']),
       _requiredString(raw['label']),
+      raw['description'] == null ? null : _requiredString(raw['description']),
       admin,
       assignable,
     );
