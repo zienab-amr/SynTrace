@@ -24,8 +24,17 @@ class IntegrationsTab extends StatelessWidget {
           );
         }
         return _ScopedIntegrationList(
-          key: ValueKey((user.tenantId, user.id, access.isCompanyAdmin)),
-          isAdmin: access.isCompanyAdmin,
+          key: ValueKey((
+            user.tenantId,
+            user.id,
+            (access.allows('Jira.ManageCompanyConnection') ||
+                access.allows('Jira.Sync')),
+            access.allows('GitHub.ManageCompanyConnection'),
+          )),
+          companyJira:
+              (access.allows('Jira.ManageCompanyConnection') ||
+              access.allows('Jira.Sync')),
+          companyGitHub: access.allows('GitHub.ManageCompanyConnection'),
         );
       },
     );
@@ -33,8 +42,13 @@ class IntegrationsTab extends StatelessWidget {
 }
 
 class _ScopedIntegrationList extends StatefulWidget {
-  const _ScopedIntegrationList({super.key, required this.isAdmin});
-  final bool isAdmin;
+  const _ScopedIntegrationList({
+    super.key,
+    required this.companyJira,
+    required this.companyGitHub,
+  });
+  final bool companyJira, companyGitHub;
+  bool get hasCompany => companyJira || companyGitHub;
 
   @override
   State<_ScopedIntegrationList> createState() => _ScopedIntegrationListState();
@@ -49,8 +63,10 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
     super.initState();
     // The route already supplies the default role-aware pair. Administrators
     // need a second, explicitly personal pair; employees use the existing pair.
-    if (widget.isAdmin) {
+    if (widget.companyJira) {
       _personalJira = JiraCubit(personalOnly: true)..loadIntegrations();
+    }
+    if (widget.companyGitHub) {
       _personalGitHub = GitHubCubit(personalOnly: true)..loadIntegrations();
     }
   }
@@ -88,16 +104,19 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(4),
         children: [
-          if (widget.isAdmin) ...[
+          if (widget.hasCompany) ...[
             const _SectionHeading('Organization Integrations'),
-            const JiraSection(),
-            const SizedBox(height: 12),
-            const GitHubSection(),
+            if (widget.companyJira) const JiraSection(),
+            if (widget.companyJira && widget.companyGitHub)
+              const SizedBox(height: 12),
+            if (widget.companyGitHub) const GitHubSection(),
             const Divider(height: 20),
             MultiBlocProvider(
               providers: [
-                BlocProvider<JiraCubit>.value(value: _personalJira!),
-                BlocProvider<GitHubCubit>.value(value: _personalGitHub!),
+                if (_personalJira != null)
+                  BlocProvider<JiraCubit>.value(value: _personalJira!),
+                if (_personalGitHub != null)
+                  BlocProvider<GitHubCubit>.value(value: _personalGitHub!),
               ],
               child: personal,
             ),

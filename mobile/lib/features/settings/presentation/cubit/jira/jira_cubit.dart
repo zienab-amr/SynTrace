@@ -104,7 +104,9 @@ class JiraCubit extends Cubit<JiraState> {
 
   bool get isBusy => _loading || _mutating || _awaitingSelection;
 
-  bool get isAdmin => PermissionRuntime.instance.cubit.state.isCompanyAdmin;
+  bool get isAdmin =>
+      PermissionRuntime.instance.cubit.allows('Jira.ManageCompanyConnection') ||
+      PermissionRuntime.instance.cubit.allows('Jira.Sync');
 
   bool get usesCompanyConnection => isAdmin && !personalOnly;
   bool get canConnect => IntegrationPermissionPolicy.canConnect(

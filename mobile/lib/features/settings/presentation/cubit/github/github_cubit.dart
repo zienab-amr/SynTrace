@@ -102,7 +102,8 @@ class GitHubCubit extends Cubit<GitHubState> {
 
   bool get isBusy => _loading || _mutating || _awaitingSelection;
 
-  bool get isAdmin => PermissionRuntime.instance.cubit.state.isCompanyAdmin;
+  bool get isAdmin =>
+      PermissionRuntime.instance.cubit.allows('GitHub.ManageCompanyConnection');
 
   bool get usesCompanyConnection => isAdmin && !personalOnly;
   bool get canConnect => IntegrationPermissionPolicy.canConnect(
