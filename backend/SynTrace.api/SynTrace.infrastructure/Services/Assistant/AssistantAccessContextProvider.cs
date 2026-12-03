@@ -79,10 +79,8 @@ public sealed class AssistantAccessContextProvider(
 
         var resourceScope = await projectAccess.GetScopeAsync(companyId, employeeId, ct);
         var canReadJira = snapshot.Allows(PermissionKeys.Jira.Read);
-        // The current AI knowledge search does not distinguish Documentation,
-        // Requirements and MeetingNotes. Only forward its shared project scope
-        // when every indexed knowledge kind is authorized. BE-09 introduces
-        // independent source grants; this is deliberately fail-closed until then.
+        // Legacy shared scopes remain conservative for compatibility. They no longer
+        // decide admission: the deployed AI enforces featureAuthorization v1 per source.
         var canReadAllKnowledge = snapshot.Allows(PermissionKeys.Documentation.ReadApproved) &&
             snapshot.Allows(PermissionKeys.Requirements.ReadApproved) &&
             snapshot.Allows(MeetingPermission.ReadApproved);
@@ -106,11 +104,6 @@ public sealed class AssistantAccessContextProvider(
             AuthorizedMeetingProjectIds = meetingScope,
             MeetingPermissions = options.Value.EnableMeetingContract ? MeetingAssistantPermissions.From(grants) : null
         };
-        var canAsk = jiraKeys.Count > 0 ||
-            ((options.Value.EnableSynTraceProjectScope || options.Value.EnableMeetingContract) && sharedProjects.Count > 0) ||
-            (options.Value.EnableMeetingContract && meetingScope.Length > 0);
-        if (!canAsk) return new AssistantAccessContext(new([], []), null, false);
-
         var employee = await db.Employees.AsNoTracking()
             .Where(e => e.Id == employeeId && e.CompanyId == companyId)
             .Select(e => new { e.FirstName, e.LastName })
@@ -139,8 +132,8 @@ public sealed class AssistantAccessContextProvider(
             GitHubLogin = canReadGitHub ? identity.GitHubLogin : null,
             AllowedGitHubBindingIds = canReadGitHub ? githubBindings : Array.Empty<string>() };
 
-        // Keep legacy fields conservative until the receiving AI version enforces this
-        // new contract. The new independent scopes are computed exclusively in the backend.
+        // The deployed AI uses these independent server-owned grants and scopes.
+        // Keep the legacy fields fail-closed; no need to widen an old consumer's scope.
         var permissionState = CurrentPermissionsResponseDTO.From(snapshot);
         IReadOnlyList<string> KnowledgeProjects(string permission) =>
             projectSourcesEnabled && snapshot.Allows(permission)
@@ -156,6 +149,16 @@ public sealed class AssistantAccessContextProvider(
             GitHubBindingIds: githubBindings,
             GitHubUserId: canReadAnyGitHub ? identity.GitHubUserId : null,
             GitHubLogin: canReadAnyGitHub ? identity.GitHubLogin : null);
+        // Admission must use the independently authorized source scopes, not
+        // legacy fields that required all knowledge/GitHub grants simultaneously.
+        var canAsk = sourceScopes.JiraProjectKeys.Count > 0 ||
+            sourceScopes.DocumentationProjectIds.Count > 0 ||
+            sourceScopes.RequirementsProjectIds.Count > 0 ||
+            sourceScopes.MeetingKnowledgeProjectIds.Count > 0 ||
+            sourceScopes.MeetingProjectIds.Count > 0 ||
+            (sourceScopes.GitHubProjectIds.Count > 0 && sourceScopes.GitHubBindingIds.Count > 0);
+        if (!canAsk) return new AssistantAccessContext(new([], []), null, false);
+
         // Resolve cross-source relationships from the actual project mapping, never
         // from commit messages, PR references or personal provider identity.
         // The binding IDs above have already passed the active installation,
