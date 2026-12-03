@@ -12,6 +12,7 @@ using SynTrace.Domain.Entities;
 using SynTrace.Domain.Enums;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Infrastructure.Services.Notifications;
 
 namespace SynTrace.Api.Controllers;
 
@@ -21,7 +22,7 @@ namespace SynTrace.Api.Controllers;
 [Route("api/projects")]
 public sealed class ProjectIntegrationsController(
     SynTraceDbContext db, ICurrentTenant tenant, ICurrentEmployee employee,
-    ProjectIntegrationAccess access) : ControllerBase
+    ProjectIntegrationAccess access, NotificationPublisher notifications) : ControllerBase
 {
     [HasPermission(PermissionKeys.Projects.Read)]
     [HttpGet]
@@ -191,14 +192,18 @@ public sealed class ProjectIntegrationsController(
             var membership = db.EmployeeProjects.Where(x => x.ProjectId == projectId &&
                 x.CompanyId == companyId && x.EmployeeId == employeeId);
 
-            if (role is null)
-                await membership.ExecuteDeleteAsync(ct);
-            else if (await membership.ExecuteUpdateAsync(s => s.SetProperty(x => x.Role, role), ct) == 0)
+            var previous = await membership.Select(m => m.Role).SingleOrDefaultAsync(ct);
+            if (previous != role)
             {
-                db.EmployeeProjects.Add(new EmployeeProject
-                {
-                    CompanyId = companyId, ProjectId = projectId, EmployeeId = employeeId, Role = role
-                });
+                if (role is null)
+                    await membership.ExecuteDeleteAsync(ct);
+                else if (await membership.ExecuteUpdateAsync(s => s.SetProperty(x => x.Role, role), ct) == 0)
+                    db.EmployeeProjects.Add(new EmployeeProject
+                    {
+                        CompanyId = companyId, ProjectId = projectId, EmployeeId = employeeId, Role = role
+                    });
+
+                await notifications.MembershipAsync(companyId, employeeId, projectId, role is null, ct);
                 await db.SaveChangesAsync(ct);
             }
 

@@ -1,4 +1,6 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
+using SynTrace.Infrastructure.Services.Notifications;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SynTrace.Application.Integrations.GitHub;
@@ -11,6 +13,7 @@ internal sealed class GitHubWebhookQueue(
     SynTraceDbContext db,
     IGitHubSyncTrigger sync,
     GitHubRabbitMq rabbit,
+    NotificationPublisher notifications,
     IOptions<GitHubMessagingOptions> options,
     ILogger<GitHubWebhookQueue> logger)
 {
@@ -101,10 +104,18 @@ internal sealed class GitHubWebhookQueue(
             if (await StillInScopeAsync(row, ct))
                 await sync.RequestSyncAsync(row.CompanyId, row.InstallationId, row.RepositoryId, row.EventName, row.Action, ct);
 
-            await ProcessingLease(id, lease).ExecuteUpdateAsync(u => u
-                .SetProperty(x => x.CompletedAtUtc, DateTime.UtcNow)
-                .SetProperty(x => x.ProcessingLeaseId, (Guid?)null)
-                .SetProperty(x => x.ProcessingLeaseUntilUtc, (DateTime?)null), ct);
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            if (await ProcessingLease(id, lease).AnyAsync(ct))
+            {
+                if (await StillInScopeAsync(row, ct))
+                    await notifications.GitHubAsync(row, ct);
+                await db.SaveChangesAsync(ct);
+                await ProcessingLease(id, lease).ExecuteUpdateAsync(u => u
+                    .SetProperty(x => x.CompletedAtUtc, DateTime.UtcNow)
+                    .SetProperty(x => x.ProcessingLeaseId, (Guid?)null)
+                    .SetProperty(x => x.ProcessingLeaseUntilUtc, (DateTime?)null), ct);
+                await tx.CommitAsync(ct);
+            }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {

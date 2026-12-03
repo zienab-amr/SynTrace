@@ -1,0 +1,112 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Domain.Entities.Notifications;
+using SynTrace.Domain.Entities.GitHub;
+using SynTrace.Domain.Enums;
+using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Infrastructure.Services.Authorization;
+
+namespace SynTrace.Infrastructure.Services.Notifications;
+
+// Called within the source event transaction. Persist only fixed descriptions
+// and safe resource identifiers; never copy raw provider payloads or secrets.
+public sealed class NotificationPublisher(SynTraceDbContext db, EmployeePermissionReader permissions)
+{
+    public async Task JiraAsync(string company, string connection, string? projectExternalId,
+        string eventId, string eventType, string? issueKey, DateTime occurred, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(projectExternalId) || projectExternalId.Length > 128 ||
+            occurred < DateTime.UtcNow.AddDays(-1)) return;
+        if (!await db.JiraConnections.AsNoTracking().AnyAsync(c => c.CompanyId == company &&
+            c.Id == connection && c.status && c.JiraConnectionType == JiraConnectionType.Company, ct)) return;
+        var projects = await (from p in db.Projects.IgnoreQueryFilters().AsNoTracking()
+            join j in db.JiraProjects.IgnoreQueryFilters().AsNoTracking() on p.JiraProjectId equals j.Id
+            where p.CompanyId == company && j.CompanyId == company && j.ExternalId == projectExternalId
+            select p.ProjectId).ToArrayAsync(ct);
+        foreach (var project in projects)
+            await ProjectAsync(company, project, "jira", eventId, eventType,
+                "Jira issue activity", "A Jira issue changed in an authorized project.",
+                issueKey, connection, projectExternalId, null, ct);
+    }
+
+    public async Task GitHubAsync(GitHubWebhookDelivery delivery, CancellationToken ct)
+    {
+        if (delivery.BindingId is null || delivery.ReceivedAtUtc < DateTime.UtcNow.AddDays(-1) ||
+            delivery.EventName is not ("push" or "pull_request" or "repository")) return;
+        var binding = await (from b in db.Set<GitHubRepositoryBinding>().AsNoTracking()
+            join c in db.Set<GitHubConnection>().AsNoTracking() on b.CompanyId equals c.CompanyId
+            join s in db.Set<GitHubRepositorySync>().AsNoTracking() on b.Id equals s.BindingId
+            where b.CompanyId == delivery.CompanyId && b.Id == delivery.BindingId &&
+                b.InstallationId == delivery.InstallationId && b.RepositoryId == delivery.RepositoryId &&
+                b.IsActive && c.IsActive && !c.IsSuspended && c.InstallationId == b.InstallationId && !s.Revoked
+            select b).SingleOrDefaultAsync(ct);
+        if (binding is null) return;
+        var type = delivery.EventName + (delivery.Action is null ? "" : "." + delivery.Action);
+        await ProjectAsync(delivery.CompanyId, binding.ProjectId, "github", delivery.Id.ToString("N"),
+            type, "GitHub repository activity", "GitHub reported activity in an authorized repository.",
+            binding.Id, null, null, binding.Id, ct);
+    }
+
+    private async Task ProjectAsync(string company, string project, string source, string eventId,
+        string type, string title, string description, string? resource, string? connection,
+        string? jiraProject, string? binding, CancellationToken ct)
+    {
+        if (db.Database.CurrentTransaction is null) throw new InvalidOperationException("Notification requires source transaction.");
+        // Prefer assigned project members. Also notify employees with explicitly
+        // delegated all-project access; no role-name or account-ID assumptions.
+        var actors = await db.Employees.IgnoreQueryFilters().AsNoTracking()
+            .Where(e => e.CompanyId == company).Select(e => e.Id).ToArrayAsync(ct);
+        var members = (await db.EmployeeProjects.IgnoreQueryFilters().AsNoTracking()
+            .Where(m => m.CompanyId == company && m.ProjectId == project)
+            .Select(m => m.EmployeeId).ToArrayAsync(ct)).ToHashSet(StringComparer.Ordinal);
+        foreach (var actor in actors)
+        {
+            var snapshot = await permissions.LoadAsync(company, actor, ct);
+            if (snapshot is null || !snapshot.Allows(PermissionKeys.Notifications.Read) ||
+                !snapshot.Allows(PermissionKeys.Projects.Read) ||
+                (!members.Contains(actor) && !snapshot.Allows(PermissionKeys.Projects.AccessAll)) ||
+                !snapshot.Allows(source == "jira" ? PermissionKeys.Jira.Read : PermissionKeys.GitHub.ReadActivity))
+                continue;
+            var pref = await db.Set<NotificationPreference>().AsNoTracking()
+                .SingleOrDefaultAsync(p => p.CompanyId == company && p.EmployeeId == actor, ct);
+            if (source == "jira" ? pref?.JiraEnabled == false : pref?.GitHubEnabled == false) continue;
+            await StageAsync(company, actor, source, eventId, type, title, description,
+                project, resource, connection, jiraProject, binding, ct);
+        }
+    }
+
+    public async Task MembershipAsync(string company, string actor, string project, bool removed, CancellationToken ct)
+    {
+        var grants = await permissions.LoadAsync(company, actor, ct);
+        if (grants is null || !grants.Allows(PermissionKeys.Notifications.Read)) return;
+        var pref = await db.Set<NotificationPreference>().AsNoTracking().SingleOrDefaultAsync(
+            p => p.CompanyId == company && p.EmployeeId == actor, ct);
+        if (pref?.InternalEnabled == false) return;
+        // Removal is a generic personal notice with no revoked project identifier.
+        if (!removed && !grants.Allows(PermissionKeys.Projects.Read)) return;
+        await StageAsync(company, actor, "internal", Guid.NewGuid().ToString("N"),
+            removed ? "membership.removed" : "membership.changed", "Project membership changed",
+            removed ? "Your project membership was removed." : "Your project membership was updated.",
+            removed ? null : project, null, null, null, null, ct);
+    }
+
+    private async Task StageAsync(string company, string actor, string source, string eventId,
+        string type, string title, string description, string? project, string? resource,
+        string? connection, string? jiraProject, string? binding, CancellationToken ct)
+    {
+        var id = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new[] { company, actor, source, eventId, type, project, connection, binding })));
+        var rows = db.Set<EmployeeNotification>();
+        if (rows.Local.Any(n => n.Id == id) || await rows.AnyAsync(n => n.Id == id, ct)) return;
+        rows.Add(new EmployeeNotification
+        {
+            Id = id, CompanyId = company, EmployeeId = actor, Source = source, EventType = type,
+            Title = title, Description = description, ProjectId = project,
+            ResourceId = resource is { Length: <= 450 } && !resource.Any(char.IsControl) ? resource : null,
+            JiraConnectionId = connection, JiraProjectExternalId = jiraProject,
+            GitHubBindingId = binding, CreatedAtUtc = DateTime.UtcNow
+        });
+    }
+}

@@ -62,6 +62,8 @@ builder.Services.AddHealthChecks()
     .AddCheck<RbacReadinessCheck>("rbac", tags: ["ready", "rbac"], timeout: TimeSpan.FromSeconds(8))
     .AddCheck<RabbitMqHealthCheck>("rabbitmq", tags: ["ready"], timeout: TimeSpan.FromSeconds(4));
 builder.Services.AddSignalR();
+builder.Services.AddSingleton<NotificationSubscriptions>();
+builder.Services.AddHostedService<NotificationNotifier>();
 builder.Services.AddSingleton<ProjectStatusSubscriptions>();
 builder.Services.AddHostedService<ProjectStatusNotifier>();
 builder.Services.AddHostedService<PendingAssistantCleanupHostedService>();
@@ -150,6 +152,7 @@ app.UseAuthorization();
 app.UseRateLimiter();
 
 app.MapControllers();
+app.MapHub<NotificationHub>(NotificationHub.Path, options => options.CloseOnAuthenticationExpiration = true).RequireAuthorization();
 app.MapHub<ProjectStatusHub>(ProjectStatusHub.Path, options => options.CloseOnAuthenticationExpiration = true)
     .RequireCors("ProjectStatusFrontend");
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();

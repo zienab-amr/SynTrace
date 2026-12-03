@@ -111,6 +111,11 @@ public static class PermissionKeys
         public const string Read = "KnowledgeGraph.Read";
     }
 
+    public static class Notifications
+    {
+        public const string Read = "Notifications.Read";
+    }
+
     public static class Audit
     {
         public const string Read = "Audit.Read";
@@ -249,6 +254,9 @@ public static class PermissionCatalog
 
         new(PermissionKeys.KnowledgeGraph.Read, "Knowledge Graph", "Explore authorized knowledge graph", ClaimType,
             "Explore graph nodes and relationships within allowed projects and independently authorized Jira, GitHub and approved knowledge sources. Requires Projects.Read."),
+
+        new(PermissionKeys.Notifications.Read, "Notifications", "Read and manage own notifications", ClaimType,
+            "View and manage your own in-app notifications and delivery preferences. Source and project permissions are independently enforced."),
 
         new(PermissionKeys.Audit.Read, "Audit", "Read company audit history", ClaimType,
             "Inspect the security and authorization audit history available for your own company."),

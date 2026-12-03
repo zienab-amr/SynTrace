@@ -124,6 +124,8 @@ namespace SynTrace.Infrastructure
             services.AddScoped<IJiraOAuthConnectionRepository, JiraOAuthConnectionRepository>();
             services.AddScoped<JiraTasksReadService>();
             services.AddScoped<DashboardStatisticsService>();
+            services.AddScoped<SynTrace.Infrastructure.Services.Notifications.NotificationService>();
+            services.AddScoped<SynTrace.Infrastructure.Services.Notifications.NotificationPublisher>();
             services.AddScoped<OrganizationOnboardingService>();
             services.AddScoped<IOAuthStateRepository, OAuthStateRepository>();
             services.AddGitHubOAuth(configuration);
