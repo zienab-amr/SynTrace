@@ -1,5 +1,14 @@
 import 'dart:async';
+
+import 'package:syntrace/core/realtime/signalr_client.dart';
+import 'package:syntrace/core/realtime/signalr_config.dart';
+import 'package:syntrace/core/realtime/signalr_connection_state.dart';
+import 'package:syntrace/core/permissions/assistant_permission_policy.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/permission_state.dart';
+
 import '../utils/chat_composer_policy.dart';
+
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
@@ -11,11 +20,17 @@ import 'package:syntrace/features/chat/data/models/chat_error.dart';
 import 'package:syntrace/features/chat/data/models/chat_message.dart';
 import 'package:syntrace/features/chat/data/models/chat_session.dart';
 import 'package:syntrace/features/chat/data/models/chat_source_model.dart';
+
 import 'chat_state.dart';
+
 import 'package:uuid/uuid.dart';
 
 class ChatCubit extends Cubit<ChatState> {
-  ChatCubit({Dio? dio}) : _injectedDio = dio, super(const ChatInitial()) {
+  ChatCubit({Dio? dio, bool Function(String)? permissionCheck})
+    : _injectedDio = dio,
+      _permissionCheck =
+          permissionCheck ?? PermissionRuntime.instance.cubit.allows,
+      super(const ChatInitial()) {
     final scope = CacheScope.fromCurrentUser();
     if (scope != null) {
       try {
@@ -23,9 +38,38 @@ class ChatCubit extends Cubit<ChatState> {
       } catch (_) {}
     }
     _session.userNotifier.addListener(_onSessionChanged);
+    if (permissionCheck == null) {
+      _permissionSubscription = PermissionRuntime.instance.cubit.stream.listen((
+        access,
+      ) {
+        if (isClosed) return;
+        if (!_sessionValid ||
+            access.snapshot == null ||
+            !AssistantPermissionPolicy.canOpen(_permissionCheck)) {
+          _invalidatePendingRequests();
+          unawaited(_closeAssistantRealtime());
+          _currentConversationId = null;
+          emit(
+            const ChatErrorState(
+              'Access changed. Reopen the chat to refresh history.',
+            ),
+          );
+        }
+      });
+    }
   }
 
+  StreamSubscription<PermissionState>? _permissionSubscription;
   final Dio? _injectedDio;
+  final bool Function(String) _permissionCheck;
+  bool get canUseAssistant =>
+      _sessionValid && AssistantPermissionPolicy.canAsk(_permissionCheck);
+  bool get canReadHistory =>
+      _sessionValid &&
+      AssistantPermissionPolicy.canReadHistory(_permissionCheck);
+  bool get canDeleteHistory =>
+      _sessionValid &&
+      AssistantPermissionPolicy.canDeleteHistory(_permissionCheck);
   Dio get _http => _injectedDio ?? ApiClient.instance.dio;
 
   final _session = CurrentUserService.instance;
@@ -35,9 +79,16 @@ class ChatCubit extends Cubit<ChatState> {
   bool _needsHistoryRefresh = false;
   bool get needsHistoryRefresh => _needsHistoryRefresh;
   bool get _sessionValid => !isClosed && _guard?.isValid == true;
-  bool _isCurrent(int generation) => _sessionValid && generation == _generation;
+  bool _isCurrent(int generation) =>
+      _sessionValid &&
+      generation == _generation &&
+      AssistantPermissionPolicy.canOpen(_permissionCheck);
   bool get canSend =>
       _sessionValid &&
+      AssistantPermissionPolicy.canAsk(
+        _permissionCheck,
+        existing: _currentConversationId != null || _isTurnActive,
+      ) &&
       !_appendWaiting &&
       !_needsHistoryRefresh &&
       state is ChatLoaded &&
@@ -47,6 +98,7 @@ class ChatCubit extends Cubit<ChatState> {
   void _onSessionChanged() {
     if (_sessionValid || isClosed) return;
     _invalidatePendingRequests();
+    unawaited(_closeAssistantRealtime());
     _currentConversationId = null;
     emit(const ChatErrorState('Your session has changed. Reopen the chat.'));
   }
@@ -89,6 +141,281 @@ class ChatCubit extends Cubit<ChatState> {
   bool _isTurnActive = false;
   int _generation = 0;
   int _conversationVersion = 0;
+  SignalRClient? _assistantRealtime;
+  StreamSubscription<SignalRConnectionState>? _assistantRealtimeStates;
+  Timer? _workingTimer;
+
+  // The authenticated project-status hub automatically joins the employee's
+  // assistant group. Completion notifications are hints, not answer content.
+  void _ensureAssistantRealtime() {
+    if (_injectedDio != null || !canReadHistory) return;
+    final client = _assistantRealtime ??= SignalRClient(
+      url: SignalRConfig.projectStatusUrl,
+    );
+    if (_assistantRealtimeStates == null) {
+      client.on('assistantAnswerReady', (arguments) {
+        unawaited(handleAssistantAnswerReady(arguments));
+      });
+      _assistantRealtimeStates = client.states.listen((connection) {
+        if (connection == SignalRConnectionState.connected && canReadHistory) {
+          unawaited(refreshWorkingAnswers(force: true));
+        }
+      });
+    }
+    if (client.state == SignalRConnectionState.disconnected ||
+        client.state == SignalRConnectionState.failed) {
+      unawaited(_connectAssistantRealtime(client));
+    }
+  }
+
+  Future<void> _connectAssistantRealtime(SignalRClient client) async {
+    try {
+      await client.connect();
+    } catch (_) {
+      // The protected history polling fallback remains active.
+    }
+  }
+
+  Future<void> _closeAssistantRealtime() async {
+    final client = _assistantRealtime;
+    final subscription = _assistantRealtimeStates;
+    _assistantRealtime = null;
+    _assistantRealtimeStates = null;
+    await subscription?.cancel();
+    try {
+      await client?.dispose();
+    } catch (_) {
+      // Closing a failed transport must not block logout or Cubit disposal.
+    }
+  }
+
+  Future<void> handleAssistantAnswerReady(List<Object?>? arguments) async {
+    if (!canReadHistory ||
+        arguments == null ||
+        arguments.length != 1 ||
+        arguments.single is! Map)
+      return;
+    final event = arguments.single as Map;
+    final conversationId = event['conversationId'];
+    final messageId = event['messageId'];
+    final status = event['status'];
+    final current = state;
+    if (conversationId is! String ||
+        messageId is! String ||
+        messageId.isEmpty ||
+        conversationId != _currentConversationId ||
+        (status != 'answered' && status != 'failed') ||
+        current is! ChatLoaded)
+      return;
+    // An event may arrive before the HTTP acknowledgement, or from another
+    // device using this conversation. Never trust answer content in the event.
+    await refreshWorkingAnswers(force: true);
+  }
+
+  bool _workingReadInFlight = false;
+  bool _historyRefreshRequested = false;
+  String? _stopRevealFor;
+
+  bool _workingStatus(String status) =>
+      status.toLowerCase() == 'working' || status.toLowerCase() == 'pending';
+
+  String _workingCopy(String question) => RegExp(r'[؀-ۿ]').hasMatch(question)
+      ? 'بشتغل على السؤال ده، هبعتلك الإجابة أول ما تجهز…'
+      : 'Working on this question. I’ll send the answer as soon as it’s ready…';
+
+  String _failedCopy(String question) => RegExp(r'[؀-ۿ]').hasMatch(question)
+      ? 'معرفتش أكمل السؤال ده، ممكن تعيده؟'
+      : 'I couldn’t complete this question. Would you like to retry?';
+
+  // Read-only reconciliation: SignalR hints and polling share the same guarded path.
+  void _scheduleWorkingRefresh() {
+    _workingTimer?.cancel();
+    _workingTimer = null;
+    final current = state;
+    if (!canReadHistory ||
+        current is! ChatLoaded ||
+        _currentConversationId == null ||
+        _needsHistoryRefresh)
+      return;
+    _ensureAssistantRealtime();
+    if (!_historyRefreshRequested && !current.messages.any((m) => m.isWorking))
+      return;
+    // A queued notification is drained quickly once a foreground send is idle.
+    final delay =
+        _historyRefreshRequested && !current.isBusy && !_workingReadInFlight
+        ? const Duration(milliseconds: 100)
+        : const Duration(seconds: 5);
+    _workingTimer = Timer(delay, () async {
+      await refreshWorkingAnswers();
+      if (!isClosed) _scheduleWorkingRefresh();
+    });
+  }
+
+  Future<void> refreshWorkingAnswers({bool force = false}) async {
+    final current = state;
+    final id = _currentConversationId;
+    if (!canReadHistory || id == null || current is! ChatLoaded) return;
+    if (force) _historyRefreshRequested = true;
+    if (_needsHistoryRefresh) return;
+    if (!_historyRefreshRequested && !current.messages.any((m) => m.isWorking))
+      return;
+    if (current.isBusy || _workingReadInFlight) {
+      if (_historyRefreshRequested) _scheduleWorkingRefresh();
+      return;
+    }
+    final generation = _generation;
+    final conversationVersion = _conversationVersion;
+    _historyRefreshRequested = false;
+    _workingReadInFlight = true;
+    try {
+      final response = await _http.get(
+        ApiEndpoints.getConversationMessages(id),
+        options: _requestOptions(),
+      );
+      if (!_isCurrent(generation) ||
+          !canReadHistory ||
+          _currentConversationId != id ||
+          state is! ChatLoaded ||
+          (state as ChatLoaded).isBusy) {
+        // A newer send invalidated the read, but not necessarily its completion
+        // hint. Queue another read only for the same authenticated conversation.
+        if (canReadHistory &&
+            _currentConversationId == id &&
+            _conversationVersion == conversationVersion &&
+            state is ChatLoaded) {
+          _historyRefreshRequested = true;
+        }
+        return;
+      }
+      _requireStatus(response, 200);
+      final refreshed = _parseHistory(response.data as List);
+      final latest = state as ChatLoaded;
+      if (refreshed.length != latest.messages.length ||
+          !refreshed.asMap().entries.every(
+            (e) => e.value == latest.messages[e.key],
+          )) {
+        emit(latest.copyWith(messages: refreshed));
+      }
+    } on DioException catch (e) {
+      if (!_isCurrent(generation) ||
+          !canReadHistory ||
+          _currentConversationId != id)
+        return;
+      if ([401, 403].contains(e.response?.statusCode)) {
+        _handleDioError(e, '');
+      } else if (e.response?.statusCode == 404) {
+        _invalidatePendingRequests();
+        _currentConversationId = null;
+        emit(const ChatErrorState('This conversation is no longer available.'));
+      }
+      // Transient failures retain the pending bubble; never replay POST.
+    } catch (_) {
+      // Malformed/transient history must not replace the current messages.
+    } finally {
+      _workingReadInFlight = false;
+      if (_historyRefreshRequested && !isClosed) _scheduleWorkingRefresh();
+    }
+  }
+
+  // Stop only the visual reveal of an already received answer. No public
+  // server-side cancel endpoint is exposed by the reviewed backend.
+  void stopTyping() {
+    final current = state;
+    if (current is! ChatLoaded || !current.isStreaming) return;
+    for (final message in current.messages.reversed) {
+      if (message.isStreaming) {
+        _stopRevealFor = message.id;
+        break;
+      }
+    }
+  }
+
+  Future<bool> retryFailedTurn(String answerId) async {
+    final current = state;
+    if (!canSend || current is! ChatLoaded || current.isBusy) return false;
+    final index = current.messages.indexWhere(
+      (m) =>
+          m.id == answerId &&
+          m.role == ChatRole.ai &&
+          m.hasError &&
+          m.replyToQuestion != null,
+    );
+    if (index <= 0) return false;
+    final question = current.messages[index - 1];
+    if (question.role != ChatRole.user ||
+        answerId != 'ai-${question.id}' ||
+        AssistantPermissionPolicy.isRedacted(question.content))
+      return false;
+    // Explicit retry is a new turn, never an automatic replay of a POST.
+    return sendMessage(
+      question.content,
+      quotedExcerpts: question.quotedExcerpts,
+    );
+  }
+
+  Future<String?> conversationMarkdown(ChatSession session) async {
+    final generation = _generation;
+    final current = state;
+    if (!canReadHistory ||
+        current is! ChatLoaded ||
+        current.isBusy ||
+        !current.sessions.any((item) => item.id == session.id))
+      return null;
+    try {
+      final response = await _http.get(
+        ApiEndpoints.getConversationMessages(session.id),
+        options: _requestOptions(),
+      );
+      if (!_isCurrent(generation) || !canReadHistory) return null;
+      _requireStatus(response, 200);
+      final rows = response.data as List;
+      final ordered = rows
+          .map((row) => Map<String, dynamic>.from(row as Map))
+          .toList();
+      ordered.sort(
+        (a, b) =>
+            (a['sequenceNumber'] as num).compareTo(b['sequenceNumber'] as num),
+      );
+      final output = <String>[
+        '# ${session.title.replaceAll(RegExp(r'[\r\n]'), ' ')}',
+        '',
+      ];
+      for (final row in ordered) {
+        final redacted =
+            AssistantPermissionPolicy.isRedacted(row['question']) ||
+            AssistantPermissionPolicy.isRedacted(row['answer']);
+        output.addAll([
+          '## You',
+          '',
+          redacted
+              ? AssistantPermissionPolicy.redactedContent
+              : row['question'] as String,
+          '',
+        ]);
+        if (row['status'] == 'answered') {
+          output.addAll([
+            '## Jarvis',
+            '',
+            redacted
+                ? AssistantPermissionPolicy.redactedContent
+                : row['answer'] as String,
+            '',
+          ]);
+        } else {
+          output.addAll([
+            '## Jarvis',
+            '',
+            row['status'] == 'failed' ? '[Failed]' : '[Pending or unavailable]',
+            '',
+          ]);
+        }
+      }
+      if (!_isCurrent(generation) || !canReadHistory) return null;
+      return output.join('\n');
+    } catch (_) {
+      return null;
+    }
+  }
 
   List<String> _parseQuotes(dynamic raw) {
     if (raw is! List) return const [];
@@ -121,14 +448,24 @@ class ChatCubit extends Cubit<ChatState> {
       final timestamp = DateTime.parse(row['createdAt'] as String);
       final status = row['status'] as String;
       final answered = status.toLowerCase() == 'answered';
+      final working = _workingStatus(status);
+      final failed = status.toLowerCase() == 'failed';
+      final previousAnswer = knownMessages['ai-$id'];
+      final redacted =
+          AssistantPermissionPolicy.isRedacted(row['question']) ||
+          AssistantPermissionPolicy.isRedacted(row['answer']);
       result.add(
         ChatMessage(
           id: id,
           role: ChatRole.user,
-          content: row['question'] as String,
+          content: redacted
+              ? AssistantPermissionPolicy.redactedContent
+              : row['question'] as String,
           timestamp: timestamp,
-          hasError: !answered && status.toLowerCase() != 'pending',
-          quotedExcerpts: row.containsKey('quotedExcerpts')
+          hasError: !answered && !working && !failed,
+          quotedExcerpts: redacted
+              ? const []
+              : row.containsKey('quotedExcerpts')
               ? _parseQuotes(row['quotedExcerpts'])
               : knownMessages[id]?.quotedExcerpts ?? const [],
         ),
@@ -138,19 +475,49 @@ class ChatCubit extends Cubit<ChatState> {
           ChatMessage(
             id: 'ai-$id',
             role: ChatRole.ai,
-            content: row['answer'] as String,
+            content: redacted
+                ? AssistantPermissionPolicy.redactedContent
+                : row['answer'] as String,
             timestamp: timestamp,
-            sources: ChatSourceModel.parseList(row['links']),
-            meeting: row.containsKey('meeting')
+            sources: redacted
+                ? const []
+                : ChatSourceModel.parseList(row['links']),
+            replyToQuestion: redacted
+                ? null
+                : (previousAnswer?.isWorking == true
+                      ? row['question'] as String
+                      : previousAnswer?.replyToQuestion),
+            revealSources:
+                !redacted &&
+                (previousAnswer?.isWorking == true ||
+                    previousAnswer?.revealSources == true),
+            meeting: redacted
+                ? null
+                : row.containsKey('meeting')
                 ? row['meeting'] as Map<String, dynamic>?
                 : knownMessages['ai-$id']?.content == row['answer']
                 ? knownMessages['ai-$id']?.meeting
                 : null,
-            choices: row.containsKey('choices')
+            choices: redacted
+                ? const []
+                : row.containsKey('choices')
                 ? ChatMessage.parseChoices(row['choices'])
                 : knownMessages['ai-$id']?.content == row['answer']
                 ? knownMessages['ai-$id']!.choices
                 : const [],
+          ),
+        );
+      } else if (!redacted && (working || failed)) {
+        final question = row['question'] as String;
+        result.add(
+          ChatMessage(
+            id: 'ai-$id',
+            role: ChatRole.ai,
+            content: working ? _workingCopy(question) : _failedCopy(question),
+            timestamp: timestamp,
+            isWorking: working,
+            hasError: failed,
+            replyToQuestion: question,
           ),
         );
       }
@@ -188,6 +555,14 @@ class ChatCubit extends Cubit<ChatState> {
     _currentConversationId = null;
     final generation = _generation;
     emit(const ChatLoading());
+    if (!canReadHistory) {
+      if (canUseAssistant) {
+        emit(const ChatLoaded());
+      } else {
+        emit(const ChatErrorState('Assistant access is restricted.'));
+      }
+      return;
+    }
     try {
       final response = await _http.get(
         ApiEndpoints.getConversations,
@@ -203,7 +578,12 @@ class ChatCubit extends Cubit<ChatState> {
   }
 
   Future<void> openSession(ChatSession session) async {
-    if (!_sessionValid || _deletingConversation || state is! ChatLoaded || session.id.isEmpty) return;
+    if (!canReadHistory ||
+        _deletingConversation ||
+        state is! ChatLoaded ||
+        session.id.isEmpty) {
+      return;
+    }
     _invalidatePendingRequests();
     final generation = _generation;
     _currentConversationId = session.id;
@@ -237,6 +617,7 @@ class ChatCubit extends Cubit<ChatState> {
           isStreaming: false,
         ),
       );
+      _scheduleWorkingRefresh();
     } catch (e) {
       if (!_isCurrent(generation)) return;
       final latest = state;
@@ -276,7 +657,9 @@ class ChatCubit extends Cubit<ChatState> {
     }
     final answer = current.messages.last;
     final question = current.messages[current.messages.length - 2];
-    if (answer.id != answerId ||
+    if (AssistantPermissionPolicy.isRedacted(answer.content) ||
+        AssistantPermissionPolicy.isRedacted(question.content) ||
+        answer.id != answerId ||
         answer.role != ChatRole.ai ||
         !answer.choices.contains(choice) ||
         question.role != ChatRole.user) {
@@ -318,14 +701,24 @@ class ChatCubit extends Cubit<ChatState> {
                 DateTime.now().difference(startedAt);
       // Keep the root registration grace period from the original client.
       if (wait > Duration.zero) await Future.delayed(wait);
-      if (!_sessionValid || convVer != _conversationVersion) return false;
+      if (!_sessionValid ||
+          !canUseAssistant ||
+          !canReadHistory ||
+          convVer != _conversationVersion) {
+        return false;
+      }
       // The original answer may have arrived during the grace period.
       // Wait for its presentation to finish rather than cutting it off.
       while (state is ChatLoaded &&
           !_isTurnActive &&
           (state as ChatLoaded).isBusy) {
         await Future.delayed(const Duration(milliseconds: 25));
-        if (!_sessionValid || convVer != _conversationVersion) return false;
+        if (!_sessionValid ||
+            !canUseAssistant ||
+            !canReadHistory ||
+            convVer != _conversationVersion) {
+          return false;
+        }
       }
       _appendWaiting = false;
       if (_needsHistoryRefresh || state is! ChatLoaded) return false;
@@ -418,6 +811,13 @@ class ChatCubit extends Cubit<ChatState> {
       _lastFailedMessage = question;
       _needsHistoryRefresh = true;
       _handleDioError(e, question);
+      // 429 can occur after the backend persisted a failed row. Reconcile
+      // known conversations read-only, without losing the rate-limit notice.
+      if (e.response?.statusCode == 429 &&
+          canReadHistory &&
+          _currentConversationId != null) {
+        await retryLastMessage(notice: _rateLimitCopy(question));
+      }
     } catch (e) {
       if (!_isCurrent(generation)) return;
       _resetTurnState();
@@ -432,7 +832,7 @@ class ChatCubit extends Cubit<ChatState> {
     required String clientMessageId,
     required int generation,
   }) async {
-    _requireStatus(response, 200);
+    if (response.statusCode != 202) _requireStatus(response, 200);
     if (!_isCurrent(generation)) return;
     if (response.data is! Map) {
       throw const FormatException('Invalid assistant response.');
@@ -441,12 +841,21 @@ class ChatCubit extends Cubit<ChatState> {
     final conversationId = data['conversationId'];
     final messageId = data['messageId'];
     final answer = data['answer'];
+    final status = (data['status'] as String? ?? '').toLowerCase();
+    if (response.statusCode == 202 && status != 'working') {
+      throw const FormatException('Invalid deferred assistant response.');
+    }
     if (conversationId is! String ||
         conversationId.isEmpty ||
         messageId is! String ||
-        messageId.isEmpty ||
-        answer is! String ||
-        answer.trim().isEmpty) {
+        messageId.isEmpty) {
+      throw const FormatException('Incomplete assistant response.');
+    }
+    if (_workingStatus(status) || status == 'failed') {
+      _acceptDeferredTurn(conversationId, messageId, clientMessageId, status);
+      return;
+    }
+    if (answer is! String || answer.trim().isEmpty) {
       throw const FormatException('Incomplete assistant response.');
     }
     _currentConversationId = conversationId;
@@ -464,6 +873,7 @@ class ChatCubit extends Cubit<ChatState> {
       content: '',
       timestamp: DateTime.now(),
       isStreaming: true,
+      revealSources: true,
       sources: sources,
       choices: ChatMessage.parseChoices(
         data['choices'] ??
@@ -495,6 +905,16 @@ class ChatCubit extends Cubit<ChatState> {
       generation: generation,
     );
     if (!_isCurrent(generation)) return;
+    // A user with Ask but without ReadHistory may receive the current answer,
+    // but cannot fetch or reopen persisted history.
+    if (!canReadHistory) {
+      if (state is ChatLoaded) {
+        emit(
+          (state as ChatLoaded).copyWith(isSending: false, isStreaming: false),
+        );
+      }
+      return;
+    }
     // Server history is authoritative for appended/edited turns and persisted IDs.
     // A refresh failure must not discard the answer that was already received.
     try {
@@ -520,10 +940,10 @@ class ChatCubit extends Cubit<ChatState> {
     } catch (e) {
       if (!_isCurrent(generation)) return;
       if (e is DioException && [401, 403].contains(e.response?.statusCode)) {
-        _invalidatePendingRequests();
-        _currentConversationId = null;
-        emit(
-          const ChatErrorState('Access to this conversation is restricted.'),
+        _emitError(
+          e.response?.statusCode == 403
+              ? ChatErrorType.forbidden
+              : ChatErrorType.unauthorized,
         );
         return;
       }
@@ -534,11 +954,81 @@ class ChatCubit extends Cubit<ChatState> {
         emit(
           (state as ChatLoaded).copyWith(isSending: false, isStreaming: false),
         );
+        _scheduleWorkingRefresh();
       }
     }
   }
 
+  void _acceptDeferredTurn(
+    String conversationId,
+    String messageId,
+    String clientMessageId,
+    String status,
+  ) {
+    final current = state;
+    if (current is! ChatLoaded) return;
+    final root = _firstClientMessageId ?? clientMessageId;
+    final first = current.messages.indexWhere((m) => m.id == root);
+    if (first < 0) throw const FormatException('Missing original question.');
+    // The existing append contract groups unanswered questions into one row.
+    final grouped = current.messages.sublist(first);
+    if (grouped.any((m) => m.role != ChatRole.user)) {
+      throw const FormatException('Unexpected deferred turn layout.');
+    }
+    final question = grouped.map((m) => m.content).join('\n');
+    final quotes = List<String>.of(_turnQuotes);
+    final time = grouped.first.timestamp;
+    final working = _workingStatus(status);
+    _currentConversationId = conversationId;
+    _resetTurnState();
+    _lastFailedMessage = null;
+    final sessions = List<ChatSession>.of(current.sessions);
+    if (canReadHistory && !sessions.any((s) => s.id == conversationId)) {
+      sessions.insert(
+        0,
+        ChatSession(
+          id: conversationId,
+          title: String.fromCharCodes(question.runes.take(60)),
+          lastMessageAt: time,
+        ),
+      );
+    }
+    emit(
+      current.copyWith(
+        currentSessionId: conversationId,
+        sessions: sessions,
+        messages: [
+          ...current.messages.take(first),
+          ChatMessage(
+            id: messageId,
+            role: ChatRole.user,
+            content: question,
+            timestamp: time,
+            quotedExcerpts: quotes,
+          ),
+          ChatMessage(
+            id: 'ai-$messageId',
+            role: ChatRole.ai,
+            content: working ? _workingCopy(question) : _failedCopy(question),
+            timestamp: time,
+            isWorking: working,
+            hasError: !working,
+            replyToQuestion: question,
+          ),
+        ],
+        isSending: false,
+        isStreaming: false,
+        clearError: true,
+      ),
+    );
+    _scheduleWorkingRefresh();
+  }
+
   // ───────────────────────── Errors ─────────────────────────
+
+  String _rateLimitCopy(String question) => RegExp(r'[؀-ۿ]').hasMatch(question)
+      ? 'عندك سؤالين شغالين دلوقتي. استنى لما واحد منهم يخلص قبل ما تبعت سؤال جديد.'
+      : 'Two questions are already working. Wait for one to finish before sending another.';
 
   void _handleDioError(dynamic e, String failedText) {
     if (e is DioException) {
@@ -564,7 +1054,7 @@ class ChatCubit extends Cubit<ChatState> {
           _emitError(
             ChatErrorType.unknown,
             failedText: failedText,
-            message: 'Too many requests. Wait before sending another question.',
+            message: _rateLimitCopy(failedText),
           );
         } else if (status == 400) {
           _emitError(ChatErrorType.badRequest, failedText: failedText);
@@ -585,6 +1075,7 @@ class ChatCubit extends Cubit<ChatState> {
       _invalidatePendingRequests();
       _currentConversationId = null;
       emit(ChatErrorState(ChatError.fromType(type).message));
+      // The shared Dio interceptor owns permission refresh. Never resend here.
       return;
     }
     if (state is! ChatLoaded) {
@@ -619,9 +1110,11 @@ class ChatCubit extends Cubit<ChatState> {
 
   Future<void> editMessage(String messageId, String newText) async {
     if (!canSend ||
+        !canReadHistory ||
         state is! ChatLoaded ||
         (state as ChatLoaded).isBusy ||
-        _currentConversationId == null) {
+        _currentConversationId == null ||
+        (state as ChatLoaded).messages.any((m) => m.isWorking)) {
       return;
     }
     final current = state as ChatLoaded;
@@ -629,7 +1122,14 @@ class ChatCubit extends Cubit<ChatState> {
     final index = current.messages.indexWhere((m) => m.id == messageId);
     if (index == -1 ||
         current.messages[index].role != ChatRole.user ||
-        !current.messages.any((m) => m.id == 'ai-$messageId')) {
+        AssistantPermissionPolicy.isRedacted(current.messages[index].content) ||
+        !current.messages.any(
+          (m) =>
+              m.id == 'ai-$messageId' &&
+              !m.isWorking &&
+              !m.hasError &&
+              !AssistantPermissionPolicy.isRedacted(m.content),
+        )) {
       return;
     }
     final quotes = current.messages[index].quotedExcerpts;
@@ -703,8 +1203,11 @@ class ChatCubit extends Cubit<ChatState> {
 
   Future<bool> deleteConversation(String id) async {
     final current = state;
-    if (!_sessionValid || current is! ChatLoaded || current.isBusy ||
-        _needsHistoryRefresh || !current.sessions.any((s) => s.id == id)) {
+    if (!canDeleteHistory ||
+        current is! ChatLoaded ||
+        current.isBusy ||
+        _needsHistoryRefresh ||
+        !current.sessions.any((s) => s.id == id)) {
       return false;
     }
     final generation = ++_generation;
@@ -726,7 +1229,9 @@ class ChatCubit extends Cubit<ChatState> {
       }
       final after = state;
       if (after is ChatLoaded) {
-        emit(after.copyWith(sessions: updated, isSending: false, clearError: true));
+        emit(
+          after.copyWith(sessions: updated, isSending: false, clearError: true),
+        );
       }
       return true;
     } catch (e) {
@@ -753,6 +1258,7 @@ class ChatCubit extends Cubit<ChatState> {
     for (final chunk in chunks) {
       await Future<void>.delayed(const Duration(milliseconds: 24));
       if (!_isCurrent(generation)) return;
+      if (_stopRevealFor == messageId) break;
       accumulated += chunk;
       final latest = state;
       if (latest is! ChatLoaded) return;
@@ -775,6 +1281,7 @@ class ChatCubit extends Cubit<ChatState> {
     final latest = state;
     if (latest is! ChatLoaded) return;
 
+    _stopRevealFor = null;
     final completedMessages = latest.messages.map((m) {
       if (m.id == messageId) {
         return m.copyWith(content: fullText, isStreaming: false);
@@ -792,10 +1299,11 @@ class ChatCubit extends Cubit<ChatState> {
     );
   }
 
-  Iterable<String> _splitIntoChunks(String text) => ChatComposerPolicy.chunks(text);
+  Iterable<String> _splitIntoChunks(String text) =>
+      ChatComposerPolicy.chunks(text);
 
-  Future<void> retryLastMessage() async {
-    if (!_sessionValid ||
+  Future<void> retryLastMessage({String? notice}) async {
+    if (!canReadHistory ||
         !_needsHistoryRefresh ||
         state is! ChatLoaded ||
         (state as ChatLoaded).isBusy) {
@@ -837,7 +1345,10 @@ class ChatCubit extends Cubit<ChatState> {
           latest.copyWith(
             sessions: sessions,
             isSending: false,
-            clearError: true,
+            clearError: notice == null,
+            error: notice == null
+                ? null
+                : ChatError(type: ChatErrorType.unknown, message: notice),
           ),
         );
       }
@@ -858,6 +1369,7 @@ class ChatCubit extends Cubit<ChatState> {
         emit(
           (state as ChatLoaded).copyWith(isSending: false, isStreaming: false),
         );
+        _scheduleWorkingRefresh();
       }
     }
   }
@@ -889,6 +1401,10 @@ class ChatCubit extends Cubit<ChatState> {
   }
 
   void _invalidatePendingRequests() {
+    _workingTimer?.cancel();
+    _workingTimer = null;
+    _historyRefreshRequested = false;
+    _stopRevealFor = null;
     _generation++;
     _conversationVersion++;
     _appendWaiting = false;
@@ -901,10 +1417,12 @@ class ChatCubit extends Cubit<ChatState> {
   }
 
   @override
-  Future<void> close() {
+  Future<void> close() async {
     _session.userNotifier.removeListener(_onSessionChanged);
     _invalidatePendingRequests();
     _guard = null;
+    await _permissionSubscription?.cancel();
+    await _closeAssistantRealtime();
     return super.close();
   }
 }
