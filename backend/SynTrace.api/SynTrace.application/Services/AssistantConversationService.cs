@@ -338,7 +338,7 @@ public sealed class AssistantConversationService(
             }
 
             // Do not dispatch context that became unauthorized during pending-turn registration.
-            await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, linked.Token);
+            await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, linked.Token, access.OrganizationLifecycleRevision);
 
             if (stream is not null)
                 await stream("started", new
@@ -355,7 +355,7 @@ public sealed class AssistantConversationService(
                 onDelta: stream is null ? null : async (text, deltaCt) =>
                 {
                     deltaCt.ThrowIfCancellationRequested();
-                    await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, deltaCt);
+                    await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, deltaCt, access.OrganizationLifecycleRevision);
                     await stream("delta", new { correlationId = correlation, text }, deltaCt);
                 });
 
@@ -441,7 +441,7 @@ public sealed class AssistantConversationService(
 
                 // A revocation may have committed after the answer transaction.
                 // Do not deliver the payload if the current scope no longer matches.
-                await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, linked.Token);
+                await RequireUnchangedAuthorityAsync(companyId, employeeId, fingerprint, linked.Token, access.OrganizationLifecycleRevision);
                 return new AssistantAskResponseDTO(chat.Id, root.ConversationMessageId,
                     enrichedAnswer.Status, enrichedAnswer.Answer, enrichedAnswer.Links ?? [], correlation)
                 {
@@ -497,10 +497,12 @@ public sealed class AssistantConversationService(
         AssistantHistoryAuthorization.ReadBackground(message.LinksJson) is null;
 
     private async Task RequireUnchangedAuthorityAsync(
-        string companyId, string employeeId, string expectedFingerprint, CancellationToken ct)
+        string companyId, string employeeId, string expectedFingerprint, CancellationToken ct,
+        Guid? expectedLifecycleRevision)
     {
         var current = await accessProvider.GetForCurrentEmployeeAsync(companyId, employeeId, ct);
-        if (!string.Equals(AssistantHistoryAuthorization.Fingerprint(current),
+        if (current.OrganizationLifecycleRevision != expectedLifecycleRevision ||
+            !string.Equals(AssistantHistoryAuthorization.Fingerprint(current),
                 expectedFingerprint, StringComparison.Ordinal))
             throw new RequestFailureException(403, "Authorization changed while generating the answer.");
     }

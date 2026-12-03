@@ -4,6 +4,7 @@ namespace SynTrace.Application.Contracts.Assistant;
 public sealed record AssistantAccessContext(
     AssistantProjectScope Scope, string? JiraAccountId, bool HasAccessibleProjects)
 {
+    public Guid? OrganizationLifecycleRevision { get; init; }
     public int HistoryCount { get; init; } = 3;
     // Company publication cursor also invalidates previously authorized knowledge answers.
     public long? KnowledgePublicationRevision { get; init; }

@@ -217,8 +217,11 @@ public sealed class AssistantAccessContextProvider(
             .Where(change => change.CompanyId == companyId)
             .MaxAsync(change => (long?)change.Id, ct) ?? 0L;
 
+        var lifecycleRevision = await db.Companies.IgnoreQueryFilters().AsNoTracking()
+            .Where(c => c.CompanyId == companyId).Select(c => c.LifecycleRevision).SingleAsync(ct);
         return new AssistantAccessContext(scope, jiraAccountId, true)
         {
+            OrganizationLifecycleRevision = lifecycleRevision,
             KnowledgePublicationRevision = publicationRevision,
             HistoryCount = options.Value.EnableMeetingContract
                 ? Math.Clamp(options.Value.MeetingHistoryCount, 1, 30) : 3

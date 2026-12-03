@@ -255,6 +255,10 @@ public sealed class KnowledgeSourceService(
     public async Task SubmitInternalExtractionAsync(string companyId, Guid id, int version,
         KnowledgeExtractionRequest request, CancellationToken ct)
     {
+        // After a lifecycle transition, do not accept legacy unclaimed results.
+        if (!request.AttemptId.HasValue && await db.Companies.IgnoreQueryFilters().AnyAsync(c =>
+            c.CompanyId == companyId && c.LifecycleRevision != null, ct))
+            throw Conflict();
         var source = await Sources.SingleOrDefaultAsync(x => x.CompanyId == companyId && x.Id == id && !x.Withdrawn, ct)
             ?? throw Missing();
         await SubmitExtractionAsync(source, version, request, ct, isInternal: true);

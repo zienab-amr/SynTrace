@@ -8,6 +8,8 @@ using SynTrace.Domain.Entities;
 using SynTrace.Domain.Entities.Audit;
 using SynTrace.Domain.Entities.GitHub;
 using SynTrace.Domain.Entities.Notifications;
+using SynTrace.Domain.Entities.Knowledge;
+using SynTrace.Application.Services;
 using SynTrace.Domain.Enums;
 using SynTrace.Domain.Enums.Jira;
 using SynTrace.Infrastructure.Persistence.Context;
@@ -16,7 +18,7 @@ namespace SynTrace.Infrastructure.Services.Platform;
 
 // Called only by the separate platform operator authentication policy.
 // Do not register this service behind a tenant role or permission.
-public sealed class PlatformOrganizationService(SynTraceDbContext db)
+public sealed class PlatformOrganizationService(SynTraceDbContext db, PendingAssistantTurnStore pendingTurns)
 {
     private const string InitialRevision = "initial";
     private IQueryable<Company> Companies => db.Companies.IgnoreQueryFilters();
@@ -80,6 +82,9 @@ public sealed class PlatformOrganizationService(SynTraceDbContext db)
             string.IsNullOrWhiteSpace(reason) || reason.Length > 500 || reason.Any(char.IsControl) ||
             (request.Revision != InitialRevision && !Guid.TryParseExact(request.Revision, "N", out _)))
             throw new RequestFailureException(400, "Valid status, revision, matching company ID and reason are required.");
+        // Capture active local turns before committing the durable cancellation.
+        // Never hold the SQL transaction while acquiring an in-process turn gate.
+        var cancelled = new List<(string Employee, string Client, string Correlation)>();
         try
         {
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -111,6 +116,31 @@ public sealed class PlatformOrganizationService(SynTraceDbContext db)
                     await db.Set<PushDevice>().Where(d => d.CompanyId == companyId)
                         .ExecuteUpdateAsync(s => s.SetProperty(d => d.Enabled, false)
                             .SetProperty(d => d.ProtectedToken, string.Empty), ct);
+
+                    var pending = db.ConversationMessages.IgnoreQueryFilters().Where(m =>
+                        m.Conversation.CompanyId == companyId && m.Status == "pending");
+                    var rows = await pending.AsNoTracking().Select(m => new
+                    {
+                        m.Conversation.EmployeeId, m.ClientMessageId, m.CorrelationId, m.ConversationId
+                    }).ToListAsync(ct);
+                    cancelled.AddRange(rows.Where(m => m.ClientMessageId != null && m.CorrelationId != null)
+                        .Select(m => (m.EmployeeId, m.ClientMessageId!, m.CorrelationId!)));
+                    var conversations = rows.Select(m => m.ConversationId).Distinct().ToArray();
+                    await pending.ExecuteUpdateAsync(s => s.SetProperty(m => m.Status, "cancelled")
+                        .SetProperty(m => m.Answer, string.Empty), ct);
+                    await db.Conversations.IgnoreQueryFilters().Where(c => c.CompanyId == companyId &&
+                            conversations.Contains(c.Id))
+                        .ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, now.UtcDateTime), ct);
+
+                    // Invalidate claimed extraction attempts without deleting source content.
+                    // On resume a worker must obtain a new attempt ID before submitting.
+                    var sources = db.Set<KnowledgeSource>().Where(s => s.CompanyId == companyId);
+                    await db.Set<KnowledgeSourceVersion>().Where(v => v.Status == KnowledgeSourceStatus.Processing &&
+                            sources.Any(s => s.Id == v.SourceId))
+                        .ExecuteUpdateAsync(s => s.SetProperty(v => v.Status, KnowledgeSourceStatus.PendingExtraction)
+                            .SetProperty(v => v.ExtractionAttemptId, (Guid?)null)
+                            .SetProperty(v => v.ExtractionLeaseUntilUtc, (DateTime?)null)
+                            .SetProperty(v => v.ExtractionNotBeforeUtc, (DateTime?)null), ct);
                 }
                 db.Set<PlatformAuditEntry>().Add(new PlatformAuditEntry
                 {
@@ -122,6 +152,27 @@ public sealed class PlatformOrganizationService(SynTraceDbContext db)
             }
             var result = (await ReadAsync(Companies.AsNoTracking().Where(c => c.CompanyId == companyId), ct)).Single();
             await tx.CommitAsync(ct);
+            // SQL remains authoritative even if local interruption times out.
+            if (cancelled.Count > 0)
+            {
+                using var interrupt = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                foreach (var turn in cancelled)
+                {
+                    var local = pendingTurns.Find(companyId, turn.Employee, turn.Client);
+                    if (local is null) continue;
+                    try { await local.Gate.WaitAsync(interrupt.Token); }
+                    catch (OperationCanceledException) { break; }
+                    try
+                    {
+                        if (local.CorrelationId != turn.Correlation) continue;
+                        local.Cancelled = true;
+                        local.Completed = true;
+                        local.ActiveCancellation.Cancel();
+                        pendingTurns.Discard(local);
+                    }
+                    finally { local.Gate.Release(); }
+                }
+            }
             return result;
         }
         catch (SqlException ex) when (ex.Number == 1205)
