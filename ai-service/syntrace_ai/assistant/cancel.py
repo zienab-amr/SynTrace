@@ -60,7 +60,19 @@ def start(correlation_id, seconds=None, scope=None):
                 _latest[scope] = (correlation_id, now)
     return (_current.set(correlation_id),
             _deadline.set(time.monotonic() + seconds if seconds else None),
-            _scope.set(scope))
+            _scope.set(scope), _partial.set(None))
+
+
+_partial = contextvars.ContextVar("syntrace_partial", default=None)
+
+
+def offer_partial(result):
+    """What the question found before its time ran out, to answer with instead of nothing."""
+    _partial.set(result)
+
+
+def partial():
+    return _partial.get()
 
 
 def left():
@@ -70,7 +82,8 @@ def left():
 
 
 def finish(token):
-    current, deadline, scope = token
+    current, deadline, scope, found = token
+    _partial.reset(found)
     _scope.reset(scope)
     _deadline.reset(deadline)
     _current.reset(current)

@@ -1107,6 +1107,60 @@ def _ticket_field_answer(question, ctx):
     return {"status": "ok", "source": "ticket", "answer": answer, "links": links}
 
 
+_OVERVIEW = re.compile(
+    r"(?:please\s+|can you\s+|could you\s+)?(?:summari[sz]e|give me (?:a |an )?(?:quick |short )?(?:summary|overview) of|"
+    r"(?:a |an )?(?:quick |short )?(?:summary|overview) of|what(?: is|'s) the (?:state|status) of|how is|"
+    r"(?:اعمل(?:ي)? |ادي(?:ني)? )?(?:ملخص|لخص(?:لي)?|ملخص عن|ملخص ل)|إيه أخبار|ايه اخبار|وضع)\s+"
+    r"(?:the\s+)?(?:project\s+|مشروع\s+)?([A-Za-z][A-Za-z0-9_]*)(?:\s+project|\s+(?:doing|going))?"
+    r"(?:\s+(?:عامل إيه|ماشي إزاي))?",
+    re.I)
+OVERVIEW_TOP = 5
+
+
+def _project_overview(question, ctx):
+    """ "summarize APIKIT": counts and the latest open tickets, written by code from one graph query.
+    The agent took 47-100 s for it in the lab (several tools, rate-limit waits) and once ran out of time."""
+    found = _OVERVIEW.fullmatch(question.strip().rstrip("?؟.! "))
+    if not found:
+        return None
+    project = found.group(1).upper()
+    if project not in {p.upper() for p in ctx.allowed_projects}:
+        return None
+    from collections import Counter
+    from syntrace_ai.graph import query_engine as graph
+    tickets = graph.project_tickets(project, ctx)
+    if not tickets:
+        return None
+    ar = _is_arabic(question)
+    open_ = [t for t in tickets if (t["category"] or "").lower() != "done"]
+
+    def counts(field):
+        ranked = Counter(t[field] or ("مش محدد" if ar else "None") for t in open_).most_common()
+        shown = ", ".join(f"{name} {n}" for name, n in ranked[:8])
+        return shown + (f" (+{len(ranked) - 8})" if len(ranked) > 8 else "")
+    if ar:
+        lines = [f"{project}: {len(open_)} تذكرة مفتوحة من {len(tickets)}."]
+    else:
+        lines = [f"{project}: {len(open_)} open of {len(tickets)} tickets."]
+    if open_:
+        lines.append(("المفتوحة حسب الحالة: " if ar else "Open by status: ") + counts("status") + ".")
+        lines.append(("حسب النوع: " if ar else "By type: ") + counts("type") + ".")
+        lines.append(("حسب المسؤول: " if ar else "By assignee: ") + counts("assignee") + ".")
+        bugs = [t["key"] for t in open_ if (t["type"] or "").lower() == "bug"]
+        if bugs:
+            lines.append(("الـ bugs المفتوحة: " if ar else "Open bugs: ") + ", ".join(bugs[:OVERVIEW_TOP])
+                         + (f" (+{len(bugs) - OVERVIEW_TOP})" if len(bugs) > OVERVIEW_TOP else "") + ".")
+        latest = sorted(open_, key=lambda t: str(t["updated"] or ""), reverse=True)[:OVERVIEW_TOP]
+        lines.append("آخر التذاكر المفتوحة اللي اتعدلت:" if ar else "Most recently updated open tickets:")
+        for t in latest:
+            lines.append(f"- {t['key']}: {' '.join((t['summary'] or '').split())[:120]} ({t['status']}, {t['assignee']})")
+    else:
+        lines.append("كل التذاكر مقفولة." if ar else "Every ticket is done.")
+        latest = []
+    links = [{"key": t["key"], "url": t["url"]} for t in latest if t.get("url")]
+    return {"status": "ok", "source": "graph_query", "answer": "\n".join(lines), "links": links}
+
+
 def _generate_answer_result(question, ctx):
     from syntrace_ai.assistant import general
     from syntrace_ai.assistant import intent
@@ -1116,6 +1170,9 @@ def _generate_answer_result(question, ctx):
     wanted = intent.route(question)   # by meaning, before any model call or ticket lookup
     if wanted in ("chat", "thanks"):   # a greeting never reaches the planner or the ticket search
         return general.chat_result(question, _is_arabic(question), thanks=wanted == "thanks")
+    overview = _project_overview(question, ctx)
+    if overview:
+        return overview
     # An explicit ticket key must not consume a separate project-level question.
     if KEY_RE.search(question.upper()):
         questions = [part.strip() for part in re.split(r"(?<=[?؟])\s+", question) if part.strip()]

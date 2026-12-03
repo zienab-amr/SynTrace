@@ -474,8 +474,9 @@ def ask(
                 request.company_id, request.employee_id, request.conversation_id,
                 question, result["answer"], result["links"]))
     except cancel.TimeUp:
-        result = {"status": "no_results", "answer": TIME_UP_AR if _is_arabic(question) else TIME_UP_EN,
-                  "links": [], "source": "timeout"}
+        # What the agent had found when the time ran out, if anything: better than no answer at all.
+        result = cancel.partial() or {"status": "no_results", "links": [], "source": "timeout",
+                                      "answer": TIME_UP_AR if _is_arabic(question) else TIME_UP_EN}
     except cancel.Cancelled:
         log.info("cancelled correlation=%s %s", correlation, timing.summary())
         timing.end(timer)

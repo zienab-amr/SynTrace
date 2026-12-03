@@ -577,6 +577,42 @@ def find_tickets(ctx, project=None, issuetype=None, status=None, assignee=None, 
     return rows[0] if rows else {"total": 0, "items": []}
 
 
+PROJECT_OVERVIEW_MAX = 20000
+
+
+def project_tickets(project, ctx, limit=PROJECT_OVERVIEW_MAX):
+    """Every ticket of one project the asker may see, a few fields each, for an overview written by code."""
+    rows = run_query(
+        """
+        MATCH (w:WorkItem {tenant_id: $tenant})
+        WHERE w.project_key = $project AND w.project_key IN $allowed AND w.summary IS NOT NULL
+        OPTIONAL MATCH (w)-[:ASSIGNED_TO]->(a:Person)
+        RETURN w.key AS key, w.summary AS summary, w.status AS status,
+               coalesce(w.statusCategory, '') AS category, w.issuetype AS type, w.updated AS updated,
+               coalesce(a.displayName, 'Unassigned') AS assignee, w.url AS url
+        LIMIT $limit
+        """,
+        project=(project or "").upper(), limit=limit, **_scope(ctx))
+    return [dict(r) for r in rows]
+
+
+def ticket_lines(keys, ctx):
+    """Key, summary, status and assignee of the given tickets the asker may see, in one query."""
+    if not keys:
+        return []
+    rows = run_query(
+        """
+        MATCH (w:WorkItem {tenant_id: $tenant})
+        WHERE w.key IN $keys AND w.project_key IN $allowed AND w.summary IS NOT NULL
+        OPTIONAL MATCH (w)-[:ASSIGNED_TO]->(a:Person)
+        RETURN w.key AS key, w.summary AS summary, w.status AS status,
+               coalesce(a.displayName, 'Unassigned') AS assignee, w.url AS url
+        """,
+        keys=[k.upper() for k in keys], **_scope(ctx))
+    found = {r["key"]: dict(r) for r in rows}
+    return [found[k.upper()] for k in keys if k.upper() in found]
+
+
 def my_tasks(ctx, scope="active"):
     """SYNT-918: the tickets assigned to the asker (ctx.jira_account_id). scope "active": those in an
     active sprint, or every open one when none is; "all": every ticket assigned to them.

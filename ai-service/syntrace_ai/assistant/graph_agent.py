@@ -11,6 +11,7 @@ import re
 import time
 
 from syntrace_ai.assistant import answer_generator as ag
+from syntrace_ai.assistant import cancel
 from syntrace_ai.graph.query_engine import (
     find_comments,
     my_tasks,
@@ -22,6 +23,7 @@ from syntrace_ai.graph.query_engine import (
     get_everything,
     get_workitem_card,
     get_worklogs,
+    ticket_lines,
 )
 
 log = logging.getLogger(__name__)
@@ -1218,7 +1220,9 @@ def answer(question, ctx):
     try:
         messages += _github_first_step(question, walk)
         for step in range(MAX_STEPS):
-            message = _ask(messages, step == MAX_STEPS - 1)
+            # Little time left after a tool answered: answer now from what it returned, not one more tool.
+            short = step > 0 and _seconds_left() < FINAL_SECONDS
+            message = _ask(messages, step == MAX_STEPS - 1 or short)
             if message is None:
                 return None
             if not message.tool_calls:
@@ -1247,10 +1251,50 @@ def answer(question, ctx):
                 return _not_found(question)
         if walk.searches:   # it searched and found no answer, and the normal path would only repeat that
             return _not_found(question)
+    except cancel.TimeUp:
+        # The time ran out (often waiting on a rate limit): the tickets the tools found go back instead
+        # of nothing. TimeUp goes on, so nothing after this spends more time or tokens.
+        cancel.offer_partial(_found_so_far(question, walk))
+        raise
     except Exception as error:   # the normal path still answers if the graph or a tool fails
         # The Neo4j or tool error text (no question text, no secrets), so a broken query can be found.
         log.warning("graph agent failed: %s: %s", type(error).__name__, str(error)[:300])
     return None
+
+
+# Below this many seconds, the agent answers from the tool results it has instead of calling another tool:
+# the answer still has to be written, and a rate-limit wait can take 20 s.
+FINAL_SECONDS = float(os.getenv("AGENT_FINAL_SECONDS", "25"))
+PARTIAL_TICKETS = 8
+
+
+def _seconds_left():
+    left = cancel.left()
+    return float("inf") if left is None else left
+
+
+def _found_so_far(question, walk):
+    """-> a short answer naming the tickets the tools opened, or None when they found none.
+    Only tickets a tool opened (with a URL), read again in one query within the asker's scope."""
+    keys = [key for key, url in walk.urls.items() if url][:PARTIAL_TICKETS]
+    if not keys:
+        return None
+    try:
+        tickets = ticket_lines(keys, walk.ctx)
+    except Exception as error:
+        log.warning("partial answer failed: %s", type(error).__name__)
+        return None
+    if not tickets:
+        return None
+    arabic = ag._is_arabic(question)
+    lines = ["الوقت خلص قبل ما أكمل الإجابة. دي التذاكر اللي لقيتها لحد دلوقتي:" if arabic else
+             "I ran out of time before finishing the answer. These are the tickets I had found so far:"]
+    for t in tickets:
+        lines.append(f"- {t['key']}: {' '.join((t['summary'] or '').split())[:120]} ({t['status']}, {t['assignee']})")
+    lines.append("اسأل عن واحدة منهم، أو حدد السؤال أكتر (sprint أو شخص أو حالة)." if arabic else
+                 "Ask about one of them, or narrow the question (a sprint, a person or a status).")
+    return {"status": "ok", "answer": "\n".join(lines), "source": "partial",
+            "links": [{"key": t["key"], "url": t["url"]} for t in tickets if t.get("url")]}
 
 
 def _github_first_step(question, walk):
