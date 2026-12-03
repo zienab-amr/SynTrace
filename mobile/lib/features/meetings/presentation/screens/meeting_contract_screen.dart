@@ -1046,7 +1046,8 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
             maxLength: 400000,
             decoration: const InputDecoration(
               labelText: 'Transcript or notes',
-              helperText: 'Emails and detected sensitive numbers are masked before AI analysis.',
+              helperText:
+                  'Emails and detected sensitive numbers are masked before AI analysis.',
               helperMaxLines: 3,
             ),
             validator: (value) => value?.trim().isNotEmpty == true

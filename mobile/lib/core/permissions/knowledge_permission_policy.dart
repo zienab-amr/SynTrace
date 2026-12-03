@@ -29,7 +29,7 @@ class KnowledgePermissionPolicy {
   static bool canAccessUnlinked(
     bool Function(String) allows,
     bool isCompanyAdmin,
-  ) => isCompanyAdmin || allows('Clients.AccessUnlinkedKnowledge');
+  ) => allows('Clients.AccessUnlinkedKnowledge');
 
   static bool canCreate(
     KnowledgeSourceKind kind,

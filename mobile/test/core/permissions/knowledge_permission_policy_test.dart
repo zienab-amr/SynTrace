@@ -38,7 +38,7 @@ void main() {
       isTrue,
     );
   });
-  test('unlinked create requires extra client grant or company admin', () {
+  test('unlinked create requires explicit client grant even for admin', () {
     final grants = {'Meetings.Create', 'Meetings.ReadPending'};
     bool allowed(bool admin) => KnowledgePermissionPolicy.canCreate(
       KnowledgeSourceKind.meetingNotes,
@@ -47,7 +47,7 @@ void main() {
       isCompanyAdmin: admin,
     );
     expect(allowed(false), isFalse);
-    expect(allowed(true), isTrue);
+    expect(allowed(true), isFalse);
     grants.add('Clients.AccessUnlinkedKnowledge');
     expect(allowed(false), isTrue);
   });

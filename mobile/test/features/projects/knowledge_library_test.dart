@@ -49,20 +49,33 @@ void main() {
       );
     },
   );
-  test('company admin still needs client and source read grants', () {
-    expect(ProjectKnowledgePolicy.canOpenLibrary(base.contains, true), isTrue);
-    expect(
-      ProjectKnowledgePolicy.canOpenLibrary({'Clients.Read'}.contains, true),
-      isFalse,
-    );
-    expect(
-      ProjectKnowledgePolicy.canOpenLibrary(
-        {'Documentation.ReadPending'}.contains,
-        true,
-      ),
-      isFalse,
-    );
-  });
+  test(
+    'company admin still needs explicit unlinked, client and source read grants',
+    () {
+      expect(
+        ProjectKnowledgePolicy.canOpenLibrary(base.contains, true),
+        isFalse,
+      );
+      expect(
+        ProjectKnowledgePolicy.canOpenLibrary(
+          {...base, 'Clients.AccessUnlinkedKnowledge'}.contains,
+          true,
+        ),
+        isTrue,
+      );
+      expect(
+        ProjectKnowledgePolicy.canOpenLibrary({'Clients.Read'}.contains, true),
+        isFalse,
+      );
+      expect(
+        ProjectKnowledgePolicy.canOpenLibrary(
+          {'Documentation.ReadPending'}.contains,
+          true,
+        ),
+        isFalse,
+      );
+    },
+  );
   test('library rejects linked sources in detail scope', () {
     final grants = {...base, 'Clients.AccessUnlinkedKnowledge'};
     bool allowed(KnowledgeSourceSummary s) =>
