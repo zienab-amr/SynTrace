@@ -265,78 +265,49 @@ class _WebParityShellState extends State<WebParityShell> {
             final width = constraints.maxWidth;
             final compact = WebWorkspaceMetrics.compact(width);
             final railWidth = WebWorkspaceMetrics.railWidth(width);
-            final padding = WebWorkspaceMetrics.framePadding(width);
-            return Center(
-              child: Padding(
-                padding: EdgeInsets.all(padding),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxWidth: WebWorkspaceMetrics.maxFrameWidth,
-                  ),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: theme.scaffoldBackgroundColor,
-                      borderRadius: BorderRadius.circular(
-                        WebWorkspaceMetrics.frameRadius,
-                      ),
-                      border: Border.all(color: theme.dividerColor),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(
-                        WebWorkspaceMetrics.frameRadius,
-                      ),
-                      child: Column(
-                        children: [
-                          _WorkspaceHeader(
+            return Column(
+              key: const ValueKey('full-viewport-workspace'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _WorkspaceHeader(
+                  compact: compact,
+                  navigationVisible: !compact && _navigationVisible,
+                  onToggle: compact
+                      ? () => _openMobileNavigation(entries, uri)
+                      : () => setState(
+                          () => _navigationVisible = !_navigationVisible,
+                        ),
+                  canOpenProjects: can(AppRoutes.projects),
+                ),
+                Expanded(
+                  child: Flex(
+                    direction: compact ? Axis.vertical : Axis.horizontal,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (!compact && _navigationVisible)
+                        SizedBox(
+                          key: const ValueKey('workspace-navigation'),
+                          width: railWidth,
+                          child: _WorkspaceNavigation(
+                            entries: entries,
+                            uri: uri,
                             compact: compact,
-                            navigationVisible: !compact && _navigationVisible,
-                            onToggle: compact
-                                ? () => _openMobileNavigation(entries, uri)
-                                : () => setState(
-                                    () => _navigationVisible =
-                                        !_navigationVisible,
-                                  ),
-                            canOpenProjects: can(AppRoutes.projects),
+                            dark: dark,
                           ),
-                          Expanded(
-                            child: Flex(
-                              direction: compact
-                                  ? Axis.vertical
-                                  : Axis.horizontal,
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                if (!compact && _navigationVisible)
-                                  SizedBox(
-                                    key: const ValueKey('workspace-navigation'),
-                                    width: compact ? null : railWidth,
-                                    height: compact
-                                        ? WebWorkspaceMetrics.compactRail
-                                        : null,
-                                    child: _WorkspaceNavigation(
-                                      entries: entries,
-                                      uri: uri,
-                                      compact: compact,
-                                      dark: dark,
-                                    ),
-                                  ),
-                                Expanded(
-                                  key: const ValueKey('workspace-content'),
-                                  child: MediaQuery.removePadding(
-                                    context: context,
-                                    removeTop: true,
-                                    removeBottom: true,
-                                    child: widget.child,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
+                        ),
+                      Expanded(
+                        key: const ValueKey('workspace-content'),
+                        child: MediaQuery.removePadding(
+                          context: context,
+                          removeTop: true,
+                          removeBottom: true,
+                          child: widget.child,
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ),
-              ),
+              ],
             );
           },
         ),
@@ -487,7 +458,7 @@ class _NavigationItem extends StatelessWidget {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: compact ? 11 : 12,
+                    fontSize: compact ? 11 : 13,
                     fontWeight: FontWeight.w600,
                     color: selected
                         ? AppColors.railActiveText
@@ -588,15 +559,29 @@ class _WorkspaceHeader extends StatelessWidget {
                 ),
               ),
               if (!compact && canOpenProjects)
-                IconButton(
-                  tooltip: 'Open project search',
-                  onPressed: () => context.go(AppRoutes.projects),
-                  icon: const Icon(
-                    AppIcons.search,
-                    color: AppColors.brandIce,
-                    size: 20,
+                if (MediaQuery.sizeOf(context).width >= 1050)
+                  OutlinedButton.icon(
+                    onPressed: () => context.go(AppRoutes.projects),
+                    icon: const Icon(AppIcons.search, size: 18),
+                    label: const Text('Find a project'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.brandIce,
+                      side: const BorderSide(color: AppColors.railBorder),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      minimumSize: const Size(208, 40),
+                      alignment: Alignment.centerLeft,
+                    ),
+                  )
+                else
+                  IconButton(
+                    tooltip: 'Open projects',
+                    onPressed: () => context.go(AppRoutes.projects),
+                    icon: const Icon(
+                      AppIcons.search,
+                      color: AppColors.brandIce,
+                      size: 20,
+                    ),
                   ),
-                ),
               IconButton(
                 tooltip: 'Switch theme',
                 onPressed: () => ThemeController.toggleTheme(),

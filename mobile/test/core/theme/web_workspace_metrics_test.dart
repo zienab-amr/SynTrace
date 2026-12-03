@@ -11,12 +11,14 @@ void main() {
     expect(WebWorkspaceMetrics.railWidth(760), 0);
     expect(WebWorkspaceMetrics.railWidth(761), 206);
     expect(WebWorkspaceMetrics.railWidth(1120), 206);
-    expect(WebWorkspaceMetrics.railWidth(1121), 228);
+    expect(WebWorkspaceMetrics.railWidth(1121), 240);
   });
-  test('outer frame uses CSS clamp', () {
-    expect(WebWorkspaceMetrics.framePadding(390), 6);
-    expect(WebWorkspaceMetrics.framePadding(1000), 8);
-    expect(WebWorkspaceMetrics.framePadding(1920), 12);
+  test('workspace fills the viewport without an external frame', () {
+    for (final width in [320.0, 390.0, 1000.0, 1920.0, 2560.0]) {
+      expect(WebWorkspaceMetrics.framePadding(width), 0);
+    }
+    expect(WebWorkspaceMetrics.maxFrameWidth, double.infinity);
+    expect(WebWorkspaceMetrics.frameRadius, 0);
   });
   test('brand matches the web reference', () {
     expect(AppColors.brandNavy.toARGB32(), 0xFF071329);
