@@ -42,21 +42,21 @@ class AppPageScaffold extends StatelessWidget {
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final isMobile = constraints.maxWidth < 600;
+            final isMobile = constraints.maxWidth <= 760;
             String? path;
             if (GoRouter.maybeOf(context) != null) {
               try {
                 path = GoRouterState.of(context).matchedLocation;
               } catch (_) {
-                path = GoRouter.maybeOf(context)?.routeInformationProvider.value.uri.path;
+                path = GoRouter.maybeOf(
+                  context,
+                )?.routeInformationProvider.value.uri.path;
               }
             }
             final secondary = PageNavigationPolicy.isSecondary(path);
             final pageBack = showBackButton || secondary;
 
-            final horizontalPadding = isMobile
-                ? AppSpacing.mobilePage
-                : AppSpacing.desktopPage;
+            final horizontalPadding = isMobile ? 10.0 : AppSpacing.desktopPage;
 
             final padding =
                 contentPadding ??
@@ -64,7 +64,7 @@ class AppPageScaffold extends StatelessWidget {
                   horizontalPadding,
                   0,
                   horizontalPadding,
-                  isMobile ? AppSpacing.lg : AppSpacing.xxl,
+                  isMobile ? 10.0 : AppSpacing.xxl,
                 );
 
             return Center(
@@ -89,7 +89,7 @@ class AppPageScaffold extends StatelessWidget {
                           horizontalPadding,
                           0,
                           horizontalPadding,
-                          AppSpacing.md,
+                          isMobile ? 6 : AppSpacing.md,
                         ),
                         child: searchBar!,
                       ),
@@ -100,7 +100,7 @@ class AppPageScaffold extends StatelessWidget {
                           horizontalPadding,
                           0,
                           horizontalPadding,
-                          isMobile ? AppSpacing.sm : AppSpacing.lg,
+                          isMobile ? 6 : AppSpacing.lg,
                         ),
                         child: filterBar!,
                       ),
@@ -161,7 +161,11 @@ class _PageHeader extends StatelessWidget {
     } else {
       final router = GoRouter.maybeOf(context);
       if (router != null) {
-        router.go(PageNavigationPolicy.fallback(router.routeInformationProvider.value.uri.path));
+        router.go(
+          PageNavigationPolicy.fallback(
+            router.routeInformationProvider.value.uri.path,
+          ),
+        );
       }
     }
   }
@@ -184,7 +188,10 @@ class _PageHeader extends StatelessWidget {
           child: Text(
             title,
             style: (isMobile ? AppTextStyles.mobilePageTitle : AppTextStyles.h1)
-                .copyWith(color: context.appColors.textPrimary),
+                .copyWith(
+                  color: context.appColors.textPrimary,
+                  fontSize: isMobile ? 21 : null,
+                ),
           ),
         ),
 
@@ -208,14 +215,12 @@ class _PageHeader extends StatelessWidget {
 
         if (description != null && description.isNotEmpty)
           Padding(
-            padding: EdgeInsets.only(
-              left: 0,
-              top: AppSpacing.xs,
-            ),
+            padding: EdgeInsets.only(left: 0, top: AppSpacing.xs),
             child: Text(
               description,
               style: context.appText.bodyMedium?.copyWith(
                 color: context.appColors.textSecondary,
+                fontSize: isMobile ? 12 : null,
               ),
             ),
           ),
@@ -225,9 +230,9 @@ class _PageHeader extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         horizontalPadding,
-        isMobile ? AppSpacing.mobileHeaderTop : AppSpacing.xxl,
+        isMobile ? 6 : AppSpacing.xxl,
         horizontalPadding,
-        isMobile ? AppSpacing.mobileHeaderBottom : AppSpacing.xl,
+        isMobile ? 6 : AppSpacing.xl,
       ),
       child: isMobile
           ? Column(

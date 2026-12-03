@@ -2,6 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/models/user_model.dart';
 import 'package:syntrace/core/router/routes.dart';
+import 'package:syntrace/features/projects/data/knowledge/project_knowledge_policy.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:syntrace/core/permissions/permission_cubit.dart';
+import 'package:syntrace/core/permissions/permission_route_policy.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/theme/app_icons.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
@@ -20,7 +24,8 @@ class WorkspaceScreen extends StatelessWidget {
     return ValueListenableBuilder<UserModel?>(
       valueListenable: CurrentUserService.instance.userNotifier,
       builder: (context, user, _) {
-        final isAdmin = user?.isAdmin ?? false;
+        final permissions = context.watch<PermissionCubit>().state;
+        final isAdmin = permissions.isCompanyAdmin;
 
         return AppPageScaffold(
           title: 'More',
@@ -37,24 +42,38 @@ class WorkspaceScreen extends StatelessWidget {
               WorkspaceMenuSection(
                 title: 'Collaboration',
                 children: [
-                  WorkspaceMenuItem(
-                    icon: AppIcons.employees,
-                    title: 'Team members',
-                    subtitle: isAdmin ? 'Add and manage team members' : 'View your team',
-                    onTap: () => context.push(AppRoutes.employees),
-                  ),
-                  WorkspaceMenuItem(
-                    icon: AppIcons.tasks,
-                    title: 'Tasks',
-                    subtitle: 'Track assigned work',
-                    onTap: () => context.push(AppRoutes.tasks),
-                  ),
-                  WorkspaceMenuItem(
-                    icon: AppIcons.meetings,
-                    title: 'Meetings',
-                    subtitle: 'Decisions and meeting notes',
-                    onTap: () => context.push(AppRoutes.meetings),
-                  ),
+                  if (PermissionRoutePolicy.canOpen(
+                    AppRoutes.employees,
+                    permissions.allows,
+                  ))
+                    WorkspaceMenuItem(
+                      icon: AppIcons.employees,
+                      title: 'Team members',
+                      subtitle: isAdmin
+                          ? 'Add and manage team members'
+                          : 'View your team',
+                      onTap: () => context.push(AppRoutes.employees),
+                    ),
+                  if (PermissionRoutePolicy.canOpen(
+                    AppRoutes.tasks,
+                    permissions.allows,
+                  ))
+                    WorkspaceMenuItem(
+                      icon: AppIcons.tasks,
+                      title: 'Tasks',
+                      subtitle: 'Track assigned work',
+                      onTap: () => context.push(AppRoutes.tasks),
+                    ),
+                  if (PermissionRoutePolicy.canOpen(
+                    AppRoutes.meetings,
+                    permissions.allows,
+                  ))
+                    WorkspaceMenuItem(
+                      icon: AppIcons.meetings,
+                      title: 'Meetings',
+                      subtitle: 'Decisions and meeting notes',
+                      onTap: () => context.push(AppRoutes.meetings),
+                    ),
                 ],
               ),
 
@@ -63,12 +82,32 @@ class WorkspaceScreen extends StatelessWidget {
               WorkspaceMenuSection(
                 title: 'Workspace management',
                 children: [
-                  if (isAdmin)
+                  if (PermissionRoutePolicy.canOpen(
+                    AppRoutes.roles,
+                    permissions.allows,
+                  ))
                     WorkspaceMenuItem(
                       icon: AppIcons.permissions,
                       title: 'Roles & permissions',
                       subtitle: 'Manage workspace access',
                       onTap: () => context.push(AppRoutes.roles),
+                    ),
+                  if (ProjectKnowledgePolicy.canOpenLibrary(
+                    permissions.allows,
+                    permissions.isCompanyAdmin,
+                  ))
+                    WorkspaceMenuItem(
+                      icon: Icons.folder_open_outlined,
+                      title: 'Knowledge library',
+                      subtitle: 'Manage client documents and requirements',
+                      onTap: () => context.push(AppRoutes.knowledgeLibrary),
+                    ),
+                  if (permissions.allows('Audit.Read'))
+                    WorkspaceMenuItem(
+                      icon: Icons.history_rounded,
+                      title: 'Audit logs',
+                      subtitle: 'Review workspace activity and access changes',
+                      onTap: () => context.push(AppRoutes.audit),
                     ),
                   WorkspaceMenuItem(
                     icon: AppIcons.settings,
