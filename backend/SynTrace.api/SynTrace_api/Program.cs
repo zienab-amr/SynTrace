@@ -64,6 +64,7 @@ builder.Services.AddHealthChecks()
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<NotificationSubscriptions>();
 builder.Services.AddHostedService<NotificationNotifier>();
+builder.Services.AddHostedService<SynTrace.Infrastructure.Services.Notifications.PushDeliveryWorker>();
 builder.Services.AddSingleton<ProjectStatusSubscriptions>();
 builder.Services.AddHostedService<ProjectStatusNotifier>();
 builder.Services.AddHostedService<PendingAssistantCleanupHostedService>();

@@ -126,6 +126,10 @@ namespace SynTrace.Infrastructure
             services.AddScoped<DashboardStatisticsService>();
             services.AddScoped<SynTrace.Infrastructure.Services.Notifications.NotificationService>();
             services.AddScoped<SynTrace.Infrastructure.Services.Notifications.NotificationPublisher>();
+            services.AddScoped<SynTrace.Infrastructure.Services.Notifications.PushDeviceService>();
+            services.AddSingleton<SynTrace.Infrastructure.Services.Notifications.FcmPushSender>();
+            services.AddHttpClient(SynTrace.Infrastructure.Services.Notifications.FcmPushSender.ClientName)
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
             services.AddScoped<OrganizationOnboardingService>();
             services.AddScoped<IOAuthStateRepository, OAuthStateRepository>();
             services.AddGitHubOAuth(configuration);

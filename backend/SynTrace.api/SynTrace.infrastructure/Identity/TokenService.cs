@@ -10,6 +10,7 @@ using Microsoft.IdentityModel.Tokens;
 using SynTrace.Application.DTOs.Responses;
 using SynTrace.Application.Exceptions;
 using SynTrace.Domain.Entities;
+using SynTrace.Domain.Entities.Notifications;
 using SynTrace.Domain.Interfaces;
 using SynTrace.Infrastructure.Persistence.Context;
 
@@ -87,7 +88,7 @@ public sealed class TokenService(IConfiguration config, SynTraceDbContext db) : 
         if (revoked != 1)
             throw InvalidRefreshToken();
 
-        var response = await IssueAsync(employee);
+        var response = await IssueAsync(employee, old.Id);
         await transaction.CommitAsync();
         return response;
     }
@@ -103,7 +104,7 @@ public sealed class TokenService(IConfiguration config, SynTraceDbContext db) : 
             .ExecuteUpdateAsync(update => update.SetProperty(x => x.RevokedOn, now).SetProperty(x => x.UpdatedOn, now));
     }
 
-    private async Task<TokenResultDTO> IssueAsync(Employee employee)
+    private async Task<TokenResultDTO> IssueAsync(Employee employee, string? previousSessionId = null)
     {
         var access = await GenerateAccessToken(employee);
         var refresh = await GenerateRefreshToken();
@@ -112,6 +113,10 @@ public sealed class TokenService(IConfiguration config, SynTraceDbContext db) : 
         refresh.Token = Digest(clientToken);
         await db.RefreshTokens.AddAsync(refresh);
         await db.SaveChangesAsync();
+        if (previousSessionId is not null)
+            await db.Set<PushDevice>().Where(d => d.CompanyId == employee.CompanyId &&
+                d.EmployeeId == employee.Id && d.RefreshTokenId == previousSessionId && d.Enabled)
+                .ExecuteUpdateAsync(s => s.SetProperty(d => d.RefreshTokenId, refresh.Id));
         return new TokenResultDTO
         {
             AccessToken = access.AccessToken,

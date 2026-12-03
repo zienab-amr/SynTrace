@@ -108,5 +108,20 @@ public sealed class NotificationPublisher(SynTraceDbContext db, EmployeePermissi
             JiraConnectionId = connection, JiraProjectExternalId = jiraProject,
             GitHubBindingId = binding, CreatedAtUtc = DateTime.UtcNow
         });
+        // Delivery jobs are staged in the same transaction as the notification.
+        // A registration generation prevents stale jobs crossing device owners.
+        var now = DateTime.UtcNow;
+        var devices = await db.Set<PushDevice>().AsNoTracking().Where(d =>
+            d.CompanyId == company && d.EmployeeId == actor && d.Enabled &&
+            db.RefreshTokens.Any(t => t.Id == d.RefreshTokenId && t.EmployeeId == actor &&
+                t.RevokedOn == null && t.ExpiredDate > now))
+            .Select(d => new { d.TokenHash, d.RegistrationId }).ToArrayAsync(ct);
+        foreach (var device in devices)
+            db.Set<PushDelivery>().Add(new PushDelivery
+            {
+                Id = PushDeviceService.Hash(id + ":" + device.TokenHash + ":" + device.RegistrationId),
+                NotificationId = id, TokenHash = device.TokenHash, RegistrationId = device.RegistrationId,
+                CreatedAtUtc = now, NextAttemptAtUtc = now
+            });
     }
 }
