@@ -10,6 +10,7 @@ using Microsoft.Extensions.Options;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Exceptions;
+using SynTrace.Application.DTOs.Responses;
 using SynTrace.Infrastructure.Services.Authorization;
 using SynTrace.Application.Contracts.Integrations.GitHub;
 using SynTrace.Application.Integrations.GitHub;
@@ -139,7 +140,7 @@ public sealed class GitHubOAuthService(
                 i.Id, i.AccountId, i.AccountLogin, i.AccountType, i.VerifiedRepositoryIds?.Count)).ToArray());
     }
 
-    public async Task CompleteAsync(string completionId, long? installationId, CancellationToken ct)
+    public async Task<PersonalLinkOutcome> CompleteAsync(string completionId, long? installationId, CancellationToken ct, bool linkPersonalAccount = false)
     {
         var pending = await ReadPendingAsync(completionId, ct);
         VerifiedInstallation? choice = null;
@@ -167,13 +168,22 @@ public sealed class GitHubOAuthService(
         if (consumed != 1)
             throw new GitHubIntegrationException("The confirmation expired or has already been used.", 410);
 
+        var personal = PersonalLinkOutcome.Skipped;
         if (choice is not null)
+        {
             await ApplyCompanyConnectionAsync(pending, choice, now, ct);
+            if (linkPersonalAccount)
+                personal = await TryLinkPersonalAsync(pending, now, ct);
+        }
         else
+        {
             await ApplyEmployeeConnectionAsync(pending, now, ct);
+            personal = PersonalLinkOutcome.Linked;
+        }
 
         await SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        return personal;
     }
 
     public async Task<GitHubCompanyStatus> CompanyStatusAsync(CancellationToken ct)
@@ -420,6 +430,30 @@ public sealed class GitHubOAuthService(
                 .Where(x => x.CompanyId == pending.CompanyId && x.InstallationId == choice.Id &&
                     x.IsActive && !repositoryIds.Contains(x.RepositoryId)), ct);
         }
+    }
+
+    private async Task<PersonalLinkOutcome> TryLinkPersonalAsync(GitHubOAuthCompletion pending,
+        DateTime now, CancellationToken ct)
+    {
+        var authority = await permissionReader.LoadAsync(pending.CompanyId, pending.EmployeeId, ct);
+        if (authority is null || !authority.Allows(PermissionKeys.GitHub.ConnectPersonal))
+            return PersonalLinkOutcome.Forbidden;
+
+        var identities = db.Set<GitHubEmployeeIdentity>();
+        if (await identities.AnyAsync(x => x.CompanyId == pending.CompanyId &&
+                x.EmployeeId == pending.EmployeeId, ct))
+            return PersonalLinkOutcome.AlreadyLinked;
+        if (await identities.AnyAsync(x => x.CompanyId == pending.CompanyId &&
+                x.GitHubUserId == pending.GitHubUserId, ct))
+            return PersonalLinkOutcome.Conflict;
+
+        identities.Add(new GitHubEmployeeIdentity
+        {
+            CompanyId = pending.CompanyId, EmployeeId = pending.EmployeeId,
+            GitHubUserId = pending.GitHubUserId, GitHubLogin = pending.GitHubLogin,
+            CreatedAt = now, UpdatedAt = now
+        });
+        return PersonalLinkOutcome.Linked;
     }
 
     private async Task ApplyEmployeeConnectionAsync(GitHubOAuthCompletion pending, DateTime now, CancellationToken ct)

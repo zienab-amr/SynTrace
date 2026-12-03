@@ -1,10 +1,11 @@
 ﻿using MediatR;
+using SynTrace.Application.DTOs.Responses;
 using SynTrace.Application.Contracts.Integrations.Jira;
 
 namespace SynTrace.Application.Features.Integrations.Jira.Commands.CompleteCompanyJiraConnection;
 
 public sealed class CompleteCompanyJiraConnectionCommandHandler
-    : IRequestHandler<CompleteCompanyJiraConnectionCommand>
+    : IRequestHandler<CompleteCompanyJiraConnectionCommand, PersonalLinkOutcome>
 {
     private readonly IJiraOAuthService _service;
 
@@ -14,13 +15,13 @@ public sealed class CompleteCompanyJiraConnectionCommandHandler
         _service = service;
     }
 
-    public Task Handle(
+    public Task<PersonalLinkOutcome> Handle(
         CompleteCompanyJiraConnectionCommand request,
         CancellationToken cancellationToken)
     {
         return _service.CompleteCompanyJiraConnection(
             request.PendingId,
             request.CloudId,
-            cancellationToken);
+            cancellationToken, request.LinkPersonalAccount);
     }
 }

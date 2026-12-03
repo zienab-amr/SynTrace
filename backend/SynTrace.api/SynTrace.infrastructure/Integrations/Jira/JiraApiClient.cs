@@ -56,6 +56,10 @@ public sealed class JiraApiClient
         CancellationToken cancellationToken = default)
     {
         var connection = await GetConnectionAsync(connectionId, cancellationToken);
+        // A consent-linked personal identity can intentionally have no token.
+        // Never borrow company credentials for a personal API request.
+        if (string.IsNullOrWhiteSpace(connection.EncryptedAccessToken))
+            throw new InvalidOperationException("This Jira connection is identity-only and has no personal API credentials.");
         var accessToken = _protector.Unprotect(connection.EncryptedAccessToken);
         var refreshed = false;
 

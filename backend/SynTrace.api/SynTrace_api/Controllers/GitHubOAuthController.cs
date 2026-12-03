@@ -85,8 +85,11 @@ public sealed class GitHubOAuthController(
     public Task<IActionResult> Complete([FromBody] CompleteGitHubConnection request, CancellationToken ct) =>
         RunAsync(async () =>
         {
-            await github.CompleteAsync(request.CompletionId, request.InstallationId, ct);
-            return NoContent();
+            var personal = await github.CompleteAsync(request.CompletionId, request.InstallationId,
+                ct, request.LinkPersonalAccount);
+            // Legacy clients expect 204; explicit opt-in receives the outcome.
+            if (!request.LinkPersonalAccount) return NoContent();
+            return Ok(new { personalLink = personal });
         }, ct);
 
     [HasPermission(PermissionKeys.GitHub.ManageCompanyConnection)]
@@ -192,5 +195,5 @@ public sealed class GitHubOAuthController(
     }
 }
 
-public sealed record CompleteGitHubConnection(string CompletionId, long? InstallationId);
+public sealed record CompleteGitHubConnection(string CompletionId, long? InstallationId, bool LinkPersonalAccount = false);
 public sealed record MapGitHubRepository(long RepositoryId);

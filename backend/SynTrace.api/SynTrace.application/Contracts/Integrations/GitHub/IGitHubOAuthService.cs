@@ -1,4 +1,5 @@
 using SynTrace.Domain.Enums;
+using SynTrace.Application.DTOs.Responses;
 namespace SynTrace.Application.Contracts.Integrations.GitHub;
 
 public enum GitHubConnectMode
@@ -28,7 +29,7 @@ public interface IGitHubOAuthService
     Task<GitHubConnectResponse> StartAsync(GitHubConnectMode mode, CancellationToken cancellationToken, ClientPlatform platform = ClientPlatform.Flutter);
     Task<GitHubCallbackResponse> CallbackAsync(string state, string? code, string? setupAction, CancellationToken cancellationToken);
     Task<GitHubPendingConnection> PendingAsync(string completionId, CancellationToken cancellationToken);
-    Task CompleteAsync(string completionId, long? installationId, CancellationToken cancellationToken);
+    Task<PersonalLinkOutcome> CompleteAsync(string completionId, long? installationId, CancellationToken cancellationToken, bool linkPersonalAccount = false);
     Task<GitHubCompanyStatus> CompanyStatusAsync(CancellationToken cancellationToken);
     Task<GitHubEmployeeStatus> EmployeeStatusAsync(CancellationToken cancellationToken);
     Task DisconnectCompanyAsync(CancellationToken cancellationToken);

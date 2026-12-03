@@ -196,13 +196,14 @@ namespace SynTrace_api.Controllers
         {
             try
             {
-                await _mediator.Send(
+                var personal = await _mediator.Send(
                     new CompleteCompanyJiraConnectionCommand(
                         request.PendingId,
-                        request.CloudId),
+                        request.CloudId,
+                        request.LinkPersonalAccount),
                     cancellationToken);
 
-                return Ok(new { message = "Company Jira connection completed." });
+                return Ok(new { message = "Company Jira connection completed.", personalLink = personal });
             }
             catch (CompanyJiraConnectionAlreadyExistsException ex)
             {

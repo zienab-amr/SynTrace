@@ -347,10 +347,11 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             return Task.FromResult(sites);
         }
 
-        public async Task CompleteCompanyJiraConnection(
+        public async Task<PersonalLinkOutcome> CompleteCompanyJiraConnection(
     string pendingId,
     string cloudId,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken,
+    bool linkPersonalAccount = false)
         {
             if (string.IsNullOrWhiteSpace(cloudId))
                 throw new ArgumentException("CloudId is required.", nameof(cloudId));
@@ -397,7 +398,8 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
                 UpdatedAt = DateTime.UtcNow
             };
 
-            await SaveAuthorizedConnectionAsync(companyConnection, OAuthStatePurpose.Company, cancellationToken);
+            var personal = await SaveCompanyWithOptionalIdentityAsync(companyConnection,
+                linkPersonalAccount, cancellationToken);
 
             _memoryCache.Remove(GetPendingCacheKey(pendingId));
 
@@ -412,7 +414,74 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             }
 
             await _backfillQueue.EnqueueAsync(companyConnection.Id, cancellationToken);
+            return personal;
         }
+
+        private async Task<PersonalLinkOutcome> SaveCompanyWithOptionalIdentityAsync(
+            JiraConnection companyConnection, bool linkPersonalAccount, CancellationToken ct)
+        {
+            try
+            {
+                await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                var company = companyConnection.CompanyId;
+                var actor = companyConnection.ConnectedByEmployeeId;
+                await RequireLinkGrantAsync(company, actor, OAuthStatePurpose.Company, ct);
+                if (await _jiraOAuthConnectionRepository.CheckConnection(company))
+                    throw new CompanyJiraConnectionAlreadyExistsException("A Jira connection already exists for this company.");
+
+                var outcome = PersonalLinkOutcome.Skipped;
+                if (linkPersonalAccount)
+                {
+                    var authority = await _permissionReader.LoadAsync(company, actor, ct);
+                    if (authority is null || !authority.Allows(PermissionKeys.Jira.ConnectPersonal))
+                        outcome = PersonalLinkOutcome.Forbidden;
+                    else if (await _jiraOAuthConnectionRepository.CheckEmployeeConnection(company, actor))
+                        outcome = PersonalLinkOutcome.AlreadyLinked;
+                    else if (await IsJiraIdentityOwnedByAnotherAsync(companyConnection, ct))
+                        outcome = PersonalLinkOutcome.Conflict;
+                    else
+                    {
+                        // The same OAuth grant must never create two rotating refresh-token
+                        // copies. The employee row is identity-only; only the company row
+                        // owns provider credentials. Personal disconnect cannot revoke them.
+                        _db.JiraConnections.Add(new JiraConnection
+                        {
+                            Id = Guid.NewGuid().ToString(),
+                            JiraAccountId = companyConnection.JiraAccountId,
+                            CloudId = companyConnection.CloudId,
+                            SiteUrl = companyConnection.SiteUrl,
+                            CompanyId = company,
+                            ConnectedByEmployeeId = actor,
+                            JiraConnectionType = JiraConnectionType.Employee,
+                            EncryptedAccessToken = string.Empty,
+                            EncryptedRefreshToken = null,
+                            status = true,
+                            CreatedAt = DateTime.UtcNow,
+                            UpdatedAt = DateTime.UtcNow
+                        });
+                        outcome = PersonalLinkOutcome.Linked;
+                    }
+                }
+                await SaveConnectionAsync(companyConnection);
+                await tx.CommitAsync(ct);
+                return outcome;
+            }
+            catch (DbUpdateException ex) when (ex.GetBaseException() is SqlException { Number: 1205 or 2601 or 2627 })
+            {
+                throw new RequestFailureException(409, "Jira connection changed. Start the connection again.");
+            }
+            catch (SqlException ex) when (ex.Number is 1205 or 2601 or 2627)
+            {
+                throw new RequestFailureException(409, "Jira connection changed. Start the connection again.");
+            }
+        }
+
+        private Task<bool> IsJiraIdentityOwnedByAnotherAsync(JiraConnection connection, CancellationToken ct) =>
+            _db.JiraConnections.AsNoTracking().AnyAsync(c =>
+                c.CompanyId == connection.CompanyId && c.CloudId == connection.CloudId &&
+                c.JiraConnectionType == JiraConnectionType.Employee && c.status &&
+                c.ConnectedByEmployeeId != connection.ConnectedByEmployeeId &&
+                EF.Functions.Collate(c.JiraAccountId, "Latin1_General_100_BIN2") == connection.JiraAccountId, ct);
 
         private async Task RequireLinkGrantAsync(string companyId, string employeeId,
             OAuthStatePurpose purpose, CancellationToken ct)
@@ -436,6 +505,8 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
                     var current = await _jiraOAuthConnectionRepository.GetActiveCompanyConnection(connection.CompanyId);
                     if (current is null || current.CloudId != connection.CloudId)
                         throw new RequestFailureException(409, "The company Jira connection changed. Start the connection again.");
+                    if (await IsJiraIdentityOwnedByAnotherAsync(connection, ct))
+                        throw new RequestFailureException(409, "That Jira identity is unavailable for personal linking.");
                 }
                 await SaveConnectionAsync(connection);
                 await tx.CommitAsync(ct);
