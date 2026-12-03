@@ -17,7 +17,11 @@ public sealed partial class RequirementTraceabilityReadService
 {
     private sealed record GitHubLinkScope(Scope Scope, TraceableRequirementDTO Requirement,
         bool ReadActivity, bool ReadCode);
-    private sealed record GitHubItem(GitHubRepositoryBinding Binding, GitHubSyncedItem Item);
+    private sealed class GitHubItem
+    {
+        public required GitHubRepositoryBinding Binding { get; init; }
+        public required GitHubSyncedItem Item { get; init; }
+    }
 
     private async Task<GitHubLinkScope> ReadGitHubScopeAsync(string projectId, Guid requirementId,
         bool write, CancellationToken ct)
@@ -49,7 +53,7 @@ public sealed partial class RequirementTraceabilityReadService
             sync.LastSuccessAtUtc != null &&
             ((s.ReadActivity && (item.Kind == "commit" || item.Kind == "pull_request")) ||
              (s.ReadCode && item.Kind == "file"))
-        select new GitHubItem(b, item);
+        select new GitHubItem { Binding = b, Item = item };
 
     private IQueryable<RequirementGitHubLink> GitHubLinks(GitHubLinkScope s) =>
         db.Set<RequirementGitHubLink>().Where(l => l.CompanyId == s.Scope.CompanyId &&
@@ -69,7 +73,7 @@ public sealed partial class RequirementTraceabilityReadService
         if (label is { Length: > 500 }) label = label[..500];
         string[]? files = null;
         bool? incomplete = null;
-        if (s.ReadCode && g.Item.Kind is "commit" or "pull_request")
+        if (s.ReadCode && (g.Item.Kind is "commit" or "pull_request"))
         {
             if (data.TryGetProperty("files", out var f) && f.ValueKind == JsonValueKind.Array)
             {
