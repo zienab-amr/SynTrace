@@ -17,7 +17,7 @@ public sealed class NotificationService(SynTraceDbContext db, ICurrentTenant ten
     ICurrentEmployee employee, EmployeePermissionReader permissions)
 {
     private IQueryable<EmployeeNotification> Rows => db.Set<EmployeeNotification>();
-    private IQueryable<NotificationPreference> Preferences => db.Set<NotificationPreference>();
+    private DbSet<NotificationPreference> Preferences => db.Set<NotificationPreference>();
 
     // The trusted background notifier also uses this query. Every identity is
     // explicit and current grants, preference, project and connection checks are shared.
