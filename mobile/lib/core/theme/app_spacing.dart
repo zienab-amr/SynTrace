@@ -12,8 +12,8 @@ class AppSpacing {
   static const double huge = 48;
 
   // Page layout
-  static const double mobilePage = 16;
-  static const double desktopPage = 32;
+  static const double mobilePage = 11;
+  static const double desktopPage = 24;
 
   // Mobile layout
   static const double mobileHeaderTop = 12;
@@ -23,7 +23,7 @@ class AppSpacing {
   static const double mobileItemGap = 8;
 
   // Desktop layout
-  static const double sectionGap = 24;
+  static const double sectionGap = 16;
   static const double cardPadding = 16;
   static const double itemGap = 12;
 
