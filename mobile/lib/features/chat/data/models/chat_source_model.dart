@@ -20,8 +20,11 @@ class ChatSourceModel extends Equatable {
   static String? _readTitle(dynamic value) =>
       value is String && value.trim().isNotEmpty ? value.trim() : null;
 
-  bool get hasTicketTitle => type == ChatSourceType.jira &&
-      title != null && title!.trim().isNotEmpty && title!.trim() != key;
+  bool get hasTicketTitle =>
+      type == ChatSourceType.jira &&
+      title != null &&
+      title!.trim().isNotEmpty &&
+      title!.trim() != key;
 
   factory ChatSourceModel.fromJson(Map<String, dynamic> json) {
     return ChatSourceModel(
@@ -32,7 +35,9 @@ class ChatSourceModel extends Equatable {
   }
 
   Map<String, dynamic> toJson() => {
-    'key': key, 'url': url, if (title != null) 'title': title,
+    'key': key,
+    'url': url,
+    if (title != null) 'title': title,
   };
 
   static List<ChatSourceModel> parseList(dynamic raw) {
@@ -262,8 +267,9 @@ class ChatSourceModel extends Equatable {
         return repository ?? 'Repository';
 
       case ChatSourceType.jira:
-        return hasTicketTitle ? title!.trim() :
-            (key.isNotEmpty ? key : safeUri!.pathSegments.last);
+        return hasTicketTitle
+            ? title!.trim()
+            : (key.isNotEmpty ? key : safeUri!.pathSegments.last);
 
       case ChatSourceType.unknown:
         return 'Source unavailable';
