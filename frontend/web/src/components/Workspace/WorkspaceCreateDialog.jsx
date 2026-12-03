@@ -64,7 +64,7 @@ function buildMeetingSourceText(values) {
   return sections.join('\n\n');
 }
 
-export default function WorkspaceCreateDialog({ mode, clients = [], projects = [], roles = [], employees = [], initialRecord = null, busy = false, onClose: closeDialog, onSubmit }) {
+export default function WorkspaceCreateDialog({ mode, clients = [], projects = [], roles = [], employees = [], canSetupTeam = false, canSetupJira = false, canSetupGitHub = false, initialRecord = null, busy = false, onClose: closeDialog, onSubmit }) {
   const [values, setValues] = useState(() => ({ ...valuesFor(mode, initialRecord), ...(mode === 'meeting' ? { meetingAt: localDateTimeNow() } : {}) }));
   const [error, setError] = useState('');
   const hasUnsaved = mode === 'meeting' && Boolean(values.title.trim() || values.text.trim() || values.participants.trim() || values.draftPoint.trim() || values.discussionPoints.length || values.file);
@@ -74,12 +74,13 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
   };
   const set = (key, value) => setValues((current) => ({ ...current, [key]: value }));
   // Optional project setup (team, Jira, GitHub) mirrors the mobile creation wizard; options load only when needed.
-  const [setup, setSetup] = useState({ loading: mode === 'project', jira: [], github: [], jiraNote: '', githubNote: '' });
+  const needsOptions = mode === 'project' && (canSetupJira || canSetupGitHub);
+  const [setup, setSetup] = useState({ loading: needsOptions, jira: [], github: [], jiraNote: '', githubNote: '' });
   useEffect(() => {
-    if (mode !== 'project') return undefined;
+    if (!needsOptions) return undefined;
     let active = true;
     const note = (cause, label) => (cause?.status === 409 || cause?.status === 403 ? `${label} is not connected for this company.` : `${label} options could not be loaded.`);
-    Promise.allSettled([getJiraProjectOptions(), getGitHubRepositories()]).then(([jira, github]) => {
+    Promise.allSettled([canSetupJira ? getJiraProjectOptions() : Promise.resolve([]), canSetupGitHub ? getGitHubRepositories() : Promise.resolve([])]).then(([jira, github]) => {
       if (!active) return;
       setSetup({
         loading: false,
@@ -88,7 +89,7 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
       });
     });
     return () => { active = false; };
-  }, [mode]);
+  }, [needsOptions, canSetupJira, canSetupGitHub]);
   const addTeamMember = () => {
     if (!values.teamDraftEmployee) return;
     setValues((current) => ({
@@ -164,7 +165,7 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
             <label>Description <span>Optional</span><textarea rows="3" maxLength={4000} value={values.description} onChange={(event) => set('description', event.target.value)} placeholder="What is this project about?"/></label>
             {mode === 'projectEdit' && <label>Project status<select required value={values.projectStatus} onChange={(event) => set('projectStatus', event.target.value)}><option value="" disabled>Select a status</option>{PROJECT_STATUSES.map((status, index) => <option key={status} value={index}>{status}</option>)}</select></label>}
             {mode === 'project' && !clients.length && <p className="st-dialog__hint">Create a client first. The Projects API requires a valid client ID.</p>}
-            {mode === 'project' && <>
+            {mode === 'project' && canSetupTeam && <>
               <div className="st-dialog__section-heading"><div><strong>Team</strong><span>Optional · assign people and their project roles now, or later from the project&apos;s Team dialog.</span></div></div>
               <div className="st-dialog__row">
                 <label>Employee<select value={values.teamDraftEmployee} onChange={(event) => set('teamDraftEmployee', event.target.value)}><option value="">Choose an employee</option>{employees.map((employee) => <option key={employeeId(employee)} value={employeeId(employee)}>{employeeLabel(employee)}</option>)}</select></label>
@@ -175,10 +176,12 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
                 const employee = employees.find((item) => employeeId(item) === member.employeeId);
                 return <div key={member.employeeId} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><span>{employee ? employeeLabel(employee) : member.employeeId} · {PROJECT_MEMBER_ROLES.find(([value]) => value === member.role)?.[1]}</span><button type="button" className="st-dialog__cancel" onClick={() => set('team', values.team.filter((item) => item.employeeId !== member.employeeId))} aria-label="Remove team member">Remove</button></div>;
               })}</div>}
+            </>}
+            {mode === 'project' && (canSetupJira || canSetupGitHub) && <>
               <div className="st-dialog__section-heading"><div><strong>Integrations</strong><span>Optional · you can skip these and connect tools later.</span></div></div>
               {setup.loading ? <p className="st-dialog__hint">Loading integration options…</p> : <div className="st-dialog__row">
-                <label>Jira project<select value={values.jiraProjectId} onChange={(event) => set('jiraProjectId', event.target.value)} disabled={!setup.jira.length}><option value="">{setup.jira.length ? 'Not linked' : 'Unavailable'}</option>{setup.jira.map((option) => { const id = String(option.jiraProjectId ?? option.JiraProjectId ?? ''); return <option key={id} value={id}>{option.key ?? option.Key} · {option.name ?? option.Name}</option>; })}</select></label>
-                <label>GitHub repository<select value={values.githubRepositoryId} onChange={(event) => set('githubRepositoryId', event.target.value)} disabled={!setup.github.length}><option value="">{setup.github.length ? 'Not linked' : 'Unavailable'}</option>{setup.github.map((repo) => { const id = String(repo.repositoryId ?? repo.RepositoryId ?? ''); return <option key={id} value={id}>{repo.fullName ?? repo.FullName ?? id}</option>; })}</select></label>
+                {canSetupJira && <label>Jira project<select value={values.jiraProjectId} onChange={(event) => set('jiraProjectId', event.target.value)} disabled={!setup.jira.length}><option value="">{setup.jira.length ? 'Not linked' : 'Unavailable'}</option>{setup.jira.map((option) => { const id = String(option.jiraProjectId ?? option.JiraProjectId ?? ''); return <option key={id} value={id}>{option.key ?? option.Key} · {option.name ?? option.Name}</option>; })}</select></label>}
+                {canSetupGitHub && <label>GitHub repository<select value={values.githubRepositoryId} onChange={(event) => set('githubRepositoryId', event.target.value)} disabled={!setup.github.length}><option value="">{setup.github.length ? 'Not linked' : 'Unavailable'}</option>{setup.github.map((repo) => { const id = String(repo.repositoryId ?? repo.RepositoryId ?? ''); return <option key={id} value={id}>{repo.fullName ?? repo.FullName ?? id}</option>; })}</select></label>}
               </div>}
               {(setup.jiraNote || setup.githubNote) && <p className="st-dialog__hint">{[setup.jiraNote, setup.githubNote].filter(Boolean).join(' ')}</p>}
             </>}

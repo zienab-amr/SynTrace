@@ -1,6 +1,34 @@
+import { useEffect, useRef, useState } from 'react';
 import WorkspaceIcon from '../../common/WorkspaceIcon.jsx';
 import './dashboard-page.css';
 const Icon = WorkspaceIcon;
+
+// Counts up to the new value (600 ms, ease-out). Non-numeric values such as "—" keep their text and "1000+" keeps its suffix;
+// reduced motion jumps straight to the value.
+function AnimatedValue({ value }) {
+  const match = /^(\d+)(\D*)$/.exec(String(value ?? ''));
+  const target = match ? Number(match[1]) : null;
+  const suffix = match ? match[2] : '';
+  const [shown, setShown] = useState(0);
+  const previous = useRef(0);
+  useEffect(() => {
+    if (target === null) return undefined;
+    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const from = previous.current;
+    previous.current = target;
+    if (reduced || from === target) { setShown(target); return undefined; }
+    let frame = 0;
+    const start = performance.now();
+    const tick = (now) => {
+      const progress = Math.min(1, (now - start) / 600);
+      setShown(Math.round(from + (target - from) * (1 - (1 - progress) ** 3)));
+      if (progress < 1) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [target]);
+  return target === null ? <>{value}</> : <>{shown}{suffix}</>;
+}
 
 const shortcuts = [
   { id: 'projects', icon: 'folder', title: 'Projects', description: 'Project portfolio and delivery records', action: 'Open projects', tone: 'blue' },
@@ -98,7 +126,7 @@ export default function DashboardPage({ displayName, loading, failures, metrics,
         </div>
       </header>
 
-      <section className="st-overview-metrics" aria-label="Workspace statistics">
+      <section className="st-overview-metrics" aria-label="Workspace statistics" data-loading={loading ? 'true' : 'false'}>
         {knownMetrics.map((metric, index) => (
           <article className={`st-overview-metric st-overview-metric--${metric.tone || 'blue'}`} key={metric.id}>
             <div className="st-overview-metric__top">
@@ -107,7 +135,7 @@ export default function DashboardPage({ displayName, loading, failures, metrics,
             </div>
             <div className="st-overview-metric__body">
               <small>{metric.label}</small>
-              <strong>{metric.value}</strong>
+              <strong><AnimatedValue value={metric.value}/></strong>
               <em>{metric.caption}</em>
             </div>
             <div className="st-overview-metric__spark" aria-hidden="true"><span style={{ width: metric.numeric === null ? '0%' : `${Math.max(7, (metric.numeric / maxCount) * 100)}%` }}/></div>

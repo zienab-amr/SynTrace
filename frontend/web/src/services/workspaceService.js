@@ -301,3 +301,14 @@ export async function getProjectGitHubActivity(projectId, kind = 'pull_request',
     nextOffset: Number.isInteger(payload.nextOffset) ? payload.nextOffset : null,
   };
 }
+
+// ---- Roles (RoleController) ----------------------------------------------------------------------
+export function createRole(name) {
+  return request('/api/Role/create-role', { method: 'POST', body: { role: name } });
+}
+export function renameRole(roleId, newRoleName) {
+  return request('/api/Role/update-role', { method: 'PUT', body: { roleId, newRoleName } });
+}
+export function deleteRole(roleId) {
+  return request('/api/Role/delete-role', { method: 'DELETE', body: { roleId } });
+}

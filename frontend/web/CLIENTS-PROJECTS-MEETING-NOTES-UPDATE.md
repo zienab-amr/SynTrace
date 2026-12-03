@@ -72,3 +72,11 @@ Visibility and actions now follow permission keys from `GET /api/permissions/me`
 - Chat: a 403 stops loading, refreshes permissions and history, and never resends; the meeting agent needs UseAgent + ManageLiveSessions + ReadApproved + Create + ReadPending.
 
 Not verified against a running sprint-5 backend: the uploaded backend contains `PermissionCatalog.cs` but not the `/api/permissions/*` or `/api/roles/{id}/permissions` controllers. The catalog and role responses are parsed defensively; confirm their exact shape.
+
+## Verified against the sprint-5 backend (backend_1.zip) and motion pass
+- Confirmed against `CurrentPermissionsController`, `RolePermissionsController`, `RoleController` (incl. `permission-defaults`), `AuditController`, `ProjectIntegrationsController`, `PermissionCatalog.cs`. The catalog (`GET /api/permissions/catalog`) and role permissions require `Roles.ManagePermissions`; `Roles.*`, `Employees.Create/Update/Delete/AssignRoles`, `Projects.ManageMembers`, `Audit.Read` and the Jira/GitHub admin keys are company-admin-only (`requiresCompanyAdmin`).
+- Fixed: the role editor no longer sends non-assignable keys (the API answers 400 for them).
+- Roles page can now create, rename and delete roles, and has a "Test with a limited employee" guide (create role → grant permissions → add employee → sign in as them).
+- Create-project dialog shows Team / Jira / GitHub setup only when the user holds `Projects.ManageMembers` / `Jira.ManageProjectMapping` / `GitHub.ManageBindings`. A non-admin with `Projects.Create` is added as a Member by the backend.
+- Important backend rule: non-reserved permissions (Projects.*, Clients.*, Meetings.*, ...) need an explicit role grant even for administrators. Existing companies are not migrated automatically — use Roles & permissions (and its suggested additions) to grant them.
+- Motion: `workspace-motion.css` (staggered entrances, hover/press micro-interactions, focus rings, toast, shimmer loading, dialog section reveal), animated dashboard counters. Everything is disabled under `prefers-reduced-motion`.

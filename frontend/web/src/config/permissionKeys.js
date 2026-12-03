@@ -22,7 +22,8 @@ export const COMPANY_ADMIN_ONLY = new Set([
   PK.Employees.Create, PK.Employees.Update, PK.Employees.Delete, PK.Employees.AssignRoles,
   PK.Roles.Read, PK.Roles.Create, PK.Roles.Update, PK.Roles.Delete, PK.Roles.ManagePermissions,
   PK.Projects.ManageMembers, PK.Audit.Read,
-  PK.Jira.ManageCompanyConnection, PK.Jira.ManageProjectMapping, PK.GitHub.ManageCompanyConnection, PK.GitHub.ManageBindings,
+  PK.Jira.ManageCompanyConnection, PK.Jira.ManageProjectMapping, 'Jira.Sync', 'Jira.ManageWebhooks',
+  PK.GitHub.ManageCompanyConnection, PK.GitHub.ManageBindings, 'GitHub.Sync',
 ].map((key) => key.toLowerCase()));
 
 const MODULE_BY_KIND = { meetingnotes: 'Meetings', meeting: 'Meetings', documentation: 'Documentation', requirements: 'Requirements', requirement: 'Requirements' };

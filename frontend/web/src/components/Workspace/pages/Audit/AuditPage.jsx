@@ -42,7 +42,7 @@ export default function AuditPage({ employees = [], roles = [] }) {
   const visible = state.items.filter((entry) => !term || [entry.operation, entry.targetType, targetLabel(entry), employeeName(entry.employeeId)].some((part) => String(part || '').toLowerCase().includes(term)));
 
   return (
-    <div className="st-perm-page">
+    <div className="st-perm-page st-view-enter">
       <header className="st-page-heading"><div><div className="st-breadcrumb"><span>Workspace</span><b>/</b><strong>Audit log</strong></div><span className="st-eyebrow">COMPANY HISTORY</span><h1>Audit log</h1><p>Who did what, and what changed. The actor is the person who performed the operation; the target is the role or employee that was changed.</p></div>
         <div className="st-page-heading__actions"><input className="st-perm-filter" type="search" placeholder="Filter loaded entries" value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Filter audit entries"/><button type="button" className="st-page-action" onClick={() => load(null)} disabled={state.loading}>Refresh</button></div></header>
       {state.error && <div className="st-perm-banner is-bad" role="alert">{state.error}</div>}

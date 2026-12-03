@@ -1,0 +1,100 @@
+/*
+ * Workspace motion layer.
+ * One shared easing, short durations, staggered entrances and quiet micro-interactions.
+ * Everything is disabled under prefers-reduced-motion at the bottom of this file.
+ */
+.st-stage {
+  --st-ease: cubic-bezier(.22, .8, .26, 1);
+  --st-ease-spring: cubic-bezier(.34, 1.36, .64, 1);
+  --st-stagger: 42ms;
+}
+
+@keyframes st-rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@keyframes st-reveal { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+@keyframes st-toast-in { from { opacity: 0; transform: translate(-50%, -14px) scale(.96); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
+@keyframes st-shimmer { 0% { background-position: 120% 0; } 100% { background-position: -120% 0; } }
+@keyframes st-soft-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+
+/* ---- Staggered entrance: cards, rows and tiles rise in one after another ---- */
+.st-stage :is(
+  .st-overview-metric, .st-overview-chart, .st-shortcut-card, .st-ops-card,
+  .st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row,
+  .st-knowledge-list__row, .st-meeting-note-row, .st-data-table-card,
+  .st-perm-module, .st-perm-table__row, .st-ops-recent__row, .st-ops-integrations__row, .st-ops-stats > div
+) {
+  animation: st-rise .52s var(--st-ease) both;
+  animation-delay: calc(min(var(--st-i, 0), 14) * var(--st-stagger));
+}
+.st-stage :is(.st-overview-metric, .st-shortcut-card, .st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-perm-module, .st-perm-table__row, .st-ops-recent__row, .st-ops-stats > div):nth-child(1) { --st-i: 0; }
+.st-stage :is(.st-overview-metric, .st-shortcut-card, .st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-perm-module, .st-perm-table__row, .st-ops-recent__row, .st-ops-stats > div):nth-child(2) { --st-i: 1; }
+.st-stage :is(.st-overview-metric, .st-shortcut-card, .st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-perm-module, .st-perm-table__row, .st-ops-recent__row, .st-ops-stats > div):nth-child(3) { --st-i: 2; }
+.st-stage :is(.st-overview-metric, .st-shortcut-card, .st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-perm-module, .st-perm-table__row, .st-ops-recent__row, .st-ops-stats > div):nth-child(4) { --st-i: 3; }
+.st-stage :is(.st-overview-metric, .st-shortcut-card, .st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-perm-module, .st-perm-table__row, .st-ops-recent__row):nth-child(5) { --st-i: 4; }
+.st-stage :is(.st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-perm-module, .st-perm-table__row, .st-shortcut-card, .st-overview-metric):nth-child(6) { --st-i: 5; }
+.st-stage :is(.st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-perm-module, .st-perm-table__row):nth-child(7) { --st-i: 6; }
+.st-stage :is(.st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-perm-module, .st-perm-table__row):nth-child(n+8) { --st-i: 7; }
+.st-stage :is(.st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-perm-table__row):nth-child(n+14) { --st-i: 12; }
+
+/* ---- Rows and cards respond to the pointer ---- */
+.st-stage :is(.st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-perm-table__row, .st-ops-recent__row) {
+  transition: background-color .2s var(--st-ease), border-color .2s var(--st-ease), transform .22s var(--st-ease), box-shadow .22s var(--st-ease);
+}
+.st-stage :is(.st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-ops-recent__row):hover { transform: translateX(3px); }
+.st-stage :is(.st-overview-metric, .st-shortcut-card, .st-overview-chart, .st-perm-module, .st-ops-card) {
+  transition: transform .26s var(--st-ease), box-shadow .26s var(--st-ease), border-color .26s var(--st-ease);
+}
+.st-stage :is(.st-overview-metric, .st-shortcut-card, .st-perm-module):hover { transform: translateY(-3px); box-shadow: 0 14px 30px -18px rgba(0, 0, 0, .55); }
+
+/* ---- Buttons: quiet lift on hover, press on click ---- */
+.st-stage :is(button, .st-page-action, .st-dialog__submit, .st-dialog__cancel) { transition: transform .18s var(--st-ease), box-shadow .2s var(--st-ease), background-color .2s var(--st-ease), border-color .2s var(--st-ease), color .2s var(--st-ease), opacity .2s var(--st-ease); }
+.st-stage :is(.st-page-action, .st-dialog__submit, .st-dialog__cancel, .st-project-view, .st-client-edit, .st-project-edit, .st-chat-message-action):hover:not(:disabled) { transform: translateY(-1px); }
+.st-stage :is(.st-page-action, .st-dialog__submit, .st-dialog__cancel, .st-project-view, .st-client-edit, .st-project-edit, .st-chat-message-action):active:not(:disabled) { transform: translateY(0) scale(.97); transition-duration: .08s; }
+.st-stage :is(.st-page-action--primary, .st-dialog__submit):hover:not(:disabled) { box-shadow: 0 10px 24px -12px color-mix(in srgb, var(--st-ws-blue, #36b9ff) 70%, transparent); }
+.st-stage button:disabled { transition: opacity .25s var(--st-ease); }
+
+/* ---- Inputs and focus ---- */
+.st-stage :is(input, select, textarea) { transition: border-color .2s var(--st-ease), box-shadow .2s var(--st-ease), background-color .2s var(--st-ease); }
+.st-stage :is(input, select, textarea):focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-ws-blue, #36b9ff) 24%, transparent); }
+.st-stage :is(button, a, [role="tab"], [role="menuitem"]):focus-visible { outline: 2px solid color-mix(in srgb, var(--st-ws-blue, #36b9ff) 75%, transparent); outline-offset: 2px; transition: outline-offset .15s var(--st-ease); }
+
+/* ---- Dialogs: the form sections settle in one by one ---- */
+.st-stage :is(.st-dialog__form, .st-record-details) > * { animation: st-rise .4s var(--st-ease) both; }
+.st-stage .st-dialog__form > *:nth-child(1) { animation-delay: .04s; }
+.st-stage .st-dialog__form > *:nth-child(2) { animation-delay: .08s; }
+.st-stage .st-dialog__form > *:nth-child(3) { animation-delay: .12s; }
+.st-stage .st-dialog__form > *:nth-child(4) { animation-delay: .16s; }
+.st-stage .st-dialog__form > *:nth-child(n+5) { animation-delay: .2s; }
+.st-stage .st-dialog { transition: transform .2s var(--st-ease); }
+
+/* ---- Toast ---- */
+.st-stage .st-toast { animation: st-toast-in .42s var(--st-ease-spring) both; }
+
+/* ---- Access-control pages ---- */
+.st-stage .st-perm-guide, .st-stage .st-perm-roleform, .st-stage .st-perm-banner { animation: st-reveal .32s var(--st-ease) both; }
+.st-stage .st-perm-roles button { transition: background-color .2s var(--st-ease), border-color .2s var(--st-ease), transform .2s var(--st-ease); }
+.st-stage .st-perm-roles button:hover { transform: translateX(3px); }
+.st-stage .st-perm-module li label { transition: background-color .18s var(--st-ease); }
+.st-stage .st-perm-module input[type="checkbox"] { transition: transform .18s var(--st-ease-spring); }
+.st-stage .st-perm-module input[type="checkbox"]:active:not(:disabled) { transform: scale(.82); }
+.st-stage .st-perm-diff em { animation: st-reveal .3s var(--st-ease) both; }
+
+/* ---- Loading states ---- */
+.st-stage .st-overview-metrics[data-loading="true"] .st-overview-metric__body strong,
+.st-stage .st-ops-stats[data-loading="true"] strong {
+  color: transparent;
+  border-radius: 6px;
+  background: linear-gradient(100deg, var(--st-ws-line) 30%, var(--st-ws-panel-raised, rgba(255,255,255,.08)) 50%, var(--st-ws-line) 70%) 0 0 / 240% 100%;
+  animation: st-shimmer 1.4s linear infinite;
+}
+.st-stage :is(.st-perm-muted, .st-dialog__hint)[role="status"], .st-stage .st-perm-muted { animation: st-soft-pulse 1.6s ease-in-out infinite; }
+.st-stage .st-perm-muted:not(:only-child) { animation: none; }
+
+/* ---- Dashboard bars and the lifecycle ring ease in ---- */
+.st-stage .st-overview-metric__spark span, .st-stage .st-overview-chart__track span { transition: width .9s var(--st-ease); }
+.st-stage .st-project-health-card__content { animation: st-rise .6s var(--st-ease) .12s both; }
+
+/* ---- Reduced motion: no movement at all ---- */
+@media (prefers-reduced-motion: reduce) {
+  .st-stage *, .st-stage *::before, .st-stage *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .st-stage :is(.st-project-list__row, .st-team-list__row, .st-client-list__row, .st-client-row, .st-knowledge-list__row, .st-meeting-note-row, .st-overview-metric, .st-shortcut-card, .st-perm-module):hover { transform: none; }
+}

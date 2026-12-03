@@ -41,3 +41,11 @@
 .st-perm-status.is-bad { color: #ef7180; }
 .st-perm-more { display: flex; justify-content: center; }
 @media (max-width: 860px) { .st-perm-layout { grid-template-columns: minmax(0, 1fr); } .st-perm-roles { position: static; grid-auto-flow: column; overflow-x: auto; } }
+
+.st-perm-editor__spacer { flex: 1; }
+.st-perm-roleform { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 12px; border: 1px solid var(--st-ws-line); border-radius: 12px; }
+.st-perm-roleform label { display: grid; gap: 4px; min-width: 220px; flex: 1; font-size: 11px; color: var(--st-ws-muted); }
+.st-perm-roleform input { padding: 9px 10px; border: 1px solid var(--st-ws-line); border-radius: 9px; background: transparent; color: var(--st-ws-text); font-size: 13px; }
+.st-perm-roleform__error { flex-basis: 100%; margin: 0; color: #ef7180; font-size: 12px; }
+.st-perm-guide ol { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+.st-perm-link { background: none; border: 0; padding: 0; color: #36b9ff; cursor: pointer; font: inherit; text-decoration: underline; }
