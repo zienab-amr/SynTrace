@@ -400,6 +400,54 @@ def parse_plan(text):
     return plan
 
 
+_GROUP_WORDS = (
+    ("assignee", r"assignees?|people|persons?|person|members?|developers?|who|whom|المسؤول|المسئول|الأشخاص|الاشخاص|الناس|الموظفين|الفريق|مين"),
+    ("status", r"status(?:es)?|state|الحالة|الحالات|ال?\s*status"),
+    ("project", r"projects?|المشروع|المشاريع"),
+    ("priority", r"priorit(?:y|ies)|الأولوية|الاولوية"),
+    ("issuetype", r"types?|issue ?types?|النوع|الأنواع|الانواع"),
+    ("sprint", r"sprints?|السبرنت|سبرنت"),
+    ("reporter", r"reporters?"),
+)
+_BY = r"(?:by|per|for each|for every|broken down by|grouped by|حسب|لكل|على كل|على)"
+_WHO_MOST = re.compile(r"\b(?:who|which person|whom)\b.*\b(?:most|least|top|max(?:imum)?|fewest|more)\b|"
+                       r"مين.*(?:أكتر|اكتر|أقل|اقل|أكثر|اكثر)", re.I | re.S)
+_WHICH_MOST = re.compile(r"\bwhich (project|status|priority|sprint)\b.*\b(?:most|least|top|more)\b|"
+                         r"(?:أنهي|انهي|اي|أي) (مشروع|status|أولوية|سبرنت).*(?:أكتر|اكتر|أقل|اقل)", re.I | re.S)
+_NEXT_SPRINT = re.compile(r"^(?:next|upcoming|the next|following|الجاي|اللي جاي|القادم|الجاية)(?: sprint)?$|"
+                          r"^(?:sprint|السبرنت)\s+(?:الجاي|اللي جاي|القادم)$", re.I)
+
+
+def question_hints(plan, question):
+    """The planner (a model) sometimes leaves out what the question says plainly. The question's own
+    words fill it in, only where the plan has nothing: "Who has the most open tickets?" got a total with
+    no name, "Break down the open tickets by assignee" got no breakdown (server chat log, 30 Nov)."""
+    if not plan or plan.get("kind") != "aggregate":
+        return plan
+    plan = dict(plan)
+    if not plan.get("group_by") and plan.get("metric") != "comments":
+        text = " ".join(question.replace("\u0640", "").split())   # no tatweel: "الـ status" -> "ال status"
+        for group, words in _GROUP_WORDS:
+            if re.search(rf"(?<![\w]){_BY}\s+(?:the\s+|ال)?(?:{words})(?![\w])", text, re.I):
+                plan["group_by"] = group
+                break
+        else:
+            which = _WHICH_MOST.search(text)
+            if which:
+                word = (which.group(1) or which.group(2) or "").lower()
+                plan["group_by"] = {"project": "project", "مشروع": "project", "status": "status",
+                                    "priority": "priority", "أولوية": "priority",
+                                    "sprint": "sprint", "سبرنت": "sprint"}.get(word)
+            elif _WHO_MOST.search(text):
+                plan["group_by"] = "assignee"
+        if plan.get("group_by") and re.search(r"\b(?:least|fewest)\b|أقل|اقل", text, re.I):
+            plan["order"] = "ASC"
+    sprint = (plan.get("sprint") or "").strip()
+    if sprint and _NEXT_SPRINT.match(sprint):
+        plan["sprint"] = "next"
+    return plan
+
+
 def _match(plan, ctx):
     params = _scope(ctx)
     if plan["project"]:
@@ -463,6 +511,9 @@ def _match(plan, ctx):
         where.append(f"{DATE_FIELDS[plan['date_field']]} < $until")
     if plan["sprint"] == "current":
         where.append("EXISTS { MATCH (w)-[:IN_SPRINT]->(cs:Sprint) WHERE cs.state = 'active' }")
+    elif plan["sprint"] == "next":
+        # "next sprint" was looked up as a sprint named "next": the planned (future) sprints
+        where.append("EXISTS { MATCH (w)-[:IN_SPRINT]->(fs:Sprint) WHERE fs.state = 'future' }")
     elif plan["sprint"]:
         # By uid: "Sprint 4" finds "SCRUM Sprint 4", and two boards' sprints with one name are not merged.
         from syntrace_ai.assistant import insights
@@ -705,6 +756,8 @@ def _describe(plan, arabic):
             parts.append(f"من نوع {plan['issuetype']}")
         if plan["sprint"] == "current":
             parts.append("في السبرنت الحالي")
+        elif plan["sprint"] == "next":
+            parts.append("في السبرنت الجاي")
         elif plan["sprint"]:
             parts.append(f"في {plan['sprint']}")
         if plan["project"]:
@@ -741,6 +794,8 @@ def _describe(plan, arabic):
         parts.append(f"of type {plan['issuetype']}")
     if plan["sprint"] == "current":
         parts.append("in the current sprint")
+    elif plan["sprint"] == "next":
+        parts.append("in the next sprint")
     elif plan["sprint"]:
         parts.append(f"in {plan['sprint']}")
     if plan["project"]:

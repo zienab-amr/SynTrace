@@ -868,7 +868,8 @@ def _keyless_question_result(question, ctx, allow_compound=True):
     global _STAGE
     _STAGE = "planner"
     try:
-        plan = analytics.parse_plan(_complete(analytics.planner_prompt(question, ctx)))
+        plan = analytics.question_hints(analytics.parse_plan(_complete(analytics.planner_prompt(question, ctx))),
+                                        question)
     finally:
         _STAGE = "answer"
     if plan and plan["kind"] == "compound":
