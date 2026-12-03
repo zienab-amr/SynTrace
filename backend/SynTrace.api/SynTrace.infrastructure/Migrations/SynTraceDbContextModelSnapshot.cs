@@ -415,6 +415,42 @@ namespace SynTrace.Infrastructure.Migrations
                     b.ToTable("NotificationPreferences", (string)null);
                 });
 
+            modelBuilder.Entity("SynTrace.Domain.Entities.Audit.PlatformAuditEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedNever()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CompanyId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Operation")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("OperatorId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OccurredAtUtc");
+
+                    b.ToTable("PlatformAuditEntries", (string)null);
+                });
+
             modelBuilder.Entity("SynTrace.Domain.Entities.Company", b =>
                 {
                     b.Property<string>("CompanyId")
@@ -447,6 +483,12 @@ namespace SynTrace.Infrastructure.Migrations
                         .HasColumnType("nvarchar(32)");
 
                     b.Property<DateTimeOffset?>("OnboardingUpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid?>("LifecycleRevision")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("SuspendedAtUtc")
                         .HasColumnType("datetimeoffset");
 
                     b.HasKey("CompanyId");

@@ -165,7 +165,8 @@ internal sealed class GitHubWebhookQueue(
     {
         var lifecycle = row.EventName is "installation" or "installation_repositories";
         var parent = await db.Set<GitHubConnection>().AsNoTracking().AnyAsync(x => x.CompanyId == row.CompanyId &&
-            x.InstallationId == row.InstallationId && x.IsActive && (lifecycle || !x.IsSuspended), ct);
+            x.InstallationId == row.InstallationId && x.IsActive && (lifecycle || !x.IsSuspended) &&
+            db.Companies.Any(c => c.CompanyId == row.CompanyId && c.SuspendedAtUtc == null), ct);
         if (!parent)
             return false;
         if (row.RepositoryId is null)

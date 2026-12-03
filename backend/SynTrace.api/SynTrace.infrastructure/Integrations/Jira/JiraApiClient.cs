@@ -65,6 +65,8 @@ public sealed class JiraApiClient
 
         for (var attempt = 1; ; attempt++)
         {
+            if (!await _db.Companies.AnyAsync(c => c.CompanyId == connection.CompanyId && c.SuspendedAtUtc == null, cancellationToken))
+                throw new InvalidOperationException("Organization integration is suspended.");
             using var response = await SendOnceAsync(connection.CloudId, method, pathAndQuery, body, accessToken, cancellationToken);
 
             if (response.StatusCode == HttpStatusCode.Unauthorized && !refreshed)

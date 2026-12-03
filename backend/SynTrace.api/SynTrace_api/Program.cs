@@ -8,6 +8,7 @@ using SynTrace.Infrastructure.Services.Knowledge;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authentication;
 using SynTrace.Api.Authorization;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Api.Controllers;
@@ -72,7 +73,15 @@ builder.Services.AddHostedService<AssistantBackgroundNotifier>();
 builder.Services.AddHostedService<CompaniesSnapshotHostedService>();
 builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
 builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
-builder.Services.AddAuthorizationBuilder();
+builder.Services.AddScoped<SynTrace.Infrastructure.Services.Platform.PlatformOrganizationService>();
+builder.Services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, PlatformOperatorAuthenticationHandler>(
+    PlatformOperatorAuthenticationHandler.SchemeName, _ => { });
+builder.Services.AddAuthorizationBuilder().AddPolicy(PlatformOperatorAuthenticationHandler.PolicyName, policy =>
+{
+    policy.AddAuthenticationSchemes(PlatformOperatorAuthenticationHandler.SchemeName);
+    policy.RequireAuthenticatedUser();
+    policy.RequireClaim(PlatformOperatorAuthenticationHandler.OperatorClaim);
+});
 
 var frontendOrigins = builder.Configuration.GetSection("Cors:FrontendOrigins").Get<string[]>() ?? [];
 builder.Services.AddCors(options =>
@@ -110,6 +119,10 @@ builder.Services.AddOpenApi(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("platform-admin", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) }));
     options.AddPolicy("auth-sensitive", context =>
         RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

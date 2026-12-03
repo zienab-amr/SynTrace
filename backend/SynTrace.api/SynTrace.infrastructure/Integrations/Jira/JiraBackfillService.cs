@@ -40,7 +40,8 @@ public sealed class JiraBackfillService : IJiraBackfillService
     public async Task RunAsync(string connectionId, CancellationToken ct)
     {
         var connection = await _db.JiraConnections.AsNoTracking()
-            .Where(c => c.Id == connectionId && c.status && c.JiraConnectionType == JiraConnectionType.Company)
+            .Where(c => c.Id == connectionId && c.status && c.JiraConnectionType == JiraConnectionType.Company &&
+                _db.Companies.Any(company => company.CompanyId == c.CompanyId && company.SuspendedAtUtc == null))
             .Select(c => new { c.CompanyId, c.CloudId, c.SiteUrl, c.AiImportCompletedAt })
             .SingleOrDefaultAsync(ct);
 

@@ -20,6 +20,11 @@ internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationRe
     private DbSet<GitHubRepositorySync> Sync => db.Set<GitHubRepositorySync>();
     private DbSet<GitHubSyncedItem> Items => db.Set<GitHubSyncedItem>();
     private DbSet<GitHubDataOutbox> Outbox => db.Set<GitHubDataOutbox>();
+    internal Task<bool> CompanyActiveAsync(string company, CancellationToken ct) =>
+        db.Companies.AnyAsync(c => c.CompanyId == company && c.SuspendedAtUtc == null, ct);
+    private IQueryable<string> ActiveBindings => Bindings.IgnoreQueryFilters()
+        .Where(b => db.Companies.Any(c => c.CompanyId == b.CompanyId && c.SuspendedAtUtc == null))
+        .Select(b => b.Id);
 
     public async Task RequestSyncAsync(
         string companyId, long installationId, long? repositoryId, string eventName, string? action, CancellationToken ct)
@@ -54,7 +59,7 @@ internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationRe
     public async Task<Work?> ClaimAsync(CancellationToken ct)
     {
         var now = DateTime.UtcNow;
-        var candidates = await Sync.AsNoTracking().Where(s => !s.Revoked
+        var candidates = await Sync.AsNoTracking().Where(s => !s.Revoked && ActiveBindings.Contains(s.BindingId)
                 && (s.LeaseUntilUtc == null || s.LeaseUntilUtc <= now)
                 && (s.DueAtUtc <= now || Bindings.IgnoreQueryFilters().Any(b => b.Id == s.BindingId && !b.IsActive)))
             .OrderBy(x => x.DueAtUtc)
@@ -66,7 +71,7 @@ internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationRe
         foreach (var bindingId in candidates)
         {
             var token = Guid.NewGuid().ToString("N");
-            var changed = await Sync.Where(x => x.BindingId == bindingId && !x.Revoked
+            var changed = await Sync.Where(x => x.BindingId == bindingId && !x.Revoked && ActiveBindings.Contains(x.BindingId)
                         && (x.LeaseUntilUtc == null || x.LeaseUntilUtc <= now)
                         && (x.DueAtUtc <= now || Bindings.IgnoreQueryFilters().Any(b => b.Id == x.BindingId && !b.IsActive)))
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.LeaseToken, token)
@@ -258,7 +263,8 @@ internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationRe
 
     public Task<List<GitHubDataOutbox>> PendingAsync(CancellationToken ct)
         => Outbox.AsNoTracking()
-            .Where(x => !Outbox.Any(prior => prior.BindingId == x.BindingId && prior.SourceVersion < x.SourceVersion))
+            .Where(x => db.Companies.Any(c => c.CompanyId == x.CompanyId && c.SuspendedAtUtc == null) &&
+                !Outbox.Any(prior => prior.BindingId == x.BindingId && prior.SourceVersion < x.SourceVersion))
             .OrderBy(x => x.OccurredAtUtc).Take(20).ToListAsync(ct);
 
     public async Task<bool> MayPublishAsync(GitHubDataOutbox row, CancellationToken ct)
@@ -275,7 +281,8 @@ internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationRe
         => Outbox.Where(x => x.BindingId == row.BindingId && x.SourceVersion == row.SourceVersion).ExecuteDeleteAsync(ct);
 
     private Task<bool> IsConnectionActiveAsync(string company, long installation, CancellationToken ct)
-        => Connections.IgnoreQueryFilters().AnyAsync(c => c.CompanyId == company && c.InstallationId == installation && c.IsActive && !c.IsSuspended, ct);
+        => Connections.IgnoreQueryFilters().AnyAsync(c => c.CompanyId == company && c.InstallationId == installation && c.IsActive && !c.IsSuspended &&
+            db.Companies.Any(org => org.CompanyId == company && org.SuspendedAtUtc == null), ct);
 
     private Task<GitHubRepositorySync?> GetLeaseAsync(Work work, CancellationToken ct)
     {

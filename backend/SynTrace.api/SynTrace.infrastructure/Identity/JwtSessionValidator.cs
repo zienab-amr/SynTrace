@@ -29,7 +29,8 @@ public static class JwtSessionValidator
 
         var db = context.HttpContext.RequestServices.GetRequiredService<SynTraceDbContext>();
         var stamp = await db.Employees.AsNoTracking()
-            .Where(x => x.Id == employeeId && x.CompanyId == companyId)
+            .Where(x => x.Id == employeeId && x.CompanyId == companyId &&
+                db.Companies.Any(c => c.CompanyId == companyId && c.SuspendedAtUtc == null))
             .Select(x => x.SecurityStamp).SingleOrDefaultAsync(context.HttpContext.RequestAborted);
         if (string.IsNullOrEmpty(stamp) || !CryptographicOperations.FixedTimeEquals(
                 Encoding.ASCII.GetBytes(claimedVersion), Encoding.ASCII.GetBytes(Version(stamp))))

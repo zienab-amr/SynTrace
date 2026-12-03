@@ -20,7 +20,8 @@ public sealed class TokenService(IConfiguration config, SynTraceDbContext db) : 
 {
     public async Task<TokenResultDTO> GenerateAccessToken(Employee employee)
     {
-        if (string.IsNullOrEmpty(employee.SecurityStamp))
+        if (string.IsNullOrEmpty(employee.SecurityStamp) ||
+            !await db.Companies.AnyAsync(c => c.CompanyId == employee.CompanyId && c.SuspendedAtUtc == null))
             throw new RequestFailureException(401, "Sign in again.");
         var roleNames = await (from memberRole in db.UserRoles
             join role in db.Roles on memberRole.RoleId equals role.Id

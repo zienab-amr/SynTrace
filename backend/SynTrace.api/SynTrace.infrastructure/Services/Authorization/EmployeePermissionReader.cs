@@ -39,7 +39,7 @@ public sealed class EmployeePermissionReader(SynTraceDbContext db)
         var rows = await (
             from employee in db.Employees.IgnoreQueryFilters().AsNoTracking()
             join company in db.Companies.IgnoreQueryFilters().AsNoTracking() on employee.CompanyId equals company.CompanyId
-            where employee.Id == employeeId && employee.CompanyId == companyId
+            where employee.Id == employeeId && employee.CompanyId == companyId && company.SuspendedAtUtc == null
             join role in assignedRoles on employee.Id equals role.UserId into roleGroup
             from role in roleGroup.DefaultIfEmpty()
             join claim in db.RoleClaims.AsNoTracking()

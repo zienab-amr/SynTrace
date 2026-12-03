@@ -59,7 +59,8 @@ public sealed class JiraWebhookIngestionService : IJiraWebhookIngestionService
         // 1) Authenticate: connection must exist + secret must match. Same answer for both failures (no enumeration).
         var connection = await _db.JiraConnections
             .AsNoTracking()
-            .Where(c => c.Id == connectionId && c.status && c.JiraConnectionType == JiraConnectionType.Company)
+            .Where(c => c.Id == connectionId && c.status && c.JiraConnectionType == JiraConnectionType.Company &&
+                _db.Companies.Any(company => company.CompanyId == c.CompanyId && company.SuspendedAtUtc == null))
             .Select(c => new { c.Id, c.CompanyId, c.CloudId, c.SiteUrl, c.WebhookSecretHash })
             .SingleOrDefaultAsync(cancellationToken);
 
@@ -105,7 +106,8 @@ public sealed class JiraWebhookIngestionService : IJiraWebhookIngestionService
 
         var connection = await _db.JiraConnections
             .AsNoTracking()
-            .Where(c => c.Id == connectionId && c.status && c.JiraConnectionType == JiraConnectionType.Company)
+            .Where(c => c.Id == connectionId && c.status && c.JiraConnectionType == JiraConnectionType.Company &&
+                _db.Companies.Any(company => company.CompanyId == c.CompanyId && company.SuspendedAtUtc == null))
             .Select(c => new { c.Id, c.CompanyId, c.CloudId, c.SiteUrl, c.EncryptedAdminWebhookSecret })
             .SingleOrDefaultAsync(cancellationToken);
 

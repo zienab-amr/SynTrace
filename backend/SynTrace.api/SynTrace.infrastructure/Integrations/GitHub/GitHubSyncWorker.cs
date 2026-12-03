@@ -45,7 +45,7 @@ internal sealed class GitHubSyncWorkStep(GitHubSyncStore store, GitHubSyncSource
         try
         {
             var job = await store.LoadAsync(work, ct);
-            if (job is null)
+            if (job is null || !await store.CompanyActiveAsync(job.Binding.CompanyId, ct))
                 return false;
             if (!job.Binding.IsActive || job.Connection is not { IsActive: true })
             {
@@ -221,6 +221,8 @@ internal sealed class GitHubDataOutboxWorker(IServiceScopeFactory scopes, IOptio
                 {
                     try
                     {
+                        if (!await store.CompanyActiveAsync(row.CompanyId, stoppingToken))
+                            continue;
                         if (await store.MayPublishAsync(row, stoppingToken))
                         {
                             using var payload = JsonDocument.Parse(row.PayloadJson);
