@@ -64,7 +64,7 @@ namespace SynTrace.Infrastructure
                 options.Events.OnMessageReceived = context =>
                 {
                     var request = context.HttpContext.Request;
-                    if (request.Path == "/hubs/project-status" &&
+                    if ((request.Path == "/hubs/project-status" || request.Path == "/hubs/notifications") &&
                         string.IsNullOrWhiteSpace(request.Headers.Authorization) &&
                         request.Query.TryGetValue("access_token", out var token) && token.Count == 1)
                         context.Token = token[0];
