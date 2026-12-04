@@ -1445,6 +1445,18 @@ def _generate_answer_result(question, ctx):
     direct = _ticket_field_answer(question, ctx)
     if direct:
         return direct
+    from syntrace_ai.assistant.streaming import sink
+    if sink.get() is not None:
+        # A stream has one terminal writer. Tools handle compound questions in
+        # one walk, so a speculative sub-answer cannot escape before validation.
+        overview = _project_overview(question, ctx)
+        if overview:
+            return overview
+        from syntrace_ai.assistant import graph_agent
+        result = graph_agent.answer(question, ctx)
+        if result is None:
+            raise RuntimeError("no streamable answer available")
+        return result
     wanted = intent.route(question)   # by meaning, before any model call or ticket lookup
     if wanted in ("chat", "thanks"):   # a greeting never reaches the planner or the ticket search
         return general.chat_result(question, _is_arabic(question), thanks=wanted == "thanks")

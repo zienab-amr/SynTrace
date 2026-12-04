@@ -17,6 +17,7 @@ KEEP_SECONDS = 600
 MAX_IDS = 5000
 
 _lock = threading.RLock()
+_providers = {}
 _cancelled = {}   # correlation id -> when it was cancelled
 _latest = {}  # conversation scope -> (correlation, started_at)
 _scope = contextvars.ContextVar("syntrace_conversation_scope", default=None)
@@ -40,14 +41,20 @@ def cancel(correlation_id):
         if len(_cancelled) >= MAX_IDS:
             _cancelled.pop(next(iter(_cancelled)))
         _cancelled[correlation_id] = now
+        close = _providers.get(correlation_id)
+    if close:
+        try:
+            close()
+        except Exception:
+            pass
 
 
 _deadline = contextvars.ContextVar("syntrace_deadline", default=None)
 
 
-def start(correlation_id, seconds=None, scope=None):
+def start(correlation_id, seconds=None, scope=None, register=True):
     """Latest request wins for one tenant/employee/conversation in this process."""
-    if scope is not None:
+    if scope is not None and register:
         now = time.monotonic()
         with _lock:
             for key, (_, ts) in list(_latest.items()):
@@ -99,6 +106,28 @@ def finish(token):
     _current.reset(current)
 
 
+from contextlib import contextmanager
+
+
+@contextmanager
+def provider(stream):
+    correlation = _current.get()
+    with _lock:
+        check()
+        _providers[correlation] = stream.close
+    try:
+        yield
+    finally:
+        with _lock:
+            _providers.pop(correlation, None)
+
+
+def current(correlation, scope):
+    with _lock:
+        latest = _latest.get(scope)
+        return correlation not in _cancelled and (latest is None or latest[0] == correlation)
+
+
 def check_cancelled():
     correlation = _current.get()
     scope = _scope.get()
@@ -114,6 +143,8 @@ def check_cancelled():
 
 def commit_if_current(work):
     """Serialize a short process-memory/cache mutation with local cancellation."""
+    from syntrace_ai import lifecycle
+    lifecycle.checkpoint()
     with _lock:
         check()
         return work()
