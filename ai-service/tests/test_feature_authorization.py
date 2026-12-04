@@ -61,6 +61,24 @@ class ContractTests(unittest.TestCase):
                                                 json={"question": "q", "companyId": "acme", "employeeId": "e1"})
         self.assertEqual(r.status_code, 403)
 
+    def test_last_meeting_implementation_clarifies_before_model_or_retrieval(self):
+        for question in ("Has code been written for the requirements agreed in the last meeting? (Meetings + Jira + GitHub)",
+                         "المتطلبات اللي اتفقنا عليها في آخر اجتماع، اتكتب لها كود ولا لسه؟"):
+            body = request(question=question, history=[]).model_dump(by_alias=True, exclude_unset=True)
+            with mock.patch.dict(os.environ, {"AI_API_KEY": "k"}), \
+                    mock.patch.object(ai_service, "_cached_answer", side_effect=AssertionError("model or retrieval")), \
+                    mock.patch.object(ai_service, "_chat_meeting", side_effect=AssertionError("meeting query")):
+                response = TestClient(ai_service.app).post("/ask", headers={"X-Internal-Api-Key": "k"}, json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["source"], "clarification")
+
+    def test_project_clarification_preserves_explicit_projects_and_source_permissions(self):
+        from syntrace_ai.assistant.general import meeting_project_clarification
+        question = "Have we implemented the requirements agreed at the last meeting"
+        self.assertIsNone(meeting_project_clarification(question + " for project SYNT?", ctx_for()))
+        self.assertIsNone(meeting_project_clarification(question, ctx_for(without("Meetings.ReadApproved"))))
+        self.assertIsNone(meeting_project_clarification(question, ctx_for(scopes=dict(SCOPES, meetingProjectIds=["A"]))))
+
     def test_full_grants_give_each_source_only_its_own_scope(self):
         ctx = ctx_for()
         self.assertEqual(ctx.allowed_projects, ("SYNT",))                 # Jira only
