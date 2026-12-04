@@ -131,4 +131,9 @@ public sealed class RequirementTraceabilityController(RequirementTraceabilityRea
         await traceability.UnlinkDefectAsync(projectId, requirementId, linkId, expectedEvidenceId, ct);
         return NoContent();
     }
+
+    [HttpGet("{requirementId:guid}/coverage")]
+    public Task<RequirementCoverageDTO> Coverage(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId, CancellationToken ct)
+        => traceability.ReadCoverageAsync(projectId, requirementId, ct);
 }
