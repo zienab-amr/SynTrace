@@ -1196,10 +1196,10 @@ def _ask(messages, last_step):
         cancel.check()   # a cancelled or timed-out question must not spend more tokens
         try:
             client, model = ag.client_for(models[0])
-            with timing.stage("agent", llm=True):
+            with timing.groq_call("agent", model):
                 completion = client.chat.completions.create(
                     model=model, messages=messages, temperature=0, tools=tools,
-                    tool_choice="auto", timeout=ag.call_timeout())
+                    tool_choice="auto", timeout=ag.call_timeout(len(models) > 1))
             ag.count_tokens(completion, "agent")
             message = completion.choices[0].message
             if last_step and message.tool_calls:
@@ -1234,6 +1234,8 @@ def _ask(messages, last_step):
                 models.pop(0)
                 if models:
                     log.warning("rate limited: moving to the fallback %s", models[0])
+            elif type(error).__name__ in ("APITimeoutError", "APIConnectionError"):
+                models.pop(0)
             elif retried:
                 return None
             else:

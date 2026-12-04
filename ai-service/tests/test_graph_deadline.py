@@ -73,3 +73,31 @@ def test_rate_limit_respects_deadline(
         sleep.assert_called_once_with(10.5)
     else:
         sleep.assert_not_called()
+
+def test_timeout_reserves_budget_and_moves_to_fallback():
+    primary, fallback = Mock(), Mock()
+    timeout = type("APITimeoutError", (Exception,), {})()
+    primary.chat.completions.create.side_effect = timeout
+    message = SimpleNamespace(content="Checked", tool_calls=None)
+    fallback.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    with (
+        patch.object(graph_agent.ag, "routes", return_value=["a", "b"]),
+        patch.object(graph_agent.ag, "client_for", side_effect=[(primary, "a"), (fallback, "b")]),
+        patch.object(graph_agent.ag, "count_tokens"),
+        patch.object(graph_agent.ag, "GROQ_TIMEOUT", 30),
+        patch.object(cancel, "left", return_value=10),
+    ):
+        assert graph_agent._ask([], False) is message
+    assert primary.chat.completions.create.call_args.kwargs["timeout"] == 5
+    assert fallback.chat.completions.create.call_args.kwargs["timeout"] == 10
+
+
+def test_groq_timing_counts_requests_and_does_not_record_text(caplog):
+    caplog.set_level("INFO", logger="syntrace.timing")
+    with pytest.raises(ValueError), timing.groq_call("agent", "sample-model"):
+        timing.groq_request(None)
+        timing.groq_request(None)
+        raise ValueError("private prompt")
+    assert "model=sample-model" in caplog.text
+    assert "attempts=2 outcome=ValueError" in caplog.text
+    assert "private prompt" not in caplog.text

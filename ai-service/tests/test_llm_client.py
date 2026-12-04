@@ -21,7 +21,10 @@ class FreshLLM(unittest.TestCase):
         llm_client._BUSY.clear()
         llm_client._USED.clear()
         llm_client._USED_UP_KEYS.clear()
-        return super().run(result)
+        # Offline provider tests own their routes, including fallback accounts.
+        with mock.patch.dict(os.environ, {"GROQ_FALLBACK_API_KEY": "", "OPENROUTER_API_KEY": "",
+                                        "OPENROUTER_FALLBACK_API_KEY": "", "GEMINI_API_KEY": ""}):
+            return super().run(result)
 
 class RateLimitError(Exception):
     pass

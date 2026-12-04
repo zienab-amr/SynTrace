@@ -44,7 +44,8 @@ class FreshLLM(unittest.TestCase):
         llm_client._USED.clear()
         llm_client._USED_UP_KEYS.clear()
         # one reading per meeting here: these tests count the model calls (reading twice: test_merge.py)
-        with patch.dict(os.environ, {"MEETING_READS": os.environ.get("MEETING_READS_IN_TESTS", "1")}):
+        with patch.dict(os.environ, {"MEETING_READS": os.environ.get("MEETING_READS_IN_TESTS", "1"),
+                                     "GROQ_FALLBACK_API_KEY": ""}):
             return super().run(result)
 
 class MaskingTests(FreshLLM):

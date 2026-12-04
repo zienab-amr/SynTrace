@@ -2,7 +2,7 @@
 import contextvars
 import re
 
-from syntrace_ai.assistant import cancel
+from syntrace_ai.assistant import cancel, timing
 
 sink = contextvars.ContextVar("assistant_stream", default=None)
 
@@ -22,8 +22,8 @@ def generate(messages, validate):
         try:
             cancel.check()
             client, model = ag.client_for(route)
-            with client.chat.completions.create(model=model, messages=messages, stream=True,
-                                                temperature=0, timeout=ag.call_timeout()) as stream, cancel.provider(stream):
+            with timing.groq_call("stream", model), client.chat.completions.create(model=model, messages=messages, stream=True,
+                                                temperature=0, timeout=ag.call_timeout(bool(routes))) as stream, cancel.provider(stream):
                 for chunk in stream:
                     cancel.check()
                     if not chunk.choices:
@@ -46,6 +46,6 @@ def generate(messages, validate):
                 raise
             if type(exc).__name__ == "RateLimitError":
                 ag.note_limit(exc, route)
-            else:
+            elif type(exc).__name__ not in ("APITimeoutError", "APIConnectionError") or not routes:
                 raise
     raise RuntimeError("stream provider unavailable")

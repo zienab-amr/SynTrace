@@ -314,7 +314,7 @@ class ProcessorTests(unittest.TestCase):
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="OK"))])
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with patch.object(ag, "_get_client", lambda: client), patch.object(ag, "GROQ_MODEL", "main"), \
-                patch.dict(os.environ, {"GROQ_FALLBACK_MODEL": "backup"}):
+                patch.dict(os.environ, {"GROQ_FALLBACK_MODEL": "backup", "GROQ_FALLBACK_API_KEY": ""}):
             self.assertEqual(ag._complete("p"), "OK")
         self.assertEqual(used, ["main", "backup"])
 

@@ -64,14 +64,20 @@ _client = None
 
 
 GROQ_TIMEOUT = float(os.getenv("GROQ_TIMEOUT_SECONDS", "30"))
-GROQ_RETRIES = int(os.getenv("GROQ_MAX_RETRIES", "1"))
+GROQ_RETRIES = int(os.getenv("GROQ_MAX_RETRIES", "0"))
+
+
+def _groq_client(key):
+    from groq import DefaultHttpxClient, Groq
+    from syntrace_ai.assistant import timing
+    transport = DefaultHttpxClient(event_hooks={"request": [timing.groq_request]})
+    return Groq(api_key=key, timeout=GROQ_TIMEOUT, max_retries=GROQ_RETRIES, http_client=transport)
 
 
 def _get_client():
     global _client
     if _client is None:
-        from groq import Groq
-        _client = Groq(api_key=os.getenv("GROQ_API_KEY"), timeout=GROQ_TIMEOUT, max_retries=GROQ_RETRIES)
+        _client = _groq_client(os.getenv("GROQ_API_KEY"))
     return _client
 
 
@@ -85,8 +91,7 @@ FALLBACK_ACCOUNT = "fallback-account:"
 def _fallback_client():
     global _fallback
     if _fallback is None:
-        from groq import Groq
-        _fallback = Groq(api_key=os.getenv("GROQ_FALLBACK_API_KEY"), timeout=GROQ_TIMEOUT, max_retries=GROQ_RETRIES)
+        _fallback = _groq_client(os.getenv("GROQ_FALLBACK_API_KEY"))
     return _fallback
 
 
@@ -238,11 +243,14 @@ def client_for(model):
     return _get_client(), model
 
 
-def call_timeout():
+def call_timeout(fallback_available=False):
     """Seconds one model call may take: GROQ_TIMEOUT_SECONDS, or less when the question's time is short."""
     from syntrace_ai.assistant import cancel
     left = cancel.left()
-    return GROQ_TIMEOUT if left is None else max(1.0, min(GROQ_TIMEOUT, left))
+    if left is None:
+        return GROQ_TIMEOUT
+    budget = left / 2 if fallback_available else left
+    return max(0.001, min(GROQ_TIMEOUT, budget))
 
 
 CATEGORY_LABELS = {"new": "to do", "indeterminate": "in progress", "done": "done"}
@@ -487,16 +495,18 @@ def _complete(prompt):
         from syntrace_ai.assistant import timing
         try:
             client, model = client_for(route)   # inside: a missing key is "no answer", not a crash
-            with timing.stage(_STAGE, llm=True):
+            with timing.groq_call(_STAGE, model):
                 completion = client.chat.completions.create(
                     model=model, messages=[{"role": "user", "content": prompt}], temperature=0,
-                    timeout=call_timeout())
+                    timeout=call_timeout(bool(pending)))
             count_tokens(completion, _STAGE)
             return (completion.choices[0].message.content or "").translate(_TYPOGRAPHY)
         except Exception as e:
             label = timing.error_label(e)
             timing.error(label)
             log.warning("LLM call failed: %s", label)
+            if type(e).__name__ in ("APITimeoutError", "APIConnectionError") and pending:
+                continue
             if type(e).__name__ != "RateLimitError":
                 return None
             note_limit(e, route)
