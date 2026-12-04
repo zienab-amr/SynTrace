@@ -56,6 +56,21 @@ class RequirementCase(RequirementRevision):
         return None
 
 
+class DefectRecord(RequirementRevision):
+    linkId: str
+    issueKey: str
+    defectState: str
+    linkState: str
+    retestState: str
+    testExecutionId: UUID | None = None
+    testCaseId: UUID | None = None
+
+    def current_retest(self, current):
+        if not self.matches(current) or self.linkState != "confirmed":
+            return "needsReview"
+        return self.retestState
+
+
 class DeliveryRecord(RequirementRevision):
     state: str
     evidenceFingerprint: str | None = None

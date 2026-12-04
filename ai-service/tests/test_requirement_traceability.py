@@ -8,6 +8,7 @@ class RequirementEvidenceTests(unittest.TestCase):
         cases = [
             ("Was requirement R deployed?", "deployment evidence"),
             ("Was the requirement tested?", "latest execution"),
+            ("Is the requirement defect fixed?", "latest retest"),
             ("Which commit is confirmed for the requirement?", "reviewed link"),
             ("هل المتطلب اتسلم؟", "بصمة الأدلة"),
         ]
@@ -27,7 +28,7 @@ class BackendRecordTests(unittest.TestCase):
     def test_visibility_revision_and_manual_outcomes(self):
         from uuid import uuid4
         from syntrace_ai.graph.traceability_records import (
-            DeliveryRecord, GitHubConfirmation, RequirementCase, RequirementRevision)
+            DefectRecord, DeliveryRecord, GitHubConfirmation, RequirementCase, RequirementRevision)
         current = RequirementRevision(requirementId=uuid4(), evidenceId=uuid4(), sourceVersion=2)
         fields = current.model_dump()
         changed = current.model_copy(update={"sourceVersion": 3, "evidenceId": uuid4()})
@@ -44,6 +45,10 @@ class BackendRecordTests(unittest.TestCase):
             "testCaseId": case_id, "executionId": uuid4(), "sequence": 3, "outcome": "passed"})
         self.assertEqual(case.current_execution(current).evidenceType, "manualReported")
         self.assertIsNone(case.current_execution(changed))
+        defect = DefectRecord(**fields, linkId="d", issueKey="A-1", defectState="closedInJira",
+                              linkState="confirmed", retestState="pending")
+        self.assertEqual(defect.current_retest(current), "pending")
+        self.assertEqual(defect.current_retest(changed), "needsReview")
         delivery = DeliveryRecord(**fields, state="acceptedByReviewer", evidenceFingerprint="current")
         self.assertEqual(delivery.current_state(current, "current"), "acceptedByReviewer")
         self.assertEqual(delivery.current_state(current, "old"), "needsReview")

@@ -11,6 +11,7 @@ IDENTITIES = {
     "RequirementGitHubLink": ("tenant_id", "link_id"),
     "RequirementTestCase": ("tenant_id", "test_case_id"),
     "RequirementTestExecution": ("tenant_id", "execution_id"),
+    "RequirementDefectLink": ("tenant_id", "link_id"),
     "RequirementDeliveryDecision": ("tenant_id", "decision_id"),
 }
 
@@ -30,6 +31,8 @@ Revoked bindings cannot provide evidence. Code files need code scope and PRs/com
 Distinguish implementation evidence, reported testing, readiness for review, acceptance and deployment.
 A test case is a plan. Report its latest execution for this evidence version (passed, failed or blocked);
 identify older executions as history. Manual outcomes are reported; automated verification requires CI evidence.
+For defects distinguish open, closed in Jira, pending retest, reported passed/failed retest and changed version.
+Closing a bug or merging a PR establishes neither a fix verified by retest nor delivery.
 Only current authorized reviewer acceptance against the matching evidence fingerprint supports acceptedByReviewer.
 Manual reviewer attestation is distinct from production deployment. If the tools have no synchronized SQL
 traceability records, explain which evidence is missing; do not infer a requirement status from Jira or GitHub."""
@@ -43,6 +46,9 @@ def verification_answer(question):
         return None
     arabic = bool(re.search(r"[\u0600-\u06ff]", text))
     categories = (
+        (r"retest|defect|إعادة اختبار|اعادة اختبار|عيوب",
+         "Checking a defect requires its confirmed link and latest retest for this requirement version. A closed Jira bug alone cannot confirm a fix.",
+         "تأكيد إصلاح العيب محتاج رابط معتمد وآخر إعادة اختبار لنفس نسخة المتطلب. إغلاق الـbug في Jira لوحده مش كفاية."),
         (r"deploy|production|deliver|reviewer accept|ready for review|اتسلم|تسليم|اتنشر|الإنتاج|الانتاج",
          "I cannot verify delivery from the available records. Reviewer acceptance needs a decision matching the current evidence fingerprint. Production deployment requires separate deployment evidence.",
          "مش قادر أؤكد التسليم من السجلات المتاحة. قبول المراجع لازم يطابق بصمة الأدلة الحالية، والنشر على الإنتاج محتاج دليل نشر مستقل."),
