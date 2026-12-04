@@ -28,21 +28,27 @@ public sealed partial class RequirementTraceabilityReadService
         return result;
     }
 
-    private async Task<RequirementJiraCoverageDTO> ReadJiraCoverageAsync(TestScope s, CancellationToken ct)
+    private async Task<(string State, JiraLinkScope? Scope)> ResolveCoverageJiraAsync(TestScope s, CancellationToken ct)
     {
-        if (!s.Scope.ReadJira) return new("restricted");
-        if (s.Scope.JiraProjectId is null) return new("notMapped");
+        if (!s.Scope.ReadJira) return ("restricted", null);
+        if (s.Scope.JiraProjectId is null) return ("notMapped", null);
         var connection = await db.JiraConnections.AsNoTracking().Where(c =>
             c.CompanyId == s.Scope.CompanyId && c.status && c.JiraConnectionType == JiraConnectionType.Company)
             .Select(c => new { c.Id, c.LastSyncedAt, c.SyncStatus }).SingleOrDefaultAsync(ct);
-        if (connection is null) return new("notConnected");
-        if (connection.LastSyncedAt is null) return new("notSynchronized");
+        if (connection is null) return ("notConnected", null);
+        if (connection.LastSyncedAt is null) return ("notSynchronized", null);
         var project = await db.JiraProjects.IgnoreQueryFilters().AsNoTracking()
             .Where(j => j.CompanyId == s.Scope.CompanyId && j.Id == s.Scope.JiraProjectId)
             .Select(j => j.ExternalId).SingleOrDefaultAsync(ct);
-        if (project is null) return new("notMapped");
+        if (project is null) return ("notMapped", null);
+        return (connection.SyncStatus == JiraSyncStatus.Completed ? "available" : "partial",
+            new JiraLinkScope(s.Scope, s.Requirement, connection.Id, project));
+    }
 
-        var scope = new JiraLinkScope(s.Scope, s.Requirement, connection.Id, project);
+    private async Task<RequirementJiraCoverageDTO> ReadJiraCoverageAsync(TestScope s, CancellationToken ct)
+    {
+        var (state, scope) = await ResolveCoverageJiraAsync(s, ct);
+        if (scope is null) return new(state);
         var issues = Issues(scope);
         var linked = from l in Links(scope).AsNoTracking()
                      join i in issues on new { Id = l.JiraIssueId, ExternalId = l.IssueExternalId }
@@ -71,7 +77,7 @@ public sealed partial class RequirementTraceabilityReadService
         // This metric deliberately counts link records, not distinct issues.
         var stale = await linked.CountAsync(x => x.EvidenceId != s.Requirement.EvidenceId, ct)
             + await defects.CountAsync(x => x.EvidenceId != s.Requirement.EvidenceId, ct);
-        return new(connection.SyncStatus == JiraSyncStatus.Completed ? "available" : "partial",
+        return new(state,
             work.Sum(x => x.Count),
             work.Where(x => x.StatusCategory == "done").Sum(x => x.Count),
             work.Where(x => x.StatusCategory is "new" or "indeterminate").Sum(x => x.Count),
@@ -84,12 +90,13 @@ public sealed partial class RequirementTraceabilityReadService
             stale);
     }
 
-    private async Task<RequirementGitHubCoverageDTO> ReadGitHubCoverageAsync(TestScope s, CancellationToken ct)
+    private async Task<(string State, GitHubLinkScope Scope)> ResolveCoverageGitHubAsync(TestScope s, CancellationToken ct)
     {
         var grants = await permissions.LoadAsync(s.Scope.CompanyId, employee.EmployeeId, ct);
         var activity = grants?.Allows(PermissionKeys.GitHub.ReadActivity) == true;
         var code = grants?.Allows(PermissionKeys.GitHub.ReadCode) == true;
-        if (!activity && !code) return new("restricted", false, false);
+        var scope = new GitHubLinkScope(s.Scope, s.Requirement, activity, code);
+        if (!activity && !code) return ("restricted", scope);
         var states = await (from b in db.Set<GitHubRepositoryBinding>().AsNoTracking()
                             join c in db.Set<GitHubConnection>().AsNoTracking() on b.CompanyId equals c.CompanyId
                             join sync in db.Set<GitHubRepositorySync>().AsNoTracking() on b.Id equals sync.BindingId
@@ -98,11 +105,19 @@ public sealed partial class RequirementTraceabilityReadService
                                 !sync.Revoked
                             select new { sync.LastSuccessAtUtc, sync.CompletedVersion, sync.RequestedVersion, sync.LastFailure })
             .ToListAsync(ct);
-        if (states.Count == 0) return new("unavailable", activity, code);
-        if (states.All(x => x.LastSuccessAtUtc is null))
-            return new("notSynchronized", activity, code);
+        if (states.Count == 0) return ("unavailable", scope);
+        if (states.All(x => x.LastSuccessAtUtc is null)) return ("notSynchronized", scope);
+        var state = states.Any(x => x.LastSuccessAtUtc is null || x.CompletedVersion < x.RequestedVersion ||
+            x.LastFailure != null) ? "partial" : "available";
+        return (state, scope);
+    }
 
-        var scope = new GitHubLinkScope(s.Scope, s.Requirement, activity, code);
+    private async Task<RequirementGitHubCoverageDTO> ReadGitHubCoverageAsync(TestScope s, CancellationToken ct)
+    {
+        var (state, scope) = await ResolveCoverageGitHubAsync(s, ct);
+        var activity = scope.ReadActivity;
+        var code = scope.ReadCode;
+        if (state is not ("available" or "partial")) return new(state, activity, code);
         var linked = from l in GitHubLinks(scope).AsNoTracking()
                      join g in GitHubItems(scope) on new { l.BindingId, l.RepositoryId, l.Kind, l.EntityId }
                          equals new { BindingId = g.Binding.Id, g.Binding.RepositoryId, g.Item.Kind, g.Item.EntityId }
@@ -115,8 +130,6 @@ public sealed partial class RequirementTraceabilityReadService
             .Select(g => new { Kind = g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Kind, x => x.Count, ct);
         var stale = await linked.CountAsync(x => x.EvidenceId != s.Requirement.EvidenceId ||
             x.GitHubSourceVersion != x.CurrentVersion, ct);
-        var state = states.Any(x => x.LastSuccessAtUtc is null || x.CompletedVersion < x.RequestedVersion ||
-            x.LastFailure != null) ? "partial" : "available";
         return new(state, activity, code, activity ? groups.GetValueOrDefault("commit") : null,
             activity ? groups.GetValueOrDefault("pull_request") : null,
             code ? groups.GetValueOrDefault("file") : null, stale);

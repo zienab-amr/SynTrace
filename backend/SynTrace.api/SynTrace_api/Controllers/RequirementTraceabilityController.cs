@@ -136,4 +136,10 @@ public sealed class RequirementTraceabilityController(RequirementTraceabilityRea
     public Task<RequirementCoverageDTO> Coverage(Guid requirementId,
         [FromQuery, Required, StringLength(450)] string projectId, CancellationToken ct)
         => traceability.ReadCoverageAsync(projectId, requirementId, ct);
+
+    [HttpGet("{requirementId:guid}/impact")]
+    public Task<RequirementImpactDTO> Impact(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery, Range(1, 100)] int limit = 30, CancellationToken ct = default)
+        => traceability.ReadImpactAsync(projectId, requirementId, limit, ct);
 }
