@@ -152,3 +152,20 @@ internal sealed class RequirementDefectLinkModel : IEntityTypeConfiguration<Requ
         b.HasIndex(x => new { x.SourceId, x.RequirementId });
     }
 }
+
+internal sealed class RequirementDeliveryDecisionModel : IEntityTypeConfiguration<RequirementDeliveryDecision>
+{
+    public void Configure(EntityTypeBuilder<RequirementDeliveryDecision> b)
+    {
+        b.ToTable("RequirementDeliveryDecisions");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).ValueGeneratedNever();
+        b.Property(x => x.CompanyId).HasMaxLength(450);
+        b.Property(x => x.ProjectId).HasMaxLength(450);
+        b.Property(x => x.Decision).HasMaxLength(16);
+        b.Property(x => x.Fingerprint).HasMaxLength(64);
+        b.Property(x => x.Note).HasMaxLength(2000);
+        b.Property(x => x.ReviewedByEmployeeId).HasMaxLength(450);
+        b.HasIndex(x => new { x.SourceId, x.RequirementId, x.Sequence }).IsUnique();
+    }
+}

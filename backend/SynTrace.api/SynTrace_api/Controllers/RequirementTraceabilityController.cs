@@ -142,4 +142,15 @@ public sealed class RequirementTraceabilityController(RequirementTraceabilityRea
         [FromQuery, Required, StringLength(450)] string projectId,
         [FromQuery, Range(1, 100)] int limit = 30, CancellationToken ct = default)
         => traceability.ReadImpactAsync(projectId, requirementId, limit, ct);
+
+    [HttpGet("{requirementId:guid}/delivery")]
+    public Task<RequirementDeliveryDTO> Delivery(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId, CancellationToken ct)
+        => traceability.ReadDeliveryAsync(projectId, requirementId, ct);
+
+    [HttpPost("{requirementId:guid}/delivery/decisions")]
+    public Task<RequirementDeliveryDTO> DecideDelivery(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromBody] RequirementDeliveryDecisionRequest request, CancellationToken ct)
+        => traceability.DecideDeliveryAsync(projectId, requirementId, request, ct);
 }
