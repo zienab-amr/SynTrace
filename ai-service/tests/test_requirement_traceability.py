@@ -6,7 +6,10 @@ from syntrace_ai.assistant.answer_generator import build_prompt
 class RequirementEvidenceTests(unittest.TestCase):
     def test_missing_sql_outcomes_are_reported_without_confirming_them(self):
         cases = [
+            ("Was requirement R deployed?", "deployment evidence"),
+            ("Was the requirement tested?", "latest execution"),
             ("Which commit is confirmed for the requirement?", "reviewed link"),
+            ("هل المتطلب اتسلم؟", "بصمة الأدلة"),
         ]
         for question, needed in cases:
             with self.subTest(question=question):
@@ -17,14 +20,14 @@ class RequirementEvidenceTests(unittest.TestCase):
     def test_ordinary_repository_or_jira_activity_remains_searchable(self):
         self.assertIsNone(verification_answer("What changed in PR #203?"))
         self.assertIsNone(verification_answer("Show Jira issues mentioning requirements"))
-        self.assertIn("confirmed", build_prompt("requirements?", "evidence").lower())
+        self.assertIn("manual", build_prompt("requirements?", "evidence").lower())
 
 
 class BackendRecordTests(unittest.TestCase):
     def test_visibility_revision_and_manual_outcomes(self):
         from uuid import uuid4
         from syntrace_ai.graph.traceability_records import (
-            GitHubConfirmation, RequirementRevision)
+            DeliveryRecord, GitHubConfirmation, RequirementCase, RequirementRevision)
         current = RequirementRevision(requirementId=uuid4(), evidenceId=uuid4(), sourceVersion=2)
         fields = current.model_dump()
         changed = current.model_copy(update={"sourceVersion": 3, "evidenceId": uuid4()})
@@ -36,3 +39,11 @@ class BackendRecordTests(unittest.TestCase):
         self.assertEqual(file.visible_state(changed, set(), {"b"}), "needsReview")
         self.assertEqual(file.model_copy(update={"currentGitHubSourceVersion": 2}).visible_state(
             current, set(), {"b"}), "needsReview")
+        case_id = uuid4()
+        case = RequirementCase(**fields, testCaseId=case_id, latestExecution={
+            "testCaseId": case_id, "executionId": uuid4(), "sequence": 3, "outcome": "passed"})
+        self.assertEqual(case.current_execution(current).evidenceType, "manualReported")
+        self.assertIsNone(case.current_execution(changed))
+        delivery = DeliveryRecord(**fields, state="acceptedByReviewer", evidenceFingerprint="current")
+        self.assertEqual(delivery.current_state(current, "current"), "acceptedByReviewer")
+        self.assertEqual(delivery.current_state(current, "old"), "needsReview")

@@ -9,6 +9,8 @@ The backend owns confirmations, dispositions and reviewer decisions. Jarvis can 
 | TraceRequirement | One per tenant and backend requirement ID. Identical text never joins two requirements. |
 | TraceRequirementVersion | The active KnowledgeEvidence node also carries this label when the published evidence supplies a requirement ID. Its source ID, source version and evidence ID identify the approval. The stable requirement links to it via HAS_VERSION. Replacement and withdrawal remove the active evidence through the existing knowledge-worker transaction. SQL owns the version history. |
 | RequirementGitHubLink | Join a specific requirement version to one entity via the backend link ID. Keep binding ID, repository ID, entity kind, entity ID, confirmed GitHub source version and current GitHub source version. Use the backend state and active binding at read time. Activity readers may see commits and PRs; files require code permission. |
+| RequirementTestCase | Belongs to the exact requirement ID, evidence ID and source version. Each RequirementTestExecution belongs to a case and keeps its execution ID, sequence, outcome and evidence type. Use the latest sequence within that case for current reported status. Keep earlier executions as history. |
+| RequirementDeliveryDecision | Preserve decision ID, evidence ID, source version, reviewer, sequence and attested evidence fingerprint when supplied by the authoritative source. Display acceptedByReviewer only for the current backend assessment. The verification type manualReviewerAttestation carries no production deployment claim. |
 
 ## Synchronization boundary
 

@@ -9,6 +9,9 @@ IDENTITIES = {
     "TraceRequirement": ("tenant_id", "requirement_id"),
     "TraceRequirementVersion": ("tenant_id", "requirement_id", "source_id", "source_version", "evidence_id"),
     "RequirementGitHubLink": ("tenant_id", "link_id"),
+    "RequirementTestCase": ("tenant_id", "test_case_id"),
+    "RequirementTestExecution": ("tenant_id", "execution_id"),
+    "RequirementDeliveryDecision": ("tenant_id", "decision_id"),
 }
 
 
@@ -24,7 +27,12 @@ authorized current project, published requirement evidence ID and source version
 A Jira key in a commit, text similarity or an epic's children can suggest a link. Call it confirmed only when
 the backend explicitly confirmed the requirement/evidence, binding, entity and GitHub version together.
 Revoked bindings cannot provide evidence. Code files need code scope and PRs/commits need activity scope.
-If SQL traceability records are unavailable, explain which evidence is missing; do not infer a requirement status from Jira or GitHub."""
+Distinguish implementation evidence, reported testing, readiness for review, acceptance and deployment.
+A test case is a plan. Report its latest execution for this evidence version (passed, failed or blocked);
+identify older executions as history. Manual outcomes are reported; automated verification requires CI evidence.
+Only current authorized reviewer acceptance against the matching evidence fingerprint supports acceptedByReviewer.
+Manual reviewer attestation is distinct from production deployment. If the tools have no synchronized SQL
+traceability records, explain which evidence is missing; do not infer a requirement status from Jira or GitHub."""
 
 # These questions require reviewer-owned SQL records. Until that feed exists,
 # ordinary Jira and GitHub retrieval cannot settle them.
@@ -35,6 +43,12 @@ def verification_answer(question):
         return None
     arabic = bool(re.search(r"[\u0600-\u06ff]", text))
     categories = (
+        (r"deploy|production|deliver|reviewer accept|ready for review|اتسلم|تسليم|اتنشر|الإنتاج|الانتاج",
+         "I cannot verify delivery from the available records. Reviewer acceptance needs a decision matching the current evidence fingerprint. Production deployment requires separate deployment evidence.",
+         "مش قادر أؤكد التسليم من السجلات المتاحة. قبول المراجع لازم يطابق بصمة الأدلة الحالية، والنشر على الإنتاج محتاج دليل نشر مستقل."),
+        (r"test execution|test case|tested|passed.*test|tests? pass|اختبار|اتجرب",
+         "Verifying testing needs the latest execution of each test case for the current evidence version. A manually reported pass and a CI-verified pass are distinct. I cannot verify an outcome here.",
+         "تأكيد الاختبار محتاج آخر تشغيل لكل حالة اختبار مرتبطة بنسخة المتطلب الحالية. النجاح المسجل يدويًا له مصدر مختلف عن تحقق الـCI، والنتيجة مش مؤكدة هنا."),
         (r"confirmed.*(?:commit|pull request|code file)|(?:commit|pull request|code file).*confirmed|رابط مؤكد|علاقة مؤكدة",
          "Confirming implementation requires a reviewed link for the current requirement, repository binding and GitHub item versions. A ticket key can suggest a candidate link only.",
          "تأكيد التنفيذ محتاج رابط راجعه شخص مخوّل لنفس نسخة المتطلب ونسخة عنصر GitHub والـbinding الحالي. مفتاح التذكرة لوحده بيدل على رابط محتمل."),
