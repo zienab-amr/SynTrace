@@ -23,7 +23,7 @@ from typing import Annotated, Dict, List, Literal, Optional, Union
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Query, Response
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import model_serializer, AliasChoices, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 load_dotenv()
@@ -210,6 +210,11 @@ class Link(CamelModel):
     start_line: Optional[int] = None
     end_line: Optional[int] = None
     source_updated_at: Optional[datetime] = None
+
+
+    @model_serializer(mode="wrap")
+    def omit_absent_metadata(self, handler):
+        return {key: value for key, value in handler(self).items() if value is not None}
 
 
 class AskResponse(CamelModel):
