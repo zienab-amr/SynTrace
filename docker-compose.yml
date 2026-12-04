@@ -40,6 +40,8 @@ x-ai-env: &ai-env
   SEMANTIC_K: ${SEMANTIC_K:-5}
   SEMANTIC_MIN_SCORE: ${SEMANTIC_MIN_SCORE:-0.5}
   AI_API_KEY: ${AI_API_KEY:-}
+  KNOWLEDGE_API_URL: http://backend:8080
+  KNOWLEDGE_PUBLIC_URL: ${KNOWLEDGE_PUBLIC_URL:-}
   RABBITMQ_HOST: rabbitmq
   RABBITMQ_PORT: "5672"
   RABBITMQ_USER: ${RABBITMQ_USER}
@@ -270,7 +272,6 @@ services:
     <<: *ai
     environment:
       <<: *ai-env
-      KNOWLEDGE_API_URL: http://backend:8080
     command: ["python", "-m", "syntrace_ai.workers.knowledge_worker"]
     depends_on:
       ai-setup:
