@@ -34,6 +34,28 @@ class Neo4jLifecycleIntegrationTests(unittest.TestCase):
         self.session.close()
         self.driver.close()
 
+    def test_renamed_child_moves_by_external_id_and_can_be_removed(self):
+        def write(issue_id, key, **fields):
+            model = ingest.normalize_issue({"id": issue_id, "key": key,
+                "fields": {"project": {"key": "ABC"}, "summary": key, **fields}},
+                self.tenant, site_id=self.site, payload_mode="partial")
+            ingest.adopt_workitem_identity(self.tx, model)
+            ingest.write_issue_state(self.tx, model)
+
+        def parents():
+            return [row["id"] for row in self.tx.run(
+                "MATCH (c:WorkItem {tenant_id:$t, jira_site_id:$s, jira_id:'30'})-[:CHILD_OF]->(p) "
+                "RETURN p.jira_id AS id", t=self.tenant, s=self.site)]
+
+        write("10", "ABC-1", subtasks=[{"id": "30", "key": "ABC-3"}])
+        self.assertEqual(parents(), ["10"])
+        write("30", "ABC-33")
+        write("20", "ABC-2", subtasks=[{"id": "30"}])
+        write("10", "ABC-1", subtasks=[])
+        self.assertEqual(parents(), ["20"])
+        write("20", "ABC-2", subtasks=[])
+        self.assertEqual(parents(), [])
+
     def test_legacy_rename_preserves_existing_relationship(self):
         key = "OLD-" + uuid.uuid4().hex[:8].upper()
         new_key = "NEW-" + uuid.uuid4().hex[:8].upper()

@@ -588,7 +588,9 @@ def normalize_issue(issue, tenant_id=DEFAULT_TENANT, field_meta=None,
         model["parent"] = p.get("key") if p else None
         model["parent_id"] = p.get("id") if p else None
     if "subtasks" in fields or payload_mode == "full":
-        model["subtasks"] = [s["key"] for s in fields.get("subtasks") or [] if s.get("key")]
+        children = fields.get("subtasks") or []
+        model["subtasks"] = [s["key"] for s in children if s.get("key")]
+        model["unkeyed_subtask_ids"] = [s["id"] for s in children if s.get("id") and not s.get("key")]
         model["subtask_ids"] = {s["key"]: s["id"] for s in fields.get("subtasks") or [] if s.get("key") and s.get("id")}
     if "issuelinks" in fields or payload_mode == "full":
         links = []
@@ -907,13 +909,20 @@ def write_issue_state(tx, m):
             if parent_uid != uid:
                 _edge(tx, "WorkItem", uid, "CHILD_OF", "WorkItem", parent_uid)
     if "subtasks" in m:
+        child_ids = m.get("subtask_ids", {})
+        legacy_keys = [key for key in m["subtasks"] if key not in child_ids]
         tx.run("MATCH (s:WorkItem)-[r:CHILD_OF]->(p:WorkItem {uid: $uid}) "
-               "WHERE coalesce(s.is_subtask, false) = true AND NOT s.key IN $subtasks DELETE r", uid=uid, subtasks=m["subtasks"])
-    for sub in m.get("subtasks", []):
-        child_uid = _hierarchy_ref(tx, tenant, m["site_id"], m.get("subtask_ids", {}).get(sub), sub)
+               "WHERE (r.from_subtask_list = true OR s.is_subtask = true) "
+               "AND NOT coalesce(s.jira_id IN $ids, false) AND NOT coalesce(s.key IN $keys, false) DELETE r",
+               uid=uid, ids=[str(i) for i in (*child_ids.values(), *m.get("unkeyed_subtask_ids", []))], keys=legacy_keys)
+    children = [(key, m.get("subtask_ids", {}).get(key)) for key in m.get("subtasks", [])]
+    children.extend((None, external_id) for external_id in m.get("unkeyed_subtask_ids", []))
+    for key, external_id in children:
+        child_uid = _hierarchy_ref(tx, tenant, m["site_id"], external_id, key)
         if child_uid != uid:
             _replace_out_edges(tx, child_uid, "CHILD_OF")
-            _edge(tx, "WorkItem", child_uid, "CHILD_OF", "WorkItem", uid)
+            tx.run("MATCH (c:WorkItem {uid:$child}), (p:WorkItem {uid:$parent}) "
+                   "MERGE (c)-[r:CHILD_OF]->(p) SET r.from_subtask_list=true", child=child_uid, parent=uid)
 
     if "links" in m:
         tx.run("MATCH (w:WorkItem {uid: $uid})-[r]-(:WorkItem) "
