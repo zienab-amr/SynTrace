@@ -585,9 +585,11 @@ def normalize_issue(issue, tenant_id=DEFAULT_TENANT, field_meta=None,
         model["sprints"] = sprints
     if "parent" in fields or payload_mode == "full":
         p = fields.get("parent")
-        model["parent"] = p["key"] if p and p.get("key") else None
+        model["parent"] = p.get("key") if p else None
+        model["parent_id"] = p.get("id") if p else None
     if "subtasks" in fields or payload_mode == "full":
         model["subtasks"] = [s["key"] for s in fields.get("subtasks") or [] if s.get("key")]
+        model["subtask_ids"] = {s["key"]: s["id"] for s in fields.get("subtasks") or [] if s.get("key") and s.get("id")}
     if "issuelinks" in fields or payload_mode == "full":
         links = []
         for link in fields.get("issuelinks") or []:
@@ -638,6 +640,16 @@ def _replace_out_edges(tx, uid, rel, label="WorkItem"):
     if label not in {"WorkItem", "Comment", "Worklog", "Attachment", "ChangeEvent"}:
         raise ValueError(f"unsupported relationship owner label: {label}")
     tx.run(f"MATCH (w:{label} {{uid: $uid}}) OPTIONAL MATCH (w)-[r:{rel}]->() DELETE r", uid=uid)
+
+
+def _hierarchy_ref(tx, tenant, site, external_id, key):
+    if not external_id:
+        return _merge_stub(tx, tenant, key, site)
+    uid = workitem_uid(tenant, site, external_id)
+    tx.run("MERGE (w:WorkItem {uid:$uid}) ON CREATE SET w.tenant_id=$t, w.jira_site_id=$s, "
+           "w.jira_id=$id, w.key=$key, w.project_key=$project",
+           uid=uid, t=tenant, s=site, id=str(external_id), key=key, project=project_key_of(key) if key else None)
+    return uid
 
 
 def _merge_stub(tx, tenant_id, key, site_id=None):
@@ -890,15 +902,18 @@ def write_issue_state(tx, m):
 
     if "parent" in m:
         _replace_out_edges(tx, uid, "CHILD_OF")
-        if m["parent"]:
-            parent_uid = _merge_stub(tx, tenant, m["parent"], m["site_id"])
-            _edge(tx, "WorkItem", uid, "CHILD_OF", "WorkItem", parent_uid)
+        if m["parent"] or m.get("parent_id"):
+            parent_uid = _hierarchy_ref(tx, tenant, m["site_id"], m.get("parent_id"), m["parent"])
+            if parent_uid != uid:
+                _edge(tx, "WorkItem", uid, "CHILD_OF", "WorkItem", parent_uid)
     if "subtasks" in m:
         tx.run("MATCH (s:WorkItem)-[r:CHILD_OF]->(p:WorkItem {uid: $uid}) "
                "WHERE coalesce(s.is_subtask, false) = true AND NOT s.key IN $subtasks DELETE r", uid=uid, subtasks=m["subtasks"])
     for sub in m.get("subtasks", []):
-        child_uid = _merge_stub(tx, tenant, sub, m["site_id"])
-        _edge(tx, "WorkItem", child_uid, "CHILD_OF", "WorkItem", uid)
+        child_uid = _hierarchy_ref(tx, tenant, m["site_id"], m.get("subtask_ids", {}).get(sub), sub)
+        if child_uid != uid:
+            _replace_out_edges(tx, child_uid, "CHILD_OF")
+            _edge(tx, "WorkItem", child_uid, "CHILD_OF", "WorkItem", uid)
 
     if "links" in m:
         tx.run("MATCH (w:WorkItem {uid: $uid})-[r]-(:WorkItem) "
