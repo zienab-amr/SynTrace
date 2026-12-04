@@ -380,7 +380,12 @@ def index_published(tenant, project_id, view, embed=None, previous=None, cursor=
         tx.run("MATCH (s:KnowledgeSource {uid: $uid}) OPTIONAL MATCH (s)-[:HAS_EVIDENCE]->(e) DETACH DELETE e, s", uid=uid)
         tx.run("CREATE (s:KnowledgeSource) SET s = $props", props=props)
         tx.run("MATCH (s:KnowledgeSource {uid: $uid}) UNWIND $rows AS r CREATE (e:KnowledgeEvidence) SET e = r "
-               "CREATE (s)-[:HAS_EVIDENCE]->(e)", uid=uid, rows=rows)
+               "CREATE (s)-[:HAS_EVIDENCE]->(e) "
+               "WITH s,e WHERE e.kind='Requirement' AND e.requirement_id IS NOT NULL AND trim(e.requirement_id) <> '' "
+               "AND s.version IS NOT NULL "
+               "SET e:TraceRequirementVersion, e.source_id=s.source_id, e.source_version=s.version "
+               "MERGE (r:TraceRequirement {tenant_id:e.tenant_id, requirement_id:e.requirement_id}) "
+               "MERGE (r)-[:HAS_VERSION]->(e)", uid=uid, rows=rows)
     with get_driver().session() as session:
         lifecycle.execute_write(session, work)
     return len(rows)

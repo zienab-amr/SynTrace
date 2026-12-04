@@ -1149,7 +1149,7 @@ def apply_issue_link(tx, link, tenant_id, site_id, remove=False):
 # Meeting notes are not Jira data: disconnecting Jira keeps them. Their links to tickets go with the tickets.
 # Kept when a company disconnects Jira: they come from meetings and the backend's knowledge sources.
 MEETING_LABELS = ("Source", "MeetingItem", "SourceChunk", "DraftTask",
-                  "KnowledgeSource", "KnowledgeEvidence", "KnowledgeCursor",
+                  "KnowledgeSource", "KnowledgeEvidence", "KnowledgeCursor", "TraceRequirement",
                   "GitHubRepository", "Commit", "PullRequest", "CodeFile", "CodeChunk", "GitHubRevoked",
                   "GitHubUser", "GitHubBindingState")
 

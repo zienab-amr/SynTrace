@@ -47,6 +47,22 @@ class KnowledgeNeo4jTests(unittest.TestCase):
     def search(self, question, *projects):
         return kw.search_knowledge(question, AccessContext(self.tenant, (), None, projects), embed=embed)
 
+    def test_requirement_identity_survives_replacement_without_exposing_old_evidence(self):
+        def publish(version):
+            source = view("note", version, dict(DB, kind="Requirement", requirementId="stable-id"))
+            kw.index_published(self.tenant, "p1", source, embed=embed)
+        def current():
+            return run_query("MATCH (s:KnowledgeSource {tenant_id:$t})-[:HAS_EVIDENCE]->"
+                             "(e:TraceRequirementVersion)<-[:HAS_VERSION]-(r:TraceRequirement {tenant_id:$t}) "
+                             "RETURN r.requirement_id AS id,e.source_version AS v", t=self.tenant)
+        publish(1)
+        self.assertEqual([(r["id"], r["v"]) for r in current()], [("stable-id", 1)])
+        publish(2)
+        self.assertEqual([(r["id"], r["v"]) for r in current()], [("stable-id", 2)])
+        self.assertEqual(self.count("TraceRequirement"), 1)
+        kw.remove_source(self.tenant, "note")
+        self.assertEqual(current(), [])
+
     def test_publish_replace_remove_and_cursor(self):
         backend = FakeBackend(changes=[
             {"cursor": 1, "sourceId": "s1", "projectId": "p1", "version": 1},

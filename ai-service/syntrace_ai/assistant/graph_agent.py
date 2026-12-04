@@ -72,6 +72,8 @@ HISTORY_FETCH = 100
 HISTORY_SHOWN = 20
 LISTED_TICKETS = 25
 
+from syntrace_ai.graph.traceability import EVIDENCE_RULES
+
 SYSTEM = """You answer questions about Jira tickets, approved meeting notes and the team's GitHub repositories from a
 knowledge graph, using the tools.
 Rules:
@@ -192,6 +194,8 @@ KEY_ONLY = {"type": "object", "required": ["key"], "properties": {"key": {"type"
 # Nullable: the model sends "project": null for "all projects", and Groq refused the whole call (400
 # tool_use_failed) because null is not a string, twice, until the question ran out of time (lab, SYNT-1240).
 TEXT = {"type": ["string", "null"]}
+SYSTEM += "\n" + EVIDENCE_RULES
+
 TOOLS = [
     {"type": "function", "function": {
         "name": "ask_user", "description": "Ask the user one short question back when the question is unclear and "
