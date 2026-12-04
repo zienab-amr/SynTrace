@@ -109,4 +109,26 @@ public sealed class RequirementTraceabilityController(RequirementTraceabilityRea
         [FromQuery, Required, StringLength(450)] string projectId,
         [FromBody] RecordRequirementTestExecutionRequest request, CancellationToken ct)
         => traceability.RecordTestExecutionAsync(projectId, requirementId, testCaseId, request, ct);
+
+    [HttpGet("{requirementId:guid}/defects")]
+    public Task<RequirementDefectsPageDTO> Defects(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
+        [FromQuery, Range(1, 100)] int limit = 30, CancellationToken ct = default)
+        => traceability.ListDefectsAsync(projectId, requirementId, offset, limit, ct);
+
+    [HttpPost("{requirementId:guid}/defects")]
+    public Task<RequirementDefectDTO> LinkDefect(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromBody] LinkRequirementDefectRequest request, CancellationToken ct)
+        => traceability.LinkDefectAsync(projectId, requirementId, request, ct);
+
+    [HttpDelete("{requirementId:guid}/defects/{linkId}")]
+    public async Task<IActionResult> UnlinkDefect(Guid requirementId, string linkId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery] Guid expectedEvidenceId, CancellationToken ct)
+    {
+        await traceability.UnlinkDefectAsync(projectId, requirementId, linkId, expectedEvidenceId, ct);
+        return NoContent();
+    }
 }

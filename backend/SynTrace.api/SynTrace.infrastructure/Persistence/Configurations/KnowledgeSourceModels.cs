@@ -135,3 +135,20 @@ internal sealed class RequirementTestExecutionModel : IEntityTypeConfiguration<R
         b.HasIndex(x => new { x.TestCaseId, x.Sequence }).IsUnique();
     }
 }
+
+internal sealed class RequirementDefectLinkModel : IEntityTypeConfiguration<RequirementDefectLink>
+{
+    public void Configure(EntityTypeBuilder<RequirementDefectLink> b)
+    {
+        b.ToTable("RequirementDefectLinks");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasMaxLength(64).IsUnicode(false).ValueGeneratedNever();
+        b.Property(x => x.CompanyId).HasMaxLength(450);
+        b.Property(x => x.ProjectId).HasMaxLength(450);
+        b.Property(x => x.ConnectionId).HasMaxLength(450);
+        b.Property(x => x.JiraIssueId).HasMaxLength(450);
+        b.Property(x => x.IssueExternalId).HasMaxLength(64);
+        b.Property(x => x.CreatedByEmployeeId).HasMaxLength(450);
+        b.HasIndex(x => new { x.SourceId, x.RequirementId });
+    }
+}
