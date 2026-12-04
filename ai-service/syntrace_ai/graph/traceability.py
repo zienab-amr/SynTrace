@@ -12,6 +12,8 @@ IDENTITIES = {
     "RequirementTestCase": ("tenant_id", "test_case_id"),
     "RequirementTestExecution": ("tenant_id", "execution_id"),
     "RequirementDefectLink": ("tenant_id", "link_id"),
+    "RequirementImpactItem": ("tenant_id", "requirement_id", "evidence_id", "source_version",
+                              "target_kind", "target_scope", "target_id", "reason"),
     "RequirementDeliveryDecision": ("tenant_id", "decision_id"),
 }
 
@@ -33,6 +35,10 @@ A test case is a plan. Report its latest execution for this evidence version (pa
 identify older executions as history. Manual outcomes are reported; automated verification requires CI evidence.
 For defects distinguish open, closed in Jira, pending retest, reported passed/failed retest and changed version.
 Closing a bug or merging a PR establishes neither a fix verified by retest nor delivery.
+A changed requirement version or GitHub version can require review. State whether the requirement, GitHub item,
+both revisions, or the confirmation pair changed only if the backend supplies that reason. A review candidate
+does not establish that code changes are necessary. Label model-suggested impact explicitly. With partial
+synchronization or restricted visibility, describe what was visible and leave total impact unknown.
 Only current authorized reviewer acceptance against the matching evidence fingerprint supports acceptedByReviewer.
 Manual reviewer attestation is distinct from production deployment. If the tools have no synchronized SQL
 traceability records, explain which evidence is missing; do not infer a requirement status from Jira or GitHub."""
@@ -46,6 +52,9 @@ def verification_answer(question):
         return None
     arabic = bool(re.search(r"[\u0600-\u06ff]", text))
     categories = (
+        (r"impact analysis|change impact|impacted|affected by|تأثير|تأثر",
+         "Change impact needs the backend comparison of the two published versions. I cannot verify the review candidates or the full impact from the visible evidence.",
+         "تحديد التأثير محتاج مقارنة النسختين المنشورتين في الباك. الأدلة المتاحة هنا مش كفاية لتأكيد العناصر اللي محتاجة مراجعة أو حجم التأثير."),
         (r"retest|defect|إعادة اختبار|اعادة اختبار|عيوب",
          "Checking a defect requires its confirmed link and latest retest for this requirement version. A closed Jira bug alone cannot confirm a fix.",
          "تأكيد إصلاح العيب محتاج رابط معتمد وآخر إعادة اختبار لنفس نسخة المتطلب. إغلاق الـbug في Jira لوحده مش كفاية."),

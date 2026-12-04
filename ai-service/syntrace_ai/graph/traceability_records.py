@@ -71,6 +71,14 @@ class DefectRecord(RequirementRevision):
         return self.retestState
 
 
+ImpactReason = Literal["requirementRevisionChanged", "githubRevisionChanged",
+                       "bothRevisionsChanged", "confirmationPairChanged"]
+
+
+class ImpactCandidate(BaseModel):
+    reason: ImpactReason
+
+
 class DeliveryRecord(RequirementRevision):
     state: str
     evidenceFingerprint: str | None = None

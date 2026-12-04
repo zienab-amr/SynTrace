@@ -8,6 +8,7 @@ class RequirementEvidenceTests(unittest.TestCase):
         cases = [
             ("Was requirement R deployed?", "deployment evidence"),
             ("Was the requirement tested?", "latest execution"),
+            ("What is the change impact on the requirement?", "visible evidence"),
             ("Is the requirement defect fixed?", "latest retest"),
             ("Which commit is confirmed for the requirement?", "reviewed link"),
             ("هل المتطلب اتسلم؟", "بصمة الأدلة"),
