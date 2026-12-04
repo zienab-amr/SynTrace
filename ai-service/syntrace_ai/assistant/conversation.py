@@ -72,7 +72,8 @@ Return only the rewritten question."""
 
 
 def _key(company, user, chat):
-    return (company, user, chat or "")
+    from syntrace_ai import lifecycle
+    return (company, user, chat or "", lifecycle.current_revision())
 
 
 def recent(company, user, chat=None):
