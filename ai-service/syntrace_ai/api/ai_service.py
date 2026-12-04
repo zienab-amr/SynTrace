@@ -1189,7 +1189,8 @@ _pool = None
 
 
 class Job:
-    def __init__(self, company_id, employee_id, future, revision=None):
+    def __init__(self, company_id, employee_id, future, revision=None, request_digest=None):
+        self.request_digest = request_digest
         self.revision = revision
         self.company_id, self.employee_id, self.future = company_id, employee_id, future
         self.finished_at = None
@@ -1241,6 +1242,9 @@ def _ask_in_background(request, correlation):
     from concurrent.futures import wait
     _ask_context(request)
     revision = _check_organization(request.company_id)
+    # Omitted history and an explicit empty history have different semantics.
+    body = json.dumps(request.model_dump(mode="json", exclude_unset=True), sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(body.encode("utf-8")).digest()
     now = time.monotonic()
     with _jobs_lock:
         _forget_old_jobs(now)
@@ -1248,7 +1252,8 @@ def _ask_in_background(request, correlation):
             raise HTTPException(409, "correlation id in use")
         job = _jobs.get(correlation)
         if job is not None:   # the backend sent the same question again (a retry): the same job
-            if (job.company_id, job.employee_id) != (request.company_id, request.employee_id):
+            if ((job.company_id, job.employee_id) != (request.company_id, request.employee_id)
+                    or job.revision != revision or job.request_digest != digest):
                 raise HTTPException(409, "correlation id in use")
         else:
             running = sum(1 for j in _jobs.values() if not j.future.done()
@@ -1258,7 +1263,7 @@ def _ask_in_background(request, correlation):
                 raise HTTPException(429, "too many questions in progress")
             future = _executor().submit(contextvars.copy_context().run, _guarded_answer, request, correlation,
                                         ASK_BACKGROUND_SECONDS, True, revision)
-            job = _jobs[correlation] = Job(request.company_id, request.employee_id, future, revision)
+            job = _jobs[correlation] = Job(request.company_id, request.employee_id, future, revision, digest)
     wait([job.future], timeout=ASK_FOREGROUND_SECONDS)
     return _job_result(job, correlation)
 
