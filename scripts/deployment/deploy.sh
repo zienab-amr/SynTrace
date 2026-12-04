@@ -97,7 +97,7 @@ fi
 
 PHASE="Pre-deployment Health Checks"
 
-./scripts/deployment/health-check.sh
+./scripts/deployment/health-check.sh --pre-deploy
 
 PHASE="Save Rollback Images"
 

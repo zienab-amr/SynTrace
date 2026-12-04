@@ -2,6 +2,12 @@
 
 set -Eeuo pipefail
 
+MODE="${1:-final}"
+if [[ "$MODE" != "final" && "$MODE" != "--pre-deploy" ]]; then
+    echo "ERROR: Unknown health-check mode." >&2
+    exit 2
+fi
+
 check_http() {
     local NAME="$1"
     local URL="$2"
@@ -74,7 +80,24 @@ CONTAINERS=(
 )
 
 for CONTAINER in "${CONTAINERS[@]}"; do
+    if [[ "$MODE" == "--pre-deploy" && "$CONTAINER" == "syntrace-worker-1" ]]; then
+        echo "INFO: Existing worker health does not block a corrective release; final checks still require a stable worker."
+        continue
+    fi
     check_container "$CONTAINER"
 done
+
+if [[ "$MODE" == "final" ]]; then
+    echo "Checking worker stability..."
+    for ((i=1; i<=7; i++)); do
+        STATE=$(docker inspect syntrace-worker-1 --format '{{.State.Status}}/{{.RestartCount}}/{{.State.OOMKilled}}' 2>/dev/null || true)
+        if [[ "$STATE" != "running/0/false" ]]; then
+            echo "FAIL: Worker is not stable ($STATE)"
+            exit 1
+        fi
+        if (( i < 7 )); then sleep 5; fi
+    done
+    echo "PASS: Worker remained running without restart"
+fi
 
 echo "===== All Health Checks PASSED ====="
