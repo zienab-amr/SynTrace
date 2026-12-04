@@ -89,6 +89,50 @@ class MeetingGraphTests(unittest.TestCase):
         return {"summary": "Client sync summary", "scope": {"agreed": [dark["id"]], "out_of_scope": [], "open": []},
                 "drafts": [draft]}, None
 
+    def test_newly_accepted_proposal_generates_draft_in_its_meeting_project(self):
+        uid = mn.source_uid(self.tenant, "accepted")
+        item = uid + ":item"
+        run_query("CREATE (s:Source {uid:$uid, tenant_id:$t, project_key:'SYNTECH', status:'approved'}) "
+                  "CREATE (s)-[:HAS_ITEM]->(:MeetingItem {uid:$item, tenant_id:$t, type:'requirement', "
+                  "status:'approved', text:'Login'})", uid=uid, item=item, t=self.tenant)
+        draft = {"item_id": item, "title": "Login", "description": "Login", "acceptance": [], "subtasks": [],
+                 "estimate": {"story_points": None, "hours": None, "based_on": []}}
+        with patch("syntrace_ai.meetings.meeting_agent.plan", return_value={"drafts": [draft]}) as plan:
+            denied = AccessContext(self.tenant, ("OTHER",))
+            self.assertEqual(mn.draft_accepted(denied, uid, [item], llm=lambda p: ""), 0)
+            plan.assert_not_called()
+            self.assertEqual(mn.draft_accepted(self.ctx, uid, [item], llm=lambda p: ""), 1)
+            self.assertEqual(plan.call_args.args[2], "SYNTECH")
+            self.assertEqual(mn.draft_accepted(self.ctx, uid, [item], llm=lambda p: ""), 0)
+        found = run_query("MATCH (d:DraftTask {tenant_id:$t}) RETURN d.project_key AS project", t=self.tenant)
+        self.assertEqual([r["project"] for r in found], ["SYNTECH"])
+
+    def test_approved_meeting_pending_draft_can_be_edited_then_approved(self):
+        with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):
+            view = self.process()
+        item = next(i for i in view["items"] if i["drafts"])
+        draft_id = item["drafts"][0]["uid"]
+        with patch.object(mn, "_embed_now", return_value=True):
+            mn.review_source(self.ctx, "m1", approve=[i["uid"] for i in view["items"]], inline=True)
+
+        def review(ctx, revision, changes, approve):
+            view = mn.review_draft(ctx, "m1", draft_id, revision, changes, approve, "reviewer")
+            return next(d for i in view["items"] for d in i["drafts"] if d["uid"] == draft_id)
+
+        with self.assertRaises(mn.MeetingError) as denied:
+            review(AccessContext(self.tenant, ("OTHER",)), 0, {}, True)
+        self.assertEqual(denied.exception.status, 404)
+        saved = review(self.ctx, 0, {"title": "Reviewed title", "subtasks": [{"title": "Check UI"}]}, False)
+        self.assertEqual((saved["revision"], saved["title"], saved["status"]), (1, "Reviewed title", "pending"))
+        self.assertEqual(saved["subtasks"], [{"title": "Check UI"}])
+        with self.assertRaises(mn.MeetingError) as conflict:
+            review(self.ctx, 0, {}, True)
+        self.assertEqual(conflict.exception.status, 409)
+        approved = review(self.ctx, 1, {}, True)
+        self.assertEqual((approved["status"], approved["revision"]), ("approved", 2))
+        with self.assertRaises(mn.MeetingError):
+            review(self.ctx, 2, {"title": "late edit"}, False)
+
     def test_a_ticket_made_from_a_draft_comes_back_linked(self):
         """SYNT-920: the backend creates the ticket with the draft's label; the webhook brings it back."""
         with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):

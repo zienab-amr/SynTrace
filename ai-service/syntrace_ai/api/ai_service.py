@@ -805,6 +805,26 @@ class ReviewRequest(CamelModel):
     links: Dict[str, List[str]] = Field(default_factory=dict, max_length=500)   # item id -> confirmed suggested keys
 
 
+class DraftSubtask(jira_preview.Model):
+    title: jira_preview.Short
+    tag: jira_preview.Short | None = None
+    assignee: jira_preview.Short | None = None
+
+
+class DraftReviewRequest(CamelModel):
+    company_id: str = Field(min_length=1, max_length=200)
+    allowed_projects: List[str] = Field(max_length=5000)
+    reviewer_id: str = Field(min_length=1, max_length=200)
+    expected_revision: int = Field(ge=0)
+    action: Literal["save", "approve"]
+    title: jira_preview.Short | None = None
+    description: str | None = Field(default=None, max_length=4000)
+    acceptance: list[jira_preview.Short] | None = Field(default=None, max_length=50)
+    subtasks: list[DraftSubtask] | None = Field(default=None, max_length=50)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class ScopeRequest(CamelModel):
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
@@ -864,7 +884,7 @@ def _meeting_response(result, correlation):
                                "acceptance": d.get("acceptance") or [], "subtasks": d.get("subtasks") or [],
                                "storyPoints": d.get("story_points"), "estimateHours": d.get("estimate_hours"),
                                "estimateBasedOn": d.get("estimate_based_on") or [], "status": d.get("status"),
-                               "stale": bool(d.get("stale")),
+                               "revision": d.get("revision") or 0, "stale": bool(d.get("stale")),
                                # SYNT-920: the label to put on the Jira ticket made from this draft; the ticket
                                # comes back through the webhook linked to it (status "published", jiraKey)
                                "jiraLabel": d.get("jira_label"), "jiraKey": d.get("jira_key")}
@@ -915,6 +935,22 @@ def review_meeting(source_id: str, request: ReviewRequest, x_internal_api_key: O
     result = _meeting_call(ctx.tenant_id, lambda m: m.review_source(ctx, source_id, request.approve, request.delete,
                                                      request.reviewer_id, request.links), correlation)
     _answers.clear()   # cached answers must not hide newly approved meetings
+    return _meeting_response(result, correlation)
+
+
+@app.post("/meetings/{source_id}/drafts/{draft_id}/review")
+def review_meeting_draft(source_id: str, draft_id: str, request: DraftReviewRequest,
+                         x_internal_api_key: Optional[str] = Header(default=None),
+                         x_correlation_id: Optional[str] = Header(default=None)):
+    _authorize(x_internal_api_key)
+    ctx = _meeting_ctx(request.company_id, request.allowed_projects)
+    correlation = x_correlation_id or uuid.uuid4().hex
+    fields = request.model_dump(include={"title", "description", "acceptance", "subtasks"}, exclude_none=True)
+    if request.action == "save" and not fields:
+        raise HTTPException(422, "No draft changes supplied")
+    result = _meeting_call(ctx.tenant_id, lambda m: m.review_draft(
+        ctx, source_id, draft_id, request.expected_revision, fields, request.action == "approve",
+        request.reviewer_id), correlation)
     return _meeting_response(result, correlation)
 
 

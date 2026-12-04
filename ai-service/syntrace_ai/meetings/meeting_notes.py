@@ -776,9 +776,9 @@ def draft_accepted(ctx, uid, item_uids, llm=None):
         return 0
     rows = run_query(
         "MATCH (s:Source {uid: $uid, tenant_id: $tenant})-[:HAS_ITEM]->(i:MeetingItem) "
-        "WHERE i.uid IN $uids AND NOT (i)-[:HAS_DRAFT]->(:DraftTask) "
-        "RETURN s.project AS project, i {.uid, .type, .text, .relation, .relation_note, .user_story, "
-        ".clarity, .acceptance_said} AS item", uid=uid, tenant=ctx.tenant_id, uids=list(item_uids))
+        "WHERE s.project_key IN $allowed AND i.status = 'approved' AND i.uid IN $uids AND NOT (i)-[:HAS_DRAFT]->(:DraftTask) "
+        "RETURN s.project_key AS project, i {.uid, .type, .text, .relation, .relation_note, .user_story, "
+        ".clarity, .acceptance_said} AS item", uid=uid, tenant=ctx.tenant_id, allowed=list(ctx.allowed_projects), uids=list(item_uids))
     items = [dict(r["item"], id=r["item"]["uid"], acceptance_said=_json_list(r["item"].get("acceptance_said")))
              for r in rows]
     from syntrace_ai.meetings import meeting_agent
@@ -945,7 +945,7 @@ def get_source(ctx, source_id):
                               {uid: e.uid, type: e.type, text: e.text, date: es.meeting_date, title: es.title}],
                     drafts: [(x)-[:HAS_DRAFT]->(d:DraftTask) | d {.uid, .title, .description, .acceptance, .subtasks,
                              .story_points, .estimate_hours, .estimate_based_on, .status, .stale, .jira_label,
-                             .jira_key}],
+                             .jira_key, .revision}],
                     links: [(x)-[:MENTIONS]->(w:WorkItem) WHERE w.project_key IN $allowed | {key: w.key, url: w.url}],
                     suggested: [(x)-[g:SUGGESTS]->(w:WorkItem) WHERE w.project_key IN $allowed |
                                 {key: w.key, url: w.url, score: g.score}]}] AS items
@@ -1209,6 +1209,42 @@ def review_source(ctx, source_id, approve=(), delete=(), reviewer=None, links=No
     result = get_source(ctx, source_id)
     result["indexed"] = indexed
     return result
+
+
+def review_draft(ctx, source_id, draft_id, revision, fields, approve, reviewer):
+    """Review a pending draft after its meeting was approved, without reopening the meeting."""
+    changes = dict(fields)
+    if "subtasks" in changes:
+        changes["subtasks"] = json.dumps(changes["subtasks"], ensure_ascii=False)
+
+    def write(tx):
+        # The property-dependent update obtains a write lock before checking revision.
+        # A rejected transaction rolls the lock increment back.
+        row = tx.run("""
+            MATCH (s:Source {uid:$uid, tenant_id:$tenant})-[:HAS_ITEM]->(i:MeetingItem)
+                  -[:HAS_DRAFT]->(d:DraftTask {uid:$draft})
+            WHERE s.project_key IN $allowed AND d.tenant_id=$tenant
+            SET d.revision = coalesce(d.revision, 0) + 1
+            RETURN s.status AS meeting, i.status AS item, i.needs_review AS needsReview,
+                   d.status AS status, d.jira_key AS published, d.stale AS stale, d.revision AS revision
+            """, uid=source_uid(ctx.tenant_id, source_id), tenant=ctx.tenant_id,
+            allowed=list(ctx.allowed_projects), draft=draft_id).single()
+        if not row:
+            raise MeetingError("draft not found", 404)
+        if (row["meeting"] != APPROVED or row["item"] != "approved" or row["needsReview"]
+                or row["status"] != "pending" or row["published"] or row["stale"]):
+            raise MeetingError("this draft is not available for review", 409)
+        if row["revision"] != revision + 1:
+            raise MeetingError("the draft changed; reload it before reviewing", 409)
+        tx.run("MATCH (s:Source {uid:$uid, tenant_id:$tenant})-[:HAS_ITEM]->(:MeetingItem)"
+               "-[:HAS_DRAFT]->(d:DraftTask {uid:$draft}) WHERE s.project_key IN $allowed "
+               "SET d += $changes, d.status=$status, d.reviewed_by=$by, d.reviewed_at=$at",
+               uid=source_uid(ctx.tenant_id, source_id), tenant=ctx.tenant_id, allowed=list(ctx.allowed_projects),
+               draft=draft_id, changes=changes, status="approved" if approve else "pending", by=reviewer, at=_now())
+
+    with get_driver().session() as session:
+        lifecycle.execute_write(session, write)
+    return get_source(ctx, source_id)
 
 
 def delete_source(ctx, source_id):
