@@ -3,6 +3,7 @@
 No Neo4j and no model: the context the /ask request builds is checked directly, and each source's reader
 is called with a fake run_query that records what it was asked for.
 """
+from organization_fixture import active_organization as setUpModule
 import os
 import unittest
 from dataclasses import replace
@@ -174,7 +175,7 @@ class CacheTests(unittest.TestCase):
         def answer(question, ctx):
             made.append(ctx.authorization_revision)
             return {"status": "ok", "answer": "a", "links": []}
-        ctx = replace(ctx_for(without("GitHub.ReadActivity", "GitHub.ReadCode")), require_fresh=False)
+        ctx = replace(ctx_for(["Assistant.Use", "Jira.Read"]), require_fresh=False)
         ai_service._answers.clear()
         with mock.patch.object(ai_service, "CACHE_SECONDS", 60), \
                 mock.patch.object(ai_service, "generate_answer_result", answer), \
@@ -182,7 +183,7 @@ class CacheTests(unittest.TestCase):
             ai_service._cached_answer("q", ctx)
             ai_service._cached_answer("q", ctx)                                         # cached
             ai_service._cached_answer("q", replace(ctx, authorization_revision="rev-2"))  # grants changed
-            ai_service._cached_answer("q", replace(ctx, documentation_projects=()))      # scope changed
+            ai_service._cached_answer("q", replace(ctx, allowed_projects=()))      # scope changed
         self.assertEqual(made, ["rev-1", "rev-2", "rev-1"])
 
 

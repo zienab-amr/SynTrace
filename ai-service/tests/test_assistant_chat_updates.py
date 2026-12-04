@@ -1,3 +1,4 @@
+from organization_fixture import active_organization as setUpModule
 from feature_auth import AuthClient
 import unittest
 from unittest.mock import patch

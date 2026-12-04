@@ -1,6 +1,7 @@
 """Offline tests for the GitHub side: events, chunks, consumer decisions and the assistant's tools.
   python -m unittest test_github -v
 """
+from organization_fixture import active_organization as setUpModule
 import json
 import os
 import unittest

@@ -1,5 +1,6 @@
 """Offline tests for meeting notes: masking, evidence checks, extraction, the HTTP contract and the
 assistant's meeting tool. The Cypher is checked by test_meeting_neo4j.py against a real Neo4j."""
+from organization_fixture import active_organization as setUpModule
 import base64
 import json
 import re

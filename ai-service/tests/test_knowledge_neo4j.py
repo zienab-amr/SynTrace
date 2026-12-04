@@ -76,7 +76,7 @@ class KnowledgeNeo4jTests(unittest.TestCase):
 
     def test_jira_disconnect_keeps_knowledge(self):
         kw.index_published(self.tenant, "p1", view("s1", 1, DB), embed=embed)
-        kw._save_cursor(self.tenant, 7)
+        kw.remove_source(self.tenant, "missing-test-source", previous=0, cursor=7)
         with get_driver().session() as session:
             while session.execute_write(lambda tx: ingest.delete_tenant(tx, self.tenant, keep_labels=ingest.MEETING_LABELS)):
                 pass

@@ -369,6 +369,7 @@ def _ask_context(request):
             if activity and link.binding_id in allowed_bindings and link.project_id in allowed_projects
             and link.jira_key.upper() in allowed_keys
         }))
+    github_id = scopes.github_user_id if scopes.github_user_id is not None else request.github_user_id
     return AccessContext(
         tenant_id=request.company_id,
         allowed_projects=jira,          # Jira only; meetings have their own scope (meeting_ctx uses it)
@@ -384,7 +385,7 @@ def _ask_context(request):
         github_jira_project_bindings=mappings,
         can_read_github_activity=activity,
         can_read_github_code=code,
-        github_user_id=(scopes.github_user_id if scopes.github_user_id is not None else request.github_user_id) if github else None,
+        github_user_id=str(github_id) if github and github_id is not None else None,
         github_login=(scopes.github_login or request.github_login) if github else None,
         employee_id=request.employee_id,
         require_fresh=os.getenv("ASK_FRESH_READS", "1") != "0",
@@ -673,7 +674,7 @@ def _answer(request, correlation, deadline=None, background=False):
         result = generate_answer_result(asked, ctx) if sink.get() else _cached_answer(asked, ctx)
         cancel.check()   # cancelled while answering: this answer must not be returned or remembered
         try:
-            if not sink.get():
+            if not sink.get() and names.has_arabic(result["answer"]):
                 result["answer"] = names.latinize(result["answer"], names.people(ctx))
         except Exception as exc:
             log.warning("name check failed: %s", type(exc).__name__)

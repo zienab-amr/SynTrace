@@ -1,4 +1,5 @@
 """The live meeting helper: new lines only, checked quotes and references, no repeated help, the end."""
+from organization_fixture import active_organization as setUpModule
 import json
 import unittest
 

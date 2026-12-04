@@ -3,6 +3,7 @@ the assistant asked last; it is never a new message. On the server (30 Nov) "yes
 "تقصد SYNT-2635؟" got "Great! What do you need help with today?", twice.
 No model and no Neo4j: the rewrite model is a fake, the answer is recorded instead of computed.
 """
+from organization_fixture import active_organization as setUpModule
 import os
 import unittest
 from unittest import mock

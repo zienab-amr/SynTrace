@@ -6,6 +6,7 @@ out of time with no answer at all.
 - When the time still runs out, the tickets the agent had found are the answer, not "needs more time".
 No model and no Neo4j: the graph readers and the model are fakes.
 """
+from organization_fixture import active_organization as setUpModule
 import os
 import unittest
 import uuid

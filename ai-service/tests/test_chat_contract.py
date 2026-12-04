@@ -1,6 +1,7 @@
 """Zeinab's chat contract: history from the backend (an explicit [] means none), addedTo merged into one
 question (a correction wins, an extra question is added), quotedExcerpts as context, and cancellation
 that stops further model calls and never returns, saves or caches the cancelled answer."""
+from organization_fixture import active_organization as setUpModule
 from feature_auth import AuthClient
 import os
 import unittest
@@ -38,7 +39,8 @@ class Recorder:
 class ChatContractTests(unittest.TestCase):
     def setUp(self):
         self.client = AuthClient(ai_service.app)
-        conversation.forget("c1", "e1", "chat-1")
+        with ai_service.lifecycle.operation("c1"):
+            conversation.forget("c1", "e1", "chat-1")
         ai_service._answers.clear()
 
     def ask(self, rec, body, headers=HEADERS):
@@ -46,7 +48,8 @@ class ChatContractTests(unittest.TestCase):
             return self.client.post("/ask", json={**BASE, **body}, headers=headers)
 
     def test_explicit_empty_history_never_uses_the_process_memory(self):
-        conversation.remember("c1", "e1", "chat-1", "What's the status of SYNTECH-1?", "In Progress.", [])
+        with ai_service.lifecycle.operation("c1"):
+            conversation.remember("c1", "e1", "chat-1", "What's the status of SYNTECH-1?", "In Progress.", [])
         rec = Recorder(reply="What are the subtasks of SYNTECH-1?")
         self.ask(rec, {"question": "What about its subtasks?", "history": []})
         self.assertEqual(rec.asked, ["What about its subtasks?"])   # no rewrite from an old chat
@@ -64,7 +67,8 @@ class ChatContractTests(unittest.TestCase):
         self.assertEqual(conversation.recent("c1", "e1", "chat-1"), [])
 
     def test_without_the_field_the_old_memory_still_works(self):
-        conversation.remember("c1", "e1", "chat-1", "What's the status of SYNTECH-1?", "In Progress.", [])
+        with ai_service.lifecycle.operation("c1"):
+            conversation.remember("c1", "e1", "chat-1", "What's the status of SYNTECH-1?", "In Progress.", [])
         rec = Recorder(reply="What are the subtasks of SYNTECH-1?")
         self.ask(rec, {"question": "What about its subtasks?"})
         self.assertEqual(rec.asked, ["What are the subtasks of SYNTECH-1?"])
