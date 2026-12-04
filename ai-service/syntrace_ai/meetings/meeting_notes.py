@@ -26,6 +26,8 @@ import math
 import os
 import re
 import threading
+import contextvars
+from syntrace_ai import lifecycle
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -642,13 +644,13 @@ def submit_source(ctx, source_id, project, source_type, title, meeting_date=None
     job = uuid.uuid4().hex
     props = {"tenant_id": ctx.tenant_id, "project_key": project, "source_id": source_id,
              "source_type": source_type, "title": (title or "").strip()[:300] or None, "meeting_date": day,
-             "text": mask_sensitive(raw), "status": PROCESSING, "job_id": job, "error": None,
+             "text": mask_sensitive(raw), "status": PROCESSING, "job_id": job, "lifecycle_revision": lifecycle.current_revision(), "error": None,
              "scope_projects": sorted(ctx.allowed_projects), "created_at": _now(), "created_by": created_by,
              "linked_source_id": linked_source_id, "unresolved_keys": [], "rejected_items": 0,
              "removed_evidence": [],
              "glossary": [g for g in (_clean(t, 60) for t in (glossary or [])[:MAX_GLOSSARY] if isinstance(t, str)) if g]}
     with get_driver().session() as session:
-        session.execute_write(lambda tx: _write_submitted(tx, uid, props, ctx))
+        lifecycle.execute_write(session, lambda tx: _write_submitted(tx, uid, props, ctx))
     if inline:
         process_job(uid, job, llm=llm)
     else:
@@ -669,9 +671,10 @@ def retry_source(ctx, source_id):
         if found["status"] != FAILED:
             raise MeetingError("only a failed source can be retried", 409)
         tx.run("MATCH (s:Source {uid: $uid, status: $failed}) SET s.status = $processing, s.job_id = $job, "
-               "s.error = null", uid=uid, failed=FAILED, processing=PROCESSING, job=job)
+               "s.lifecycle_revision = $rev, s.error = null", uid=uid, failed=FAILED, processing=PROCESSING,
+               job=job, rev=lifecycle.current_revision())
     with get_driver().session() as session:
-        session.execute_write(work)
+        lifecycle.execute_write(session, work)
     _enqueue(uid, job)
     return get_source(ctx, source_id)
 
@@ -789,7 +792,7 @@ def draft_accepted(ctx, uid, item_uids, llm=None):
         log.warning("drafts for accepted proposals unavailable: %s", type(exc).__name__)
         return 0
     with get_driver().session() as session:
-        session.execute_write(lambda tx: _write_drafts(tx, uid, ctx.tenant_id, rows[0]["project"], made))
+        lifecycle.execute_write(session, lambda tx: _write_drafts(tx, uid, ctx.tenant_id, rows[0]["project"], made))
     return len(made)
 
 
@@ -872,7 +875,7 @@ def process_job(uid, job, llm=None):
         if write_error and not analysis_error:
             analysis_error = write_error
         with get_driver().session() as session:
-            session.execute_write(lambda tx: _write_items(tx, uid, job, items, unresolved, rejected, ctx.tenant_id,
+            lifecycle.execute_write(session, lambda tx: _write_items(tx, uid, job, items, unresolved, rejected, ctx.tenant_id,
                                                           analysis, analysis_error))
     except MeetingError as exc:
         log.warning("meeting processing failed: %s", exc)
@@ -894,7 +897,7 @@ def _submit(work, *args):
     with _executor_lock:
         if _executor is None:
             _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="meetings")
-    _executor.submit(work, *args)
+    _executor.submit(contextvars.copy_context().run, work, *args)
 
 
 def _enqueue(uid, job):
@@ -910,10 +913,15 @@ def _run_safely(uid, job):
 
 def resume_processing():
     """Sources left `processing` by a restart go back on the queue. -> how many."""
-    rows = run_query("MATCH (s:Source {status: $processing}) RETURN s.uid AS uid, s.job_id AS job",
+    rows = run_query("MATCH (s:Source {status: $processing}) RETURN s.uid AS uid, s.job_id AS job, "
+                     "s.tenant_id AS tenant, s.lifecycle_revision AS revision",
                      processing=PROCESSING)
     for row in rows:
-        _enqueue(row["uid"], row["job"])
+        try:
+            with lifecycle.operation(row["tenant"], row["revision"] or "initial"):
+                _enqueue(row["uid"], row["job"])
+        except lifecycle.Unavailable:
+            continue
     return len(rows)
 
 
@@ -1129,7 +1137,7 @@ def edit_document(ctx, source_id, text, editor=None):
                "s.summary = coalesce($summary, s.summary)", uid=uid, text=text[:MAX_NOTES_CHARS], by=editor,
                at=_now(), summary=plan["summary"])
     with get_driver().session() as session:
-        session.execute_write(work)
+        lifecycle.execute_write(session, work)
     # a proposal moved under its type's heading was accepted: it gets the draft it had none of
     draft_accepted(ctx, uid, [c["uid"] for c in plan["changed"] if c.get("needs_review") is False])
     return dict(get_source(ctx, source_id), changes={"changed": len(plan["changed"]), "added": len(added),
@@ -1189,7 +1197,7 @@ def review_source(ctx, source_id, approve=(), delete=(), reviewer=None, links=No
     uid = source_uid(ctx.tenant_id, source_id)
     proposals = []   # filled by _write_review: the proposals this review accepts
     with get_driver().session() as session:
-        approved = session.execute_write(
+        approved = lifecycle.execute_write(session,
             lambda tx: _write_review(tx, uid, ctx, list(approve), list(delete), reviewer, dict(links or {}),
                                      proposals))
     draft_accepted(ctx, uid, proposals)   # accepted proposals get the drafts they had none of
@@ -1217,7 +1225,7 @@ def delete_source(ctx, source_id):
         tx.run("MATCH (s:Source {uid: $uid}) OPTIONAL MATCH (s)-[:HAS_ITEM|HAS_CHUNK]->(n) DETACH DELETE n, s",
                uid=uid)
     with get_driver().session() as session:
-        session.execute_write(work)
+        lifecycle.execute_write(session, work)
 
 def edit_requirement(ctx, requirement_uid, text, by):
     """A team member rewords a requirement; its history keeps an "edited" change with who."""
@@ -1225,7 +1233,7 @@ def edit_requirement(ctx, requirement_uid, text, by):
     if not text:
         raise MeetingError("text is required")
     with get_driver().session() as session:
-        done = session.execute_write(lambda tx: requirement_memory.edit(tx, ctx, requirement_uid, text, by, _now()))
+        done = lifecycle.execute_write(session, lambda tx: requirement_memory.edit(tx, ctx, requirement_uid, text, by, _now()))
     if not done:
         raise MeetingError("requirement not found", 404)
     return requirement_history(ctx, requirement_uid=requirement_uid)

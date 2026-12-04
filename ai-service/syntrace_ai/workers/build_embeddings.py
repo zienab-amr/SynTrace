@@ -51,6 +51,8 @@ def embed_work_items_detailed(tenant_id, uids=None, force=False):
                     failed.append((key, error))
                     print(f"  x {key}: {error}")
                     continue
+                from syntrace_ai import lifecycle
+                lifecycle.checkpoint()
                 session.run("MATCH (w:WorkItem {uid: $uid}) "
                             "SET w.embedding = $vec, w.embedding_hash = $h, w.embedding_model = $m",
                             uid=uid, vec=vec, h=h, m=EMBED_MODEL)
