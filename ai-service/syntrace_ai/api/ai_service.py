@@ -30,6 +30,7 @@ load_dotenv()
 
 from syntrace_ai import lifecycle
 from syntrace_ai.graph import read_api
+from syntrace_ai.assistant import jira_preview
 from syntrace_ai.assistant import cache_version
 from syntrace_ai.assistant import cancel
 from syntrace_ai.assistant import conversation
@@ -188,6 +189,15 @@ class FeatureAuthorization(CamelModel):
     source_scopes: SourceScopes = Field(default_factory=SourceScopes)
 
 
+class JiraPreviewRequest(CamelModel):
+    company_id: str = Field(min_length=1, max_length=200)
+    employee_id: str = Field(min_length=1, max_length=200)
+    feature_authorization: FeatureAuthorization
+    instruction: str = Field(min_length=1, max_length=2000)
+    write_scope: jira_preview.WriteScope
+    previous: jira_preview.Plan | None = None
+
+
 FEATURE_AUTHORIZATION_VERSION = 1
 
 
@@ -337,16 +347,19 @@ def _typed_keys(question, projects):
     return question
 
 
-def _ask_context(request):
-    """What this question may read, from featureAuthorization only: each source needs its own permission
-    and is limited to its own scope (403 when the contract is missing or of another version)."""
-    auth = request.feature_authorization
+def _assistant_grants(auth):
     if (auth is None or auth.contract_version != FEATURE_AUTHORIZATION_VERSION
             or not auth.authorization_revision.strip()):
         raise HTTPException(403, "featureAuthorization (contract 1) is required")
     grants = {p.strip() for p in auth.effective_permissions if p and p.strip()}
     if "Assistant.Use" not in grants:
         raise HTTPException(403, "Assistant.Use is not granted")
+    return grants
+
+
+def _ask_context(request):
+    auth = request.feature_authorization
+    grants = _assistant_grants(auth)
     scopes = auth.source_scopes
 
     def scope(permission, values, upper=False):
@@ -533,6 +546,32 @@ async def stream_ask(request: AskRequest, x_internal_api_key: Optional[str] = He
             task.add_done_callback(release)
     return StreamingResponse(body(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.post("/internal/jira/preview")
+def preview_jira(request: JiraPreviewRequest, x_internal_api_key: Optional[str] = Header(default=None)):
+    _authorize(x_internal_api_key)
+    auth = request.feature_authorization
+    grants = _assistant_grants(auth)
+    scope = request.write_scope
+    if ("Jira.Read" not in grants or scope.project_key not in _ids(auth.source_scopes.jira_project_keys, True)
+            or any(key.rsplit("-", 1)[0] != scope.project_key for key in scope.targets)
+            or (request.previous is not None and not scope.permits(request.previous))):
+        raise HTTPException(403, "Jira proposal is outside the current scope")
+    if not request.instruction.strip():
+        raise HTTPException(422, "A Jira instruction is required")
+    deadline = cancel.start(uuid.uuid4().hex, ASK_DEADLINE)
+    try:
+        with lifecycle.operation(request.company_id):
+            result = jira_preview.preview(request.instruction, scope, request.previous)
+            cancel.check()
+            return result
+    except (PermissionError, lifecycle.Inactive):
+        raise HTTPException(403, "Jira proposal is outside the current scope") from None
+    except (RuntimeError, cancel.TimeUp):
+        raise HTTPException(503, "Jira preview unavailable") from None
+    finally:
+        cancel.finish(deadline)
 
 
 @app.post("/internal/graph/read")

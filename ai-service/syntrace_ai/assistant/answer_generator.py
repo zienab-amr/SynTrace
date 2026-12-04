@@ -483,7 +483,7 @@ def count_tokens(completion, stage="answer"):
 _STAGE = "answer"   # which step is calling the model, for measuring only
 
 
-def _complete(prompt):
+def _complete(prompt, *, json_object=False):
     """The answer text, or None. A rate limit moves on to the fallback (fallback_model) when one is set."""
     from syntrace_ai.assistant import cancel
     pending = routes()
@@ -500,9 +500,11 @@ def _complete(prompt):
             with timing.groq_call(_STAGE, model):
                 completion = client.chat.completions.create(
                     model=model, messages=[{"role": "user", "content": prompt}], temperature=0,
-                    timeout=call_timeout(bool(pending)))
+                    timeout=call_timeout(bool(pending)),
+                    **({"response_format": {"type": "json_object"}} if json_object else {}))
             count_tokens(completion, _STAGE)
-            return (completion.choices[0].message.content or "").translate(_TYPOGRAPHY)
+            content = completion.choices[0].message.content or ""
+            return content if json_object else content.translate(_TYPOGRAPHY)
         except Exception as e:
             label = timing.error_label(e)
             timing.error(label)
