@@ -396,6 +396,11 @@ def field_followup(question):
 
 def standalone(question, turns, complete=None):
     """The question to answer: the follow-up rewritten with what it refers to, or the question itself."""
+    if turns and re.fullmatch(r"[\w-]+", question.strip()):
+        from syntrace_ai.assistant.cross_source import implementation_intent, project_prompt
+        previous, prompt = turns[-1][1:3]
+        if prompt == project_prompt(previous) and implementation_intent(previous) == (True, None):
+            return f"For project {question.strip()}, {previous}"
     suggested = accepted_suggestion(question, turns)
     if suggested:
         return suggested

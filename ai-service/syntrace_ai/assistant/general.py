@@ -204,14 +204,10 @@ def meeting_project_clarification(question, ctx):
     """Clarify an unqualified implementation question across multiple meeting scopes."""
     if not ctx.can_read_meetings or len(set(ctx.meeting_projects or ())) < 2:
         return None
-    text = " ".join(question.casefold().split())
-    text = re.sub(r"\s*\((?:meetings?|jira|github)(?:\s*\+\s*(?:meetings?|jira|github))*\)\s*$", "", text)
-    text = text.strip(" .!?؟")
-    if re.fullmatch(r"(?:has code been written for|have we implemented) (?:the )?"
-                    r"requirements (?:agreed|discussed) (?:in|at) (?:the )?(?:last|latest) meeting", text):
-        return "Which project's last meeting requirements should I check for implementation?"
-    if re.fullmatch(r"المتطلبات اللي اتفقنا عليها في (?:آخر|اخر) اجتماع[،,]? اتكتب لها كود(?: ولا لسه)?", text):
-        return "تقصدي آخر اجتماع في أنهي مشروع عشان أراجع تنفيذ المتطلبات؟"
+    from syntrace_ai.assistant.cross_source import implementation_intent, project_prompt
+    matches, project = implementation_intent(question)
+    if matches and project is None:
+        return project_prompt(question)
     return None
 
 

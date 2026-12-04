@@ -1439,6 +1439,10 @@ def _ticket_meeting_report(question, ctx):
 def _generate_answer_result(question, ctx):
     from syntrace_ai.assistant import general
     from syntrace_ai.assistant import intent
+    from syntrace_ai.assistant import cross_source
+    direct_cross = cross_source.answer(question, ctx)
+    if direct_cross is not None:
+        return direct_cross
     report = _ticket_meeting_report(question, ctx)
     if report:
         return report
