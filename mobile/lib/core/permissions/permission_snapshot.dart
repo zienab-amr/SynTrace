@@ -9,7 +9,8 @@ class PermissionRole {
 class PermissionSnapshot {
   final String companyId;
   final String employeeId;
-  final bool isCompanyAdmin;
+  final bool isCompanyManager;
+  bool get isCompanyAdmin => isCompanyManager;
   final List<PermissionRole> roles;
   final Set<String> permissions;
   final String revision;
@@ -17,7 +18,7 @@ class PermissionSnapshot {
   PermissionSnapshot._({
     required this.companyId,
     required this.employeeId,
-    required this.isCompanyAdmin,
+    required this.isCompanyManager,
     required List<PermissionRole> roles,
     required Set<String> permissions,
     required this.revision,
@@ -26,7 +27,10 @@ class PermissionSnapshot {
 
   factory PermissionSnapshot.fromJson(Object? raw) {
     if (raw is! Map ||
-        raw['isCompanyAdmin'] is! bool ||
+        (raw.containsKey('isCompanyManager')
+                ? raw['isCompanyManager']
+                : raw['isCompanyAdmin'])
+            is! bool ||
         raw['roles'] is! List ||
         raw['permissions'] is! List) {
       throw const FormatException('Invalid permission snapshot.');
@@ -54,7 +58,11 @@ class PermissionSnapshot {
     return PermissionSnapshot._(
       companyId: companyId,
       employeeId: employeeId,
-      isCompanyAdmin: raw['isCompanyAdmin'] as bool,
+      isCompanyManager:
+          (raw.containsKey('isCompanyManager')
+                  ? raw['isCompanyManager']
+                  : raw['isCompanyAdmin'])
+              as bool,
       roles: roles,
       permissions: permissions,
       revision: revision,

@@ -14,6 +14,19 @@ Map<String, Object> snapshotJson({bool admin = false}) => {
 };
 
 void main() {
+  test('prefers manager field and never grants implicit access', () {
+    final snapshot = PermissionSnapshot.fromJson(
+      snapshotJson(admin: true)..['isCompanyManager'] = false,
+    );
+    expect(snapshot.isCompanyManager, isFalse);
+    final manager = PermissionSnapshot.fromJson(
+      snapshotJson()
+        ..remove('isCompanyAdmin')
+        ..['isCompanyManager'] = true,
+    );
+    expect(manager.isCompanyManager, isTrue);
+    expect(manager.allows('Projects.Create'), isFalse);
+  });
   test('only grants returned by the server are allowed', () {
     final snapshot = PermissionSnapshot.fromJson(snapshotJson(admin: true));
     expect(snapshot.allows('Projects.Read'), isTrue);
