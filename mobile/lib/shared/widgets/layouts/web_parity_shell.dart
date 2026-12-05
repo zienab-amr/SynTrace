@@ -185,7 +185,7 @@ class _WebParityShellState extends State<WebParityShell> {
         ),
       if (ProjectKnowledgePolicy.canOpenLibrary(
         permissions.allows,
-        permissions.isCompanyAdmin,
+        permissions.isCompanyManager,
       ))
         const _NavEntry(
           'KNOWLEDGE',
@@ -213,6 +213,13 @@ class _WebParityShellState extends State<WebParityShell> {
           'Tasks',
           AppIcons.tasks,
           AppRoutes.tasks,
+        ),
+      if (can(AppRoutes.notifications))
+        const _NavEntry(
+          'WORK TRACKING',
+          'Notifications',
+          AppIcons.activity,
+          AppRoutes.notifications,
         ),
       if (can(AppRoutes.jiraActivity))
         const _NavEntry(
@@ -321,13 +328,16 @@ class _NavEntry {
   final IconData icon;
   const _NavEntry(this.group, this.label, this.icon, this.route);
   bool selected(Uri uri) {
-    if (route.contains('?'))
+    if (route.contains('?')) {
       return uri.path == AppRoutes.settings &&
           uri.queryParameters['tab'] == 'integrations';
-    if (route == AppRoutes.settings)
+    }
+    if (route == AppRoutes.settings) {
       return uri.path == route && uri.queryParameters['tab'] != 'integrations';
-    if (route == AppRoutes.projects && uri.path == '/projects/clients')
+    }
+    if (route == AppRoutes.projects && uri.path == '/projects/clients') {
       return false;
+    }
     return uri.path == route ||
         (route == AppRoutes.projects && uri.path.startsWith('$route/'));
   }

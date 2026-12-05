@@ -58,7 +58,7 @@ class JiraSection extends StatelessWidget {
               _JiraSyncDetails(snapshot: cubit.companySyncSnapshot),
             if (!cubit.usesCompanyConnection && cubit.jiraIdentityAmbiguous)
               Text(
-                'Your Jira identity could not be verified. Contact your administrator.',
+                'Your Jira identity could not be verified. Contact your organization manager.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             if (cubit.usesCompanyConnection ||

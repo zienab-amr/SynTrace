@@ -24,6 +24,7 @@ class AppRoutes {
   static const String jiraCallback = '/jira/callback';
   static const String githubCallback = '/github/callback';
 
+  static const String notifications = '/notifications';
   static const String jiraActivity = '/jira-activity';
 
   // Roles

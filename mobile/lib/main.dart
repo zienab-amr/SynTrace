@@ -16,6 +16,7 @@ import 'package:syntrace/core/sync/services/sync_runtime.dart';
 import 'package:syntrace/core/sync/services/sync_task_registration.dart';
 import 'package:syntrace/core/theme/app_theme.dart';
 import 'package:syntrace/core/theme/theme_controller.dart';
+import 'package:syntrace/features/notifications/data/services/notification_runtime.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -48,6 +49,7 @@ Future<void> main() async {
   }
 
   PermissionRuntime.instance.initialize();
+  NotificationRuntime.instance.initialize();
 
   if (CacheService.instance.isInitialized) {
     SyncTaskRegistration.registerAll();
