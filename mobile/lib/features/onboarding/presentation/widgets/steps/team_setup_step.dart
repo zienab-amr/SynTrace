@@ -1,4 +1,8 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:syntrace/features/role/data/roles_repository.dart';
+import 'package:syntrace/features/role/data/models/role_model.dart';
+import 'package:syntrace/core/network/api_response.dart';
 import 'package:syntrace/core/theme/app_colors.dart';
 
 class TeamSetupStep extends StatefulWidget {
@@ -23,7 +27,21 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
   final _phoneController = TextEditingController();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-  String _selectedRole = 'Developer';
+  final Set<String> _selectedRoleIds = {};
+  late Future<ApiResponse<List<RoleModel>>> _roles;
+
+  @override
+  void initState() {
+    super.initState();
+    _roles = RolesRepository().getAllRoles();
+  }
+
+  void _reloadRoles() {
+    setState(() {
+      _selectedRoleIds.clear();
+      _roles = RolesRepository().getAllRoles();
+    });
+  }
 
   @override
   void dispose() {
@@ -50,12 +68,13 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
         lastName.isEmpty ||
         !validPhone ||
         !validEmail ||
-        password.length < 8) {
+        password.length < 8 ||
+        _selectedRoleIds.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
             'Enter valid member details and a password '
-            'with at least 8 characters.',
+            'with at least 8 characters, and select workspace roles.',
           ),
         ),
       );
@@ -81,7 +100,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
       'phoneNumber': phone,
       'email': email,
       'password': password,
-      'role': _selectedRole,
+      'roleIds': jsonEncode(_selectedRoleIds.toList()..sort()),
     });
 
     _firstNameController.clear();
@@ -89,6 +108,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
     _phoneController.clear();
     _emailController.clear();
     _passwordController.clear();
+    setState(_selectedRoleIds.clear);
   }
 
   @override
@@ -110,7 +130,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Create accounts for your team. You can add more later.',
+            'Accounts in this list are created when you continue. Unsubmitted forms are not saved to the server.',
             style: TextStyle(
               color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
               fontSize: 14,
@@ -163,34 +183,49 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
           ),
           const SizedBox(height: 8),
 
-          DropdownButtonFormField<String>(
-            value: _selectedRole,
-            dropdownColor: theme.colorScheme.surface,
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: theme.colorScheme.surface,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: theme.dividerColor),
-              ),
-            ),
-            items: ['Admin', 'Manager', 'Developer', 'Viewer'].map((role) {
-              return DropdownMenuItem(
-                value: role,
-                child: Text(
-                  role,
-                  style: TextStyle(color: theme.colorScheme.onSurface),
-                ),
+          FutureBuilder<ApiResponse<List<RoleModel>>>(
+            future: _roles,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const LinearProgressIndicator();
+              }
+              final result = snapshot.data;
+              final roles = result?.data;
+              if (result?.success != true || roles == null) {
+                return TextButton(
+                  onPressed: _reloadRoles,
+                  child: const Text('Unable to load roles. Retry'),
+                );
+              }
+              if (roles.isEmpty) {
+                return const Text('No workspace roles available.');
+              }
+              return Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final role in roles)
+                    FilterChip(
+                      label: Text(role.name),
+                      selected: _selectedRoleIds.contains(role.id),
+                      onSelected: (selected) => setState(() {
+                        if (selected) {
+                          _selectedRoleIds.add(role.id);
+                        } else {
+                          _selectedRoleIds.remove(role.id);
+                        }
+                      }),
+                    ),
+                ],
               );
-            }).toList(),
-            onChanged: (val) => setState(() => _selectedRole = val!),
+            },
           ),
 
           const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
-              onPressed: _addMember,
+              onPressed: _selectedRoleIds.isEmpty ? null : _addMember,
               icon: const Icon(Icons.add),
               label: const Text('Add Member to List'),
               style: ElevatedButton.styleFrom(
