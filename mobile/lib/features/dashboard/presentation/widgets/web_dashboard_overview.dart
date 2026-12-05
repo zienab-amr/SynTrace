@@ -12,6 +12,8 @@ import 'package:syntrace/features/projects/data/models/project_api_model.dart';
 import 'package:syntrace/features/projects/data/knowledge/project_knowledge_policy.dart';
 
 import '../../data/models/dashboard_models.dart';
+import '../../data/models/dashboard_statistics.dart';
+import 'dashboard_statistics_panel.dart';
 import 'dashboard_supplementary_panels.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
 import 'package:syntrace/core/cache/cache_authorization_fence.dart';
@@ -83,13 +85,19 @@ class WebDashboardOverview extends StatelessWidget {
     final permissions = PermissionRuntime.instance.cubit.state;
     final canLibrary = ProjectKnowledgePolicy.canOpenLibrary(
       allows,
-      permissions.isCompanyAdmin,
+      permissions.isCompanyManager,
     );
+    final statistics = data?.counts.statistics;
+    final projectMetric = statistics?.metric('projects');
+    final clientMetric = statistics?.metric('clients');
+    final employeeMetric = statistics?.metric('employees');
     final metrics = <_Metric>[
       _Metric(
         'ACCESSIBLE PROJECTS',
         canProjects ? data?.totalProjects : null,
-        canProjects ? 'Projects you can access' : 'Restricted',
+        !canProjects
+            ? 'Restricted'
+            : projectMetric?.label ?? 'Saved project snapshot',
         AppIcons.projects,
         AppColors.brandBlue,
       ),
@@ -98,6 +106,8 @@ class WebDashboardOverview extends StatelessWidget {
         canClients ? data?.counts.clients : null,
         !canClients
             ? 'Restricted'
+            : clientMetric != null && clientMetric.state != 'available'
+            ? clientMetric.label
             : data?.counts.clientsUnavailable == true
             ? 'Unavailable'
             : data?.counts.activeClients != null
@@ -108,8 +118,14 @@ class WebDashboardOverview extends StatelessWidget {
       ),
       _Metric(
         'TEAM MEMBERS',
-        canTeam ? data?.teamMembersCount : null,
-        canTeam ? 'Workspace members' : 'Restricted',
+        canTeam
+            ? (statistics == null
+                  ? data?.teamMembersCount
+                  : employeeMetric?.count('total'))
+            : null,
+        !canTeam
+            ? 'Restricted'
+            : employeeMetric?.label ?? 'Saved workspace members',
         AppIcons.employees,
         OverviewTokens.navy,
       ),
@@ -222,6 +238,7 @@ class WebDashboardOverview extends StatelessWidget {
                       flex: 2,
                       child: _Health(
                         projects: canProjects ? data?.projects : null,
+                        metric: canProjects ? projectMetric : null,
                         restricted: !canProjects,
                       ),
                     ),
@@ -233,10 +250,15 @@ class WebDashboardOverview extends StatelessWidget {
               const SizedBox(height: OverviewTokens.gap),
               _Health(
                 projects: canProjects ? data?.projects : null,
+                metric: canProjects ? projectMetric : null,
                 restricted: !canProjects,
               ),
             ],
             SizedBox(height: width < 600 ? 12 : 18),
+            if (statistics != null) ...[
+              DashboardStatisticsPanel(statistics: statistics),
+              const SizedBox(height: OverviewTokens.gap),
+            ],
             DashboardSupplementaryPanels(
               key: ValueKey((
                 CacheSession.instance.generation,
@@ -631,11 +653,44 @@ class _PanelHeading extends StatelessWidget {
 class _Health extends StatelessWidget {
   final List<ProjectApiModel>? projects;
   final bool restricted;
-  const _Health({required this.projects, required this.restricted});
+  final DashboardMetric? metric;
+  const _Health({
+    required this.projects,
+    required this.restricted,
+    this.metric,
+  });
   @override
   Widget build(BuildContext context) {
-    final counts = OverviewHealth.count(projects);
-    final total = projects?.length;
+    final current = metric;
+    final Map<ProjectApiStatus, int>? counts;
+    if (current == null) {
+      counts = OverviewHealth.count(projects);
+    } else {
+      const keys = {
+        ProjectApiStatus.inProgress: 'active',
+        ProjectApiStatus.notStarted: 'notStarted',
+        ProjectApiStatus.onHold: 'onHold',
+        ProjectApiStatus.completed: 'completed',
+        ProjectApiStatus.cancelled: 'cancelled',
+        ProjectApiStatus.archived: 'archived',
+      };
+      final total = current.count('total');
+      final values = {
+        for (final entry in keys.entries) entry.key: current.count(entry.value),
+      };
+      if (total == null || values.values.any((v) => v == null)) {
+        counts = null;
+      } else {
+        final known = values.values.fold<int>(0, (sum, value) => sum + value!);
+        counts = known > total
+            ? null
+            : {
+                for (final entry in values.entries) entry.key: entry.value!,
+                ProjectApiStatus.unknown: total - known,
+              };
+      }
+    }
+    final total = current == null ? projects?.length : current.count('total');
     return _Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -696,7 +751,7 @@ class _Health extends StatelessWidget {
                     : Column(
                         children: [
                           for (final status in OverviewHealth.order.where(
-                            (status) => counts[status]! > 0,
+                            (status) => (counts?[status] ?? 0) > 0,
                           ))
                             Padding(
                               padding: const EdgeInsets.symmetric(vertical: 3),

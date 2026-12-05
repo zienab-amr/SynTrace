@@ -4,10 +4,9 @@ import 'package:syntrace/core/permissions/knowledge_permission_policy.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/features/meetings/data/models/knowledge_source_model.dart';
 import 'package:syntrace/features/meetings/data/repositories/meeting_notes_repository.dart';
-import 'package:syntrace/features/projects/data/models/project_client_model.dart';
-import 'package:syntrace/features/projects/data/project_clients_repository.dart';
 
 import '../models/dashboard_models.dart';
+import 'dashboard_statistics_repository.dart';
 
 /// Bounded, authorized snapshot. Missing access/failure is never a zero count.
 class DashboardCountsRepository {
@@ -28,32 +27,16 @@ class DashboardCountsRepository {
     }
 
     verify();
-    int? clients, active, knowledge;
-    var clientsUnavailable = false,
-        knowledgeUnavailable = false,
-        limited = false;
-    Future<void> loadClients() async {
-      if (!access.allows('Clients.Read')) return;
-      try {
-        final list = await ProjectClientsRepository().getClients(
-          cancelToken: token,
-        );
-        verify();
-        clients = list.length;
-        active = list
-            .where((item) => item.status == ClientStatus.active)
-            .length;
-      } catch (_) {
-        verify();
-        clientsUnavailable = true;
-      }
-    }
+    final statisticsFuture = DashboardStatisticsRepository().load(guard, token);
+    int? knowledge;
+    var knowledgeUnavailable = false, limited = false;
 
     Future<void> loadKnowledge() async {
       if (!KnowledgeSourceKind.values.any(
         (kind) => KnowledgePermissionPolicy.canReadKind(kind, access.allows),
-      ))
+      )) {
         return;
+      }
       try {
         final ids = <String>{};
         final repository = MeetingNotesRepository();
@@ -62,15 +45,17 @@ class DashboardCountsRepository {
           verify();
           final page = await repository.getSources(skip: skip, take: pageSize);
           verify();
-          if (page.length > pageSize)
+          if (page.length > pageSize) {
             throw const FormatException('Invalid knowledge page.');
+          }
           for (final source in page) {
             if (KnowledgePermissionPolicy.canReadSource(
               source,
               access.allows,
-              isCompanyAdmin: access.isCompanyAdmin,
-            ))
+              isCompanyAdmin: access.isCompanyManager,
+            )) {
               ids.add(source.id);
+            }
           }
           skip += page.length;
           if (page.length < pageSize) break;
@@ -83,14 +68,17 @@ class DashboardCountsRepository {
       }
     }
 
-    await Future.wait([loadClients(), loadKnowledge()]);
+    await loadKnowledge();
+    final statistics = await statisticsFuture;
+    final clients = statistics.metric('clients');
     verify();
     return DashboardCounts(
-      clients: clients,
-      activeClients: active,
+      statistics: statistics,
+      clients: clients.count('total'),
+      activeClients: clients.count('active'),
       knowledge: knowledge,
       knowledgeLimited: limited,
-      clientsUnavailable: clientsUnavailable,
+      clientsUnavailable: clients.state == 'unavailable',
       knowledgeUnavailable: knowledgeUnavailable,
     );
   }
