@@ -133,6 +133,48 @@ class MeetingGraphTests(unittest.TestCase):
         with self.assertRaises(mn.MeetingError):
             review(self.ctx, 2, {"title": "late edit"}, False)
 
+    def test_bulk_review_rejects_invalid_draft_changes_atomically(self):
+        with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):
+            view = self.process()
+        item = next(i for i in view["items"] if i["drafts"])
+        draft = item["drafts"][0]["uid"]
+        for props, approve, delete in [
+            ({"stale": True}, [draft, item["uid"]], []),
+            ({"stale": False}, [draft], [item["uid"]]),
+            ({}, [draft], [draft]),
+            ({"jira_key": "SYNTECH-77"}, [draft], []),
+            ({"status": "published", "jira_key": None}, [], [item["uid"]]),
+        ]:
+            with self.subTest(props=props, approve=approve, delete=delete):
+                run_query("MATCH (d:DraftTask {uid:$id}) SET d += $props", id=draft, props=props)
+                with self.assertRaises(mn.MeetingError) as conflict:
+                    mn.review_source(self.ctx, "m1", approve=approve, delete=delete)
+                self.assertEqual(conflict.exception.status, 409)
+                current = mn.get_source(self.ctx, "m1")
+                unchanged = next(i for i in current["items"] if i["uid"] == item["uid"])
+                self.assertEqual(unchanged["status"], "pending")
+                self.assertEqual(unchanged["drafts"][0]["revision"], 0)
+
+    def test_metadata_edit_preserves_stale_draft_and_published_item_survives_removal(self):
+        with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):
+            view = self.process()
+        item = next(i for i in view["items"] if i["drafts"])
+        draft = item["drafts"][0]["uid"]
+        def edit(changed, removed):
+            plan = dict(changed=changed, removed=removed, summary=None, added=[])
+            with patch("syntrace_ai.meetings.document.diff", return_value=plan):
+                return mn.edit_document(self.ctx, "m1", "Updated notes")
+        edit([{"uid": item["uid"], "text": "Change dark mode behavior"}], [])
+        edited = edit([{"uid": item["uid"], "owner": "Reviewer"}], [])
+        updated = next(i for i in edited["items"] if i["uid"] == item["uid"])
+        self.assertTrue(updated["drafts"][0]["stale"])
+        run_query("MATCH (d:DraftTask {uid:$id}) SET d.status='published'", id=draft)
+        with self.assertRaises(mn.MeetingError) as conflict:
+            edit([], [item["uid"]])
+        self.assertEqual(conflict.exception.status, 409)
+        saved = mn.get_source(self.ctx, "m1")
+        self.assertTrue(any(i["uid"] == item["uid"] for i in saved["items"]))
+
     def test_a_ticket_made_from_a_draft_comes_back_linked(self):
         """SYNT-920: the backend creates the ticket with the draft's label; the webhook brings it back."""
         with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):

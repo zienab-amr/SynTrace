@@ -945,7 +945,7 @@ def get_source(ctx, source_id):
                               {uid: e.uid, type: e.type, text: e.text, date: es.meeting_date, title: es.title}],
                     drafts: [(x)-[:HAS_DRAFT]->(d:DraftTask) | d {.uid, .title, .description, .acceptance, .subtasks,
                              .story_points, .estimate_hours, .estimate_based_on, .status, .stale, .jira_label,
-                             .jira_key, .revision}],
+                             .jira_key, revision: coalesce(d.revision, 0)}],
                     links: [(x)-[:MENTIONS]->(w:WorkItem) WHERE w.project_key IN $allowed | {key: w.key, url: w.url}],
                     suggested: [(x)-[g:SUGGESTS]->(w:WorkItem) WHERE w.project_key IN $allowed |
                                 {key: w.key, url: w.url, score: g.score}]}] AS items
@@ -977,12 +977,30 @@ _NOT_REVIEWABLE = {APPROVED: "this source is already approved",
                    FAILED: "processing failed; send the source again"}
 
 
+def _check_draft_changes(tx, uid, approve, delete):
+    if set(approve).intersection(delete):
+        raise MeetingError("an entry cannot be approved and deleted together", 409)
+    drafts = tx.run("""
+        MATCH (:Source {uid:$uid})-[:HAS_ITEM]->(i:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask)
+        WHERE d.uid IN $approve OR d.uid IN $delete OR i.uid IN $delete
+        SET d.revision = coalesce(d.revision, 0) + 1
+        RETURN d.uid AS uid, i.uid AS parent, d.status AS status, d.stale AS stale,
+               d.jira_key AS jira_key
+        """, uid=uid, approve=approve, delete=delete)
+    for draft in drafts:
+        if draft["jira_key"] or draft["status"] == "published":
+            raise MeetingError("a published draft cannot be changed", 409)
+        if draft["uid"] in approve and (draft["stale"] or draft["parent"] in delete):
+            raise MeetingError("this draft is not available for approval", 409)
+
+
 def _write_review(tx, uid, ctx, approve, delete, reviewer, links, accepted=None):
     source = _load_source(tx, uid, ctx)
     if not source:
         raise MeetingError("source not found", 404)
     if source["status"] != PENDING:
         raise MeetingError(_NOT_REVIEWABLE.get(source["status"], "this source cannot be reviewed"), 409)
+    _check_draft_changes(tx, uid, approve, delete)
     tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(i:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask) "
            "WHERE i.uid IN $delete OR d.uid IN $delete DETACH DELETE d", uid=uid, delete=delete)
     tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask) WHERE d.uid IN $approve "
@@ -1090,6 +1108,7 @@ def _remove_items(tx, uid, delete):
     """Delete items (and their drafts) and keep their evidence out of what is searched later."""
     if not delete:
         return
+    _check_draft_changes(tx, uid, (), delete)
     tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(i:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask) "
            "WHERE i.uid IN $delete DETACH DELETE d", uid=uid, delete=delete)
     removed = tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(i:MeetingItem) WHERE i.uid IN $delete "
@@ -1127,7 +1146,7 @@ def edit_document(ctx, source_id, text, editor=None):
             tx.run("MATCH (:Source {uid: $uid})-[:HAS_ITEM]->(i:MeetingItem {uid: $item}) "
                    "SET i += $fields, i.edited_by = $by, i.edited_at = $at "
                    "WITH i OPTIONAL MATCH (i)-[:HAS_DRAFT]->(d:DraftTask) SET d.stale = CASE WHEN d IS NULL "
-                   "THEN null ELSE $stale END",
+                   "THEN null ELSE coalesce(d.stale, false) OR $stale END",
                    uid=uid, item=c["uid"], by=editor, at=_now(), stale="text" in c,
                    fields={k: v if isinstance(v, bool) else clean_text(v, 500) for k, v in c.items() if k != "uid"})
         tx.run("MATCH (s:Source {uid: $uid}) UNWIND $rows AS row CREATE (i:MeetingItem) SET i = row "
