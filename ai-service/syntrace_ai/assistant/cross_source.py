@@ -14,6 +14,11 @@ _IMPLEMENTATION = re.compile(
     r"|(?:هل )?اتكتب كود للمتطلبات اللي اتفقنا عليها في (?:آخر|اخر) (?:اجتماع|ميتنج)",
     re.I,
 )
+_ACTIONS = re.compile(
+    r"(?:what were|list|show) (?:the )?action items from (?:the|its) (?:last|latest) meeting"
+    r",? and were they turned into tickets and finished"
+    r"|إيه الـ action items من آخر اجتماع، واتعملها تذاكر واتخلصت ولا لأ", re.I,
+)
 _PROJECT = r"(?:jira\s+project|project|مشروع)\s+([\w-]+)"
 _PREFIX = re.compile(r"^(?:for\s+|in\s+|في\s+|ل)?" + _PROJECT + r"\s*[,،:]\s*", re.I)
 _SUFFIX = re.compile(r"\s+(?:for\s+|in\s+|في\s+|ل)" + _PROJECT + r"$", re.I)
@@ -24,23 +29,56 @@ def _result(text, source="graph_query"):
     return {"status": "ok", "source": source, "answer": text, "links": []}
 
 
-def _implementation(project, ctx, ar):
+def _latest_items(project, ctx, item_type):
     # Select the latest source before filtering approvals. Never expose an
     # unapproved title or silently substitute an older meeting.
-    rows = graph.run_query("""
+    return graph.run_query("""
         MATCH (s:Source {tenant_id:$tenant, project_key:$project})
         WITH s ORDER BY coalesce(s.meeting_date, '') DESC, s.created_at DESC, s.uid LIMIT 1
         WITH s WHERE s.status = 'approved'
-        OPTIONAL MATCH (s)-[:HAS_ITEM]->(i:MeetingItem {status:'approved', type:'requirement'})
+        OPTIONAL MATCH (s)-[:HAS_ITEM]->(i:MeetingItem {status:'approved', type:$item_type})
         OPTIONAL MATCH (i)-[:MENTIONS]->(w:WorkItem {tenant_id:$tenant, project_key:$project})
         WHERE w.project_key IN $jira
         OPTIONAL MATCH (i)-[:HAS_DRAFT]->(:DraftTask)-[:PUBLISHED_AS]->(d:WorkItem {tenant_id:$tenant, project_key:$project})
         WHERE d.project_key IN $jira
         RETURN s.title AS title, i.uid AS item, i.text AS requirement,
-               collect(DISTINCT w {.key, .key_aliases}) + collect(DISTINCT d {.key, .key_aliases}) AS tickets
+               collect(DISTINCT w {.key, .key_aliases, .status, .statusCategory}) AS mentioned,
+               collect(DISTINCT d {.key, .key_aliases, .status, .statusCategory}) AS published
         ORDER BY item LIMIT 31
     """,
-        tenant=ctx.tenant_id, project=project, jira=list(ctx.allowed_projects))
+        tenant=ctx.tenant_id, project=project, jira=list(ctx.allowed_projects), item_type=item_type)
+
+
+def _actions(project, ctx, ar):
+    rows = _latest_items(project, ctx, "action_item")
+    if not rows or not rows[0]["item"]:
+        return _result(f"مفيش بنود عمل معتمدة متاحة من آخر اجتماع في {project}." if ar else
+                       f"No approved action items from the latest meeting are available in {project}.")
+    lines = [f"{project} — {rows[0]['title'] or project}"]
+    for row in rows[:30]:
+        published = {w["key"] for w in row["published"] if w and w.get("key")}
+        tickets = {w["key"]: w for w in row["mentioned"] + row["published"] if w and w.get("key")}
+        details = []
+        for key, ticket in sorted(tickets.items()):
+            relation = ("اتنشأت من المسودة" if ar else "created from draft") if key in published else (
+                "مرتبطة بالبند" if ar else "linked to item")
+            category = ticket.get("statusCategory")
+            if category == "done":
+                state = "مكتملة" if ar else "finished"
+            elif category in ("new", "indeterminate"):
+                state = "لسه مخلصتش" if ar else "unfinished"
+            else:
+                state = "الاكتمال غير مؤكد" if ar else "completion unknown"
+            details.append(f"{key} ({relation}, {state})")
+        detail = "; ".join(details) or ("مفيش تذكرة مرتبطة ظاهرة" if ar else "no visible linked Jira ticket")
+        lines.append(f"- {row['requirement']} — {detail}")
+    if len(rows) > 30:
+        lines.append("تم عرض أول 30 بند." if ar else "Showing the first 30 action items.")
+    return _result("\n".join(lines))
+
+
+def _implementation(project, ctx, ar):
+    rows = [dict(row, tickets=row["mentioned"] + row["published"]) for row in _latest_items(project, ctx, "requirement")]
     if not rows or not rows[0]["item"]:
         return _result(f"مفيش متطلبات معتمدة متاحة من آخر اجتماع في مشروع {project} عشان أتحقق من تنفيذها."
                        if ar else f"No approved requirement items from the latest meeting source are available in {project} to verify implementation.")
@@ -88,32 +126,45 @@ def _implementation(project, ctx, ar):
 
 
 def project_prompt(question):
+    if meeting_intent(question)[0] == "actions":
+        return ("تقصدي بنود العمل من آخر اجتماع في أنهي مشروع؟" if re.search("[\u0600-\u06ff]", question) else
+                "Which project should I check for action items from the latest meeting?")
     if re.search("[\u0600-\u06ff]", question):
         return "تقصدي آخر اجتماع في أنهي مشروع عشان أراجع تنفيذ المتطلبات؟"
     return "Which project's last meeting requirements should I check for implementation?"
 
 
-def implementation_intent(question):
+def meeting_intent(question):
     text = _HINT.sub("", " ".join(question.split())).strip(" .!?؟")
     named = _PREFIX.search(text) or _SUFFIX.search(text)
     body = (text[:named.start()] + text[named.end():]).strip(" .!?؟") if named else text
-    return bool(_IMPLEMENTATION.fullmatch(body)), named[1] if named else None
+    project = named[1] if named else None
+    if _IMPLEMENTATION.fullmatch(body):
+        return "implementation", project
+    if _ACTIONS.fullmatch(body):
+        return "actions", project
+    return None, project
+
+
+def implementation_intent(question):
+    intent, project = meeting_intent(question)
+    return intent == "implementation", project
 
 
 def answer(question, ctx):
     body = _HINT.sub("", question)
     ar = bool(re.search("[\u0600-\u06ff]", body))
-    implementation, named = implementation_intent(question)
+    intent, named = meeting_intent(question)
     # Other comparisons require at least one readable source on each side.
     # When evidence exists keep the exploratory path and its grounding checks.
     doc = re.search(r"uploaded requirements document|what does the document say|ملف الـ requirements|الـ document بيقول", body, re.I)
     meeting = re.search(r"action items from the last meeting|requirement change in meetings|pull requests since the last meeting|dark mode the client proposed|action items من آخر اجتماع|متطلب اتغير في الاجتماعات|PRs اللي اتعملت بعد آخر اجتماع|dark mode اللي العميل اقترحه", body, re.I)
-    if not (implementation or doc or meeting):
+    if not (intent or doc or meeting):
         return None
     scopes = graph.knowledge_scopes(ctx)
     projects = tuple(meeting_ctx(ctx).allowed_projects) if ctx.can_read_meetings else ()
     with timing.stage("cross_source_evidence"):
-        if implementation:
+        if intent:
             if named:
                 project = next((p for p in projects if p.casefold() == named.casefold()), None)
             elif len(set(projects)) == 1:
@@ -125,6 +176,8 @@ def answer(question, ctx):
             if not project:
                 return _result("مفيش مشروع متاح لقراءة الاجتماع المطلوب." if ar else
                                "The requested meeting project is outside your available scope.")
+            if intent == "actions":
+                return _actions(project, ctx, ar)
             return _implementation(project, ctx, ar)
         if doc:
             found = graph.run_query("""

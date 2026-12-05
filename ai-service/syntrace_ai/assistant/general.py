@@ -204,8 +204,8 @@ def meeting_project_clarification(question, ctx):
     """Clarify an unqualified implementation question across multiple meeting scopes."""
     if not ctx.can_read_meetings or len(set(ctx.meeting_projects or ())) < 2:
         return None
-    from syntrace_ai.assistant.cross_source import implementation_intent, project_prompt
-    matches, project = implementation_intent(question)
+    from syntrace_ai.assistant.cross_source import meeting_intent, project_prompt
+    matches, project = meeting_intent(question)
     if matches and project is None:
         return project_prompt(question)
     return None
