@@ -40,8 +40,9 @@ class _StaggeredChatSourcesState extends State<StaggeredChatSources>
         !oldWidget.sources.asMap().entries.every(
           (e) => e.value == widget.sources[e.key],
         ) ||
-        oldWidget.animate != widget.animate)
+        oldWidget.animate != widget.animate) {
       _start();
+    }
   }
 
   void _start() {

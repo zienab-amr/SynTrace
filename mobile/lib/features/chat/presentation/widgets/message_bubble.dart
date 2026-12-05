@@ -199,8 +199,9 @@ class _MessageBubbleState extends State<MessageBubble> {
                   ),
               ],
             );
-            if (isUser)
+            if (isUser) {
               return Align(alignment: Alignment.centerRight, child: content);
+            }
             return Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
