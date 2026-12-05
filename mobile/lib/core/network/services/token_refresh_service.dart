@@ -1,3 +1,5 @@
+import 'dart:async';
+import '../models/api_problem_details.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
@@ -39,6 +41,10 @@ class TokenRefreshService {
   Future<RefreshOutcome>? _flight;
   int? _flightGeneration;
   int? _uncertainGeneration;
+  int? _cooldownGeneration;
+  DateTime? _retryNotBefore;
+  final _rotations = StreamController<int>.broadcast();
+  Stream<int> get rotations => _rotations.stream;
 
   Future<RefreshOutcome> refresh({
     required String failedAccessToken,
@@ -52,6 +58,10 @@ class TokenRefreshService {
       return _flight!;
     }
     if (_uncertainGeneration == generation) return RefreshOutcome.uncertain;
+    if (_cooldownGeneration == generation &&
+        (_retryNotBefore?.isAfter(DateTime.now().toUtc()) ?? false)) {
+      return RefreshOutcome.unavailable;
+    }
     _flightGeneration = generation;
     final flight = _perform(failedAccessToken, generation);
     _flight = flight;
@@ -92,10 +102,17 @@ class TokenRefreshService {
       if (!valid()) return RefreshOutcome.sessionChanged;
       if (!prepared) return RefreshOutcome.uncertain;
       sent = true;
-      final response = await _dio.post(
-        ApiEndpoints.refreshToken,
-        data: {'refreshToken': refresh},
-      );
+      final cancel = _session.trackRequest(null);
+      late final Response<dynamic> response;
+      try {
+        response = await _dio.post(
+          ApiEndpoints.refreshToken,
+          data: {'refreshToken': refresh},
+          cancelToken: cancel,
+        );
+      } finally {
+        _session.releaseRequest(cancel);
+      }
       if (!valid()) return RefreshOutcome.sessionChanged;
       final status = response.statusCode;
       if (status == 401 || status == 403) {
@@ -103,6 +120,13 @@ class TokenRefreshService {
         return RefreshOutcome.rejected;
       }
       if (status == 429) {
+        _cooldownGeneration = generation;
+        _retryNotBefore = DateTime.now().toUtc().add(
+          ApiProblemDetails.parseRetryAfter(
+                response.headers.value('Retry-After'),
+              ) ??
+              const Duration(seconds: 30),
+        );
         await CacheOperationLock.instance.run(() async {
           if (valid()) await _storage.clearRotationPending();
         });
@@ -143,6 +167,7 @@ class TokenRefreshService {
           refreshExpiresAt: tokens.refreshTokenExpiration,
         );
         if (valid()) await _storage.clearRotationPending();
+        if (valid()) _rotations.add(generation);
         return valid()
             ? RefreshOutcome.refreshed
             : RefreshOutcome.sessionChanged;

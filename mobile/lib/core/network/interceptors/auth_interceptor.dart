@@ -72,6 +72,7 @@ class AuthInterceptor extends Interceptor {
             tenant.isEmpty) {
           throw StateError('Missing session credentials');
         }
+        options.cancelToken = _session.trackRequest(options.cancelToken);
         if (token.isNotEmpty) {
           options.headers['Authorization'] = 'Bearer $token';
         }
@@ -125,6 +126,7 @@ class AuthInterceptor extends Interceptor {
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) async {
     final r = response.requestOptions;
+    if (!_public(r)) _session.releaseRequest(r.cancelToken);
     if (!_public(r) && !_same(r)) {
       handler.reject(
         DioException(
@@ -164,6 +166,9 @@ class AuthInterceptor extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
+    if (!_public(err.requestOptions)) {
+      _session.releaseRequest(err.requestOptions.cancelToken);
+    }
     if (!_public(err.requestOptions) && !_same(err.requestOptions)) {
       handler.reject(
         DioException(
