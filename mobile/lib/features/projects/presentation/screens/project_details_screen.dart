@@ -1,6 +1,8 @@
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:flutter/material.dart';
+import 'package:syntrace/features/traceability/data/traceability_repository.dart';
+import 'package:syntrace/features/traceability/presentation/traceability_screen.dart';
 
 import '../widgets/knowledge/project_knowledge_section.dart';
 
@@ -26,6 +28,7 @@ import '../widgets/details/overview/project_unavailable_tab.dart';
 import '../widgets/details/overview/project_details_error.dart';
 
 import '../widgets/details/project_team_notes_section.dart';
+import '../widgets/overlays/project_overlays.dart';
 import '../widgets/details/project_section_switcher.dart';
 
 import '../widgets/github/project_github_integration_section.dart';
@@ -133,6 +136,36 @@ class _ProjectDetailsViewState extends State<_ProjectDetailsView>
           showBackButton: true,
           scrollable: false,
           actions: [
+            if (TraceabilityRepository.canRead(
+              PermissionRuntime.instance.cubit.allows,
+            ))
+              IconButton(
+                tooltip: 'Requirements traceability',
+                icon: const Icon(Icons.account_tree_outlined),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => TraceabilityScreen(projectId: project.id),
+                  ),
+                ),
+              ),
+            if (PermissionRuntime.instance.cubit.allows('Projects.Read') &&
+                PermissionRuntime.instance.cubit.allows('Jira.Read') &&
+                PermissionRuntime.instance.cubit.allows('Tasks.Read'))
+              PopupMenuButton<String>(
+                tooltip: 'Jira issues',
+                icon: const Icon(Icons.task_alt),
+                onSelected: (value) {
+                  if (value == 'bugs') {
+                    ProjectOverlays.showBugs(context, project.id);
+                  } else {
+                    ProjectOverlays.showTasks(context, project.id);
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'tasks', child: Text('Project tasks')),
+                  PopupMenuItem(value: 'bugs', child: Text('Project bugs')),
+                ],
+              ),
             if (PermissionRuntime.instance.cubit.allows('Projects.Update'))
               IconButton(
                 tooltip: 'Edit project',

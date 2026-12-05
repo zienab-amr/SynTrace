@@ -46,7 +46,7 @@ class _ProjectKnowledgeSectionState extends State<ProjectKnowledgeSection> {
                     kind,
                     access.allows,
                     unlinked: widget.projectId == null,
-                    isCompanyAdmin: access.isCompanyAdmin,
+                    isCompanyAdmin: access.isCompanyManager,
                   ),
                 )
                 .toList();
@@ -271,7 +271,7 @@ class _KnowledgeContentState extends State<_KnowledgeContent> {
               widget.kind,
               widget.access.allows,
               unlinked: widget.projectId == null,
-              isCompanyAdmin: widget.access.isCompanyAdmin,
+              isCompanyAdmin: widget.access.isCompanyManager,
             ))
               FilledButton.icon(
                 onPressed: (_busy || _refreshing)

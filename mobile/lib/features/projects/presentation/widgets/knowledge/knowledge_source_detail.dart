@@ -46,11 +46,12 @@ class _KnowledgeSourceDetailState extends State<KnowledgeSourceDetail> {
       final targets = await widget.repository.linkTargets(
         widget.details.source,
       );
-      if (mounted && widget.repository.isCurrent)
+      if (mounted && widget.repository.isCurrent) {
         setState(() {
           _targets = targets;
           _target = null;
         });
+      }
     } catch (e) {
       if (mounted && widget.repository.isCurrent) {
         if (knowledgeAccessLost(e)) {
@@ -95,22 +96,22 @@ class _KnowledgeSourceDetailState extends State<KnowledgeSourceDetail> {
     final edit = ProjectKnowledgePolicy.canEdit(
       source,
       allows,
-      isCompanyAdmin: repository.access.isCompanyAdmin,
+      isCompanyAdmin: repository.access.isCompanyManager,
     );
     final review = ProjectKnowledgePolicy.canReview(
       source,
       allows,
-      isCompanyAdmin: repository.access.isCompanyAdmin,
+      isCompanyAdmin: repository.access.isCompanyManager,
     );
     final withdraw = ProjectKnowledgePolicy.canWithdraw(
       source,
       allows,
-      isCompanyAdmin: repository.access.isCompanyAdmin,
+      isCompanyAdmin: repository.access.isCompanyManager,
     );
     final manualAllowed = ManualExtractionPolicy.canSubmit(
       source,
       allows,
-      isCompanyAdmin: repository.access.isCompanyAdmin,
+      isCompanyAdmin: repository.access.isCompanyManager,
     );
     if (_manual && manualAllowed && repository.isCurrent) {
       return ManualExtractionEditor(
@@ -241,7 +242,7 @@ class _KnowledgeSourceDetailState extends State<KnowledgeSourceDetail> {
         if (ProjectKnowledgePolicy.canLink(
           source,
           allows,
-          isCompanyAdmin: repository.access.isCompanyAdmin,
+          isCompanyAdmin: repository.access.isCompanyManager,
         )) ...[
           OutlinedButton(
             onPressed: _busy ? null : _loadTargets,

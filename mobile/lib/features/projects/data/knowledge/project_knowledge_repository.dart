@@ -61,7 +61,7 @@ class ProjectKnowledgeRepository {
         kind,
         access.allows,
         unlinked: projectId == null,
-        isCompanyAdmin: access.isCompanyAdmin,
+        isCompanyAdmin: access.isCompanyManager,
       );
 
   CacheSessionGuard _authorize([bool allowed = true]) {
@@ -100,7 +100,7 @@ class ProjectKnowledgeRepository {
         clientId: clientId,
         kind: kind,
         allows: access.allows,
-        isCompanyAdmin: access.isCompanyAdmin,
+        isCompanyAdmin: access.isCompanyManager,
       );
 
   String _path(KnowledgeSourceSummary source) =>
@@ -175,13 +175,13 @@ class ProjectKnowledgeRepository {
               kind,
               access.allows,
               unlinked: projectId == null,
-              isCompanyAdmin: access.isCompanyAdmin,
+              isCompanyAdmin: access.isCompanyManager,
             )
           : _allowed(previous) &&
                 ProjectKnowledgePolicy.canEdit(
                   previous,
                   access.allows,
-                  isCompanyAdmin: access.isCompanyAdmin,
+                  isCompanyAdmin: access.isCompanyManager,
                 ),
     );
     final cleanTitle = title.trim();
@@ -237,7 +237,7 @@ class ProjectKnowledgeRepository {
           ProjectKnowledgePolicy.canEdit(
             source,
             access.allows,
-            isCompanyAdmin: access.isCompanyAdmin,
+            isCompanyAdmin: access.isCompanyManager,
           ),
     );
     final response = await _api.post(
@@ -259,7 +259,7 @@ class ProjectKnowledgeRepository {
           ProjectKnowledgePolicy.canReview(
             source,
             access.allows,
-            isCompanyAdmin: access.isCompanyAdmin,
+            isCompanyAdmin: access.isCompanyManager,
           ),
     );
     final body = ProjectKnowledgePolicy.reviewBody(
@@ -285,7 +285,7 @@ class ProjectKnowledgeRepository {
           ProjectKnowledgePolicy.canLink(
             source,
             access.allows,
-            isCompanyAdmin: access.isCompanyAdmin,
+            isCompanyAdmin: access.isCompanyManager,
           ),
     );
     final projects = await ProjectsRepository().getProjects(
@@ -308,7 +308,7 @@ class ProjectKnowledgeRepository {
           ProjectKnowledgePolicy.canLink(
             source,
             access.allows,
-            isCompanyAdmin: access.isCompanyAdmin,
+            isCompanyAdmin: access.isCompanyManager,
           ),
     );
     final response = await _api.put(
@@ -331,7 +331,7 @@ class ProjectKnowledgeRepository {
           ManualExtractionPolicy.canSubmit(
             source,
             access.allows,
-            isCompanyAdmin: access.isCompanyAdmin,
+            isCompanyAdmin: access.isCompanyManager,
           ),
     );
     final body = ManualExtractionPolicy.body(
@@ -354,7 +354,7 @@ class ProjectKnowledgeRepository {
           ProjectKnowledgePolicy.canWithdraw(
             source,
             access.allows,
-            isCompanyAdmin: access.isCompanyAdmin,
+            isCompanyAdmin: access.isCompanyManager,
           ),
     );
     final response = await _api.delete(

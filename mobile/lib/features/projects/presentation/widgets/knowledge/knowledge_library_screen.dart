@@ -28,7 +28,7 @@ class KnowledgeLibraryScreen extends StatelessWidget {
           access.snapshot == null ||
               !ProjectKnowledgePolicy.canOpenLibrary(
                 access.allows,
-                access.isCompanyAdmin,
+                access.isCompanyManager,
               )
           ? const Center(child: Text('Knowledge access is restricted.'))
           : _LibraryContent(key: ObjectKey(access), access: access),
@@ -57,7 +57,7 @@ class _LibraryContentState extends State<_LibraryContent> {
       widget.access.snapshot != null &&
       ProjectKnowledgePolicy.canOpenLibrary(
         widget.access.allows,
-        widget.access.isCompanyAdmin,
+        widget.access.isCompanyManager,
       );
 
   @override
