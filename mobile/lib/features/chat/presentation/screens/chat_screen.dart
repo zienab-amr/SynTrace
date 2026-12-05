@@ -20,7 +20,8 @@ import 'package:syntrace/features/chat/presentation/widgets/typing_indicator.dar
 import 'package:syntrace/features/meetings/data/repositories/meeting_contract_repository.dart';
 
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key});
+  const ChatScreen({super.key, this.openHistory = false});
+  final bool openHistory;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -42,9 +43,12 @@ class _ChatScreenState extends State<ChatScreen> {
         state.sessions.any((item) => item.id == session.id);
   }
 
-  void _togglePin(ChatSession session) {
+  Future<void> _togglePin(ChatSession session) async {
     if (!_canUseHistoryAction(session)) return;
-    setState(() => _historyPreferences.togglePin(session.id));
+    await context.read<ChatCubit>().setConversationPinned(
+      session.id,
+      !session.isPinned,
+    );
   }
 
   Future<void> _renameHistory(ChatSession session) async {
@@ -53,7 +57,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final value = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Rename for this session'),
+        title: const Text('Rename conversation'),
         content: TextFormField(
           initialValue: draft,
           onChanged: (value) => draft = value,
@@ -73,7 +77,7 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
     );
     if (!mounted || value == null || !_canUseHistoryAction(session)) return;
-    setState(() => _historyPreferences.rename(session.id, value));
+    await context.read<ChatCubit>().renameConversation(session.id, value);
   }
 
   Future<void> _exportHistory(ChatSession session) async {
@@ -103,6 +107,13 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     context.read<ChatCubit>().loadChat();
+    if (widget.openHistory) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && context.read<ChatCubit>().canReadHistory) {
+          _scaffoldKey.currentState?.openDrawer();
+        }
+      });
+    }
   }
 
   @override
@@ -413,14 +424,14 @@ class _ChatScreenState extends State<ChatScreen> {
                   quotedExcerpts: quotes,
                 ),
                 enabled: context.read<ChatCubit>().canSend,
-                onStopTyping: state.isStreaming
-                    ? context.read<ChatCubit>().stopTyping
-                    : context.read<ChatCubit>().canCancelForeground
+                onStopTyping: context.read<ChatCubit>().canCancelForeground
                     ? () => _cancelGeneration(context)
+                    : state.isStreaming
+                    ? context.read<ChatCubit>().stopTyping
                     : null,
-                stopTooltip: state.isStreaming
-                    ? 'Stop typing animation'
-                    : 'Stop generation',
+                stopTooltip: context.read<ChatCubit>().canCancelForeground
+                    ? 'Stop generation'
+                    : 'Stop typing animation',
               ),
             ),
           ),
