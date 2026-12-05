@@ -13,7 +13,7 @@ class TaskCard extends StatelessWidget {
     final onSurface = theme.colorScheme.onSurface;
 
     final statusColor = _statusColor(task.status);
-    final statusLabel = _statusLabel(task.status);
+    final statusLabel = task.status.isEmpty ? 'Unknown' : task.status;
     final priorityColor = _priorityColor(task.priority);
 
     return Material(
@@ -46,22 +46,24 @@ class TaskCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Row 1: ID + Status
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
-                          task.id,
+                          task.key ?? task.id,
                           style: TextStyle(
                             color: onSurface.withValues(alpha: 0.5),
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        const SizedBox(width: 8),
                         _Badge(label: statusLabel, color: statusColor),
-                        const Spacer(),
                         _Badge(
-                          label: task.priority.toUpperCase(),
+                          label: task.priority.isEmpty
+                              ? 'Unknown'
+                              : task.priority,
                           color: priorityColor,
                         ),
                       ],
@@ -71,6 +73,8 @@ class TaskCard extends StatelessWidget {
                     // Row 2: Title
                     Text(
                       task.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: onSurface,
                         fontSize: 14,
@@ -88,11 +92,15 @@ class TaskCard extends StatelessWidget {
                           color: onSurface.withValues(alpha: 0.4),
                         ),
                         const SizedBox(width: 4),
-                        Text(
-                          task.assigneeName,
-                          style: TextStyle(
-                            color: onSurface.withValues(alpha: 0.5),
-                            fontSize: 12,
+                        Expanded(
+                          child: Text(
+                            task.assigneeName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: onSurface.withValues(alpha: 0.5),
+                              fontSize: 12,
+                            ),
                           ),
                         ),
                       ],
@@ -108,7 +116,7 @@ class TaskCard extends StatelessWidget {
   }
 
   Color _statusColor(String status) {
-    return switch (status) {
+    return switch (status.toLowerCase().replaceAll(' ', '_')) {
       'done' => const Color(0xFF10B981),
       'in_progress' => const Color(0xFF3B82F6),
       'blocked' => const Color(0xFFEF4444),
@@ -116,17 +124,8 @@ class TaskCard extends StatelessWidget {
     };
   }
 
-  String _statusLabel(String status) {
-    return switch (status) {
-      'done' => 'Done',
-      'in_progress' => 'In Progress',
-      'blocked' => 'Blocked',
-      _ => 'Todo',
-    };
-  }
-
   Color _priorityColor(String priority) {
-    return switch (priority) {
+    return switch (priority.toLowerCase()) {
       'critical' => const Color(0xFFEF4444),
       'high' => const Color(0xFFF59E0B),
       'medium' => const Color(0xFF3B82F6),

@@ -1,0 +1,270 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/permission_state.dart';
+import 'package:syntrace/shared/widgets/empty_state_view.dart';
+import 'package:syntrace/shared/widgets/error_state_view.dart';
+import '../../data/repositories/tasks_repository.dart';
+import '../cubit/tasks_cubit.dart';
+import '../cubit/tasks_state.dart';
+import 'task_card.dart';
+import 'task_detail_dialog.dart';
+import 'task_filters.dart';
+
+class TasksBrowser extends StatefulWidget {
+  const TasksBrowser({super.key});
+  @override
+  State<TasksBrowser> createState() => _TasksBrowserState();
+}
+
+class _TasksBrowserState extends State<TasksBrowser> {
+  final _search = TextEditingController();
+  @override
+  void initState() {
+    super.initState();
+    context.read<TasksCubit>().loadTasks();
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  String? _status, _priority;
+  List<String> _statuses = [], _priorities = [];
+
+  @override
+  Widget build(BuildContext context) {
+    final cubit = context.read<TasksCubit>();
+    return StreamBuilder<PermissionState>(
+      stream: PermissionRuntime.instance.cubit.stream,
+      initialData: PermissionRuntime.instance.cubit.state,
+      builder: (context, _) {
+        final access = PermissionRuntime.instance.cubit.state;
+        if (access.snapshot == null) {
+          return Center(
+            child: Text(
+              access.status == PermissionStatus.loading
+                  ? 'Checking task access…'
+                  : 'Task access could not be verified.',
+            ),
+          );
+        }
+        return BlocConsumer<TasksCubit, TasksState>(
+          listener: (context, state) {
+            if (state is TasksLoaded) {
+              _status = state.statusFilter;
+              _priority = state.priorityFilter;
+              _statuses = {
+                ..._statuses,
+                ...state.tasks.map((t) => t.status).where((s) => s.isNotEmpty),
+              }.toList()..sort();
+              _priorities = {
+                ..._priorities,
+                ...state.tasks
+                    .map((t) => t.priority)
+                    .where((s) => s.isNotEmpty),
+              }.toList()..sort();
+            }
+            if (state is TasksUnavailable) {
+              _statuses = [];
+              _priorities = [];
+              _status = null;
+              _priority = null;
+              _search.clear();
+            }
+          },
+          builder: (context, state) {
+            final modes = [
+              for (final scope in TaskScope.values)
+                if ((cubit.projectId == null || scope != TaskScope.mine) &&
+                    cubit.canRead(scope))
+                  scope,
+            ];
+            if (!modes.contains(cubit.scope)) {
+              return const Center(child: Text('Task access is restricted.'));
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final mode in modes)
+                      ChoiceChip(
+                        label: Text(switch (mode) {
+                          TaskScope.all => 'All Tasks',
+                          TaskScope.mine => 'My Tasks',
+                          TaskScope.bugs => 'Bugs',
+                        }),
+                        selected: cubit.scope == mode,
+                        onSelected: (_) {
+                          if (cubit.scope == mode) return;
+                          _search.clear();
+                          _status = null;
+                          _priority = null;
+                          _statuses = [];
+                          _priorities = [];
+                          cubit.setScope(mode);
+                          setState(() {});
+                        },
+                      ),
+                    IconButton(
+                      tooltip: 'Refresh tasks',
+                      onPressed: cubit.loadTasks,
+                      icon: const Icon(Icons.refresh),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _search,
+                  maxLength: 200,
+                  onChanged: cubit.search,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Search issues',
+                    counterText: '',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TaskFilters(
+                  statusFilter: _status,
+                  priorityFilter: _priority,
+                  statuses: _statuses,
+                  priorities: _priorities,
+                  hasActiveFilters:
+                      _search.text.isNotEmpty ||
+                      _status != null ||
+                      _priority != null,
+                  onStatusChanged: (value) {
+                    setState(() => _status = value);
+                    cubit.setStatusFilter(value);
+                  },
+                  onPriorityChanged: (value) {
+                    setState(() => _priority = value);
+                    cubit.setPriorityFilter(value);
+                  },
+                  onClearAll: () {
+                    _search.clear();
+                    setState(() {
+                      _status = null;
+                      _priority = null;
+                    });
+                    cubit.clearFilters();
+                  },
+                ),
+                const SizedBox(height: 8),
+                Expanded(child: _body(context, cubit, state)),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _body(BuildContext context, TasksCubit cubit, TasksState state) {
+    if (state is TasksError) {
+      return ErrorStateView(message: state.message, onRetry: cubit.loadTasks);
+    }
+    if (state is TasksUnavailable) {
+      return const Center(
+        child: Text('Task access is restricted or unavailable.'),
+      );
+    }
+    if (state is! TasksLoaded) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final synced = state.lastSyncedAt;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          '${state.totalCount} matching issues · Jira sync: ${state.syncStatus}',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        Text(
+          synced == null
+              ? 'No successful sync timestamp reported.'
+              : 'Last synced: ${synced.toLocal()}',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: state.tasks.isEmpty
+              ? EmptyStateView(
+                  icon: Icons.search_off,
+                  title: 'No matching issues',
+                  message: synced == null
+                      ? 'Jira sync data may not be available yet.'
+                      : 'No issues match the current filters.',
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final columns = constraints.maxWidth >= 900 ? 2 : 1;
+                    final rows = (state.tasks.length / columns).ceil();
+                    return RefreshIndicator(
+                      onRefresh: cubit.loadTasks,
+                      child: ListView.builder(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        itemCount: rows + 1,
+                        itemBuilder: (context, index) {
+                          if (index == rows) {
+                            return Column(
+                              children: [
+                                if (state.moreError != null)
+                                  Text(state.moreError!),
+                                if (state.loadingMore)
+                                  const CircularProgressIndicator()
+                                else if (state.nextOffset != null)
+                                  TextButton(
+                                    onPressed: cubit.loadMore,
+                                    child: Text(
+                                      state.moreError == null
+                                          ? 'Load more'
+                                          : 'Retry loading more',
+                                    ),
+                                  ),
+                              ],
+                            );
+                          }
+                          Widget card(int position) {
+                            if (position >= state.tasks.length) {
+                              return const SizedBox.shrink();
+                            }
+                            final task = state.tasks[position];
+                            return TaskCard(
+                              task: task,
+                              onTap: task.key == null
+                                  ? null
+                                  : () => showTaskDetail(context, task.key!),
+                            );
+                          }
+
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: columns == 1
+                                ? card(index)
+                                : Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(child: card(index * 2)),
+                                      const SizedBox(width: 12),
+                                      Expanded(child: card(index * 2 + 1)),
+                                    ],
+                                  ),
+                          );
+                        },
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+}
