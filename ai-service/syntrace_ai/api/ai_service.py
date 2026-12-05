@@ -265,14 +265,7 @@ def _cached_answer(question, ctx):
     if version is None:   # Neo4j can't say whether data changed, so don't trust saved answers
         return generate_answer_result(question, ctx)
     # Today's date is in the key because "overdue" and "this week" change at midnight.
-    key = (ctx.tenant_id, lifecycle.current_revision(), version, datetime.now(timezone.utc).date(), ctx.allowed_projects, ctx.syntrace_projects,
-           ctx.jira_account_id, ctx.can_read_meetings,
-           ctx.allowed_github_binding_ids,
-           ctx.github_user_id,
-           ctx.employee_id,
-           ctx.permission_fingerprint,
-           ctx.authorization_revision, ctx.documentation_projects, ctx.requirements_projects,
-           ctx.meeting_knowledge_projects, ctx.github_projects,
+    key = (ctx, lifecycle.current_revision(), version, datetime.now(timezone.utc).date(),
            " ".join(question.lower().split()))
     now = time.monotonic()
     cached = _answers.get(key)

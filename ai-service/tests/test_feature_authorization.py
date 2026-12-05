@@ -186,6 +186,22 @@ class CacheTests(unittest.TestCase):
             ai_service._cached_answer("q", replace(ctx, allowed_projects=()))      # scope changed
         self.assertEqual(made, ["rev-1", "rev-2", "rev-1"])
 
+    def test_meeting_scope_reduction_with_same_revision_invalidates_cached_answer(self):
+        ctx = replace(ctx_for(["Assistant.Use", "Meetings.ReadApproved"]), require_fresh=False,
+                      syntrace_projects=(), allowed_github_binding_ids=(), meeting_projects=("IS",))
+        def answer(question, context):
+            return {"status": "ok", "answer": ", ".join(context.meeting_projects), "links": []}
+
+        with mock.patch.object(ai_service, "_answers", {}), mock.patch.object(ai_service, "CACHE_SECONDS", 60), \
+                mock.patch.object(ai_service.cache_version, "token", return_value="v1"), \
+                mock.patch.object(ai_service, "generate_answer_result", side_effect=answer) as generate:
+            self.assertEqual(ai_service._cached_answer("meeting", ctx)["answer"], "IS")
+            self.assertEqual(ai_service._cached_answer("meeting", ctx)["answer"], "IS")
+            restricted = replace(ctx, meeting_projects=())
+            self.assertEqual(ai_service._cached_answer("meeting", restricted)["answer"], "")
+            self.assertEqual(generate.call_count, 2)
+
+
 
 if __name__ == "__main__":
     unittest.main()
