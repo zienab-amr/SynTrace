@@ -241,7 +241,7 @@ class MeetingNotesRepository {
         request.kind,
         permissions.allows,
         unlinked: request.projectId == null,
-        isCompanyAdmin: permissions.state.isCompanyAdmin,
+        isCompanyAdmin: permissions.state.isCompanyManager,
       ),
     );
     final response = await _api.post(

@@ -49,21 +49,21 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
         KnowledgeSourceKind.meetingNotes,
         PermissionRuntime.instance.cubit.allows,
         unlinked: true,
-        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyAdmin,
+        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyManager,
       );
   bool canRetry(KnowledgeSourceSummary source) =>
       _valid &&
       KnowledgePermissionPolicy.canRetry(
         source,
         PermissionRuntime.instance.cubit.allows,
-        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyAdmin,
+        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyManager,
       );
   bool canDelete(KnowledgeSourceSummary source) =>
       _valid &&
       KnowledgePermissionPolicy.canDelete(
         source,
         PermissionRuntime.instance.cubit.allows,
-        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyAdmin,
+        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyManager,
       );
 
   void _revoke() {
@@ -393,7 +393,7 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
       if (!KnowledgePermissionPolicy.canReadSource(
         details.source,
         PermissionRuntime.instance.cubit.allows,
-        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyAdmin,
+        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyManager,
       )) {
         throw StateError('Source access unavailable.');
       }

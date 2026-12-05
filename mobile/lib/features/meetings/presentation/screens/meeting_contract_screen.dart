@@ -545,7 +545,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       const Text(
-                        'To analyze a transcript, ask your company administrator for Create and Read pending meetings on your role.',
+                        'To analyze a transcript, ask your organization manager for Create and Read pending meetings on your role.',
                       ),
                       Wrap(
                         spacing: 8,
