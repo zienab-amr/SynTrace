@@ -316,6 +316,126 @@ public sealed class MeetingGateway(
         }, ct);
     }
 
+    public async Task<MeetingGatewayResult> ReviewDraftAsync(string id, string draftId,
+        ReviewMeetingDraftRequest input, CancellationToken ct)
+    {
+        var path = Path(id) + "/drafts/" + SafeId(draftId, "draft") + "/review";
+        var ctx = await GetContextAsync(ct);
+        var hasEdits = input.Title is not null || input.Description is not null ||
+            input.Acceptance is not null || input.Subtasks is not null;
+        if (input.ExpectedRevision is not int revision || revision < 0 || revision == int.MaxValue ||
+            input.Action is not ("save" or "approve") || (input.Action == "save" && !hasEdits) ||
+            (input.Title is not null && !ValidDraftShort(input.Title)) || input.Description?.Length > 4000 ||
+            input.Acceptance?.Count > 50 || input.Acceptance?.Any(t => !ValidDraftShort(t)) == true ||
+            input.Subtasks?.Count > 50 || input.Subtasks?.Any(t => t is null || !ValidDraftShort(t.Title) ||
+                (t.Tag is not null && !ValidDraftShort(t.Tag)) ||
+                (t.Assignee is not null && !ValidDraftShort(t.Assignee))) == true)
+            throw new RequestFailureException(400, "Invalid draft review action, revision or editable fields.");
+
+        var approving = input.Action == "approve";
+        RequireOperation(MeetingOperationPolicy.CanReviewDraft(ctx.Grants, approving, hasEdits));
+        var source = await ReadSourceAsync(ctx, id, ct);
+        if (source.Status != "approved")
+            throw new RequestFailureException(409, "Approve the meeting before reviewing its draft.");
+        ValidateDraftReviewState(source.Result, draftId, revision, "pending");
+
+        // Re-read grants and project scope before forwarding; AI also checks
+        // approved source/item, pending draft and expected revision in its transaction.
+        var current = await GetContextAsync(ct);
+        RequireOperation(MeetingOperationPolicy.CanReviewDraft(current.Grants, approving, hasEdits));
+        if (current.CompanyId != ctx.CompanyId || current.EmployeeId != ctx.EmployeeId ||
+            !current.Projects.Contains(source.ProjectKey, StringComparer.OrdinalIgnoreCase))
+            throw new RequestFailureException(403, "Meeting access changed.");
+
+        // Explicitly include only allowed fields. Null means omitted; empty
+        // lists and empty description intentionally clear those values.
+        var payload = new Dictionary<string, object>
+        {
+            ["companyId"] = current.CompanyId, ["reviewerId"] = current.EmployeeId,
+            ["allowedProjects"] = new[] { source.ProjectKey },
+            ["expectedRevision"] = revision, ["action"] = input.Action
+        };
+        if (input.Title is not null) payload["title"] = input.Title.Trim();
+        if (input.Description is not null) payload["description"] = input.Description;
+        if (input.Acceptance is not null) payload["acceptance"] = input.Acceptance.Select(t => t.Trim()).ToArray();
+        if (input.Subtasks is not null)
+            payload["subtasks"] = input.Subtasks.Select(t =>
+            {
+                var task = new Dictionary<string, string> { ["title"] = t.Title.Trim() };
+                if (t.Tag is not null) task["tag"] = t.Tag.Trim();
+                if (t.Assignee is not null) task["assignee"] = t.Assignee.Trim();
+                return task;
+            }).ToArray();
+
+        var result = await SendAsync(HttpMethod.Post, path, payload, ct);
+        // The returned meeting includes related items. Validate identity and
+        // current read scope before releasing the result to the caller.
+        try
+        {
+            using var doc = JsonDocument.Parse(result.Body);
+            var root = doc.RootElement;
+            if (DraftText(root, "sourceId") != id || DraftText(root, "projectKey") != source.ProjectKey ||
+                DraftText(root, "status") != "approved")
+                throw new RequestFailureException(503, "Invalid draft review response scope.");
+        }
+        catch (JsonException)
+        { throw new RequestFailureException(503, "Invalid draft review response."); }
+        ValidateDraftReviewState(result, draftId, revision + 1, approving ? "approved" : "pending");
+        var final = await GetContextAsync(ct);
+        Require(final, MeetingPermission.ReadApproved);
+        if (final.CompanyId != ctx.CompanyId || final.EmployeeId != ctx.EmployeeId ||
+            !final.Projects.Contains(source.ProjectKey, StringComparer.OrdinalIgnoreCase))
+            throw new RequestFailureException(403, "Meeting access changed.");
+        return result;
+    }
+
+    private static bool ValidDraftShort(string? text) =>
+        !string.IsNullOrWhiteSpace(text) && text.Trim().Length <= 255;
+
+    private static string? DraftText(JsonElement obj, string key) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var v) &&
+        v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static void ValidateDraftReviewState(MeetingGatewayResult source, string draftId,
+        int revision, string requiredState)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(source.Body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                throw new RequestFailureException(503, "Invalid meeting items.");
+            var matches = 0;
+            foreach (var item in items.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object ||
+                    !item.TryGetProperty("drafts", out var drafts) || drafts.ValueKind != JsonValueKind.Array)
+                    throw new RequestFailureException(503, "Invalid meeting drafts.");
+                foreach (var draft in drafts.EnumerateArray())
+                {
+                    if (DraftText(draft, "id") != draftId) continue;
+                    matches++;
+                    if (DraftText(item, "status") != "approved" ||
+                        !item.TryGetProperty("needsReview", out var needsReview) || needsReview.ValueKind != JsonValueKind.False ||
+                        DraftText(draft, "status") != requiredState ||
+                        !draft.TryGetProperty("stale", out var stale) || stale.ValueKind != JsonValueKind.False ||
+                        !string.IsNullOrWhiteSpace(DraftText(draft, "jiraKey")))
+                        throw new RequestFailureException(409, "This draft is not available for review. Reload the meeting.");
+                    var actual = 0;
+                    if (draft.TryGetProperty("revision", out var rev) &&
+                        (rev.ValueKind != JsonValueKind.Number || !rev.TryGetInt32(out actual) || actual < 0))
+                        throw new RequestFailureException(503, "Invalid draft revision.");
+                    if (actual != revision)
+                        throw new RequestFailureException(409, "The draft changed. Reload the meeting.");
+                }
+            }
+            if (matches == 0) throw new RequestFailureException(404, "Draft not found in this meeting.");
+            if (matches != 1) throw new RequestFailureException(503, "Ambiguous meeting draft identity.");
+        }
+        catch (JsonException)
+        { throw new RequestFailureException(503, "Invalid meeting draft response."); }
+    }
+
     public async Task<MeetingGatewayResult> GetPdfAsync(string id, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);

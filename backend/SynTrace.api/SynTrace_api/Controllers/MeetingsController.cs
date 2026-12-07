@@ -36,6 +36,13 @@ public sealed class MeetingsController(IMeetingGateway meetings) : ControllerBas
     public async Task<IActionResult> Review(string id, ReviewMeetingRequest request, CancellationToken ct) =>
         ToAction(await meetings.ReviewAsync(id, request, ct));
 
+    [HttpPost("{id}/drafts/{draftId}/review")]
+    [RequestSizeLimit(262144)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> ReviewDraft(string id, string draftId, ReviewMeetingDraftRequest request,
+        CancellationToken ct) =>
+        ToAction(await meetings.ReviewDraftAsync(id, draftId, request, ct));
+
     [HttpGet("{id}/requirements.pdf")]
     public async Task<IActionResult> GetPdf(string id, CancellationToken ct) =>
         ToAction(await meetings.GetPdfAsync(id, ct));

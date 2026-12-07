@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SynTrace.Application.Contracts.Meetings;
 
@@ -7,6 +8,12 @@ public sealed record CreateMeetingRequest(string ProjectKey, string SourceType, 
     string? MeetingDate, string? Text, string? PdfBase64, JsonElement? Glossary, string? LinkedSourceId = null);
 public sealed record ReviewMeetingRequest(IReadOnlyList<string>? Approve, IReadOnlyList<string>? Delete,
     IReadOnlyDictionary<string, string[]>? Links);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record MeetingDraftSubtaskRequest(string Title, string? Tag = null, string? Assignee = null);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ReviewMeetingDraftRequest(int? ExpectedRevision, string Action,
+    string? Title = null, string? Description = null,
+    IReadOnlyList<string>? Acceptance = null, IReadOnlyList<MeetingDraftSubtaskRequest>? Subtasks = null);
 public sealed record EditMeetingDocumentRequest(string Text);
 public sealed record RewriteMeetingDocumentRequest(string Instruction, JsonElement? Part);
 public sealed record EditRequirementRequest(string Text);
@@ -24,6 +31,7 @@ public interface IMeetingGateway
     Task<MeetingGatewayResult> EditDocumentAsync(string id, EditMeetingDocumentRequest input, CancellationToken ct);
     Task<MeetingGatewayResult> RewriteDocumentAsync(string id, RewriteMeetingDocumentRequest input, CancellationToken ct);
     Task<MeetingGatewayResult> ReviewAsync(string id, ReviewMeetingRequest input, CancellationToken ct);
+    Task<MeetingGatewayResult> ReviewDraftAsync(string id, string draftId, ReviewMeetingDraftRequest input, CancellationToken ct);
     Task<MeetingGatewayResult> GetPdfAsync(string id, CancellationToken ct);
     Task<MeetingGatewayResult> RetryAsync(string id, CancellationToken ct);
     Task<MeetingGatewayResult> DeleteAsync(string id, CancellationToken ct);

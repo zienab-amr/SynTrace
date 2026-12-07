@@ -30,6 +30,13 @@ public static class MeetingOperationPolicy
     public static bool CanReview(IReadOnlySet<string> grants) =>
         grants.Contains(MeetingPermission.Approve) && grants.Contains(MeetingPermission.ReadPending);
 
+    // Draft review concerns an approved meeting, not a pending meeting review.
+    // Approval without edits needs Approve; changing draft content needs Edit.
+    public static bool CanReviewDraft(IReadOnlySet<string> grants, bool approve, bool hasEdits) =>
+        grants.Contains(MeetingPermission.ReadApproved) &&
+        (!approve || grants.Contains(MeetingPermission.Approve)) &&
+        (!(hasEdits || !approve) || grants.Contains(MeetingPermission.Edit));
+
     public static bool CanPublishJiraTasks(IReadOnlySet<string> grants) =>
         grants.Contains(MeetingPermission.PublishJiraTasks) && grants.Contains(MeetingPermission.ReadApproved);
 
