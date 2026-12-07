@@ -1,3 +1,4 @@
+import 'requirement_matrix_view.dart';
 import 'delivery_review_screen.dart';
 import 'testing_evidence_screen.dart';
 import 'evidence_links_screen.dart';
@@ -12,7 +13,7 @@ class TraceabilityScreen extends StatelessWidget {
   const TraceabilityScreen({super.key, required this.projectId});
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Requirements traceability')),
+    appBar: AppBar(title: const Text('Traceability Matrix')),
     body: PermissionDetailBoundary(
       access: PermissionRuntime.instance.cubit.state,
       child: _Catalog(projectId: projectId),
@@ -20,58 +21,18 @@ class TraceabilityScreen extends StatelessWidget {
   );
 }
 
-class _Catalog extends StatefulWidget {
+class _Catalog extends StatelessWidget {
   final String projectId;
   const _Catalog({required this.projectId});
   @override
-  State<_Catalog> createState() => _CatalogState();
-}
-
-class _CatalogState extends State<_Catalog> {
-  final _search = TextEditingController();
-  String _term = '';
-  @override
-  void dispose() {
-    _search.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Padding(
-        padding: const EdgeInsets.all(12),
-        child: TextField(
-          controller: _search,
-          maxLength: 200,
-          textInputAction: TextInputAction.search,
-          decoration: InputDecoration(
-            labelText: 'Search requirements',
-            suffixIcon: IconButton(
-              icon: const Icon(Icons.search),
-              onPressed: () => setState(() => _term = _search.text.trim()),
-            ),
-          ),
-          onSubmitted: (value) => setState(() => _term = value.trim()),
-        ),
+  Widget build(BuildContext context) => RequirementMatrixView(
+    projectId: projectId,
+    onOpen: (row) => Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            _RequirementDetail(projectId: projectId, id: row.requirementId),
       ),
-      Expanded(
-        child: _PagedRecords(
-          key: ValueKey(_term),
-          projectId: widget.projectId,
-          path: TraceabilityRepository.base,
-          query: {if (_term.isNotEmpty) 'search': _term},
-          onTap: (row) => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => _RequirementDetail(
-                projectId: widget.projectId,
-                id: row['requirementId'] as String,
-              ),
-            ),
-          ),
-        ),
-      ),
-    ],
+    ),
   );
 }
 
@@ -81,13 +42,11 @@ class _PagedRecords extends StatefulWidget {
   final void Function(Map<String, dynamic>)? onTap;
   final bool Function(bool Function(String)) permitted;
   const _PagedRecords({
-    super.key,
     required this.projectId,
     required this.path,
-    this.query = const {},
-    this.onTap,
     this.permitted = TraceabilityRepository.canRead,
-  });
+  }) : query = const {},
+       onTap = null;
   @override
   State<_PagedRecords> createState() => _PagedRecordsState();
 }

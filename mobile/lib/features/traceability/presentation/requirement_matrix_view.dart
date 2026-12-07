@@ -1,0 +1,371 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import '../data/requirement_matrix_model.dart';
+import '../data/traceability_repository.dart';
+
+class RequirementMatrixView extends StatefulWidget {
+  final String projectId;
+  final Future<void> Function(RequirementMatrixRow) onOpen;
+  const RequirementMatrixView({
+    super.key,
+    required this.projectId,
+    required this.onOpen,
+  });
+  @override
+  State<RequirementMatrixView> createState() => _RequirementMatrixViewState();
+}
+
+class _RequirementMatrixViewState extends State<RequirementMatrixView> {
+  final _repo = TraceabilityRepository();
+  final _search = TextEditingController();
+  final _horizontal = ScrollController();
+  CancelToken? _token;
+  RequirementMatrixPage? _page;
+  String? _error, _source;
+  String _term = '';
+  bool _loading = true;
+  int _requestedOffset = 0;
+  @override
+  void initState() {
+    super.initState();
+    _load(0);
+  }
+
+  @override
+  void dispose() {
+    _token?.cancel();
+    _search.dispose();
+    _horizontal.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load(int offset) async {
+    _token?.cancel();
+    final token = CancelToken();
+    _token = token;
+    setState(() {
+      _page = null;
+      _error = null;
+      _loading = true;
+      _requestedOffset = offset;
+    });
+    try {
+      final page = RequirementMatrixPage.fromJson(
+        await _repo.request(
+          '${TraceabilityRepository.base}/matrix',
+          widget.projectId,
+          token,
+          query: {
+            'offset': offset,
+            'limit': 30,
+            if (_term.isNotEmpty) 'search': _term,
+            if (_source != null) 'sourceKind': _source,
+          },
+        ),
+      );
+      if (!mounted || !identical(_token, token) || token.isCancelled) return;
+      if (page.projectId != widget.projectId || page.offset != offset) {
+        throw const FormatException('Unexpected matrix scope');
+      }
+      setState(() {
+        _page = page;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted || !identical(_token, token) || token.isCancelled) return;
+      setState(() {
+        _error = e is TraceabilityFailure
+            ? e.message
+            : 'Unable to load traceability matrix.';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _open(RequirementMatrixRow row) async {
+    await widget.onOpen(row);
+    if (mounted) await _load(_requestedOffset);
+  }
+
+  String _count(int? n) => n?.toString() ?? 'Not available';
+  String _percent(num? n) => n == null ? 'Not available' : '$n%';
+  String _state(String state) => switch (state) {
+    'available' => 'Available',
+    'partial' => 'Partial data',
+    'restricted' => 'Restricted access',
+    'unavailable' => 'Unavailable',
+    'noCases' => 'No test cases',
+    'needsReview' => 'Needs review',
+    'reportedFailed' => 'Reported failures',
+    'blocked' => 'Blocked',
+    'unknown' => 'Unknown outcome',
+    'incomplete' => 'Incomplete',
+    'allReportedPassed' => 'All reported passed',
+    'notEvaluated' => 'Current delivery not evaluated',
+    _ => state,
+  };
+  Widget _cell(List<String> lines, {double width = 190}) => SizedBox(
+    width: width,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < lines.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                lines[i],
+                style: i == 0
+                    ? const TextStyle(fontWeight: FontWeight.w600)
+                    : null,
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+  DataRow _row(RequirementMatrixRow r) {
+    final j = r.jira, g = r.github, t = r.testing, d = r.latestRecordedDecision;
+    return DataRow(
+      cells: [
+        DataCell(
+          _cell([
+            r.requirement,
+            r.sourceTitle,
+            'Version ${r.sourceVersion}',
+          ], width: 280),
+          onTap: () => _open(r),
+        ),
+        DataCell(
+          _cell([
+            _state(j.state),
+            'Linked work: ${_count(j.linkedWorkItems)}',
+            'Done: ${_count(j.doneWorkItems)}',
+            'Open: ${_count(j.openWorkItems)}',
+            'Unknown status: ${_count(j.unknownWorkItemStatus)}',
+            'Unclassified: ${_count(j.unclassifiedIssues)}',
+            'Evidence needs review: ${_count(j.needsReviewLinks)}',
+          ]),
+          onTap: () => _open(r),
+        ),
+        DataCell(
+          _cell([
+            _state(g.state),
+            'Confirmed commits: ${g.canReadActivity ? _count(g.confirmedCommits) : 'Restricted'}',
+            'Confirmed PRs: ${g.canReadActivity ? _count(g.confirmedPullRequests) : 'Restricted'}',
+            'Confirmed files: ${g.canReadCode ? _count(g.confirmedFiles) : 'Restricted'}',
+            'Evidence needs review: ${_count(g.needsReviewLinks)}',
+          ]),
+          onTap: () => _open(r),
+        ),
+        DataCell(
+          _cell([
+            _state(t.state),
+            'Manual reported evidence',
+            'Current cases: ${t.currentCases}',
+            'Executed: ${t.executedCases} (${_percent(t.executionCoveragePercent)})',
+            'Reported passed: ${t.reportedPassed} (${_percent(t.reportedPassCoveragePercent)})',
+            'Failed: ${t.reportedFailed} · Blocked: ${t.blocked}',
+            'Not executed: ${t.notExecuted} · Unknown: ${t.unknownOutcome}',
+            'Prior revision cases: ${t.priorRevisionCases}',
+          ], width: 240),
+          onTap: () => _open(r),
+        ),
+        DataCell(
+          _cell([
+            _state(j.state),
+            'Linked defects: ${_count(j.linkedDefects)}',
+            'Open: ${_count(j.openDefects)}',
+            'Closed in Jira: ${_count(j.closedInJiraDefects)}',
+            'Unknown status: ${_count(j.unknownDefectStatus)}',
+            'Closed ≠ verified fixed',
+          ]),
+          onTap: () => _open(r),
+        ),
+        DataCell(
+          _cell([
+            _state(r.deliveryEvaluationState),
+            if (r.deliveryEvaluationState != 'restricted') ...[
+              if (d == null)
+                'No recorded decision'
+              else ...[
+                'Previously recorded: ${d.decision}',
+                'Version ${d.sourceVersion}',
+                d.matchesCurrentRequirementRevision
+                    ? 'Same requirement revision'
+                    : 'Earlier requirement revision',
+                'Not confirmation of current delivery',
+              ],
+              'Open requirement for current evaluation',
+            ],
+          ], width: 240),
+          onTap: () => _open(r),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final page = _page;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            children: [
+              TextField(
+                controller: _search,
+                maxLength: 200,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  labelText: 'Search requirements',
+                  counterText: '',
+                  suffixIcon: IconButton(
+                    tooltip: 'Search',
+                    icon: const Icon(Icons.search),
+                    onPressed: () {
+                      _term = _search.text.trim();
+                      _load(0);
+                    },
+                  ),
+                ),
+                onSubmitted: (v) {
+                  _term = v.trim();
+                  _load(0);
+                },
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _source ?? '',
+                      decoration: const InputDecoration(labelText: 'Source'),
+                      isExpanded: true,
+                      items: const [
+                        DropdownMenuItem(value: '', child: Text('All sources')),
+                        DropdownMenuItem(
+                          value: 'Requirements',
+                          child: Text('Requirements'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'MeetingNotes',
+                          child: Text('Meeting notes'),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        _source = v == '' ? null : v;
+                        _load(0);
+                      },
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Refresh matrix',
+                    onPressed: _loading ? null : () => _load(_requestedOffset),
+                    icon: const Icon(Icons.refresh),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Evidence counts reflect visible data. Recorded decisions are historical, not current delivery evaluations.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : _error != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(_error!),
+                        TextButton(
+                          onPressed: () => _load(_requestedOffset),
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : page == null || page.items.isEmpty
+              ? const Center(child: Text('No visible requirements.'))
+              : Scrollbar(
+                  controller: _horizontal,
+                  thumbVisibility: true,
+                  child: SingleChildScrollView(
+                    controller: _horizontal,
+                    scrollDirection: Axis.horizontal,
+                    child: SingleChildScrollView(
+                      child: DataTable(
+                        columnSpacing: 20,
+                        dataRowMinHeight: 100,
+                        dataRowMaxHeight: double.infinity,
+                        columns: const [
+                          DataColumn(label: Text('Requirement')),
+                          DataColumn(label: Text('Jira tasks')),
+                          DataColumn(label: Text('GitHub evidence')),
+                          DataColumn(label: Text('Testing coverage')),
+                          DataColumn(label: Text('Defects')),
+                          DataColumn(label: Text('Recorded delivery decision')),
+                        ],
+                        rows: page.items.map(_row).toList(),
+                      ),
+                    ),
+                  ),
+                ),
+        ),
+        if (page != null)
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Column(
+              children: [
+                Text(
+                  'Calculated at ${page.calculatedAtUtc.toUtc().toIso8601String()} (UTC)',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      tooltip: 'Previous page',
+                      onPressed: page.offset == 0
+                          ? null
+                          : () => _load(
+                              (page.offset - page.limit)
+                                  .clamp(0, page.offset)
+                                  .toInt(),
+                            ),
+                      icon: const Icon(Icons.chevron_left),
+                    ),
+                    Flexible(
+                      child: Text(
+                        page.items.isEmpty
+                            ? '${page.total} visible requirements'
+                            : '${page.offset + 1}–${page.offset + page.items.length} of ${page.total}',
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Next page',
+                      onPressed: page.nextOffset == null
+                          ? null
+                          : () => _load(page.nextOffset!),
+                      icon: const Icon(Icons.chevron_right),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
