@@ -6,10 +6,12 @@ import '../data/traceability_repository.dart';
 class RequirementMatrixView extends StatefulWidget {
   final String projectId;
   final Future<void> Function(RequirementMatrixRow) onOpen;
+  final Future<void> Function(RequirementMatrixRow)? onGraph;
   const RequirementMatrixView({
     super.key,
     required this.projectId,
     required this.onOpen,
+    this.onGraph,
   });
   @override
   State<RequirementMatrixView> createState() => _RequirementMatrixViewState();
@@ -131,11 +133,23 @@ class _RequirementMatrixViewState extends State<RequirementMatrixView> {
     return DataRow(
       cells: [
         DataCell(
-          _cell([
-            r.requirement,
-            r.sourceTitle,
-            'Version ${r.sourceVersion}',
-          ], width: 280),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _cell([
+                r.requirement,
+                r.sourceTitle,
+                'Version ${r.sourceVersion}',
+              ], width: 280),
+              if (widget.onGraph != null)
+                TextButton.icon(
+                  onPressed: () => widget.onGraph!(r),
+                  icon: const Icon(Icons.account_tree_outlined),
+                  label: const Text('View traceability graph'),
+                ),
+            ],
+          ),
           onTap: () => _open(r),
         ),
         DataCell(

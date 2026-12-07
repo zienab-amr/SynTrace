@@ -1,3 +1,4 @@
+import 'requirement_graph_screen.dart';
 import 'requirement_matrix_view.dart';
 import 'delivery_review_screen.dart';
 import 'testing_evidence_screen.dart';
@@ -27,6 +28,14 @@ class _Catalog extends StatelessWidget {
   @override
   Widget build(BuildContext context) => RequirementMatrixView(
     projectId: projectId,
+    onGraph: (row) => Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => RequirementGraphScreen(
+          projectId: projectId,
+          requirementId: row.requirementId,
+        ),
+      ),
+    ),
     onOpen: (row) => Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) =>
@@ -242,6 +251,18 @@ class _RequirementDetailState extends State<_RequirementDetail> {
                     ),
                   ),
                 ),
+              ListTile(
+                title: const Text('View traceability graph'),
+                leading: const Icon(Icons.account_tree_outlined),
+                onTap: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) => RequirementGraphScreen(
+                      projectId: widget.projectId,
+                      requirementId: widget.id,
+                    ),
+                  ),
+                ),
+              ),
               ListTile(
                 title: const Text('Testing & defects'),
                 trailing: const Icon(Icons.chevron_right),
