@@ -103,6 +103,12 @@ void main() {
     'persisted': false,
     'state': 'readyForConfirmation',
     'confirmationAvailable': true,
+    'explicitConfirmationText': null,
+    'reviewedActions': [
+      {'operation': 'create'},
+    ],
+    'totalActionsIncludingSubtasks': 1,
+    'deleteSubtasks': false,
     'requiresExplicitBulkOrDestructiveConfirmation': false,
     'reviewToken': 'token',
     'reviewExpiresAtUtc': '2026-12-07T10:05:00Z',

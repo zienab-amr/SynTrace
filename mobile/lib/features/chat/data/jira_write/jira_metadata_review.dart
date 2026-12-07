@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 class JiraMetadataOption {
   const JiraMetadataOption({
     required this.id,
@@ -93,6 +95,18 @@ class JiraActionMetadata {
     ),
   );
 
+  String? get targetSummary {
+    final value = data['targetSummary'];
+
+    return value is String && value.trim().isNotEmpty ? value : null;
+  }
+
+  DateTime? get targetUpdatedAt {
+    final value = data['targetUpdatedAt'];
+
+    return value is String ? DateTime.tryParse(value)?.toUtc() : null;
+  }
+
   String? selected(String key) => data[key] as String?;
 
   int? get nextAssigneeStartAt => data['nextAssigneeStartAt'] as int?;
@@ -110,6 +124,9 @@ class JiraMetadataReview {
     required this.confirmationAvailable,
     required this.requiresElevatedConfirmation,
     this.reviewToken,
+    this.explicitConfirmationText,
+    required this.reviewedActions,
+    required this.totalActionsIncludingSubtasks,
     this.reviewExpiresAtUtc,
   });
 
@@ -121,6 +138,9 @@ class JiraMetadataReview {
   final bool confirmationAvailable;
   final bool requiresElevatedConfirmation;
   final String? reviewToken;
+  final String? explicitConfirmationText;
+  final List<dynamic> reviewedActions;
+  final int totalActionsIncludingSubtasks;
   final DateTime? reviewExpiresAtUtc;
 
   factory JiraMetadataReview.fromJson(
@@ -178,6 +198,36 @@ class JiraMetadataReview {
     final elevated =
         json['requiresExplicitBulkOrDestructiveConfirmation'] as bool;
 
+    final explicitText = json['explicitConfirmationText'];
+    final reviewedActions = json['reviewedActions'];
+    final total = json['totalActionsIncludingSubtasks'];
+
+    final expectedTotal = expectedActions.fold<int>(
+      0,
+      (count, action) =>
+          count +
+          1 +
+          (action is Map && action['subtasks'] is List
+              ? (action['subtasks'] as List).length
+              : 0),
+    );
+
+    if (reviewedActions is! List ||
+        !_sameJson(reviewedActions, expectedActions) ||
+        total != expectedTotal ||
+        total is! int ||
+        total < 1 ||
+        total > 20 ||
+        json['deleteSubtasks'] != false ||
+        (explicitText != null &&
+            (explicitText is! String ||
+                explicitText.trim().isEmpty ||
+                explicitText.length > 255)) ||
+        (available && elevated && explicitText == null) ||
+        ((!available || !elevated) && explicitText != null)) {
+      throw const FormatException('Invalid reviewed Jira operations.');
+    }
+
     final token = json['reviewToken'] as String?;
 
     final expires = DateTime.tryParse(
@@ -193,8 +243,7 @@ class JiraMetadataReview {
     if (elevated != expectedElevated ||
         (json['state'] == 'readyForConfirmation') == hasBlockers ||
         (available &&
-            (elevated ||
-                hasBlockers ||
+            (hasBlockers ||
                 token == null ||
                 token.trim().isEmpty ||
                 token.length > 4096 ||
@@ -212,15 +261,48 @@ class JiraMetadataReview {
       confirmationAvailable: available,
       requiresElevatedConfirmation: elevated,
       reviewToken: token,
+      explicitConfirmationText: explicitText as String?,
+      reviewedActions: List.unmodifiable(reviewedActions),
+      totalActionsIncludingSubtasks: total,
       reviewExpiresAtUtc: expires,
     );
   }
 
   bool canConfirmAt(DateTime now) =>
       confirmationAvailable &&
-      !requiresElevatedConfirmation &&
       state == 'readyForConfirmation' &&
       reviewToken != null &&
       reviewExpiresAtUtc?.isAfter(now.toUtc()) == true &&
       actions.every((action) => action.blockers.isEmpty);
+}
+
+bool _sameJson(Object? first, Object? second) {
+  if (first is Map && second is Map) {
+    return first.length == second.length &&
+        first.keys.every(
+          (key) =>
+              second.containsKey(key) && _sameJson(first[key], second[key]),
+        );
+  }
+
+  if (first is List && second is List) {
+    return listEquals(
+      first.map(_JsonValue.new).toList(),
+      second.map(_JsonValue.new).toList(),
+    );
+  }
+
+  return first == second;
+}
+
+class _JsonValue {
+  const _JsonValue(this.value);
+  final Object? value;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _JsonValue && _sameJson(value, other.value);
+
+  @override
+  int get hashCode => 0;
 }

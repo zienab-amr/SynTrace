@@ -1,3 +1,4 @@
+import 'jira_execution_management_panel.dart';
 import '../../data/jira_write/jira_confirmed_preview.dart';
 import 'jira_metadata_review_screen.dart';
 import 'dart:async';
@@ -362,11 +363,20 @@ class _JiraPersistentPreviewPanelState
                   ),
                   Text('Revision ${_confirmed!.revision}'),
                   Text('Reviewed revision ${_confirmed!.reviewedRevision}'),
-                  const Text('Not executed. No Jira changes have been made.'),
+                  const Text(
+                    'Confirmation alone does not execute Jira changes.',
+                  ),
                 ],
               ),
             ),
           ),
+          JiraExecutionManagementPanel(
+            key: ValueKey('${_draft.id}-${_confirmed!.revision}'),
+            previewId: _draft.id,
+            receipt: _confirmed!,
+            request: widget.request,
+          ),
+          const SizedBox(height: 12),
           OutlinedButton(
             onPressed: widget.onClosed,
             child: const Text('Close receipt'),

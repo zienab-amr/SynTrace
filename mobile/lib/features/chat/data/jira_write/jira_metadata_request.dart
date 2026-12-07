@@ -77,6 +77,7 @@ class JiraConfirmationRequest {
     required this.metadata,
     required this.reviewToken,
     required this.confirmed,
+    this.explicitConfirmationText,
   }) {
     if (!confirmed || reviewToken.trim().isEmpty || reviewToken.length > 4096) {
       throw const FormatException('Explicit review confirmation is required.');
@@ -86,10 +87,13 @@ class JiraConfirmationRequest {
   final JiraMetadataRequest metadata;
   final String reviewToken;
   final bool confirmed;
+  final String? explicitConfirmationText;
 
   Map<String, dynamic> toJson() => {
     ...metadata.toJson(),
     'reviewToken': reviewToken,
     'confirmed': confirmed,
+    if (explicitConfirmationText != null)
+      'explicitConfirmationText': explicitConfirmationText,
   };
 }

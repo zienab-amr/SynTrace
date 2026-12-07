@@ -1,3 +1,5 @@
+import 'jira_execution_ledger.dart';
+import 'jira_prepared_execution.dart';
 import 'jira_metadata_request.dart';
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
@@ -57,6 +59,92 @@ class JiraWriteRepository {
     }
 
     return result;
+  }
+
+  Future<JiraExecutionLedger> stageExecution({
+    required String previewId,
+    required int confirmedRevision,
+    required JiraWriteRequest request,
+    required CancelToken token,
+  }) async {
+    if (confirmedRevision < 2 || confirmedRevision > 21) {
+      throw const FormatException('A valid confirmed revision is required.');
+    }
+
+    final response = await _persistentRequest(
+      previewId: previewId,
+      request: request,
+      token: token,
+      method: 'POST',
+      suffix: '/execution/stage',
+      body: {'expectedRevision': confirmedRevision},
+    );
+
+    final ledger = JiraExecutionLedger.fromJson(
+      response,
+      expectedPreviewId: previewId,
+      expectedProjectId: request.projectId,
+      expectedRevision: confirmedRevision,
+    );
+
+    if (!ledger.isStaged) {
+      throw const FormatException('Execution staging was not confirmed.');
+    }
+
+    return ledger;
+  }
+
+  Future<JiraExecutionLedger> readExecution({
+    required String previewId,
+    required int confirmedRevision,
+    required JiraWriteRequest request,
+    required CancelToken token,
+  }) async {
+    if (confirmedRevision < 2 || confirmedRevision > 21) {
+      throw const FormatException('A valid confirmed revision is required.');
+    }
+
+    final response = await _persistentRequest(
+      previewId: previewId,
+      request: request,
+      token: token,
+      method: 'GET',
+      suffix: '/execution',
+    );
+
+    return JiraExecutionLedger.fromJson(
+      response,
+      expectedPreviewId: previewId,
+      expectedProjectId: request.projectId,
+      expectedRevision: confirmedRevision,
+    );
+  }
+
+  Future<JiraPreparedExecution> prepareExecution({
+    required String previewId,
+    required int confirmedRevision,
+    required JiraWriteRequest request,
+    required CancelToken token,
+  }) async {
+    if (confirmedRevision < 2 || confirmedRevision > 21) {
+      throw const FormatException('A valid confirmed revision is required.');
+    }
+
+    final response = await _persistentRequest(
+      previewId: previewId,
+      request: request,
+      token: token,
+      method: 'POST',
+      suffix: '/execution/prepare',
+      body: {'expectedRevision': confirmedRevision},
+    );
+
+    return JiraPreparedExecution.fromJson(
+      response,
+      expectedPreviewId: previewId,
+      expectedProjectId: request.projectId,
+      expectedRevision: confirmedRevision,
+    );
   }
 
   Future<Map<String, dynamic>> resolveMetadata({
@@ -246,6 +334,24 @@ class JiraWriteRepository {
         result['projectId'] != request.projectId ||
         result['previewId'] != previewId) {
       throw const FormatException('Unexpected preview scope.');
+    }
+
+    if (suffix == '/execution' || suffix == '/execution/stage') {
+      // Typed ledger parsing validates every step and aggregate outcome.
+      return result;
+    }
+
+    if (suffix == '/execution/prepare') {
+      if (result['state'] != 'prepared' ||
+          result['revision'] != body?['expectedRevision'] ||
+          result['executed'] != false ||
+          result['executionState'] != 'notStarted') {
+        throw const FormatException(
+          'Unexpected execution preparation response.',
+        );
+      }
+
+      return result;
     }
 
     if (suffix == '/metadata') {

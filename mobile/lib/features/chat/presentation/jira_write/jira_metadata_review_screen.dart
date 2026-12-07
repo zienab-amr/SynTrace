@@ -1,3 +1,4 @@
+import 'jira_explicit_confirmation_dialog.dart';
 import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -236,25 +237,47 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
     if (!_canConfirm) return;
     final review = _review!;
     final reviewedRequest = _reviewedRequest!;
-    final accepted = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Save explicit confirmation?'),
-        content: const Text(
-          'Confirm the exact reviewed proposal and Jira selections. This saves a confirmation only; it does not execute Jira changes.',
+    String? explicitText;
+    bool? accepted;
+
+    if (review.requiresElevatedConfirmation) {
+      explicitText = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => JiraExplicitConfirmationDialog(
+          review: review,
+          isAllowed: () =>
+              mounted &&
+              _canConfirm &&
+              identical(review, _review) &&
+              identical(reviewedRequest, _reviewedRequest),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
+      );
+
+      accepted =
+          explicitText != null &&
+          explicitText == review.explicitConfirmationText;
+    } else {
+      accepted = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Save explicit confirmation?'),
+          content: const Text(
+            'Confirm the exact reviewed proposal and Jira selections. This saves a confirmation only; it does not execute Jira changes.',
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Save confirmation'),
-          ),
-        ],
-      ),
-    );
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Save confirmation'),
+            ),
+          ],
+        ),
+      );
+    }
     if (!mounted ||
         accepted != true ||
         !_canConfirm ||
@@ -276,6 +299,7 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
           metadata: reviewedRequest,
           reviewToken: review.reviewToken!,
           confirmed: true,
+          explicitConfirmationText: explicitText,
         ),
         request: widget.request,
         token: token,
@@ -377,6 +401,10 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
               '${action.index + 1}. ${action.operation.toUpperCase()} ${action.issueKey ?? ''}',
               style: Theme.of(context).textTheme.titleMedium,
             ),
+            if (action.targetSummary != null)
+              SelectableText(action.targetSummary!),
+            if (action.targetUpdatedAt != null)
+              Text('Target updated: ${action.targetUpdatedAt!.toLocal()}'),
             if (action.operation == 'create') ...[
               _picker(action, 'issueTypes', 'issueTypeId', 'Issue type'),
               if (action.options('subtaskTypes').isNotEmpty ||
@@ -459,7 +487,15 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
                   Icons.warning_amber,
                   color: Theme.of(context).colorScheme.error,
                 ),
-                title: Text('${blocker['code']}'),
+                title: Text(switch (blocker['code']) {
+                  'deleteSubtasksUnverified' =>
+                    'Unable to verify whether the issue has subtasks.',
+                  'deleteHasSubtasks' =>
+                    'This issue has subtasks. Automatic subtask deletion is disabled.',
+                  'conflictingDeleteTarget' =>
+                    'Another proposed operation conflicts with this deletion.',
+                  _ => '${blocker['code']}',
+                }),
                 subtitle: Text(
                   [
                     blocker['field'],
@@ -527,7 +563,7 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
                       ),
                     if (_review?.requiresElevatedConfirmation == true)
                       const Text(
-                        'Bulk and destructive confirmation is not available.',
+                        'Bulk or destructive operations require a separate typed confirmation.',
                       ),
                     if (_review?.reviewExpiresAtUtc != null)
                       Text(
