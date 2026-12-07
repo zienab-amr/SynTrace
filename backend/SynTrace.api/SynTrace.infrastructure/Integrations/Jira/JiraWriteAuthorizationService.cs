@@ -129,7 +129,7 @@ public sealed class JiraWriteAuthorizationService(SynTraceDbContext db, Employee
     }
 
     internal async Task<JiraWriteAuthority> ResolveLocalAsync(string companyId, string employeeId,
-        string projectId, JiraWriteTargetRequest[] requested, CancellationToken ct)
+        string projectId, JiraWriteTargetRequest[] requested, CancellationToken ct, bool resolveTargets = true)
     {
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("A transaction is required for the Jira authorization fence.");
@@ -163,6 +163,10 @@ public sealed class JiraWriteAuthorizationService(SynTraceDbContext db, Employee
         foreach (var a in requested)
         {
             if (a.Operation == "create") { targets.Add(new(a.Operation, null, null)); continue; }
+            // Historical ledger access checks the original project, actor and
+            // grants without requiring a previously deleted issue to exist.
+            // This path never authorizes an external mutation.
+            if (!resolveTargets) { targets.Add(new(a.Operation, a.IssueKey, null)); continue; }
             var issue = await db.JiraIssues.IgnoreQueryFilters().AsNoTracking().Where(i =>
                 i.CompanyId == companyId && i.ProjectExternalId == project.ExternalId && i.Key == a.IssueKey)
                 .Select(i => new { i.Key, i.ExternalId }).SingleOrDefaultAsync(ct);

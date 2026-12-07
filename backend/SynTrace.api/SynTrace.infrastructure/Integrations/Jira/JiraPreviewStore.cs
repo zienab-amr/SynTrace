@@ -65,6 +65,31 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             throw new RequestFailureException(409, "Jira authorization changed. Start a new preview.");
     }
 
+    private async Task RecheckHistoricalLocalAsync(JiraWriteAuthority scope, CancellationToken ct)
+    {
+        var current = await authorization.ResolveLocalAsync(scope.CompanyId, scope.EmployeeId,
+            scope.ProjectId, Selections(scope), ct, resolveTargets: false);
+        if ((scope with { Targets = current.Targets }) != current)
+            throw new RequestFailureException(409, "Jira authorization changed. Historical results are restricted.");
+    }
+
+    private static JiraWriteAuthority StepScope(JiraMutationPlan plan, JiraMutationStep step)
+    {
+        var operation = step.Operation == "createSubtask" ? "create" : step.Operation;
+        var target = plan.Authority.Targets.FirstOrDefault(t => t.Operation == operation &&
+            t.IssueKey == step.TargetIssueKey)
+            ?? throw new RequestFailureException(409, "Stored Jira step target changed.");
+        return plan.Authority with { Targets = new[] { target } };
+    }
+
+    private async Task RecheckStepLocalAsync(JiraMutationPlan plan, int index, CancellationToken ct)
+    {
+        // Still require ALL original plan grants, including bulk permission,
+        // and the same project/actor/revision. Only target existence is narrowed.
+        await RecheckHistoricalLocalAsync(plan.Authority, ct);
+        await RecheckLocalAsync(StepScope(plan, plan.Steps[index]), ct);
+    }
+
     public async Task<object> CreateAsync(string company, string employee, JiraPreviewRequest input, CancellationToken ct)
     {
         var generated = await gateway.PreviewAsync(company, employee, input, ct);
@@ -307,6 +332,61 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         return plan;
     }
 
+    // The immutable confirmed plan retains its original fingerprint even when
+    // a prior successful step changes Jira metadata or deletes an issue.
+    // Each not-yet-sent step still needs its own exact, fresh review match.
+    private async Task<JiraMutationPlan> BuildExecutionStepPlanAsync(string company, string employee,
+        Guid id, int revision, int stepIndex, CancellationToken ct)
+    {
+        var row = await LatestAsync(company, employee, id, ct);
+        if (row.Status != "confirmed" || row.Revision != revision || row.ExpiresAtUtc <= DateTime.UtcNow ||
+            row.ConfirmationJson is null)
+            throw new RequestFailureException(409, "A current confirmed Jira preview is required.");
+        var confirmation = JsonSerializer.Deserialize<StoredConfirmation>(row.ConfirmationJson, Json);
+        var actions = Plan(row);
+        var scope = Scope(row);
+        if (confirmation is null || confirmation.ResolvedActions is null ||
+            confirmation.ReviewedRevision != revision - 1 ||
+            confirmation.ContractVersion != (RequiresElevatedConfirmation(actions) ? 3 : 2) ||
+            !string.Equals(confirmation.ExplicitConfirmationText, ExplicitConfirmationText(actions), StringComparison.Ordinal))
+            throw new RequestFailureException(409, "Stored Jira confirmation is unavailable.");
+        var draft = await db.Set<JiraWritePreviewRevision>().AsNoTracking().SingleOrDefaultAsync(x =>
+            x.PreviewId == id && x.Revision == confirmation.ReviewedRevision &&
+            x.CompanyId == company && x.EmployeeId == employee, ct);
+        if (draft is null || draft.Status != "draft" || draft.ActionsJson != row.ActionsJson ||
+            draft.ScopeJson != row.ScopeJson || draft.ExpiresAtUtc != row.ExpiresAtUtc)
+            throw new RequestFailureException(409, "Stored Jira review changed.");
+
+        var plan = JiraMutationPlanCompiler.Compile(id, revision, scope, confirmation.ReviewFingerprint,
+            actions, confirmation.ResolvedActions);
+        if (stepIndex < 0 || stepIndex >= plan.Steps.Count)
+            throw new RequestFailureException(400, "Invalid Jira execution step.");
+        var step = plan.Steps[stepIndex];
+        var targetScope = StepScope(plan, step);
+        var expected = confirmation.ResolvedActions[step.ActionIndex];
+        // Recheck the full local grant set before any provider reads.
+        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        {
+            await RecheckStepLocalAsync(plan, stepIndex, ct);
+            await tx.CommitAsync(ct);
+        }
+        await RecheckLiveAsync(targetScope, ct);
+        var resolved = await metadata.ResolveAsync(targetScope, [actions[step.ActionIndex]],
+            [new JiraPreviewActionChoice
+            {
+                ActionIndex = 0, IssueTypeId = expected.IssueType?.Id, SubtaskTypeId = expected.SubtaskType?.Id,
+                AssigneeAccountId = expected.Assignee?.Id, TransitionId = expected.Transition?.Id
+            }], ct);
+        if (resolved.Count != 1 || resolved[0].Blockers.Count != 0)
+            throw new RequestFailureException(409, "Remaining Jira action needs a new review.");
+        var current = JiraPreviewReviewToken.Build(draft, targetScope, resolved).Actions.Single()
+            with { ActionIndex = expected.ActionIndex };
+        if (JsonSerializer.Serialize(current, Json) != JsonSerializer.Serialize(expected, Json))
+            throw new RequestFailureException(409, "Remaining Jira action changed. Review it separately.");
+        await RecheckLiveAsync(targetScope, ct);
+        return plan;
+    }
+
     // Staging is a separate explicit request; /prepare remains read-only.
     // No Jira request is sent here. The existing mutation transport stays locked.
     public async Task<object> StageExecutionAsync(string company, string employee, Guid id,
@@ -364,7 +444,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
     internal async Task<ExecutionClaim> ClaimExecutionStepAsync(string company, string employee,
         Guid id, int revision, int stepIndex, CancellationToken ct)
     {
-        var plan = await BuildExecutionPlanAsync(company, employee, id, revision, ct);
+        var plan = await BuildExecutionStepPlanAsync(company, employee, id, revision, stepIndex, ct);
         if (stepIndex < 0 || stepIndex >= plan.Steps.Count)
             throw new RequestFailureException(400, "Invalid Jira execution step.");
         var step = plan.Steps[stepIndex];
@@ -376,7 +456,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         if (owner.Status != "confirmed" || owner.Revision != revision ||
             owner.ExpiresAtUtc <= DateTime.UtcNow || !SameScope(Scope(owner), plan.Authority))
             throw new RequestFailureException(409, "The confirmed Jira plan changed.");
-        await RecheckLocalAsync(plan.Authority, ct);
+        await RecheckStepLocalAsync(plan, stepIndex, ct);
 
         var rows = await ExecutionRowsAsync(owner, ct);
         if (rows.Length != plan.Steps.Count || rows.Where((r, i) =>
@@ -449,8 +529,8 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
 
         var plan = claim.Plan;
         var scope = plan.Authority;
-        var fresh = await BuildExecutionPlanAsync(scope.CompanyId, scope.EmployeeId,
-            plan.PreviewId, plan.ConfirmedRevision, ct);
+        var fresh = await BuildExecutionStepPlanAsync(scope.CompanyId, scope.EmployeeId,
+            plan.PreviewId, plan.ConfirmedRevision, claim.StepIndex, ct);
         if (fresh.PlanFingerprint != plan.PlanFingerprint ||
             claim.StepIndex < 0 || claim.StepIndex >= fresh.Steps.Count)
             throw new RequestFailureException(409, "The reviewed Jira plan changed.");
@@ -463,7 +543,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             if (owner.Status != "confirmed" || owner.Revision != plan.ConfirmedRevision ||
                 owner.ExpiresAtUtc <= DateTime.UtcNow || !SameScope(Scope(owner), scope))
                 throw new RequestFailureException(409, "The confirmed Jira plan changed.");
-            await RecheckLocalAsync(scope, ct);
+            await RecheckStepLocalAsync(fresh, claim.StepIndex, ct);
 
             var rows = await ExecutionRowsAsync(owner, ct);
             if (rows.Length != fresh.Steps.Count || rows.Where((r, i) =>
@@ -491,7 +571,8 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
                     r.StepIndex == claim.StepIndex && r.State == "claimed" &&
                     r.AttemptId == claim.AttemptId && r.PlanFingerprint == plan.PlanFingerprint &&
                     r.StepFingerprint == fingerprint)
-                .ExecuteUpdateAsync(set => set.SetProperty(r => r.State, "sending"), ct);
+                .ExecuteUpdateAsync(set => set.SetProperty(r => r.State, "sending")
+                    .SetProperty(r => r.AttemptStartedAtUtc, (DateTime?)DateTime.UtcNow), ct);
             if (affected != 1)
                 throw new RequestFailureException(409, "The Jira attempt is no longer eligible for dispatch.");
             AuthorizationAudit.StageDelta(db, scope.CompanyId, scope.EmployeeId, "JiraPreview.DispatchExecutionStep",
@@ -605,8 +686,11 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             throw new RequestFailureException(409, "Stored Jira execution plan changed.");
 
         var target = rows[stepIndex];
-        // Recheck before returning an existing result as well as before searching.
-        await RecheckLiveAsync(scope, ct);
+        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        {
+            await RecheckHistoricalLocalAsync(scope, ct);
+            await tx.CommitAsync(ct);
+        }
         if (target.State == "succeeded") return "alreadySucceeded";
         if (target.State != "unknown" || target.AttemptId is null)
             throw new RequestFailureException(409, "This Jira attempt is not ready for reconciliation.");
@@ -621,17 +705,19 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
                 string.IsNullOrWhiteSpace(rows[parentIndex].ResultIssueId)) return "manualReviewRequired";
             parentId = rows[parentIndex].ResultIssueId;
         }
+        var targetScope = StepScope(plan, step);
+        await RecheckLiveAsync(targetScope, ct);
         var observed = await jira.ObserveCreationAsync(scope, step, target, parentId, ct);
         if (observed.State != "observed") return observed.State;
 
-        await RecheckLiveAsync(scope, ct);
+        await RecheckLiveAsync(targetScope, ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var latest = await LatestAsync(company, employee, id, ct);
         if (latest.Status != "confirmed" || latest.Revision != revision ||
             latest.ConfirmationJson != owner.ConfirmationJson || latest.ActionsJson != owner.ActionsJson ||
             latest.ScopeJson != owner.ScopeJson)
             throw new RequestFailureException(409, "Stored Jira confirmation changed.");
-        await RecheckLocalAsync(scope, ct);
+        await RecheckStepLocalAsync(plan, stepIndex, ct);
         var latestRows = await ExecutionRowsAsync(latest, ct);
         if (latestRows.Length != rows.Length ||
             (step.ParentStepIndex is int pi && (latestRows[pi].State != "succeeded" ||
@@ -661,21 +747,112 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         return "reconciled";
     }
 
+    private static readonly TimeSpan RecoveryGrace = TimeSpan.FromMinutes(5);
+
+    // Explicit owner request. Never sends a mutation, and never treats a
+    // timed-out sending attempt as definitely not applied.
+    public async Task<object> RecoverExecutionAsync(string company, string employee, Guid id,
+        int stepIndex, JiraExecutionRecoveryRequest input, CancellationToken ct)
+    {
+        JiraMutationPlan? retryPlan = null;
+        if (input.RearmNotSent)
+            retryPlan = await BuildExecutionStepPlanAsync(company, employee, id, input.ExpectedRevision, stepIndex, ct);
+        string observation;
+        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        {
+            var owner = await LatestAsync(company, employee, id, ct);
+            if (owner.Status != "confirmed" || owner.Revision != input.ExpectedRevision)
+                throw new RequestFailureException(409, "A matching confirmed Jira preview is required.");
+            var scope = Scope(owner);
+            await RecheckHistoricalLocalAsync(scope, ct);
+            var rows = await ExecutionRowsAsync(owner, ct);
+            if (stepIndex < 0 || stepIndex >= rows.Length || rows[stepIndex].StepIndex != stepIndex)
+                throw new RequestFailureException(404, "Staged Jira execution step not found.");
+            var target = rows[stepIndex];
+            var now = DateTime.UtcNow;
+            if (input.RearmNotSent)
+            {
+                if (retryPlan is null || owner.ExpiresAtUtc <= now || target.State != "notSent" ||
+                    target.AttemptId is null || rows.Length != retryPlan.Steps.Count ||
+                    rows.Where((r, i) => r.StepIndex != i || r.PlanFingerprint != retryPlan.PlanFingerprint ||
+                        r.StepFingerprint != StepFingerprint(retryPlan.Steps[i])).Any() ||
+                    rows.Take(stepIndex).Any(r => r.State != "succeeded") ||
+                    rows.Skip(stepIndex + 1).Any(r => r.State != "pending" || r.AttemptId.HasValue))
+                    throw new RequestFailureException(409, "Only the next definitely unsent step may be rearmed.");
+                await RecheckStepLocalAsync(retryPlan, stepIndex, ct);
+                var changed = await db.Set<JiraExecutionStep>().Where(r => r.PreviewId == id &&
+                    r.Revision == owner.Revision && r.StepIndex == stepIndex && r.State == "notSent" &&
+                    r.AttemptId == target.AttemptId && r.PlanFingerprint == target.PlanFingerprint &&
+                    r.StepFingerprint == target.StepFingerprint)
+                    .ExecuteUpdateAsync(set => set.SetProperty(r => r.State, "pending")
+                        .SetProperty(r => r.AttemptId, (Guid?)null)
+                        .SetProperty(r => r.AttemptStartedAtUtc, (DateTime?)null)
+                        .SetProperty(r => r.CompletedAtUtc, (DateTime?)null)
+                        .SetProperty(r => r.HttpStatus, (int?)null), ct);
+                if (changed != 1) throw new RequestFailureException(409, "Jira attempt changed. Reload.");
+                observation = "rearmedNotSent";
+                AuthorizationAudit.StageDelta(db, company, employee, "JiraPreview.RearmNotSent",
+                    "JiraWritePreview", id.ToString("D"), ["notSent", "attempt:" + target.AttemptId.Value],
+                    ["pending", "revision:" + owner.Revision, "step:" + stepIndex]);
+                await db.SaveChangesAsync(ct);
+            }
+            else if (target.State is "claimed" or "sending")
+            {
+                if (target.AttemptId is null || target.AttemptStartedAtUtc is not DateTime started ||
+                    started > now.Subtract(RecoveryGrace))
+                    observation = "attemptStillActive";
+                else
+                {
+                    // A claimed step cannot have sent anything: dispatch requires
+                    // winning the claimed -> sending fence. Sending is ambiguous.
+                    var next = target.State == "claimed" ? "notSent" : "unknown";
+                    var cutoff = now.Subtract(RecoveryGrace);
+                    var changed = await db.Set<JiraExecutionStep>().Where(r => r.PreviewId == id &&
+                        r.Revision == owner.Revision && r.StepIndex == stepIndex && r.State == target.State &&
+                        r.AttemptId == target.AttemptId && r.AttemptStartedAtUtc <= cutoff &&
+                        r.PlanFingerprint == target.PlanFingerprint && r.StepFingerprint == target.StepFingerprint)
+                        .ExecuteUpdateAsync(set => set.SetProperty(r => r.State, next)
+                            .SetProperty(r => r.CompletedAtUtc, (DateTime?)now), ct);
+                    if (changed != 1) throw new RequestFailureException(409, "Jira attempt changed. Reload.");
+                    observation = next == "notSent" ? "recoveredNotSent" : "markedUnknown";
+                    AuthorizationAudit.StageDelta(db, company, employee, "JiraPreview.RecoverStaleAttempt",
+                        "JiraWritePreview", id.ToString("D"), [target.State, "attempt:" + target.AttemptId.Value],
+                        [next, "revision:" + owner.Revision, "step:" + stepIndex]);
+                    await db.SaveChangesAsync(ct);
+                }
+            }
+            else observation = target.State == "unknown" ? "reconcile" : "noChange";
+            await tx.CommitAsync(ct);
+        }
+        if (observation is "markedUnknown" or "reconcile")
+            observation = await ReconcileUnknownCreationAsync(company, employee, id,
+                input.ExpectedRevision, stepIndex, ct);
+        return new { contractVersion = 1, previewId = id, revision = input.ExpectedRevision,
+            stepIndex, observation, executionEnabled = false };
+    }
+
     public async Task<object> ReadExecutionAsync(string company, string employee, Guid id, CancellationToken ct)
     {
         var row = await LatestAsync(company, employee, id, ct);
         if (row.Status != "confirmed")
             throw new RequestFailureException(409, "A confirmed Jira preview is required.");
         var scope = Scope(row);
-        await RecheckLiveAsync(scope, ct);
+        // A successful delete may make full target validation impossible.
+        // Return a redacted historical status only after verifying the original
+        // local scope and grants; never use that fallback to execute.
+        var historicalOnly = false;
+        try { await RecheckLiveAsync(scope, ct); }
+        catch (RequestFailureException ex) when (ex.StatusCode is 403 or 404 or 409 or 503)
+        { historicalOnly = true; }
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var latest = await LatestAsync(company, employee, id, ct);
         if (latest.Revision != row.Revision || latest.Status != "confirmed")
             throw new RequestFailureException(409, "The confirmed Jira preview changed.");
-        await RecheckLocalAsync(scope, ct);
+        if (historicalOnly) await RecheckHistoricalLocalAsync(scope, ct);
+        else await RecheckLocalAsync(scope, ct);
         var rows = await ExecutionRowsAsync(latest, ct);
         await tx.CommitAsync(ct);
-        return ExecutionResponse(latest, scope, rows);
+        return ExecutionResponse(latest, scope, rows, historicalOnly);
     }
 
     private Task<JiraExecutionStep[]> ExecutionRowsAsync(JiraWritePreviewRevision owner, CancellationToken ct) =>
@@ -684,10 +861,11 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             .OrderBy(s => s.StepIndex).ToArrayAsync(ct);
 
     private static object ExecutionResponse(JiraWritePreviewRevision row, JiraWriteAuthority scope,
-        JiraExecutionStep[] steps) => new
+        JiraExecutionStep[] steps, bool historicalOnly = false) => new
     {
         contractVersion = 1, row.PreviewId, revision = row.Revision, row.ProjectId, scope.ProjectKey,
-        planFingerprint = steps.FirstOrDefault()?.PlanFingerprint,
+        planFingerprint = historicalOnly ? null : steps.FirstOrDefault()?.PlanFingerprint,
+        historicalOnly,
         state = steps.Length == 0 ? "notStaged" : "staged",
         persisted = steps.Length != 0,
         executionEnabled = false,
@@ -699,9 +877,12 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             steps.Any(s => s.State == "succeeded") ? "partiallySucceeded" : "notStarted",
         steps = steps.Select(s => new
         {
-            s.StepIndex, s.ActionIndex, s.Operation, issueKey = s.TargetIssueKey, s.ParentStepIndex,
+            s.StepIndex, s.ActionIndex, s.Operation, issueKey = historicalOnly ? null : s.TargetIssueKey, s.ParentStepIndex,
             s.State, s.CreatedAtUtc, s.AttemptStartedAtUtc, s.CompletedAtUtc,
-            s.ResultIssueKey, s.ResultCommentId, s.HttpStatus
+            recoveryEligible = (s.State is "claimed" or "sending") && s.AttemptStartedAtUtc.HasValue &&
+                s.AttemptStartedAtUtc.Value <= DateTime.UtcNow.Subtract(RecoveryGrace),
+            resultIssueKey = historicalOnly ? null : s.ResultIssueKey,
+            resultCommentId = historicalOnly ? null : s.ResultCommentId, s.HttpStatus
         })
     };
 
