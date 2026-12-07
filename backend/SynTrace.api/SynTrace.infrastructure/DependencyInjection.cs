@@ -109,6 +109,7 @@ namespace SynTrace.Infrastructure
 
             //Jira Services
             services.AddScoped<IJiraOAuthService, JiraOAuthService>();
+            services.AddScoped<JiraWriteAuthorizationService>();
             services.AddJiraIntegration(configuration);   
 
             //JWT Token Service

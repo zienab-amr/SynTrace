@@ -29,7 +29,6 @@ public sealed class JiraApiClient
     private readonly IOptions<JiraOAuthOptions> _options;
     private readonly IJiraOAuthConnectionRepository _repository;
     private readonly IDataProtector _protector;
-    private readonly Dictionary<string, JiraConnection> _cache = new();
 
     public JiraApiClient(
         SynTraceDbContext db,
@@ -98,6 +97,42 @@ public sealed class JiraApiClient
         }
     }
 
+    // Scope admission uses the provider's current resource grant, not the
+    // scopes in appsettings or an assumed capability of an old access token.
+    internal async Task<bool> HasPersonalWriteScopeAsync(string connectionId, string companyId,
+        string employeeId, string cloudId, string accountId, CancellationToken ct)
+    {
+        var connection = await GetConnectionAsync(connectionId, ct);
+        if (connection.CompanyId != companyId || connection.ConnectedByEmployeeId != employeeId ||
+            connection.CloudId != cloudId || connection.JiraAccountId != accountId ||
+            connection.JiraConnectionType != SynTrace.Domain.Enums.JiraConnectionType.Employee ||
+            string.IsNullOrWhiteSpace(connection.EncryptedAccessToken))
+            return false;
+        var token = _protector.Unprotect(connection.EncryptedAccessToken);
+        var client = _httpClientFactory.CreateClient();
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (!await _db.Companies.AnyAsync(c => c.CompanyId == companyId && c.SuspendedAtUtc == null, ct))
+                return false;
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                "https://api.atlassian.com/oauth/token/accessible-resources");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await client.SendAsync(request, ct);
+            if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
+            {
+                token = await RefreshAccessTokenAsync(connection, ct);
+                continue;
+            }
+            if (!response.IsSuccessStatusCode)
+                throw new HttpRequestException("Jira resource authorization could not be checked.", null, response.StatusCode);
+            var resources = await response.Content.ReadFromJsonAsync<List<JiraAccessibleResourceResponse>>(cancellationToken: ct);
+            return resources?.Any(r => r.Id == cloudId && r.Scopes is not null &&
+                r.Scopes.Contains("write:jira-work", StringComparer.Ordinal) &&
+                r.Scopes.Contains("read:jira-work", StringComparer.Ordinal)) == true;
+        }
+        return false;
+    }
+
     private async Task<HttpResponseMessage> SendOnceAsync(
         string cloudId, HttpMethod method, string pathAndQuery, object? body, string accessToken, CancellationToken ct)
     {
@@ -111,14 +146,11 @@ public sealed class JiraApiClient
 
     private async Task<JiraConnection> GetConnectionAsync(string connectionId, CancellationToken ct)
     {
-        if (_cache.TryGetValue(connectionId, out var cached)) return cached;
-
-        var connection = await _db.JiraConnections.AsNoTracking()
+        // Read active credentials afresh; a scoped client must not continue
+        // using a cached token after personal disconnect or reauthorization.
+        return await _db.JiraConnections.AsNoTracking()
             .SingleOrDefaultAsync(c => c.Id == connectionId && c.status, ct)
             ?? throw new InvalidOperationException("Active Jira connection was not found.");
-
-        _cache[connectionId] = connection;
-        return connection;
     }
 
     private async Task<string> RefreshAccessTokenAsync(JiraConnection connection, CancellationToken ct)

@@ -1,0 +1,34 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using SynTrace.Application.Contracts;
+using SynTrace.Application.DTOs.Requests;
+using SynTrace.Application.Exceptions;
+using SynTrace.Infrastructure.Integrations.Jira;
+
+namespace SynTrace.Api.Controllers;
+
+// Preflight only. No tokens, connection identifiers or Jira mutation endpoints
+// are exposed to the browser. Never reuse its result as execution authorization.
+[ApiController]
+[Authorize]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+[Route("api/integrations/jira/write")]
+public sealed class JiraWriteAuthorizationController(JiraWriteAuthorizationService authorization,
+    ICurrentTenant tenant, ICurrentEmployee employee) : ControllerBase
+{
+    [HttpPost("check")]
+    [RequestSizeLimit(16384)]
+    public async Task<IActionResult> Check(JiraWriteAuthorizationRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var scope = await authorization.AuthorizeAsync(tenant.CompanyId, employee.EmployeeId, request, ct);
+            return Ok(new { authorized = true, scope.ProjectId, scope.ProjectKey,
+                actions = scope.Targets.Select(t => new { t.Operation, t.IssueKey }),
+                confirmationRequired = true, executionEnabled = false });
+        }
+        catch (RequestFailureException ex) { return Problem(statusCode: ex.StatusCode, detail: ex.Message); }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 1205 or 1222)
+        { return Conflict(new { code = "jira_authorization_busy" }); }
+    }
+}

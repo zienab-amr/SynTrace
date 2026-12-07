@@ -78,25 +78,17 @@ namespace SynTrace.Infrastructure.Repositories
         string encryptedAccessToken,
         string? encryptedRefreshToken)
         {
-            var connection = await _context.JiraConnections
-                .SingleOrDefaultAsync(c => c.Id == connectionId);
-
-            if (connection is null)
-            {
-                throw new InvalidOperationException(
-                    "Jira connection was not found.");
-            }
-
-            connection.EncryptedAccessToken = encryptedAccessToken;
-
-            if (!string.IsNullOrWhiteSpace(encryptedRefreshToken))
-            {
-                connection.EncryptedRefreshToken = encryptedRefreshToken;
-            }
-
-            connection.UpdatedAt = DateTime.UtcNow;
-
-            await _context.SaveChangesAsync();
+            // Never repopulate a disconnected personal/company credential if
+            // a refresh response races with a disconnect.
+            var now = DateTime.UtcNow;
+            var changed = await _context.JiraConnections.Where(c => c.Id == connectionId && c.status &&
+                    c.EncryptedAccessToken != string.Empty)
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.EncryptedAccessToken, encryptedAccessToken)
+                    .SetProperty(c => c.EncryptedRefreshToken,
+                        c => encryptedRefreshToken == null || encryptedRefreshToken == "" ? c.EncryptedRefreshToken : encryptedRefreshToken)
+                    .SetProperty(c => c.UpdatedAt, now));
+            if (changed != 1)
+                throw new InvalidOperationException("Active Jira connection was not found.");
         }
     }
 }
