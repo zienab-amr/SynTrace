@@ -50,6 +50,12 @@ public sealed class JiraWriteAuthorizationController(JiraWriteAuthorizationServi
         [FromServices] JiraPreviewStore store, CancellationToken ct) =>
         PreviewResult(() => store.ConfirmAsync(tenant.CompanyId, employee.EmployeeId, previewId, request, ct));
 
+    [HttpPost("preview/{previewId:guid}/execution/prepare")]
+    [RequestSizeLimit(4096)]
+    public Task<IActionResult> PrepareExecution(Guid previewId, JiraExecutionPrepareRequest request,
+        [FromServices] JiraPreviewStore store, CancellationToken ct) =>
+        PreviewResult(() => store.PrepareExecutionAsync(tenant.CompanyId, employee.EmployeeId, previewId, request, ct));
+
     [HttpPost("preview/{previewId:guid}/discard")]
     [RequestSizeLimit(4096)]
     public async Task<IActionResult> DiscardPreview(Guid previewId, DiscardJiraPreviewRequest request,

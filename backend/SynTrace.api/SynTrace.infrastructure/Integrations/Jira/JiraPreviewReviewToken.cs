@@ -15,7 +15,8 @@ public sealed class JiraPreviewReviewToken(IDataProtectionProvider provider)
 
     internal sealed record ResolvedAction(int ActionIndex, string Operation, string? IssueKey,
         JiraMetadataChoice? IssueType, JiraMetadataChoice? SubtaskType, JiraMetadataChoice? Assignee,
-        JiraMetadataChoice? Transition, JiraMetadataField[] Fields, JiraMetadataField[] SubtaskFields);
+        JiraMetadataChoice? Transition, JiraMetadataField[] Fields, JiraMetadataField[] SubtaskFields,
+        string? TargetUpdatedAt, string? TargetSummary);
 
     internal sealed record Review(string Fingerprint, ResolvedAction[] Actions);
 
@@ -30,13 +31,14 @@ public sealed class JiraPreviewReviewToken(IDataProtectionProvider provider)
             Selected(a.SubtaskTypes, a.SubtaskTypeId), Selected(a.Assignees, a.AssigneeAccountId),
             Selected(a.Transitions, a.TransitionId),
             a.Fields.OrderBy(f => f.Key, StringComparer.Ordinal).ToArray(),
-            a.SubtaskFields.OrderBy(f => f.Key, StringComparer.Ordinal).ToArray())).ToArray();
+            a.SubtaskFields.OrderBy(f => f.Key, StringComparer.Ordinal).ToArray(),
+            a.TargetUpdatedAt, a.TargetSummary)).ToArray();
 
         // Include the exact stored action JSON, tenant/employee/project and
         // provider identity, current authorization revision, and resolved values.
         var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
-            Version = 1, row.PreviewId, row.Revision, row.CompanyId, row.EmployeeId, row.ProjectId,
+            Version = 2, row.PreviewId, row.Revision, row.CompanyId, row.EmployeeId, row.ProjectId,
             row.ExpiresAtUtc, row.ActionsJson, Scope = scope, Actions = actions
         })));
         return new(hash, actions);

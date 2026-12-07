@@ -199,7 +199,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             ActionsJson = latest.ActionsJson, CreatedAtUtc = DateTime.UtcNow, ExpiresAtUtc = latest.ExpiresAtUtc,
             ConfirmationJson = JsonSerializer.Serialize(new
             {
-                contractVersion = 1, reviewedRevision = latest.Revision,
+                contractVersion = 2, reviewedRevision = latest.Revision,
                 reviewFingerprint = review.Fingerprint, resolvedActions = review.Actions
             }, Json)
         };
@@ -207,6 +207,76 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             ["confirmed", "revision:" + confirmed.Revision], ct);
         await tx.CommitAsync(ct);
         return ConfirmationResponse(confirmed, scope);
+    }
+
+    private sealed record StoredConfirmation(int ContractVersion, int ReviewedRevision, string ReviewFingerprint,
+        JiraPreviewReviewToken.ResolvedAction[] ResolvedActions);
+
+    // Read-only execution preflight. A future durable execution ledger must claim
+    // the confirmed plan before any external mutation is allowed.
+    public async Task<object> PrepareExecutionAsync(string company, string employee, Guid id,
+        JiraExecutionPrepareRequest input, CancellationToken ct)
+    {
+        var plan = await BuildExecutionPlanAsync(company, employee, id, input.ExpectedRevision, ct);
+        return new
+        {
+            contractVersion = 1, previewId = id, revision = plan.ConfirmedRevision,
+            projectId = plan.Authority.ProjectId, projectKey = plan.Authority.ProjectKey,
+            state = "prepared", planFingerprint = plan.PlanFingerprint,
+            steps = plan.Steps.Select(s => new
+            {
+                s.StepIndex, s.ActionIndex, s.Operation, issueKey = s.TargetIssueKey,
+                s.ParentStepIndex
+            }),
+            executionEnabled = false, executed = false, executionState = "notStarted"
+        };
+    }
+
+    internal async Task<JiraMutationPlan> BuildExecutionPlanAsync(string company, string employee,
+        Guid id, int expectedRevision, CancellationToken ct)
+    {
+        var row = await LatestAsync(company, employee, id, ct);
+        if (row.Status != "confirmed" || row.Revision != expectedRevision || row.ExpiresAtUtc <= DateTime.UtcNow ||
+            row.ConfirmationJson is null)
+            throw new RequestFailureException(409, "A current confirmed Jira preview is required.");
+        var confirmation = JsonSerializer.Deserialize<StoredConfirmation>(row.ConfirmationJson, Json);
+        if (confirmation is null || confirmation.ContractVersion != 2 ||
+            confirmation.ReviewedRevision != row.Revision - 1 || confirmation.ResolvedActions is null)
+            throw new RequestFailureException(409, "This preview must be reviewed and confirmed again.");
+        var scope = Scope(row);
+        var actions = Plan(row);
+        if (RequiresElevatedConfirmation(actions))
+            throw new RequestFailureException(409, "Bulk and destructive execution is not enabled.");
+        var draft = await db.Set<JiraWritePreviewRevision>().AsNoTracking().SingleOrDefaultAsync(x =>
+            x.PreviewId == id && x.Revision == confirmation.ReviewedRevision &&
+            x.CompanyId == company && x.EmployeeId == employee, ct);
+        if (draft is null || draft.Status != "draft" || draft.ActionsJson != row.ActionsJson ||
+            draft.ScopeJson != row.ScopeJson || draft.ExpiresAtUtc != row.ExpiresAtUtc)
+            throw new RequestFailureException(409, "The confirmed draft does not match its reviewed revision.");
+        var choices = confirmation.ResolvedActions.Select(a => new JiraPreviewActionChoice
+        {
+            ActionIndex = a.ActionIndex, IssueTypeId = a.IssueType?.Id, SubtaskTypeId = a.SubtaskType?.Id,
+            AssigneeAccountId = a.Assignee?.Id, TransitionId = a.Transition?.Id
+        }).ToArray();
+
+        await RecheckLiveAsync(scope, ct);
+        var resolved = await metadata.ResolveAsync(scope, actions, choices, ct);
+        if (resolved.Any(a => a.Blockers.Count != 0))
+            throw new RequestFailureException(409, "Jira metadata changed. Start a new preview.");
+        var review = JiraPreviewReviewToken.Build(draft, scope, resolved);
+        if (!JiraPreviewReviewToken.Matches(confirmation.ReviewFingerprint, review))
+            throw new RequestFailureException(409, "Reviewed Jira targets or metadata changed. Start a new preview.");
+        var plan = JiraMutationPlanCompiler.Compile(id, row.Revision, scope, review.Fingerprint, actions, review.Actions);
+        await RecheckLiveAsync(scope, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var latest = await LatestAsync(company, employee, id, ct);
+        if (latest.Status != "confirmed" || latest.Revision != row.Revision ||
+            latest.ExpiresAtUtc <= DateTime.UtcNow || latest.ConfirmationJson != row.ConfirmationJson ||
+            latest.ScopeJson != row.ScopeJson || latest.ActionsJson != row.ActionsJson)
+            throw new RequestFailureException(409, "The confirmed preview changed.");
+        await RecheckLocalAsync(scope, ct);
+        await tx.CommitAsync(ct);
+        return plan;
     }
 
     private static object ConfirmationResponse(JiraWritePreviewRevision row, JiraWriteAuthority scope) =>

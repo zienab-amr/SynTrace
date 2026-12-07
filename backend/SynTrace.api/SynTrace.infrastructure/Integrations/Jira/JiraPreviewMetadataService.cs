@@ -15,7 +15,8 @@ public sealed record JiraActionMetadata(int ActionIndex, string Operation, strin
     IReadOnlyList<JiraMetadataChoice> Assignees, IReadOnlyList<JiraMetadataChoice> Transitions,
     IReadOnlyList<JiraMetadataField> Fields, IReadOnlyList<JiraMetadataField> SubtaskFields,
     IReadOnlyList<JiraMetadataBlocker> Blockers, bool AssigneeSearchLimited,
-    string? AssigneeSearch = null, int? NextAssigneeStartAt = null);
+    string? AssigneeSearch = null, int? NextAssigneeStartAt = null,
+    string? TargetUpdatedAt = null, string? TargetSummary = null);
 
 // Only reads Jira. Metadata observations are not authorization to execute.
 // Future confirmation must resolve the same stored revision and choices again.
@@ -67,6 +68,18 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
                 int? nextSearch = null;
                 bool searchLimited = false;
                 string issuePath = "/rest/api/3/issue/" + Escape(target.IssueId ?? "");
+                string? targetUpdated = null, targetSummary = null;
+                if (operation != "create")
+                {
+                    var issue = await Read(connection, issuePath + "?fields=updated,summary,project", deadline.Token);
+                    if (Text(issue, "id") != target.IssueId || Text(issue, "key") != key ||
+                        !issue.TryGetProperty("fields", out var issueFields) ||
+                        !issueFields.TryGetProperty("project", out var mapped) ||
+                        Text(mapped, "id") != scope.JiraProjectId)
+                        throw new RequestFailureException(409, "The reviewed Jira target changed.");
+                    targetUpdated = RequiredText(issueFields, "updated");
+                    targetSummary = RequiredText(issueFields, "summary");
+                }
 
                 async Task<List<JiraMetadataField>> CreateFields(string id)
                 {
@@ -202,7 +215,7 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
                 }
                 results.Add(new(index, operation, key, issueTypeId, subtaskTypeId, accountId, transitionId,
                     issueChoices, subChoices, assignees, transitions, fields, subFields, blockers,
-                    searchLimited, search, nextSearch));
+                    searchLimited, search, nextSearch, targetUpdated, targetSummary));
             }
             return results;
         }
