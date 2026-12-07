@@ -1693,6 +1693,31 @@ namespace SynTrace.Infrastructure.Migrations
                     b.ToTable("RequirementDefectLinks", t => t.UseSqlOutputClause(false));
                 });
 
+            modelBuilder.Entity("SynTrace.Domain.Entities.Jira.JiraExecutionStep", b =>
+                {
+                    b.Property<Guid>("PreviewId").HasColumnType("uniqueidentifier");
+                    b.Property<int>("Revision").HasColumnType("int");
+                    b.Property<int>("StepIndex").HasColumnType("int");
+                    b.Property<int>("ActionIndex").HasColumnType("int");
+                    b.Property<int?>("ParentStepIndex").HasColumnType("int");
+                    b.Property<string>("Operation").IsRequired().HasMaxLength(32).HasColumnType("nvarchar(32)");
+                    b.Property<string>("PlanFingerprint").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("StepFingerprint").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("TargetIssueId").HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("TargetIssueKey").HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("State").IsRequired().HasMaxLength(32).HasColumnType("nvarchar(32)");
+                    b.Property<Guid?>("AttemptId").HasColumnType("uniqueidentifier");
+                    b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
+                    b.Property<DateTime?>("AttemptStartedAtUtc").HasColumnType("datetime2");
+                    b.Property<DateTime?>("CompletedAtUtc").HasColumnType("datetime2");
+                    b.Property<int?>("HttpStatus").HasColumnType("int");
+                    b.Property<string>("ResultIssueId").HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("ResultIssueKey").HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("ResultCommentId").HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.HasKey("PreviewId", "Revision", "StepIndex");
+                    b.ToTable("JiraExecutionSteps", (string)null);
+                });
+
             modelBuilder.Entity("SynTrace.Domain.Entities.Jira.JiraWritePreviewRevision", b =>
                 {
                     b.Property<Guid>("PreviewId").HasColumnType("uniqueidentifier");
@@ -2565,6 +2590,15 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.Navigation("MeetingNotes");
                 });
+            modelBuilder.Entity("SynTrace.Domain.Entities.Jira.JiraExecutionStep", b =>
+                {
+                    b.HasOne("SynTrace.Domain.Entities.Jira.JiraWritePreviewRevision", null)
+                        .WithMany()
+                        .HasForeignKey("PreviewId", "Revision")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
 #pragma warning restore 612, 618
         }
     }
