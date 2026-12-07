@@ -39,6 +39,21 @@ class JiraExecutionLedgerCard extends StatelessWidget {
             const SizedBox(height: 12),
             Text('Project: ${ledger.projectKey}'),
             Text('Confirmed revision: ${ledger.revision}'),
+            if (ledger.historicalOnly)
+              Container(
+                margin: const EdgeInsets.symmetric(vertical: 12),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: colors.secondaryContainer,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  'Historical execution record. '
+                  'Some Jira identifiers are hidden because '
+                  'live access could not be verified.',
+                  style: TextStyle(color: colors.onSecondaryContainer),
+                ),
+              ),
             Text(ledger.isStaged ? 'Persisted plan' : 'Not staged'),
             const SizedBox(height: 16),
             Text(
@@ -143,6 +158,20 @@ class _LedgerStepTile extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(JiraExecutionState.label(entry.state)),
+            if (entry.recoveryEligible)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text(
+                  'Recovery eligible. Recovery controls are '
+                  'pending final security validation.',
+                ),
+              ),
+            if (entry.state == 'notSent')
+              const Text('The operation was not sent. No automatic retry.'),
+            if (entry.state == 'unknown')
+              const Text(
+                'The outcome is uncertain. Do not repeat the operation.',
+              ),
             if (step.issueKey != null) Text('Target: ${step.issueKey}'),
             if (step.parentStepIndex != null)
               Text('Depends on step ${step.parentStepIndex! + 1}'),

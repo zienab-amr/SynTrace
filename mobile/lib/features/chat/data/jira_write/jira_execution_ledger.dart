@@ -11,6 +11,7 @@ class JiraExecutionLedgerStep {
     this.resultIssueKey,
     this.resultCommentId,
     this.httpStatus,
+    this.recoveryEligible = false,
   });
 
   final JiraPreparedStep step;
@@ -21,6 +22,7 @@ class JiraExecutionLedgerStep {
   final String? resultIssueKey;
   final String? resultCommentId;
   final int? httpStatus;
+  final bool recoveryEligible;
 
   static DateTime? _date(Object? value) {
     if (value == null) return null;
@@ -46,6 +48,14 @@ class JiraExecutionLedgerStep {
     final issue = json['resultIssueKey'];
     final comment = json['resultCommentId'];
     final status = json['httpStatus'];
+    final eligible = json['recoveryEligible'];
+
+    if ((json.containsKey('recoveryEligible') && eligible is! bool) ||
+        (eligible == true &&
+            (!const {'claimed', 'sending'}.contains(state) ||
+                started == null))) {
+      throw const FormatException('Invalid recovery eligibility.');
+    }
 
     if (!JiraExecutionState.stepStates.contains(state) ||
         created == null ||
@@ -76,6 +86,7 @@ class JiraExecutionLedgerStep {
       resultIssueKey: issue as String?,
       resultCommentId: comment as String?,
       httpStatus: status as int?,
+      recoveryEligible: eligible == true,
     );
   }
 }
@@ -91,6 +102,7 @@ class JiraExecutionLedger {
     required this.executed,
     required this.steps,
     this.planFingerprint,
+    required this.historicalOnly,
   });
 
   final String previewId;
@@ -101,6 +113,7 @@ class JiraExecutionLedger {
   final String executionState;
   final bool executed;
   final String? planFingerprint;
+  final bool historicalOnly;
   final List<JiraExecutionLedgerStep> steps;
 
   bool get isStaged => state == 'staged';
@@ -129,6 +142,13 @@ class JiraExecutionLedger {
     final rawSteps = json['steps'];
     final fingerprint = json['planFingerprint'];
     final projectKey = json['projectKey'];
+    final historical = json['historicalOnly'];
+
+    if (json.containsKey('historicalOnly') && historical is! bool) {
+      throw const FormatException('Invalid historical ledger flag.');
+    }
+
+    final historicalOnly = historical == true;
 
     if (expectedRevision < 2 ||
         expectedRevision > 21 ||
@@ -150,10 +170,11 @@ class JiraExecutionLedger {
     final staged = state == 'staged';
 
     if (json['persisted'] != staged ||
+        (historicalOnly && fingerprint != null) ||
+        (staged && rawSteps.isEmpty) ||
         (staged &&
-            (rawSteps.isEmpty ||
-                fingerprint is! String ||
-                fingerprint.trim().isEmpty)) ||
+            !historicalOnly &&
+            (fingerprint is! String || fingerprint.trim().isEmpty)) ||
         (!staged && (rawSteps.isNotEmpty || fingerprint != null))) {
       throw const FormatException('Invalid execution persistence.');
     }
@@ -168,6 +189,15 @@ class JiraExecutionLedger {
 
     for (var i = 0; i < steps.length; i++) {
       final step = steps[i].step;
+
+      if (historicalOnly &&
+          (step.issueKey != null ||
+              steps[i].resultIssueKey != null ||
+              steps[i].resultCommentId != null)) {
+        throw const FormatException(
+          'Historical execution identifiers must be redacted.',
+        );
+      }
 
       if (step.stepIndex != i) {
         throw const FormatException('Invalid execution step order.');
@@ -199,6 +229,7 @@ class JiraExecutionLedger {
       executionState: executionState as String,
       executed: json['executed'] as bool,
       planFingerprint: fingerprint as String?,
+      historicalOnly: historicalOnly,
       steps: List.unmodifiable(steps),
     );
   }

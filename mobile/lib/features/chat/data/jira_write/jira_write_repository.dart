@@ -1,3 +1,4 @@
+import 'jira_execution_recovery.dart';
 import 'jira_execution_ledger.dart';
 import 'jira_prepared_execution.dart';
 import 'jira_metadata_request.dart';
@@ -117,6 +118,63 @@ class JiraWriteRepository {
       expectedPreviewId: previewId,
       expectedProjectId: request.projectId,
       expectedRevision: confirmedRevision,
+    );
+  }
+
+  Future<JiraExecutionRecovery> recoverExecution({
+    required JiraExecutionLedger ledger,
+    required int stepIndex,
+    required JiraWriteRequest request,
+    required CancelToken token,
+    bool rearmNotSent = false,
+    bool explicitlyConfirmed = false,
+  }) async {
+    if (!ledger.isStaged ||
+        ledger.projectId != request.projectId ||
+        ledger.revision < 2 ||
+        ledger.revision > 21 ||
+        stepIndex < 0 ||
+        stepIndex >= ledger.steps.length) {
+      throw const FormatException('Invalid recovery scope.');
+    }
+
+    final entry = ledger.steps[stepIndex];
+
+    if (rearmNotSent) {
+      if (!explicitlyConfirmed ||
+          ledger.historicalOnly ||
+          entry.state != 'notSent' ||
+          ledger.steps
+              .take(stepIndex)
+              .any((item) => item.state != 'succeeded') ||
+          ledger.steps
+              .skip(stepIndex + 1)
+              .any((item) => item.state != 'pending')) {
+        throw const FormatException(
+          'Only explicitly confirmed, definitely unsent steps may be rearmed.',
+        );
+      }
+    } else if (!explicitlyConfirmed ||
+        (!entry.recoveryEligible && entry.state != 'unknown')) {
+      throw const FormatException(
+        'Explicit recovery of an eligible attempt is required.',
+      );
+    }
+
+    final response = await _persistentRequest(
+      previewId: ledger.previewId,
+      request: request,
+      token: token,
+      method: 'POST',
+      suffix: '/execution/steps/$stepIndex/recover',
+      body: {'expectedRevision': ledger.revision, 'rearmNotSent': rearmNotSent},
+    );
+
+    return JiraExecutionRecovery.fromJson(
+      response,
+      expectedPreviewId: ledger.previewId,
+      expectedRevision: ledger.revision,
+      expectedStepIndex: stepIndex,
     );
   }
 
@@ -328,6 +386,21 @@ class JiraWriteRepository {
     }
 
     final result = Map<String, dynamic>.from(response.data as Map);
+
+    final recoveryPath = RegExp(
+      r'^/execution/steps/([0-9]+)/recover$',
+    ).firstMatch(suffix);
+
+    if (recoveryPath != null) {
+      JiraExecutionRecovery.fromJson(
+        result,
+        expectedPreviewId: previewId,
+        expectedRevision: body!['expectedRevision'] as int,
+        expectedStepIndex: int.parse(recoveryPath.group(1)!),
+      );
+
+      return result;
+    }
 
     if (result['contractVersion'] != 1 ||
         result['executionEnabled'] != false ||

@@ -66,6 +66,7 @@ class _JiraExecutionManagementPanelState
       !_expired &&
       !_mustRead &&
       !_requiresNewPreview &&
+      _ledger?.historicalOnly == false &&
       _ledger?.isStaged == false;
 
   bool get _canStage => _canPrepare && _prepared != null;
