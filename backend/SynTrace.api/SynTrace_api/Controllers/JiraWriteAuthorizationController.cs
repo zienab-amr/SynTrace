@@ -16,6 +16,18 @@ namespace SynTrace.Api.Controllers;
 public sealed class JiraWriteAuthorizationController(JiraWriteAuthorizationService authorization,
     ICurrentTenant tenant, ICurrentEmployee employee) : ControllerBase
 {
+    // Explicit write-mode entry point. Normal read-only /assistant/ask is unchanged.
+    [HttpPost("preview")]
+    [RequestSizeLimit(65536)]
+    public async Task<IActionResult> Preview(JiraPreviewRequest request,
+        [FromServices] JiraPreviewGateway gateway, CancellationToken ct)
+    {
+        try { return Ok(await gateway.PreviewAsync(tenant.CompanyId, employee.EmployeeId, request, ct)); }
+        catch (RequestFailureException ex) { return Problem(statusCode: ex.StatusCode, detail: ex.Message); }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 1205 or 1222)
+        { return Conflict(new { code = "jira_authorization_busy" }); }
+    }
+
     [HttpPost("check")]
     [RequestSizeLimit(16384)]
     public async Task<IActionResult> Check(JiraWriteAuthorizationRequest request, CancellationToken ct)

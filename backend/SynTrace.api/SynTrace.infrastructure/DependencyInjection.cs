@@ -110,6 +110,9 @@ namespace SynTrace.Infrastructure
             //Jira Services
             services.AddScoped<IJiraOAuthService, JiraOAuthService>();
             services.AddScoped<JiraWriteAuthorizationService>();
+            services.AddScoped<JiraPreviewGateway>();
+            services.AddHttpClient("SynTrace.JiraPreview")
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
             services.AddJiraIntegration(configuration);   
 
             //JWT Token Service
