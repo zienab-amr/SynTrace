@@ -1693,6 +1693,23 @@ namespace SynTrace.Infrastructure.Migrations
                     b.ToTable("RequirementDefectLinks", t => t.UseSqlOutputClause(false));
                 });
 
+            modelBuilder.Entity("SynTrace.Domain.Entities.Jira.JiraWritePreviewRevision", b =>
+                {
+                    b.Property<Guid>("PreviewId").HasColumnType("uniqueidentifier");
+                    b.Property<int>("Revision").HasColumnType("int");
+                    b.Property<string>("CompanyId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("EmployeeId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("ProjectId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("Status").IsRequired().HasMaxLength(16).HasColumnType("nvarchar(16)");
+                    b.Property<string>("ScopeJson").IsRequired().HasColumnType("nvarchar(max)");
+                    b.Property<string>("ActionsJson").IsRequired().HasColumnType("nvarchar(max)");
+                    b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
+                    b.Property<DateTime>("ExpiresAtUtc").HasColumnType("datetime2");
+                    b.HasKey("PreviewId", "Revision");
+                    b.HasIndex("ExpiresAtUtc");
+                    b.ToTable("JiraWritePreviewRevisions", (string)null);
+                });
+
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.RequirementDeliveryDecision", b =>
                 {
                     b.Property<Guid>("Id").HasColumnType("uniqueidentifier");

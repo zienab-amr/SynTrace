@@ -21,8 +21,12 @@ public sealed class JiraPreviewGateway(JiraWriteAuthorizationService authorizati
     private static readonly Regex IssueKey = new("^[A-Z][A-Z0-9_]*-[1-9][0-9]*$",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(100));
 
-    public async Task<object> PreviewAsync(string companyId, string employeeId,
-        JiraPreviewRequest input, CancellationToken ct)
+    internal sealed record GeneratedPreview(JiraWriteAuthority Authority, string Status, string? Question,
+        JsonElement[] Actions, int TotalActions);
+
+    internal async Task<GeneratedPreview> PreviewAsync(string companyId, string employeeId,
+        JiraPreviewRequest input, CancellationToken ct, JiraWriteAuthority? priorAuthority = null,
+        JsonElement[]? previous = null)
     {
         if (string.IsNullOrWhiteSpace(input.Instruction) || input.Instruction.Length > 2000 ||
             input.Actions is null || input.Actions.Count is < 1 or > JiraWriteOperationPolicy.MaxActionsIncludingSubtasks ||
@@ -33,6 +37,8 @@ public sealed class JiraPreviewGateway(JiraWriteAuthorizationService authorizati
 
         var selected = new JiraWriteAuthorizationRequest { ProjectId = input.ProjectId, Actions = input.Actions.ToArray() };
         var scope = await authorization.AuthorizeAsync(companyId, employeeId, selected, ct);
+        if (priorAuthority is not null && !JiraPreviewStore.SameScope(priorAuthority, scope))
+            throw new RequestFailureException(409, "Jira authorization changed. Start a new preview.");
         var grants = await permissions.LoadAsync(companyId, employeeId, ct);
         if (grants is null || CurrentPermissionsResponseDTO.From(grants).Revision != scope.AuthorizationRevision)
             throw new RequestFailureException(409, "Jira authorization changed. Start a new preview.");
@@ -60,7 +66,8 @@ public sealed class JiraPreviewGateway(JiraWriteAuthorizationService authorizati
                 effectivePermissions = grants.Permissions.OrderBy(p => p, StringComparer.Ordinal).ToArray(),
                 sourceScopes = new { jiraProjectKeys = new[] { scope.ProjectKey } }
             },
-            writeScope = new { projectKey = scope.ProjectKey, operations, targets }
+            writeScope = new { projectKey = scope.ProjectKey, operations, targets },
+            previous = previous is null ? null : new { actions = previous }
         };
 
         var config = options.Value;
@@ -193,17 +200,7 @@ public sealed class JiraPreviewGateway(JiraWriteAuthorizationService authorizati
         if ((scope with { Targets = current.Targets }) != current || !scope.Targets.SequenceEqual(current.Targets))
             throw new RequestFailureException(409, "Jira authorization changed. Start a new preview.");
 
-        return new
-        {
-            contractVersion = 1, status, scope.ProjectId, scope.ProjectKey, question,
-            actions = proposed, totalActionsIncludingSubtasks = total,
-            requiresExplicitBulkOrDestructiveConfirmation = proposed.Length > 0 &&
-                JiraWriteOperationPolicy.RequiresExplicitBulkOrDestructiveConfirmation(
-                    proposed.Select(a => a.GetProperty("operation").GetString()!).ToArray()),
-            confirmationRequired = status == "preview",
-            // No previewId/revision or confirmation capability until persistence.
-            persisted = false, executionEnabled = false
-        };
+        return new(current, status, question, proposed, total);
     }
 
     private static string? Text(JsonElement obj, string key, int max, bool required = false)

@@ -123,6 +123,16 @@ public sealed class JiraWriteAuthorizationService(SynTraceDbContext db, Employee
         string projectId, JiraWriteTargetRequest[] requested, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var result = await ResolveLocalAsync(companyId, employeeId, projectId, requested, ct);
+        await tx.CommitAsync(ct);
+        return result;
+    }
+
+    internal async Task<JiraWriteAuthority> ResolveLocalAsync(string companyId, string employeeId,
+        string projectId, JiraWriteTargetRequest[] requested, CancellationToken ct)
+    {
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("A transaction is required for the Jira authorization fence.");
         var actor = await permissions.LoadAsync(companyId, employeeId, ct);
         if (!JiraWriteOperationPolicy.CanProposePlan(actor, requested.Select(a => a.Operation).ToArray(), requested.Length))
             throw new RequestFailureException(403, "The required SynTrace Jira write permissions are missing.");
@@ -163,7 +173,6 @@ public sealed class JiraWriteAuthorizationService(SynTraceDbContext db, Employee
         var result = new JiraWriteAuthority(companyId, employeeId, projectId, company.Id, personal.Id,
             company.CloudId, personal.JiraAccountId, project.ExternalId, project.Key!,
             CurrentPermissionsResponseDTO.From(actor).Revision, targets.ToArray());
-        await tx.CommitAsync(ct);
         return result;
     }
 

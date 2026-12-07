@@ -20,12 +20,45 @@ public sealed class JiraWriteAuthorizationController(JiraWriteAuthorizationServi
     [HttpPost("preview")]
     [RequestSizeLimit(65536)]
     public async Task<IActionResult> Preview(JiraPreviewRequest request,
-        [FromServices] JiraPreviewGateway gateway, CancellationToken ct)
+        [FromServices] JiraPreviewStore store, CancellationToken ct)
     {
-        try { return Ok(await gateway.PreviewAsync(tenant.CompanyId, employee.EmployeeId, request, ct)); }
+        try { return Ok(await store.CreateAsync(tenant.CompanyId, employee.EmployeeId, request, ct)); }
         catch (RequestFailureException ex) { return Problem(statusCode: ex.StatusCode, detail: ex.Message); }
         catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 1205 or 1222)
         { return Conflict(new { code = "jira_authorization_busy" }); }
+    }
+
+    [HttpGet("preview/{previewId:guid}")]
+    public Task<IActionResult> GetPreview(Guid previewId, [FromServices] JiraPreviewStore store, CancellationToken ct) =>
+        PreviewResult(() => store.ReadAsync(tenant.CompanyId, employee.EmployeeId, previewId, ct));
+
+    [HttpPost("preview/{previewId:guid}/revise")]
+    [RequestSizeLimit(16384)]
+    public Task<IActionResult> RevisePreview(Guid previewId, JiraPreviewRevisionRequest request,
+        [FromServices] JiraPreviewStore store, CancellationToken ct) =>
+        PreviewResult(() => store.ReviseAsync(tenant.CompanyId, employee.EmployeeId, previewId, request, ct));
+
+    [HttpPost("preview/{previewId:guid}/discard")]
+    [RequestSizeLimit(4096)]
+    public async Task<IActionResult> DiscardPreview(Guid previewId, DiscardJiraPreviewRequest request,
+        [FromServices] JiraPreviewStore store, CancellationToken ct)
+    {
+        try
+        {
+            await store.DiscardAsync(tenant.CompanyId, employee.EmployeeId, previewId, request.ExpectedRevision, ct);
+            return NoContent();
+        }
+        catch (RequestFailureException ex) { return Problem(statusCode: ex.StatusCode, detail: ex.Message); }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 1205 or 1222)
+        { return Conflict(new { code = "jira_preview_busy" }); }
+    }
+
+    private async Task<IActionResult> PreviewResult(Func<Task<object>> read)
+    {
+        try { return Ok(await read()); }
+        catch (RequestFailureException ex) { return Problem(statusCode: ex.StatusCode, detail: ex.Message); }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 1205 or 1222)
+        { return Conflict(new { code = "jira_preview_busy" }); }
     }
 
     [HttpPost("check")]
