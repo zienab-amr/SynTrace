@@ -1703,6 +1703,7 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<string>("Status").IsRequired().HasMaxLength(16).HasColumnType("nvarchar(16)");
                     b.Property<string>("ScopeJson").IsRequired().HasColumnType("nvarchar(max)");
                     b.Property<string>("ActionsJson").IsRequired().HasColumnType("nvarchar(max)");
+                    b.Property<string>("ConfirmationJson").HasColumnType("nvarchar(max)");
                     b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
                     b.Property<DateTime>("ExpiresAtUtc").HasColumnType("datetime2");
                     b.HasKey("PreviewId", "Revision");

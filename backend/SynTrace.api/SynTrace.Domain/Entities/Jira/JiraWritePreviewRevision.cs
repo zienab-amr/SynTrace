@@ -11,6 +11,7 @@ public sealed class JiraWritePreviewRevision
     public string Status { get; set; } = string.Empty;
     public string ScopeJson { get; set; } = string.Empty;
     public string ActionsJson { get; set; } = string.Empty;
+    public string? ConfirmationJson { get; set; }
     public DateTime CreatedAtUtc { get; set; }
     public DateTime ExpiresAtUtc { get; set; }
 }
