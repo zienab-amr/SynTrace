@@ -24,6 +24,9 @@ class PushNotificationRuntime with WidgetsBindingObserver {
   bool _initialized = false;
   bool _running = false;
   bool _pending = false;
+  bool _permissionRequested = false;
+  int _tokenRevision = 0;
+  bool _tokenResetRequired = false;
 
   String? _deviceId;
   String? _registeredToken;
@@ -73,11 +76,16 @@ class PushNotificationRuntime with WidgetsBindingObserver {
       PermissionRuntime.instance.cubit.stream.listen((_) => _schedule());
 
       TokenRefreshService.instance.rotations.listen((_) {
+        _tokenRevision++;
         _registeredToken = null;
         _schedule();
       });
 
-      _messaging.onTokenRefresh.listen((_) => _schedule());
+      _messaging.onTokenRefresh.listen((_) {
+        _tokenRevision++;
+        _registeredToken = null;
+        _schedule();
+      });
 
       FirebaseMessaging.onMessage.listen(_handleMessage);
 
@@ -123,6 +131,7 @@ class PushNotificationRuntime with WidgetsBindingObserver {
         _pending = false;
 
         final generation = CacheSession.instance.generation;
+        final tokenRevision = _tokenRevision;
 
         try {
           if (_observedGeneration != generation) {
@@ -134,7 +143,7 @@ class PushNotificationRuntime with WidgetsBindingObserver {
             _registeredGeneration = null;
 
             if (previous != null) {
-              await _messaging.deleteToken();
+              _tokenResetRequired = true;
             }
           }
 
@@ -155,20 +164,49 @@ class PushNotificationRuntime with WidgetsBindingObserver {
             continue;
           }
 
+          if (_tokenResetRequired) {
+            try {
+              await _messaging.deleteToken();
+
+              if (!_valid(generation)) continue;
+
+              _tokenResetRequired = false;
+            } catch (_) {
+              debugPrint('Push token reset unavailable.');
+              continue;
+            }
+          }
+
           final enabled = await _repository.isEnabled(generation: generation);
 
-          if (!_valid(generation) || !enabled) continue;
+          if (!_valid(generation)) continue;
 
-          final settings = await _messaging.requestPermission(
-            alert: true,
-            badge: true,
-            sound: true,
-          );
+          if (!enabled) {
+            await _cleanupRegistration(generation);
+            continue;
+          }
+
+          var settings = await _messaging.getNotificationSettings();
+
+          if (!_valid(generation)) continue;
+
+          if (settings.authorizationStatus ==
+                  AuthorizationStatus.notDetermined &&
+              !_permissionRequested) {
+            _permissionRequested = true;
+
+            settings = await _messaging.requestPermission(
+              alert: true,
+              badge: true,
+              sound: true,
+            );
+          }
 
           if (!_valid(generation)) continue;
 
           if (settings.authorizationStatus != AuthorizationStatus.authorized &&
               settings.authorizationStatus != AuthorizationStatus.provisional) {
+            await _cleanupRegistration(generation);
             continue;
           }
 
@@ -211,7 +249,11 @@ class PushNotificationRuntime with WidgetsBindingObserver {
           final previousId = _deviceId;
 
           _deviceId = id;
-          _registeredToken = token;
+          _registeredToken = tokenRevision == _tokenRevision ? token : null;
+
+          if (tokenRevision != _tokenRevision) {
+            _pending = true;
+          }
           _registeredGeneration = generation;
 
           if (previousId != null && previousId != id) {
@@ -232,6 +274,25 @@ class PushNotificationRuntime with WidgetsBindingObserver {
       _running = false;
 
       if (_pending) _schedule();
+    }
+  }
+
+  Future<void> _cleanupRegistration(int generation) async {
+    final id = _deviceId;
+
+    if (!_authenticated ||
+        CacheSession.instance.generation != generation ||
+        _registeredGeneration != generation ||
+        id == null) {
+      return;
+    }
+
+    await _repository.unregister(deviceId: id, generation: generation);
+
+    if (CacheSession.instance.generation == generation && _deviceId == id) {
+      _deviceId = null;
+      _registeredToken = null;
+      _registeredGeneration = null;
     }
   }
 

@@ -35,6 +35,13 @@ class AuthInterceptor extends Interceptor {
 
   bool _same(RequestOptions r) => r.extra[_generation] == _session.generation;
 
+  bool _sameAuthority(RequestOptions r) {
+    final captured = r.extra['authorization_epoch'];
+
+    return captured == null ||
+        captured == CacheAuthorizationFence.instance.epoch;
+  }
+
   @override
   void onRequest(
     RequestOptions options,
@@ -63,6 +70,7 @@ class AuthInterceptor extends Interceptor {
         final tenant = await _storage.getTenantId();
         if (_session.isBlocked ||
             !_same(options) ||
+            !_sameAuthority(options) ||
             options.cancelToken?.isCancelled == true) {
           throw StateError('Session changed or request cancelled');
         }
@@ -98,6 +106,7 @@ class AuthInterceptor extends Interceptor {
         r.path == ApiEndpoints.logout ||
         r.extra[_retried] == true ||
         !_same(r) ||
+        !_sameAuthority(r) ||
         _session.isBlocked ||
         r.cancelToken?.isCancelled == true) {
       return null;
@@ -110,6 +119,7 @@ class AuthInterceptor extends Interceptor {
     );
     if (outcome != RefreshOutcome.refreshed ||
         !_same(r) ||
+        !_sameAuthority(r) ||
         _session.isBlocked ||
         r.cancelToken?.isCancelled == true) {
       return null;
