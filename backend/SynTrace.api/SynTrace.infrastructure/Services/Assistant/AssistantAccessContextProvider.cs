@@ -219,8 +219,18 @@ public sealed class AssistantAccessContextProvider(
 
         var lifecycleRevision = await db.Companies.IgnoreQueryFilters().AsNoTracking()
             .Where(c => c.CompanyId == companyId).Select(c => c.LifecycleRevision).SingleAsync(ct);
+        // Only grant a traceability watermark to actors with the feature's base
+        // permissions. No remote AI call is made while the SQL locks are held.
+        long? traceabilityRevision = null;
+        if (snapshot.Allows(PermissionKeys.KnowledgeGraph.Read) &&
+            sourceScopes.RequirementsProjectIds.Count > 0)
+            traceabilityRevision = await db.Set<TraceabilityChange>().AsNoTracking()
+                .Where(change => change.CompanyId == companyId)
+                .MaxAsync(change => (long?)change.Id, ct) ?? 0L;
+
         return new AssistantAccessContext(scope, jiraAccountId, true)
         {
+            TraceabilityRevision = traceabilityRevision,
             OrganizationLifecycleRevision = lifecycleRevision,
             KnowledgePublicationRevision = publicationRevision,
             HistoryCount = options.Value.EnableMeetingContract

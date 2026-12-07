@@ -92,7 +92,7 @@ public sealed partial class RequirementTraceabilityReadService
 
     private async Task<(string State, GitHubLinkScope Scope)> ResolveCoverageGitHubAsync(TestScope s, CancellationToken ct)
     {
-        var grants = await permissions.LoadAsync(s.Scope.CompanyId, employee.EmployeeId, ct);
+        var grants = await permissions.LoadAsync(s.Scope.CompanyId, s.Scope.ActorId, ct);
         var activity = grants?.Allows(PermissionKeys.GitHub.ReadActivity) == true;
         var code = grants?.Allows(PermissionKeys.GitHub.ReadCode) == true;
         var scope = new GitHubLinkScope(s.Scope, s.Requirement, activity, code);

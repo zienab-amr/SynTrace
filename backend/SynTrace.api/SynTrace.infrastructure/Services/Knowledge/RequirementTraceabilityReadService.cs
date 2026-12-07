@@ -83,15 +83,28 @@ public sealed partial class RequirementTraceabilityReadService(SynTraceDbContext
     }
 
     private sealed record Scope(string CompanyId, string ProjectId, string ClientId,
-        bool ReadMeetings, bool ReadRequirements, bool ReadEmployees, bool ReadJira, bool EditRequirements, string? JiraProjectId);
+        bool ReadMeetings, bool ReadRequirements, bool ReadEmployees, bool ReadJira, bool EditRequirements, string? JiraProjectId,
+        string ActorId);
 
-    private async Task<Scope> ReadScopeAsync(string projectId, KnowledgeSourceKind? kind, CancellationToken ct)
+    private Task<Scope> ReadScopeAsync(string projectId, KnowledgeSourceKind? kind, CancellationToken ct) =>
+        ReadScopeForAsync(tenant.CompanyId, employee.EmployeeId, projectId, kind, ct);
+
+    // Explicit identities are only passed from the authenticated user boundary or
+    // the trusted internal assistant service after server-side authorization.
+    private async Task<Scope> ReadScopeForAsync(string company, string actor, string projectId,
+        KnowledgeSourceKind? kind, CancellationToken ct, string? assistantAuthorizationRevision = null)
     {
         if (string.IsNullOrWhiteSpace(projectId) || projectId.Length > 450 || projectId.Any(char.IsControl))
             throw new RequestFailureException(400, "A valid projectId is required.");
-        var company = tenant.CompanyId;
-        var actor = employee.EmployeeId;
         var grants = await permissions.LoadAsync(company, actor, ct);
+        if (assistantAuthorizationRevision is not null)
+        {
+            if (grants is null || !grants.Allows(PermissionKeys.Assistant.Use))
+                throw new RequestFailureException(403, "Assistant traceability access is restricted.");
+            if (!string.Equals(CurrentPermissionsResponseDTO.From(grants).Revision,
+                    assistantAuthorizationRevision, StringComparison.Ordinal))
+                throw new RequestFailureException(409, "Assistant authorization changed. Start a new authorized request.");
+        }
         if (grants is null || !grants.Allows(PermissionKeys.Projects.Read) ||
             !grants.Allows(PermissionKeys.KnowledgeGraph.Read))
             throw new RequestFailureException(403, "Traceability access is restricted.");
@@ -111,7 +124,7 @@ public sealed partial class RequirementTraceabilityReadService(SynTraceDbContext
             grants.Allows(PermissionKeys.Employees.Read),
             grants.Allows(PermissionKeys.Jira.Read) && grants.Allows(PermissionKeys.Tasks.Read),
             grants.Allows(PermissionKeys.Requirements.Edit) && grants.Allows(PermissionKeys.Requirements.Approve),
-            project.JiraProjectId);
+            project.JiraProjectId, actor);
     }
 
     private IQueryable<TraceableRequirementDTO> Visible(Scope scope, bool currentOnly = true) =>
