@@ -155,6 +155,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             reviewedActions = actions,
             totalActionsIncludingSubtasks = TotalActions(actions),
             deleteSubtasks = false,
+            creationCorrelationMarkerAdded = actions.Any(a => a.GetProperty("operation").GetString() == "create"),
             reviewToken = challenge?.Token, reviewExpiresAtUtc = challenge?.ExpiresAtUtc,
             // This is an observation only; selections are not saved or executable yet.
             persisted = false, executionEnabled = false
@@ -567,6 +568,97 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
                 "attempt:" + claim.AttemptId.ToString("D")]);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+    }
+
+    // Recover only positive creation evidence. Rejected/notSent/pending are
+    // never changed by reconciliation. Ambiguous non-create operations require
+    // manual review. Stale sending attempts are handled separately by recovery.
+    internal async Task<string> ReconcileUnknownCreationAsync(string company, string employee,
+        Guid id, int revision, int stepIndex, CancellationToken ct)
+    {
+        var owner = await LatestAsync(company, employee, id, ct);
+        if (owner.Status != "confirmed" || owner.Revision != revision || owner.ConfirmationJson is null)
+            throw new RequestFailureException(409, "A confirmed Jira preview is required.");
+        var scope = Scope(owner);
+        var confirmation = JsonSerializer.Deserialize<StoredConfirmation>(owner.ConfirmationJson, Json);
+        var actions = Plan(owner);
+        if (confirmation is null || confirmation.ResolvedActions is null ||
+            confirmation.ReviewedRevision != revision - 1 ||
+            confirmation.ContractVersion != (RequiresElevatedConfirmation(actions) ? 3 : 2) ||
+            !string.Equals(confirmation.ExplicitConfirmationText, ExplicitConfirmationText(actions), StringComparison.Ordinal))
+            throw new RequestFailureException(409, "Stored Jira confirmation is unavailable.");
+
+        // Use the immutable reviewed plan, not fresh metadata after a possibly
+        // successful write. Recovery is not authorization to initiate a mutation.
+        var draft = await db.Set<JiraWritePreviewRevision>().AsNoTracking().SingleOrDefaultAsync(x =>
+            x.PreviewId == id && x.Revision == confirmation.ReviewedRevision &&
+            x.CompanyId == company && x.EmployeeId == employee, ct);
+        if (draft is null || draft.Status != "draft" || draft.ActionsJson != owner.ActionsJson ||
+            draft.ScopeJson != owner.ScopeJson || draft.ExpiresAtUtc != owner.ExpiresAtUtc)
+            throw new RequestFailureException(409, "Stored Jira review changed.");
+        var plan = JiraMutationPlanCompiler.Compile(id, revision, scope, confirmation.ReviewFingerprint,
+            actions, confirmation.ResolvedActions);
+        var rows = await ExecutionRowsAsync(owner, ct);
+        if (stepIndex < 0 || stepIndex >= plan.Steps.Count || rows.Length != plan.Steps.Count ||
+            rows.Where((r, i) => r.StepIndex != i || r.PlanFingerprint != plan.PlanFingerprint ||
+                r.StepFingerprint != StepFingerprint(plan.Steps[i])).Any())
+            throw new RequestFailureException(409, "Stored Jira execution plan changed.");
+
+        var target = rows[stepIndex];
+        // Recheck before returning an existing result as well as before searching.
+        await RecheckLiveAsync(scope, ct);
+        if (target.State == "succeeded") return "alreadySucceeded";
+        if (target.State != "unknown" || target.AttemptId is null)
+            throw new RequestFailureException(409, "This Jira attempt is not ready for reconciliation.");
+        var step = plan.Steps[stepIndex];
+        if (step.Operation is not ("create" or "createSubtask")) return "manualReviewRequired";
+
+        // Fail closed on revoked grants or changed personal actor/project.
+        string? parentId = null;
+        if (step.ParentStepIndex is int parentIndex)
+        {
+            if (parentIndex < 0 || parentIndex >= stepIndex || rows[parentIndex].State != "succeeded" ||
+                string.IsNullOrWhiteSpace(rows[parentIndex].ResultIssueId)) return "manualReviewRequired";
+            parentId = rows[parentIndex].ResultIssueId;
+        }
+        var observed = await jira.ObserveCreationAsync(scope, step, target, parentId, ct);
+        if (observed.State != "observed") return observed.State;
+
+        await RecheckLiveAsync(scope, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var latest = await LatestAsync(company, employee, id, ct);
+        if (latest.Status != "confirmed" || latest.Revision != revision ||
+            latest.ConfirmationJson != owner.ConfirmationJson || latest.ActionsJson != owner.ActionsJson ||
+            latest.ScopeJson != owner.ScopeJson)
+            throw new RequestFailureException(409, "Stored Jira confirmation changed.");
+        await RecheckLocalAsync(scope, ct);
+        var latestRows = await ExecutionRowsAsync(latest, ct);
+        if (latestRows.Length != rows.Length ||
+            (step.ParentStepIndex is int pi && (latestRows[pi].State != "succeeded" ||
+                latestRows[pi].ResultIssueId != parentId)))
+            throw new RequestFailureException(409, "Stored Jira parent result changed.");
+        // A unique positive observation may resolve the same unknown attempt.
+        // Preserve the actual HTTP status; no response code is invented.
+        var now = DateTime.UtcNow;
+        var affected = await db.Set<JiraExecutionStep>()
+            .Where(r => r.PreviewId == id && r.Revision == revision && r.StepIndex == stepIndex &&
+                r.State == "unknown" && r.AttemptId == target.AttemptId &&
+                r.PlanFingerprint == target.PlanFingerprint && r.StepFingerprint == target.StepFingerprint)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(r => r.State, "succeeded")
+                .SetProperty(r => r.CompletedAtUtc, (DateTime?)now)
+                .SetProperty(r => r.ResultIssueId, observed.IssueId)
+                .SetProperty(r => r.ResultIssueKey, observed.IssueKey), ct);
+        if (affected != 1)
+            throw new RequestFailureException(409, "Jira attempt outcome changed. Reload.");
+        AuthorizationAudit.StageDelta(db, company, employee, "JiraPreview.ReconcileCreation",
+            "JiraWritePreview", id.ToString("D"),
+            ["unknown", "step:" + stepIndex],
+            ["succeeded", "revision:" + revision, "step:" + stepIndex,
+                "attempt:" + target.AttemptId.Value.ToString("D"), "issue:" + observed.IssueKey]);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return "reconciled";
     }
 
     public async Task<object> ReadExecutionAsync(string company, string employee, Guid id, CancellationToken ct)

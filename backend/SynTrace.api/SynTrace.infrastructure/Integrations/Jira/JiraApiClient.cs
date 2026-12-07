@@ -140,19 +140,42 @@ public sealed class JiraApiClient
         catch (InvalidOperationException) { return new("notSent"); }
 
         object? body = step.Body;
-        if (step.ParentStepIndex.HasValue)
+        if (step.Operation is "create" or "createSubtask")
         {
-            if (string.IsNullOrWhiteSpace(durableParentIssueId) || durableParentIssueId.Length > 64 ||
-                !durableParentIssueId.All(char.IsAsciiDigit) || step.Body is null)
-                return new("notSent");
+            if (step.Body is null) return new("notSent");
             var node = System.Text.Json.Nodes.JsonNode.Parse(step.Body.Value.GetRawText());
             if (node is not System.Text.Json.Nodes.JsonObject obj ||
                 obj["fields"] is not System.Text.Json.Nodes.JsonObject fields)
                 return new("notSent");
-            fields["parent"] = new System.Text.Json.Nodes.JsonObject { ["id"] = durableParentIssueId };
+            if (step.Operation == "createSubtask")
+            {
+                if (!step.ParentStepIndex.HasValue || string.IsNullOrWhiteSpace(durableParentIssueId) ||
+                    durableParentIssueId.Length > 64 || !durableParentIssueId.All(char.IsAsciiDigit))
+                    return new("notSent");
+                // Verify the durable parent still belongs to the reviewed project.
+                using var parent = await SendAsync(scope.PersonalConnectionId, HttpMethod.Get,
+                    "/rest/api/3/issue/" + durableParentIssueId + "?fields=project", cancellationToken: ct);
+                if (parent is null || ReadReconcileText(parent.RootElement, "id") != durableParentIssueId ||
+                    !parent.RootElement.TryGetProperty("fields", out var pf) ||
+                    !pf.TryGetProperty("project", out var pp) || ReadReconcileText(pp, "id") != scope.JiraProjectId)
+                    return new("notSent");
+                fields["parent"] = new System.Text.Json.Nodes.JsonObject { ["id"] = durableParentIssueId };
+            }
+            else if (step.ParentStepIndex.HasValue || durableParentIssueId is not null) return new("notSent");
+            // The opaque attempt marker is created atomically with the issue.
+            // Search is only a candidate lookup; a matching property is also required.
+            var marker = CreationMarker(claim.AttemptId);
+            if (fields.ContainsKey("labels") || obj.ContainsKey("properties")) return new("notSent");
+            fields["labels"] = new System.Text.Json.Nodes.JsonArray(System.Text.Json.Nodes.JsonValue.Create(marker));
+            obj["properties"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject
+            {
+                ["key"] = CreationPropertyKey,
+                ["value"] = new System.Text.Json.Nodes.JsonObject { ["version"] = 1, ["marker"] = marker,
+                    ["stepFingerprint"] = stepFingerprint }
+            });
             body = obj;
         }
-        else if (durableParentIssueId is not null) return new("notSent");
+        else if (step.ParentStepIndex.HasValue || durableParentIssueId is not null) return new("notSent");
 
         string token;
         try { token = _protector.Unprotect(connection.EncryptedAccessToken); }
@@ -208,6 +231,103 @@ public sealed class JiraApiClient
             // The caller records unknown in the durable ledger; never resend.
             return new("unknown");
         }
+    }
+
+    private const string CreationPropertyKey = "syntrace.execution.attempt.v1";
+    internal static string CreationMarker(Guid attemptId) => "syntrace-exec-" + attemptId.ToString("N");
+
+    private static string? ReadReconcileText(JsonElement e, string key) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var value) &&
+        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    internal sealed record CreationObservation(string State, string? IssueId = null, string? IssueKey = null);
+
+    // Only read operations are used. No match, an incomplete page, inaccessible
+    // fields or conflicting evidence never constitute proof of noncreation.
+    internal async Task<CreationObservation> ObserveCreationAsync(JiraWriteAuthority scope,
+        JiraMutationStep step, JiraExecutionStep ledger, string? parentIssueId, CancellationToken ct)
+    {
+        if (step.Operation is not ("create" or "createSubtask") || ledger.AttemptId is not Guid attempt ||
+            ledger.AttemptStartedAtUtc is not DateTime started || step.Body is not JsonElement body ||
+            !body.TryGetProperty("fields", out var intended) ||
+            !intended.TryGetProperty("issuetype", out var intendedType) ||
+            ReadReconcileText(intendedType, "id") is not { Length: > 0 } typeId ||
+            scope.JiraProjectId.Length is < 1 or > 64 || !scope.JiraProjectId.All(char.IsAsciiDigit) ||
+            (step.Operation == "createSubtask") != (parentIssueId is not null))
+            return new("manualReviewRequired");
+
+        var marker = CreationMarker(attempt);
+        var jql = "project = " + scope.JiraProjectId + " AND labels = \"" + marker + "\"";
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        try
+        {
+            using var found = await SendAsync(scope.PersonalConnectionId, HttpMethod.Get,
+                "/rest/api/3/search/jql?jql=" + Uri.EscapeDataString(jql) +
+                "&fields=project,creator,issuetype,parent,created,labels&maxResults=2",
+                cancellationToken: deadline.Token);
+            if (found is null || !found.RootElement.TryGetProperty("issues", out var issues) ||
+                issues.ValueKind != JsonValueKind.Array) return new("lookupUnavailable");
+            if (issues.GetArrayLength() > 1) return new("multipleCandidates");
+            if (!found.RootElement.TryGetProperty("isLast", out var last) || last.ValueKind != JsonValueKind.True ||
+                ReadReconcileText(found.RootElement, "nextPageToken") is { Length: > 0 })
+                return new("lookupIncomplete");
+            if (issues.GetArrayLength() == 0) return new("notObserved");
+            var hit = issues[0];
+            var id = ReadReconcileText(hit, "id");
+            if (id is not { Length: > 0 and <= 64 } || !id.All(char.IsAsciiDigit))
+                return new("candidateMismatch");
+
+            // Fetch the actual issue separately rather than trusting search's
+            // eventually consistent field values.
+            using var current = await SendAsync(scope.PersonalConnectionId, HttpMethod.Get,
+                "/rest/api/3/issue/" + id + "?fields=project,creator,issuetype,parent,created,labels",
+                cancellationToken: deadline.Token);
+            if (current is null) return new("lookupUnavailable");
+            var issue = current.RootElement;
+            var key = ReadReconcileText(issue, "key");
+            if (ReadReconcileText(issue, "id") != id ||
+                key is not { Length: > 0 and <= 64 } ||
+                !key.StartsWith(scope.ProjectKey + "-", StringComparison.Ordinal) ||
+                key.Length <= scope.ProjectKey.Length + 1 ||
+                !key[(scope.ProjectKey.Length + 1)..].All(char.IsAsciiDigit) ||
+                !issue.TryGetProperty("fields", out var fields) ||
+                !fields.TryGetProperty("project", out var project) ||
+                ReadReconcileText(project, "id") != scope.JiraProjectId ||
+                !fields.TryGetProperty("creator", out var creator) ||
+                ReadReconcileText(creator, "accountId") != scope.JiraAccountId ||
+                !fields.TryGetProperty("issuetype", out var type) || ReadReconcileText(type, "id") != typeId ||
+                !type.TryGetProperty("subtask", out var subtask) ||
+                subtask.ValueKind != (step.Operation == "createSubtask" ? JsonValueKind.True : JsonValueKind.False) ||
+                !DateTimeOffset.TryParse(ReadReconcileText(fields, "created"),
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal,
+                    out var created) ||
+                created.UtcDateTime < started.AddMinutes(-2) || created.UtcDateTime > DateTime.UtcNow.AddMinutes(2) ||
+                !fields.TryGetProperty("labels", out var labels) || labels.ValueKind != JsonValueKind.Array ||
+                !labels.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String && v.GetString() == marker))
+                return new("candidateMismatch");
+            if (parentIssueId is not null && (!fields.TryGetProperty("parent", out var parent) ||
+                ReadReconcileText(parent, "id") != parentIssueId))
+                return new("candidateMismatch");
+            if (parentIssueId is null && fields.TryGetProperty("parent", out var unexpectedParent) &&
+                unexpectedParent.ValueKind != JsonValueKind.Null)
+                return new("candidateMismatch");
+
+            using var property = await SendAsync(scope.PersonalConnectionId, HttpMethod.Get,
+                "/rest/api/3/issue/" + id + "/properties/" + CreationPropertyKey, cancellationToken: deadline.Token);
+            if (property is null || ReadReconcileText(property.RootElement, "key") != CreationPropertyKey ||
+                !property.RootElement.TryGetProperty("value", out var value) ||
+                value.ValueKind != JsonValueKind.Object ||
+                !value.TryGetProperty("version", out var version) || !version.TryGetInt32(out var v) || v != 1 ||
+                ReadReconcileText(value, "marker") != marker ||
+                ReadReconcileText(value, "stepFingerprint") != ledger.StepFingerprint)
+                return new("candidateMismatch");
+            return new("observed", id, key);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new("lookupUnavailable"); }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException or
+            System.Security.Cryptography.CryptographicException or IOException)
+        { return new("lookupUnavailable"); }
     }
 
     // Scope admission uses the provider's current resource grant, not the

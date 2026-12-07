@@ -131,6 +131,7 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
                             var supplied = new HashSet<string>(["project", "issuetype", "summary"], StringComparer.Ordinal);
                             if (Text(action, "description") is not null || Count(action, "acceptance") > 0)
                                 supplied.Add("description");
+                            supplied.Add("labels");
                             CheckCreate(fields, supplied, blockers, "parent");
                         }
 
@@ -147,7 +148,7 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
                             {
                                 subtaskTypeId = child.Id;
                                 subFields = await CreateFields(child.Id);
-                                CheckCreate(subFields, new HashSet<string>(["project", "issuetype", "summary", "parent"],
+                                CheckCreate(subFields, new HashSet<string>(["project", "issuetype", "summary", "parent", "labels"],
                                     StringComparer.Ordinal), blockers, "subtask");
                             }
                         }
@@ -259,7 +260,7 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
     {
         // Project, issue type and parent are structural fields. Do not require
         // that Jira lists them as editable screen fields.
-        foreach (var key in supplied.Where(k => k is "summary" or "description"))
+        foreach (var key in supplied.Where(k => k is "summary" or "description" or "labels"))
             if (!fields.Any(f => f.Key == key && f.CanSet))
                 blockers.Add(new("createFieldNotSettable", key, context));
         foreach (var f in fields.Where(f => f.Required && !f.HasDefaultValue && !supplied.Contains(f.Key)))
