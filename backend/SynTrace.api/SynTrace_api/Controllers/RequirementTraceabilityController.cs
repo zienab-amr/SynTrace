@@ -136,6 +136,18 @@ public sealed class RequirementTraceabilityController(RequirementTraceabilityRea
         return NoContent();
     }
 
+    [HttpGet("{requirementId:guid}/graph")]
+    public Task<TraceabilityGraphDTO> Graph(Guid requirementId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery, StringLength(20)] string section = "all",
+        [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
+        [FromQuery, Range(1, 50)] int limit = 20,
+        [FromQuery, Range(1, 5)] int depth = 2,
+        [FromQuery, StringLength(64)] string? expectedGraphRevision = null,
+        CancellationToken ct = default)
+        => traceability.ReadGraphAsync(projectId, requirementId, section, offset, limit, depth,
+            expectedGraphRevision, ct);
+
     [HttpGet("{requirementId:guid}/coverage")]
     public Task<RequirementCoverageDTO> Coverage(Guid requirementId,
         [FromQuery, Required, StringLength(450)] string projectId, CancellationToken ct)

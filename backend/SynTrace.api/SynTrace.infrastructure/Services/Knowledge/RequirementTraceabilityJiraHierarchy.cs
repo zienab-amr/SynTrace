@@ -17,6 +17,14 @@ public sealed partial class RequirementTraceabilityReadService
             throw new RequestFailureException(400, "Invalid hierarchy depth or limit.");
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var scope = await ReadJiraLinkScopeAsync(projectId, requirementId, false, ct);
+        var result = await ReadJiraHierarchyCoreAsync(scope, depth, limit, ct);
+        await tx.CommitAsync(ct);
+        return result;
+    }
+
+    private async Task<RequirementJiraHierarchyDTO> ReadJiraHierarchyCoreAsync(JiraLinkScope scope,
+        int depth, int limit, CancellationToken ct)
+    {
         var issues = Issues(scope);
         var roots = await (from link in Links(scope).AsNoTracking()
                            join issue in issues on new { Id = link.JiraIssueId, ExternalId = link.IssueExternalId }
@@ -116,8 +124,7 @@ public sealed partial class RequirementTraceabilityReadService
             cards.Add(new(node.Id, node.Key, node.Summary, node.IssueType, node.Status,
                 node.StatusCategory, state, direct.GetValueOrDefault(node.Id)));
         }
-        await tx.CommitAsync(ct);
-        return new(requirementId, scope.Requirement.EvidenceId, cards, edges, limited,
+        return new(scope.Requirement.RequirementId, scope.Requirement.EvidenceId, cards, edges, limited,
             partial ? "partial" : "available");
     }
 }
