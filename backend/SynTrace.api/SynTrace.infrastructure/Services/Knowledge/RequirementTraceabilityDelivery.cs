@@ -70,7 +70,9 @@ public sealed partial class RequirementTraceabilityReadService
                                 equals new { BindingId = g.Binding.Id, g.Binding.RepositoryId, g.Item.Kind, g.Item.EntityId }
                             select new { l.Id, l.BindingId, l.RepositoryId, l.Kind, l.EntityId,
                                 Version = g.Item.SourceVersion, g.Item.PayloadJson })
-            .OrderBy(x => x.Id).ToListAsync(ct);
+            .OrderBy(x => x.Id).Take(DeliveryEvidenceLimit + 1).ToListAsync(ct);
+        if (ghRows.Count > DeliveryEvidenceLimit)
+            return new(null, ["evidenceLimitExceeded"]);
         var byGh = ghRows.ToDictionary(x => x.Id);
         // Older confirmations for the same item may coexist with a reconfirmation.
         // Require one current confirmation for every currently linked item.
@@ -81,10 +83,15 @@ public sealed partial class RequirementTraceabilityReadService
             blockers.Add("githubEvidenceNeedsReview");
         bool Merged(RequirementGitHubLink link)
         {
-            using var json = JsonDocument.Parse(byGh[link.Id].PayloadJson);
-            return json.RootElement.TryGetProperty("mergedAt", out var value) &&
-                value.ValueKind == JsonValueKind.String &&
-                DateTimeOffset.TryParse(value.GetString(), out _);
+            try
+            {
+                using var json = JsonDocument.Parse(byGh[link.Id].PayloadJson);
+                return json.RootElement.ValueKind == JsonValueKind.Object &&
+                    json.RootElement.TryGetProperty("mergedAt", out var value) &&
+                    value.ValueKind == JsonValueKind.String &&
+                    DateTimeOffset.TryParse(value.GetString(), out _);
+            }
+            catch (JsonException) { return false; }
         }
         if (!confirmed.Any(l => l.Kind == "commit" || (l.Kind == "pull_request" && Merged(l))))
             blockers.Add("noConfirmedCommitOrMergedPullRequest");

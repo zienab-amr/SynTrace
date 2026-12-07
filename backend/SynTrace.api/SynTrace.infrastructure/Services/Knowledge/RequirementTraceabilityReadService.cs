@@ -138,7 +138,7 @@ public sealed partial class RequirementTraceabilityReadService(SynTraceDbContext
             db.Clients.IgnoreQueryFilters().Any(c => c.CompanyId == scope.CompanyId && c.ClientId == source.ClientId) &&
             source.PublishedVersion.HasValue &&
             (currentOnly ? source.PublishedVersion == version.Number :
-                version.Number <= source.PublishedVersion && evidence.RequirementIdentityId != null) &&
+                version.Number <= source.PublishedVersion) &&
             version.Status == KnowledgeSourceStatus.Published &&
             evidence.Kind == KnowledgeEvidenceKind.Requirement && evidence.Decision == KnowledgeEvidenceDecision.Approved &&
             ((scope.ReadRequirements && source.Kind == KnowledgeSourceKind.Requirements) ||

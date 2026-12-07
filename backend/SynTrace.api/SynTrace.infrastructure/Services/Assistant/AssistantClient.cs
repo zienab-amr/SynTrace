@@ -15,15 +15,17 @@ public sealed class AssistantClient : IAssistantClient
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly AiServiceOptions _options;
     private readonly ILogger<AssistantClient> _logger;
+    private readonly AssistantTraceabilityGrant? _traceabilityGrant;
 
     public AssistantClient(
         IHttpClientFactory httpClientFactory,
         IOptions<AiServiceOptions> options,
-        ILogger<AssistantClient> logger)
+        ILogger<AssistantClient> logger, AssistantTraceabilityGrant? traceabilityGrant = null)
     {
         _httpClientFactory = httpClientFactory;
         _options = options.Value;
         _logger = logger;
+        _traceabilityGrant = traceabilityGrant;
     }
 
     public async Task<AssistantResult> AskAsync(
@@ -82,6 +84,10 @@ public sealed class AssistantClient : IAssistantClient
             // Selected excerpts are extra context, NOT completed chat turns.
             ["quotedExcerpts"] = quotedExcerpts
         };
+        if ((_options.EnableSynTraceProjectScope || _options.EnableMeetingContract) &&
+            _traceabilityGrant?.Issue(companyId, employeeId, authorization) is { } grant)
+            payload["traceabilityGrant"] = grant;
+
         // When history is empty after an edit, AI's in-process memory must be cleared.
         // In the currently deployed AI implementation, [] falls back to process memory.
         if (clearAiMemory) payload["editedTurns"] = 50;

@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
@@ -168,6 +169,8 @@ namespace SynTrace.Infrastructure
 
             //AI service
             services.Configure<AiServiceOptions>(configuration.GetSection(AiServiceOptions.SectionName));
+            services.AddDataProtection();
+            services.AddScoped<SynTrace.Infrastructure.Services.Assistant.AssistantTraceabilityGrant>();
             services.AddScoped<IAssistantClient, AssistantClient>();
 
             services.AddScoped<IClientService, ClientService>();

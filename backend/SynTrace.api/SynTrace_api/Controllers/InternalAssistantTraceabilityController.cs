@@ -8,6 +8,7 @@ using SynTrace.Application.DTOs.Requests;
 using SynTrace.Application.Exceptions;
 using SynTrace.Infrastructure.Options;
 using SynTrace.Infrastructure.Services.Knowledge;
+using SynTrace.Infrastructure.Services.Assistant;
 
 namespace SynTrace.Api.Controllers;
 
@@ -18,7 +19,7 @@ namespace SynTrace.Api.Controllers;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Route("api/internal/traceability/assistant")]
 public sealed class InternalAssistantTraceabilityController(RequirementTraceabilityReadService traceability,
-    IOptions<AiServiceOptions> options) : ControllerBase
+    IOptions<AiServiceOptions> options, AssistantTraceabilityGrant grants) : ControllerBase
 {
     [HttpPost("read")]
     [RequestSizeLimit(16384)]
@@ -32,6 +33,9 @@ public sealed class InternalAssistantTraceabilityController(RequirementTraceabil
             return Unauthorized();
         if (!options.Value.EnableSynTraceProjectScope && !options.Value.EnableMeetingContract)
             return StatusCode(403, new { code = "traceability_assistant_disabled" });
+        if (!Request.Headers.TryGetValue("X-Traceability-Grant", out var grant) || grant.Count != 1 ||
+            !grants.Allows(grant.ToString(), request))
+            return StatusCode(403, new { code = "traceability_grant_invalid" });
         try { return Ok(await traceability.ReadForAssistantAsync(request, ct)); }
         catch (RequestFailureException ex) { return Problem(statusCode: ex.StatusCode, detail: ex.Message); }
         catch (SqlException ex) when (ex.Number is 1205 or 1222)

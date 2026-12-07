@@ -30,10 +30,12 @@ public sealed partial class RequirementTraceabilityReadService
             ?? throw new RequestFailureException(403, "Traceability access is restricted.");
         var watermark = await db.Set<TraceabilityChange>().AsNoTracking()
             .Where(x => x.CompanyId == s.Scope.CompanyId).MaxAsync(x => (long?)x.Id, ct) ?? 0;
+        var lifecycle = await db.Companies.IgnoreQueryFilters().AsNoTracking()
+            .Where(c => c.CompanyId == s.Scope.CompanyId).Select(c => c.LifecycleRevision).SingleAsync(ct);
         var revision = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             Contract = 1, s.Scope.CompanyId, s.Scope.ProjectId, s.Scope.ClientId, s.Scope.JiraProjectId,
-            EmployeeId = employee.EmployeeId, r.SourceId, r.RequirementId, r.EvidenceId, watermark,
+            EmployeeId = employee.EmployeeId, r.SourceId, r.RequirementId, r.EvidenceId, watermark, lifecycle,
             Permissions = grants.Permissions.OrderBy(x => x, StringComparer.Ordinal).ToArray()
         })));
         if (expectedGraphRevision is not null && expectedGraphRevision != revision)
