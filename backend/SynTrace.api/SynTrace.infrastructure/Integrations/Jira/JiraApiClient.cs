@@ -100,20 +100,30 @@ public sealed class JiraApiClient
     internal sealed record MutationOutcome(string State, int? HttpStatus = null,
         string? IssueId = null, string? IssueKey = null, string? CommentId = null);
 
-    // Intentionally fail closed. JW-09 must replace this gate with an atomic
-    // durable claim and persist every outcome before dispatching another step.
-    // There is no configuration switch, HTTP route, or worker enabling it.
-    private static bool DurableMutationDispatchReady() => false;
+    // Remains disabled until reconciliation, restart recovery, and live
+    // validation are implemented. No configuration override or public route.
+    internal static bool DurableMutationDispatchReady() => false;
 
-    internal async Task<MutationOutcome> DispatchPreparedStepOnceAsync(JiraMutationPlan plan,
-        int stepIndex, string? durableParentIssueId, CancellationToken ct)
+    internal async Task<MutationOutcome> DispatchPreparedStepOnceAsync(
+        JiraPreviewStore.ExecutionDispatchPermit permit, CancellationToken ct)
     {
         if (!DurableMutationDispatchReady()) return new("blockedPendingLedger");
+        if (!permit.TryConsume()) return new("unknown");
+        var claim = permit.Claim;
+        var plan = claim.Plan;
+        var stepIndex = claim.StepIndex;
+        var durableParentIssueId = claim.DurableParentIssueId;
         if (stepIndex < 0 || stepIndex >= plan.Steps.Count) return new("notSent");
         var step = plan.Steps[stepIndex];
         var scope = plan.Authority;
-        // The caller must still revalidate live authority, review and target
-        // preconditions and acquire the durable step claim before this call.
+        // Defense in depth: only the exact durable sending attempt is accepted.
+        var stepFingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(step, new JsonSerializerOptions(JsonSerializerDefaults.Web))));
+        if (!await _db.Set<JiraExecutionStep>().AsNoTracking().AnyAsync(r =>
+            r.PreviewId == plan.PreviewId && r.Revision == plan.ConfirmedRevision &&
+            r.StepIndex == stepIndex && r.State == "sending" && r.AttemptId == claim.AttemptId &&
+            r.PlanFingerprint == plan.PlanFingerprint && r.StepFingerprint == stepFingerprint, ct))
+            return new("notSent");
         // Never run through SendAsync's automatic refresh/rate-limit retries.
         JiraConnection connection;
         try
@@ -188,14 +198,14 @@ public sealed class JiraApiClient
                 return new("succeeded", code, step.TargetIssueId, step.TargetIssueKey, id);
             var key = Text(doc.RootElement, "key");
             if (key is null || !key.StartsWith(scope.ProjectKey + "-", StringComparison.Ordinal) ||
-                key.Length > 100 || key.Length == scope.ProjectKey.Length + 1 ||
+                key.Length > 64 || key.Length == scope.ProjectKey.Length + 1 ||
                 !key[(scope.ProjectKey.Length + 1)..].All(char.IsAsciiDigit))
                 return new("unknown", code);
             return new("succeeded", code, id, key);
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or JsonException)
         {
-            // Future ledger records this as unknown and reconciles; never resend.
+            // The caller records unknown in the durable ledger; never resend.
             return new("unknown");
         }
     }

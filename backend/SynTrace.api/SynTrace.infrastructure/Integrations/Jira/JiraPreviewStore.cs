@@ -12,7 +12,7 @@ namespace SynTrace.Infrastructure.Integrations.Jira;
 
 public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway gateway,
     JiraWriteAuthorizationService authorization, EmployeePermissionReader permissions,
-    JiraPreviewMetadataService metadata, JiraPreviewReviewToken reviewTokens)
+    JiraPreviewMetadataService metadata, JiraPreviewReviewToken reviewTokens, JiraApiClient jira)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private const int MaxRevision = 20;
@@ -430,6 +430,145 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         return new(plan, stepIndex, attemptId, parentIssueId);
     }
 
+    // The permit exists only after the claimed -> sending transaction commits.
+    // A repeated invocation with the same permit cannot enter transport twice.
+    internal sealed class ExecutionDispatchPermit(ExecutionClaim claim)
+    {
+        private int consumed;
+        internal ExecutionClaim Claim { get; } = claim;
+        internal bool TryConsume() => Interlocked.Exchange(ref consumed, 1) == 0;
+    }
+
+    internal async Task<JiraApiClient.MutationOutcome> DispatchClaimedStepAsync(
+        ExecutionClaim claim, CancellationToken ct)
+    {
+        // Do not change ledger state while the external execution gate is off.
+        if (!JiraApiClient.DurableMutationDispatchReady())
+            return new("blockedPendingLedger");
+
+        var plan = claim.Plan;
+        var scope = plan.Authority;
+        var fresh = await BuildExecutionPlanAsync(scope.CompanyId, scope.EmployeeId,
+            plan.PreviewId, plan.ConfirmedRevision, ct);
+        if (fresh.PlanFingerprint != plan.PlanFingerprint ||
+            claim.StepIndex < 0 || claim.StepIndex >= fresh.Steps.Count)
+            throw new RequestFailureException(409, "The reviewed Jira plan changed.");
+        var step = fresh.Steps[claim.StepIndex];
+        var fingerprint = StepFingerprint(step);
+
+        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        {
+            var owner = await LatestAsync(scope.CompanyId, scope.EmployeeId, plan.PreviewId, ct);
+            if (owner.Status != "confirmed" || owner.Revision != plan.ConfirmedRevision ||
+                owner.ExpiresAtUtc <= DateTime.UtcNow || !SameScope(Scope(owner), scope))
+                throw new RequestFailureException(409, "The confirmed Jira plan changed.");
+            await RecheckLocalAsync(scope, ct);
+
+            var rows = await ExecutionRowsAsync(owner, ct);
+            if (rows.Length != fresh.Steps.Count || rows.Where((r, i) =>
+                r.StepIndex != i || r.PlanFingerprint != fresh.PlanFingerprint ||
+                r.StepFingerprint != StepFingerprint(fresh.Steps[i])).Any() ||
+                rows.Take(claim.StepIndex).Any(r => r.State != "succeeded") ||
+                rows.Skip(claim.StepIndex + 1).Any(r => r.State != "pending" || r.AttemptId.HasValue))
+                throw new RequestFailureException(409, "The staged Jira plan changed.");
+
+            if (step.ParentStepIndex is int parentIndex)
+            {
+                if (parentIndex < 0 || parentIndex >= claim.StepIndex ||
+                    rows[parentIndex].State != "succeeded" ||
+                    rows[parentIndex].ResultIssueId != claim.DurableParentIssueId ||
+                    string.IsNullOrWhiteSpace(claim.DurableParentIssueId))
+                    throw new RequestFailureException(409, "The durable parent result changed.");
+            }
+            else if (claim.DurableParentIssueId is not null)
+                throw new RequestFailureException(409, "Unexpected Jira parent result.");
+
+            if (owner.ExpiresAtUtc <= DateTime.UtcNow)
+                throw new RequestFailureException(409, "The confirmed Jira plan expired.");
+            var affected = await db.Set<JiraExecutionStep>()
+                .Where(r => r.PreviewId == plan.PreviewId && r.Revision == plan.ConfirmedRevision &&
+                    r.StepIndex == claim.StepIndex && r.State == "claimed" &&
+                    r.AttemptId == claim.AttemptId && r.PlanFingerprint == plan.PlanFingerprint &&
+                    r.StepFingerprint == fingerprint)
+                .ExecuteUpdateAsync(set => set.SetProperty(r => r.State, "sending"), ct);
+            if (affected != 1)
+                throw new RequestFailureException(409, "The Jira attempt is no longer eligible for dispatch.");
+            AuthorizationAudit.StageDelta(db, scope.CompanyId, scope.EmployeeId, "JiraPreview.DispatchExecutionStep",
+                "JiraWritePreview", plan.PreviewId.ToString("D"),
+                ["claimed", "step:" + claim.StepIndex],
+                ["sending", "revision:" + plan.ConfirmedRevision, "step:" + claim.StepIndex,
+                    "attempt:" + claim.AttemptId.ToString("D")]);
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+
+        // No SQL locks during HTTP. After the sending fence, any exception is
+        // treated conservatively as unknown; never automatically dispatch again.
+        JiraApiClient.MutationOutcome outcome;
+        try
+        {
+            outcome = await jira.DispatchPreparedStepOnceAsync(
+                new ExecutionDispatchPermit(new(fresh, claim.StepIndex, claim.AttemptId, claim.DurableParentIssueId)), ct);
+        }
+        catch (Exception)
+        {
+            outcome = new("unknown");
+        }
+        outcome = NormalizeOutcome(step, outcome);
+
+        // Recording an already attempted remote effect is independent of HTTP
+        // cancellation and current grants. If SQL fails, sending remains
+        // durable and must be reconciled, never blindly reset to pending.
+        using var saveDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await PersistOutcomeAsync(claim, fingerprint, outcome, saveDeadline.Token);
+        return outcome;
+    }
+
+    private static JiraApiClient.MutationOutcome NormalizeOutcome(JiraMutationStep step,
+        JiraApiClient.MutationOutcome outcome)
+    {
+        static bool NumericId(string? v) => v is { Length: > 0 and <= 64 } && v.All(char.IsAsciiDigit);
+        if (outcome.State is "rejected" or "notSent" or "unknown")
+            return new(outcome.State, outcome.HttpStatus);
+        if (outcome.State != "succeeded")
+            return new("unknown", outcome.HttpStatus);
+        if (!NumericId(outcome.IssueId) || outcome.IssueKey is not { Length: > 0 and <= 64 } ||
+            (step.Operation == "comment" && !NumericId(outcome.CommentId)) ||
+            (step.Operation is not ("create" or "createSubtask") &&
+                (outcome.IssueId != step.TargetIssueId || outcome.IssueKey != step.TargetIssueKey)))
+            return new("unknown", outcome.HttpStatus);
+        return outcome;
+    }
+
+    private async Task PersistOutcomeAsync(ExecutionClaim claim, string fingerprint,
+        JiraApiClient.MutationOutcome outcome, CancellationToken ct)
+    {
+        var plan = claim.Plan;
+        var scope = plan.Authority;
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var now = DateTime.UtcNow;
+        var affected = await db.Set<JiraExecutionStep>()
+            .Where(r => r.PreviewId == plan.PreviewId && r.Revision == plan.ConfirmedRevision &&
+                r.StepIndex == claim.StepIndex && r.State == "sending" && r.AttemptId == claim.AttemptId &&
+                r.PlanFingerprint == plan.PlanFingerprint && r.StepFingerprint == fingerprint)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(r => r.State, outcome.State)
+                .SetProperty(r => r.CompletedAtUtc, (DateTime?)now)
+                .SetProperty(r => r.HttpStatus, outcome.HttpStatus)
+                .SetProperty(r => r.ResultIssueId, outcome.IssueId)
+                .SetProperty(r => r.ResultIssueKey, outcome.IssueKey)
+                .SetProperty(r => r.ResultCommentId, outcome.CommentId), ct);
+        if (affected != 1)
+            throw new RequestFailureException(409, "Jira attempt outcome requires reconciliation.");
+        AuthorizationAudit.StageDelta(db, scope.CompanyId, scope.EmployeeId, "JiraPreview.RecordExecutionOutcome",
+            "JiraWritePreview", plan.PreviewId.ToString("D"),
+            ["sending", "step:" + claim.StepIndex],
+            [outcome.State, "revision:" + plan.ConfirmedRevision, "step:" + claim.StepIndex,
+                "attempt:" + claim.AttemptId.ToString("D")]);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
     public async Task<object> ReadExecutionAsync(string company, string employee, Guid id, CancellationToken ct)
     {
         var row = await LatestAsync(company, employee, id, ct);
@@ -459,12 +598,18 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         planFingerprint = steps.FirstOrDefault()?.PlanFingerprint,
         state = steps.Length == 0 ? "notStaged" : "staged",
         persisted = steps.Length != 0,
-        executionEnabled = false, executed = false, executionState = "notStarted",
+        executionEnabled = false,
+        executed = steps.Length != 0 && steps.All(s => s.State == "succeeded"),
+        executionState = steps.Length != 0 && steps.All(s => s.State == "succeeded") ? "succeeded" :
+            steps.Any(s => s.State == "unknown") ? "requiresReconciliation" :
+            steps.Any(s => s.State is "claimed" or "sending") ? "inProgress" :
+            steps.Any(s => s.State is "rejected" or "notSent") ? "stopped" :
+            steps.Any(s => s.State == "succeeded") ? "partiallySucceeded" : "notStarted",
         steps = steps.Select(s => new
         {
             s.StepIndex, s.ActionIndex, s.Operation, issueKey = s.TargetIssueKey, s.ParentStepIndex,
             s.State, s.CreatedAtUtc, s.AttemptStartedAtUtc, s.CompletedAtUtc,
-            s.ResultIssueKey, s.HttpStatus
+            s.ResultIssueKey, s.ResultCommentId, s.HttpStatus
         })
     };
 
