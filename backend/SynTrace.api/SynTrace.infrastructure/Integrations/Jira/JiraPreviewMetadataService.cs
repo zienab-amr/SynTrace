@@ -71,7 +71,8 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
                 string? targetUpdated = null, targetSummary = null;
                 if (operation != "create")
                 {
-                    var issue = await Read(connection, issuePath + "?fields=updated,summary,project", deadline.Token);
+                    var targetFields = operation == "delete" ? "updated,summary,project,subtasks" : "updated,summary,project";
+                    var issue = await Read(connection, issuePath + "?fields=" + targetFields, deadline.Token);
                     if (Text(issue, "id") != target.IssueId || Text(issue, "key") != key ||
                         !issue.TryGetProperty("fields", out var issueFields) ||
                         !issueFields.TryGetProperty("project", out var mapped) ||
@@ -79,6 +80,20 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
                         throw new RequestFailureException(409, "The reviewed Jira target changed.");
                     targetUpdated = RequiredText(issueFields, "updated");
                     targetSummary = RequiredText(issueFields, "summary");
+                    if (operation == "delete")
+                    {
+                        // Never infer that an omitted or malformed field means no children.
+                        // No cascade is supported; Jira must also enforce deleteSubtasks=false.
+                        if (!issueFields.TryGetProperty("subtasks", out var children) ||
+                            children.ValueKind != JsonValueKind.Array)
+                            blockers.Add(new("deleteSubtasksUnverified"));
+                        else if (children.GetArrayLength() != 0)
+                            blockers.Add(new("deleteHasSubtasks"));
+                        // Reject a delete mixed with any other operation on this same target.
+                        // The user must review a new, unambiguous plan instead.
+                        if (actions.Count(a => Text(a, "issueKey") == key) != 1)
+                            blockers.Add(new("conflictingDeleteTarget"));
+                    }
                 }
 
                 async Task<List<JiraMetadataField>> CreateFields(string id)
@@ -209,7 +224,7 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
                     }
                     case "comment":
                     case "delete":
-                        // No extra metadata needed beyond live actor/target authorization.
+                        // Delete child and conflict checks were performed on the live target above.
                         break;
                     default: throw InvalidMetadata();
                 }

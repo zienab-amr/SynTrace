@@ -139,8 +139,8 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         await RecheckLocalAsync(scope, ct);
         var ready = resolved.All(a => a.Blockers.Count == 0);
         var elevated = RequiresElevatedConfirmation(actions);
-        // Bulk/destructive confirmation is deliberately not available before JW-08.
-        var review = ready && !elevated ? JiraPreviewReviewToken.Build(latest, scope, resolved) : null;
+        var explicitText = ExplicitConfirmationText(actions);
+        var review = ready ? JiraPreviewReviewToken.Build(latest, scope, resolved) : null;
         var challenge = review is null ? ((string Token, DateTime ExpiresAtUtc)?)null :
             reviewTokens.Issue(review, DateTime.SpecifyKind(latest.ExpiresAtUtc, DateTimeKind.Utc));
         await tx.CommitAsync(ct);
@@ -151,6 +151,10 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             actions = resolved, checkedAtUtc = DateTime.UtcNow,
             confirmationAvailable = challenge.HasValue,
             requiresExplicitBulkOrDestructiveConfirmation = elevated,
+            explicitConfirmationText = challenge.HasValue ? explicitText : null,
+            reviewedActions = actions,
+            totalActionsIncludingSubtasks = TotalActions(actions),
+            deleteSubtasks = false,
             reviewToken = challenge?.Token, reviewExpiresAtUtc = challenge?.ExpiresAtUtc,
             // This is an observation only; selections are not saved or executable yet.
             persisted = false, executionEnabled = false
@@ -160,6 +164,25 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
     private static bool RequiresElevatedConfirmation(JsonElement[] actions) =>
         JiraWriteOperationPolicy.RequiresExplicitBulkOrDestructiveConfirmation(
             actions.Select(a => a.GetProperty("operation").GetString()!).ToArray());
+
+    private static int TotalActions(JsonElement[] actions) =>
+        actions.Sum(a => 1 + (a.TryGetProperty("subtasks", out var children) ? children.GetArrayLength() : 0));
+
+    private static string? ExplicitConfirmationText(JsonElement[] actions)
+    {
+        if (!RequiresElevatedConfirmation(actions)) return null;
+        var hasDelete = actions.Any(a => a.GetProperty("operation").GetString() == "delete");
+        if (actions.Length == 1) return "DELETE " + actions[0].GetProperty("issueKey").GetString();
+        var count = TotalActions(actions).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return "CONFIRM BULK " + count + " ACTIONS" + (hasDelete ? " INCLUDING DELETE" : "");
+    }
+
+    private static void RequireExplicitConfirmation(JsonElement[] actions, string? supplied)
+    {
+        var expected = ExplicitConfirmationText(actions);
+        if (!string.Equals(expected, supplied, StringComparison.Ordinal))
+            throw new RequestFailureException(400, "Explicit confirmation text must match the reviewed Jira plan.");
+    }
 
     public async Task<object> ConfirmAsync(string company, string employee, Guid id,
         JiraPreviewConfirmationRequest input, CancellationToken ct)
@@ -171,8 +194,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         RequireDraft(row, input.ExpectedRevision);
         var scope = Scope(row);
         var actions = Plan(row);
-        if (RequiresElevatedConfirmation(actions))
-            throw new RequestFailureException(409, "Bulk and destructive confirmation is not enabled.");
+        RequireExplicitConfirmation(actions, input.ExplicitConfirmationText);
 
         await RecheckLiveAsync(scope, ct);
         var resolved = await metadata.ResolveAsync(scope, actions, input.Choices, ct);
@@ -189,6 +211,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         var latest = await LatestAsync(company, employee, id, ct);
         RequireDraft(latest, input.ExpectedRevision);
         await RecheckLocalAsync(scope, ct);
+        RequireExplicitConfirmation(Plan(latest), input.ExplicitConfirmationText);
         if (!JiraPreviewReviewToken.Matches(reviewTokens.Read(input.ReviewToken),
                 JiraPreviewReviewToken.Build(latest, scope, resolved)))
             throw new RequestFailureException(409, "The reviewed preview changed. Review again.");
@@ -199,18 +222,20 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             ActionsJson = latest.ActionsJson, CreatedAtUtc = DateTime.UtcNow, ExpiresAtUtc = latest.ExpiresAtUtc,
             ConfirmationJson = JsonSerializer.Serialize(new
             {
-                contractVersion = 2, reviewedRevision = latest.Revision,
-                reviewFingerprint = review.Fingerprint, resolvedActions = review.Actions
+                contractVersion = RequiresElevatedConfirmation(actions) ? 3 : 2, reviewedRevision = latest.Revision,
+                reviewFingerprint = review.Fingerprint, resolvedActions = review.Actions,
+                explicitConfirmationText = input.ExplicitConfirmationText
             }, Json)
         };
-        await AppendAsync(confirmed, "JiraPreview.Confirm", ["draft", "revision:" + latest.Revision],
-            ["confirmed", "revision:" + confirmed.Revision], ct);
+        await AppendAsync(confirmed, RequiresElevatedConfirmation(actions)
+                ? "JiraPreview.ConfirmElevated" : "JiraPreview.Confirm",
+            ["draft", "revision:" + latest.Revision], ["confirmed", "revision:" + confirmed.Revision], ct);
         await tx.CommitAsync(ct);
         return ConfirmationResponse(confirmed, scope);
     }
 
     private sealed record StoredConfirmation(int ContractVersion, int ReviewedRevision, string ReviewFingerprint,
-        JiraPreviewReviewToken.ResolvedAction[] ResolvedActions);
+        JiraPreviewReviewToken.ResolvedAction[] ResolvedActions, string? ExplicitConfirmationText = null);
 
     // Read-only execution preflight. A future durable execution ledger must claim
     // the confirmed plan before any external mutation is allowed.
@@ -240,13 +265,15 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             row.ConfirmationJson is null)
             throw new RequestFailureException(409, "A current confirmed Jira preview is required.");
         var confirmation = JsonSerializer.Deserialize<StoredConfirmation>(row.ConfirmationJson, Json);
-        if (confirmation is null || confirmation.ContractVersion != 2 ||
+        if (confirmation is null || confirmation.ContractVersion is not (2 or 3) ||
             confirmation.ReviewedRevision != row.Revision - 1 || confirmation.ResolvedActions is null)
             throw new RequestFailureException(409, "This preview must be reviewed and confirmed again.");
         var scope = Scope(row);
         var actions = Plan(row);
-        if (RequiresElevatedConfirmation(actions))
-            throw new RequestFailureException(409, "Bulk and destructive execution is not enabled.");
+        var elevated = RequiresElevatedConfirmation(actions);
+        if (confirmation.ContractVersion != (elevated ? 3 : 2) ||
+            !string.Equals(confirmation.ExplicitConfirmationText, ExplicitConfirmationText(actions), StringComparison.Ordinal))
+            throw new RequestFailureException(409, "The required explicit Jira confirmation is missing. Review again.");
         var draft = await db.Set<JiraWritePreviewRevision>().AsNoTracking().SingleOrDefaultAsync(x =>
             x.PreviewId == id && x.Revision == confirmation.ReviewedRevision &&
             x.CompanyId == company && x.EmployeeId == employee, ct);
@@ -344,8 +371,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         {
             contractVersion = 1, status = "preview", row.ProjectId, scope.ProjectKey, question = (string?)null,
             actions, row.PreviewId, row.Revision, row.CreatedAtUtc, row.ExpiresAtUtc,
-            totalActionsIncludingSubtasks = actions.Sum(a => 1 +
-                (a.TryGetProperty("subtasks", out var children) ? children.GetArrayLength() : 0)),
+            totalActionsIncludingSubtasks = TotalActions(actions),
             requiresExplicitBulkOrDestructiveConfirmation = JiraWriteOperationPolicy.RequiresExplicitBulkOrDestructiveConfirmation(
                 actions.Select(a => a.GetProperty("operation").GetString()!).ToArray()),
             confirmationRequired = true, persisted = true, executionEnabled = false
