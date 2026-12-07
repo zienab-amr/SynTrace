@@ -56,6 +56,7 @@ namespace SynTrace.Infrastructure.Persistence.Context
             ConfigureJiraEntities(modelBuilder);
 
             ConfigureMeetingNote(modelBuilder);
+            Configurations.TraceabilityChangeModel.ConfigureTriggeredTables(modelBuilder);
 
         }
 

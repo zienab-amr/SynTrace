@@ -202,7 +202,7 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.HasIndex("CompanyId");
 
-                    b.ToTable("Clients");
+                    b.ToTable("Clients", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.Notifications.PushDevice", b =>
@@ -493,7 +493,7 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.HasKey("CompanyId");
 
-                    b.ToTable("Companies");
+                    b.ToTable("Companies", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.Conversation", b =>
@@ -754,7 +754,7 @@ namespace SynTrace.Infrastructure.Migrations
                     b.HasIndex("InstallationId")
                         .IsUnique();
 
-                    b.ToTable("GitHubConnections", (string)null);
+                    b.ToTable("GitHubConnections", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.GitHub.GitHubDataOutbox", b =>
@@ -962,7 +962,7 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.HasIndex("InstallationId", "RepositoryId", "IsActive");
 
-                    b.ToTable("GitHubRepositoryBindings", (string)null);
+                    b.ToTable("GitHubRepositoryBindings", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.GitHub.GitHubRepositorySync", b =>
@@ -1026,7 +1026,7 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.HasIndex("Revoked", "DueAtUtc");
 
-                    b.ToTable("GitHubRepositorySync", (string)null);
+                    b.ToTable("GitHubRepositorySync", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.GitHub.GitHubSyncedItem", b =>
@@ -1055,7 +1055,7 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.HasKey("BindingId", "Kind", "EntityId");
 
-                    b.ToTable("GitHubSyncedItems", (string)null);
+                    b.ToTable("GitHubSyncedItems", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.GitHub.GitHubWebhookDelivery", b =>
@@ -1317,7 +1317,7 @@ namespace SynTrace.Infrastructure.Migrations
                         .HasDatabaseName("UX_JiraConnections_ActiveEmployee")
                         .HasFilter("[JiraConnectionType] = 1 AND [status] = 1");
 
-                    b.ToTable("JiraConnections");
+                    b.ToTable("JiraConnections", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.JiraComment", b =>
@@ -1469,7 +1469,7 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.HasIndex("CompanyId", "ProjectExternalId", "ParentExternalId");
 
-                    b.ToTable("JiraIssues");
+                    b.ToTable("JiraIssues", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.JiraProject", b =>
@@ -1516,7 +1516,7 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.HasIndex("CompanyId", "Key");
 
-                    b.ToTable("JiraProjects");
+                    b.ToTable("JiraProjects", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.JiraProjectionWatermark", b =>
@@ -1655,7 +1655,7 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
                     b.HasKey("Id");
                     b.HasIndex("SourceId", "RequirementId");
-                    b.ToTable("RequirementTestCases", (string)null);
+                    b.ToTable("RequirementTestCases", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.RequirementTestExecution", b =>
@@ -1670,7 +1670,7 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<DateTime>("RecordedAtUtc").HasColumnType("datetime2");
                     b.HasKey("Id");
                     b.HasIndex("TestCaseId", "Sequence").IsUnique();
-                    b.ToTable("RequirementTestExecutions", (string)null);
+                    b.ToTable("RequirementTestExecutions", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.RequirementDefectLink", b =>
@@ -1690,7 +1690,7 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
                     b.HasKey("Id");
                     b.HasIndex("SourceId", "RequirementId");
-                    b.ToTable("RequirementDefectLinks", (string)null);
+                    b.ToTable("RequirementDefectLinks", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.RequirementDeliveryDecision", b =>
@@ -1710,7 +1710,7 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<DateTime>("ReviewedAtUtc").HasColumnType("datetime2");
                     b.HasKey("Id");
                     b.HasIndex("SourceId", "RequirementId", "Sequence").IsUnique();
-                    b.ToTable("RequirementDeliveryDecisions", (string)null);
+                    b.ToTable("RequirementDeliveryDecisions", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.RequirementGitHubLink", b =>
@@ -1731,7 +1731,7 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
                     b.HasKey("Id");
                     b.HasIndex("SourceId", "RequirementId");
-                    b.ToTable("RequirementGitHubLinks", (string)null);
+                    b.ToTable("RequirementGitHubLinks", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.RequirementJiraLink", b =>
@@ -1750,7 +1750,7 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
                     b.HasKey("Id");
                     b.HasIndex("SourceId", "RequirementId");
-                    b.ToTable("RequirementJiraLinks", (string)null);
+                    b.ToTable("RequirementJiraLinks", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.KnowledgeEvidence", b =>
@@ -1794,7 +1794,33 @@ namespace SynTrace.Infrastructure.Migrations
                         .IsUnique()
                         .HasFilter("[RequirementIdentityId] IS NOT NULL");
 
-                    b.ToTable("KnowledgeEvidence", (string)null);
+                    b.ToTable("KnowledgeEvidence", t => t.UseSqlOutputClause(false));
+                });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.TraceabilityChange", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("CompanyId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("ProjectId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<Guid?>("SourceId").HasColumnType("uniqueidentifier");
+                    b.Property<Guid?>("RequirementId").HasColumnType("uniqueidentifier");
+                    b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+                    b.HasIndex("CompanyId", "Id");
+                    b.ToTable("TraceabilityChanges", (string)null);
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.KnowledgePublicationChange", b =>
@@ -1890,7 +1916,7 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.HasIndex("CompanyId", "ProjectId");
 
-                    b.ToTable("KnowledgeSources", (string)null);
+                    b.ToTable("KnowledgeSources", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.KnowledgeSourceVersion", b =>
@@ -1963,7 +1989,7 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.HasKey("SourceId", "Number");
 
-                    b.ToTable("KnowledgeSourceVersions", (string)null);
+                    b.ToTable("KnowledgeSourceVersions", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.MeetingNote", b =>
@@ -2092,7 +2118,7 @@ namespace SynTrace.Infrastructure.Migrations
 
                     b.HasIndex("CompanyId", "ClientId");
 
-                    b.ToTable("Projects");
+                    b.ToTable("Projects", t => t.UseSqlOutputClause(false));
                 });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.RefreshToken", b =>
