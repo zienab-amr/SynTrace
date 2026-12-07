@@ -1,0 +1,306 @@
+import 'package:dio/dio.dart';
+import 'package:syntrace/core/cache/cache_scope.dart';
+import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/core/network/api_client.dart';
+import 'package:syntrace/core/network/models/api_problem_details.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+
+import 'jira_write_request.dart';
+
+class JiraWriteFailure implements Exception {
+  const JiraWriteFailure(this.message, this.status);
+
+  final String message;
+  final int status;
+
+  @override
+  String toString() => message;
+}
+
+class JiraWriteRepository {
+  static const base = '/integrations/jira/write';
+
+  Future<Map<String, dynamic>> check(
+    JiraWriteRequest request,
+    CancelToken token,
+  ) async {
+    final result = await _post(
+      '$base/check',
+      request,
+      request.authorizationJson(),
+      token,
+    );
+
+    if (result['authorized'] != true || result['executionEnabled'] != false) {
+      throw const FormatException('Unexpected authorization response.');
+    }
+
+    return result;
+  }
+
+  Future<Map<String, dynamic>> preview(
+    JiraWriteRequest request,
+    CancelToken token,
+  ) async {
+    final result = await _post(
+      '$base/preview',
+      request,
+      request.toJson(),
+      token,
+    );
+
+    if (result['contractVersion'] != 1 ||
+        result['executionEnabled'] != false ||
+        !const {'preview', 'clarification'}.contains(result['status'])) {
+      throw const FormatException('Unexpected preview response.');
+    }
+
+    return result;
+  }
+
+  Future<Map<String, dynamic>> reloadPreview({
+    required String previewId,
+    required JiraWriteRequest request,
+    required CancelToken token,
+  }) async {
+    return _persistentRequest(
+      previewId: previewId,
+      request: request,
+      token: token,
+      method: 'GET',
+    );
+  }
+
+  Future<Map<String, dynamic>> revisePreview({
+    required String previewId,
+    required int expectedRevision,
+    required String instruction,
+    required JiraWriteRequest request,
+    required CancelToken token,
+  }) async {
+    final text = instruction.trim();
+
+    if (expectedRevision < 1 ||
+        expectedRevision >= 20 ||
+        text.isEmpty ||
+        text.length > 2000) {
+      throw const FormatException('Invalid preview revision request.');
+    }
+
+    return _persistentRequest(
+      previewId: previewId,
+      request: request,
+      token: token,
+      method: 'POST',
+      suffix: '/revise',
+      body: {'expectedRevision': expectedRevision, 'instruction': text},
+    );
+  }
+
+  Future<void> discardPreview({
+    required String previewId,
+    required int expectedRevision,
+    required JiraWriteRequest request,
+    required CancelToken token,
+  }) async {
+    await _persistentRequest(
+      previewId: previewId,
+      request: request,
+      token: token,
+      method: 'POST',
+      suffix: '/discard',
+      body: {'expectedRevision': expectedRevision},
+      expectedStatus: 204,
+    );
+  }
+
+  Future<Map<String, dynamic>> _persistentRequest({
+    required String previewId,
+    required JiraWriteRequest request,
+    required CancelToken token,
+    required String method,
+    String suffix = '',
+    Map<String, dynamic>? body,
+    int expectedStatus = 200,
+  }) async {
+    if (!RegExp(
+      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+    ).hasMatch(previewId)) {
+      throw const FormatException('Invalid preview identifier.');
+    }
+
+    final permissions = PermissionRuntime.instance.cubit;
+    final access = permissions.state;
+    final scope = CacheScope.fromCurrentUser();
+
+    if (scope == null ||
+        access.snapshot == null ||
+        !JiraWritePolicy.canProposePlan(request.actions, access.allows)) {
+      throw const JiraWriteFailure('Jira preview access is restricted.', 403);
+    }
+
+    final guard = CacheSessionGuard.capture(scope);
+
+    void verify() {
+      guard.ensureValid();
+
+      if (token.isCancelled ||
+          !identical(access, permissions.state) ||
+          !JiraWritePolicy.canProposePlan(
+            request.actions,
+            permissions.allows,
+          )) {
+        throw const JiraWriteFailure('Workspace access changed.', 403);
+      }
+    }
+
+    verify();
+
+    final path = '$base/preview/${Uri.encodeComponent(previewId)}$suffix';
+
+    final options = Options(
+      method: method,
+      extra: {'auth_generation': guard.generation, 'allow_retry': false},
+      receiveTimeout: const Duration(seconds: 190),
+    );
+
+    Response<dynamic> response;
+
+    try {
+      response = await ApiClient.instance.dio.request(
+        path,
+        data: body,
+        options: options,
+        cancelToken: token,
+      );
+    } on DioException catch (error) {
+      verify();
+
+      if (error.response == null) {
+        throw const JiraWriteFailure(
+          'Request outcome is unknown. Reload before retrying.',
+          0,
+        );
+      }
+
+      response = error.response!;
+    }
+
+    verify();
+
+    final status = response.statusCode ?? 0;
+
+    if (status != expectedStatus) {
+      final problem = ApiProblemDetails.fromBody(
+        response.data,
+        status: status,
+        traceHeader: response.headers.value('X-SynTrace-Trace-Id'),
+      );
+
+      throw JiraWriteFailure(problem.message, status);
+    }
+
+    if (status == 204) return {};
+
+    if (response.data is! Map) {
+      throw const FormatException('Invalid preview response.');
+    }
+
+    final result = Map<String, dynamic>.from(response.data as Map);
+
+    if (result['contractVersion'] != 1 ||
+        result['executionEnabled'] != false ||
+        result['projectId'] != request.projectId ||
+        result['previewId'] != previewId ||
+        result['persisted'] != true ||
+        !const {'preview', 'clarification'}.contains(result['status'])) {
+      throw const FormatException('Unexpected preview scope.');
+    }
+
+    return result;
+  }
+
+  Future<Map<String, dynamic>> _post(
+    String path,
+    JiraWriteRequest request,
+    Map<String, dynamic> body,
+    CancelToken token,
+  ) async {
+    final permissions = PermissionRuntime.instance.cubit;
+    final access = permissions.state;
+    final scope = CacheScope.fromCurrentUser();
+
+    if (scope == null ||
+        !JiraWritePolicy.canProposePlan(request.actions, access.allows)) {
+      throw const JiraWriteFailure('Jira write access is restricted.', 403);
+    }
+
+    final guard = CacheSessionGuard.capture(scope);
+
+    void verify() {
+      guard.ensureValid();
+
+      if (token.isCancelled ||
+          !identical(access, permissions.state) ||
+          !JiraWritePolicy.canProposePlan(
+            request.actions,
+            permissions.allows,
+          )) {
+        throw const JiraWriteFailure('Workspace access changed.', 403);
+      }
+    }
+
+    verify();
+
+    Response<dynamic> response;
+
+    try {
+      response = await ApiClient.instance.post(
+        path,
+        data: body,
+        cancelToken: token,
+        options: Options(
+          extra: {'allow_retry': false, 'auth_generation': guard.generation},
+          receiveTimeout: const Duration(seconds: 190),
+        ),
+      );
+    } on DioException catch (error) {
+      verify();
+
+      if (error.response == null) {
+        throw const JiraWriteFailure(
+          'Request could not be confirmed. Refresh before retrying.',
+          0,
+        );
+      }
+
+      response = error.response!;
+    }
+
+    verify();
+
+    final status = response.statusCode ?? 0;
+
+    if (status != 200) {
+      final problem = ApiProblemDetails.fromBody(
+        response.data,
+        status: status,
+        traceHeader: response.headers.value('X-SynTrace-Trace-Id'),
+      );
+
+      throw JiraWriteFailure(problem.message, status);
+    }
+
+    if (response.data is! Map) {
+      throw const FormatException('Invalid Jira response.');
+    }
+
+    final result = Map<String, dynamic>.from(response.data as Map);
+
+    if (result['projectId'] != request.projectId) {
+      throw const FormatException('Unexpected project scope.');
+    }
+
+    return result;
+  }
+}

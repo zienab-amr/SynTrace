@@ -1,3 +1,7 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/features/projects/presentation/cubit/projects_cubit.dart';
+import '../../data/jira_write/jira_write_request.dart';
+import '../jira_write/jira_write_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:syntrace/core/permissions/assistant_permission_policy.dart';
@@ -352,6 +356,39 @@ class _ChatScreenState extends State<ChatScreen> {
     return Column(
       children: [
         _buildChatHeader(context, state, isMobile, showSidebarToggle),
+        StreamBuilder(
+          stream: PermissionRuntime.instance.cubit.stream,
+          builder: (context, _) {
+            final allowed = JiraWritePolicy.canOpen(
+              PermissionRuntime.instance.cubit.allows,
+            );
+
+            if (!allowed) return const SizedBox.shrink();
+
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.edit_note),
+                  label: const Text('Jira Write Mode'),
+                  onPressed: state.isBusy
+                      ? null
+                      : () {
+                          Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => BlocProvider(
+                                create: (_) => ProjectsCubit(),
+                                child: const JiraWriteScreen(),
+                              ),
+                            ),
+                          );
+                        },
+                ),
+              ),
+            );
+          },
+        ),
         if (state.hasError)
           ChatErrorBanner(
             error: state.error!,
