@@ -324,8 +324,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             PreviewId = id, Revision = plan.ConfirmedRevision, StepIndex = s.StepIndex,
             ActionIndex = s.ActionIndex, ParentStepIndex = s.ParentStepIndex, Operation = s.Operation,
             PlanFingerprint = plan.PlanFingerprint,
-            StepFingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                JsonSerializer.SerializeToUtf8Bytes(s, Json))),
+            StepFingerprint = StepFingerprint(s),
             TargetIssueId = s.TargetIssueId, TargetIssueKey = s.TargetIssueKey,
             CreatedAtUtc = DateTime.UtcNow, State = "pending"
         }).ToArray();
@@ -349,6 +348,86 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         { throw new RequestFailureException(409, "Jira execution staging changed. Reload before retrying."); }
         await tx.CommitAsync(ct);
         return ExecutionResponse(latest, plan.Authority, expected);
+    }
+
+    private static string StepFingerprint(JiraMutationStep step) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(step, Json)));
+
+    // Internal only. A successful claim is a durable fence, NOT permission to
+    // send a request yet. JW-09C must bind dispatch and outcome recording to
+    // this attempt. No public route or worker calls this method in this stage.
+    internal sealed record ExecutionClaim(JiraMutationPlan Plan, int StepIndex, Guid AttemptId,
+        string? DurableParentIssueId);
+
+    internal async Task<ExecutionClaim> ClaimExecutionStepAsync(string company, string employee,
+        Guid id, int revision, int stepIndex, CancellationToken ct)
+    {
+        var plan = await BuildExecutionPlanAsync(company, employee, id, revision, ct);
+        if (stepIndex < 0 || stepIndex >= plan.Steps.Count)
+            throw new RequestFailureException(400, "Invalid Jira execution step.");
+        var step = plan.Steps[stepIndex];
+        if (step.StepIndex != stepIndex)
+            throw new RequestFailureException(409, "Invalid staged Jira execution order.");
+
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var owner = await LatestAsync(company, employee, id, ct);
+        if (owner.Status != "confirmed" || owner.Revision != revision ||
+            owner.ExpiresAtUtc <= DateTime.UtcNow || !SameScope(Scope(owner), plan.Authority))
+            throw new RequestFailureException(409, "The confirmed Jira plan changed.");
+        await RecheckLocalAsync(plan.Authority, ct);
+
+        var rows = await ExecutionRowsAsync(owner, ct);
+        if (rows.Length != plan.Steps.Count || rows.Where((r, i) =>
+            r.StepIndex != i || r.PlanFingerprint != plan.PlanFingerprint ||
+            r.StepFingerprint != StepFingerprint(plan.Steps[i])).Any())
+            throw new RequestFailureException(409, "Stage the exact confirmed Jira plan first.");
+
+        // Strict sequential execution. Unknown or in-flight attempts never
+        // become eligible simply because time has passed or a worker restarted.
+        var target = rows[stepIndex];
+        if (target.State != "pending" || target.AttemptId.HasValue ||
+            rows.Take(stepIndex).Any(r => r.State != "succeeded") ||
+            rows.Skip(stepIndex + 1).Any(r => r.State != "pending" || r.AttemptId.HasValue))
+            throw new RequestFailureException(409, "Jira execution step is not eligible for a new attempt.");
+
+        string? parentIssueId = null;
+        if (step.ParentStepIndex is int parentIndex)
+        {
+            if (parentIndex < 0 || parentIndex >= stepIndex)
+                throw new RequestFailureException(409, "Invalid Jira parent dependency.");
+            var parent = rows[parentIndex];
+            parentIssueId = parent.ResultIssueId;
+            if (parent.Operation != "create" || parent.State != "succeeded" ||
+                string.IsNullOrWhiteSpace(parentIssueId) || parentIssueId.Length > 64 ||
+                !parentIssueId.All(char.IsAsciiDigit) || string.IsNullOrWhiteSpace(parent.ResultIssueKey))
+                throw new RequestFailureException(409, "A durable Jira parent result is required.");
+        }
+
+        var attemptId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        if (owner.ExpiresAtUtc <= now)
+            throw new RequestFailureException(409, "The confirmed Jira plan expired.");
+        // Conditional write is the final database fence; never reuse a claim
+        // from another request, even if the caller observes the same plan.
+        var affected = await db.Set<JiraExecutionStep>()
+            .Where(r => r.PreviewId == id && r.Revision == revision &&
+                r.StepIndex == stepIndex && r.State == "pending" && r.AttemptId == null &&
+                r.PlanFingerprint == plan.PlanFingerprint && r.StepFingerprint == target.StepFingerprint)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(r => r.State, "claimed")
+                .SetProperty(r => r.AttemptId, (Guid?)attemptId)
+                .SetProperty(r => r.AttemptStartedAtUtc, (DateTime?)now), ct);
+        if (affected != 1)
+            throw new RequestFailureException(409, "The Jira execution step has already been claimed.");
+
+        AuthorizationAudit.StageDelta(db, company, employee, "JiraPreview.ClaimExecutionStep",
+            "JiraWritePreview", id.ToString("D"),
+            ["pending", "step:" + stepIndex],
+            ["claimed", "revision:" + revision, "step:" + stepIndex, "attempt:" + attemptId.ToString("D")]);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return new(plan, stepIndex, attemptId, parentIssueId);
     }
 
     public async Task<object> ReadExecutionAsync(string company, string employee, Guid id, CancellationToken ct)
