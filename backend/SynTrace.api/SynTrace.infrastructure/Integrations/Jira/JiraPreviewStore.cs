@@ -686,10 +686,10 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             throw new RequestFailureException(409, "Stored Jira execution plan changed.");
 
         var target = rows[stepIndex];
-        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        await using (var authorizationTx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
         {
             await RecheckHistoricalLocalAsync(scope, ct);
-            await tx.CommitAsync(ct);
+            await authorizationTx.CommitAsync(ct);
         }
         if (target.State == "succeeded") return "alreadySucceeded";
         if (target.State != "unknown" || target.AttemptId is null)
@@ -829,6 +829,43 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
                 input.ExpectedRevision, stepIndex, ct);
         return new { contractVersion = 1, previewId = id, revision = input.ExpectedRevision,
             stepIndex, observation, executionEnabled = false };
+    }
+
+    // Explicit single-step execution contract. Never advance to the next step
+    // implicitly on retry. The release gate remains closed until live validation.
+    public async Task<object> ExecuteStepAsync(string company, string employee, Guid id,
+        int stepIndex, JiraExecutionStepRequest input, CancellationToken ct)
+    {
+        if (!JiraApiClient.DurableMutationDispatchReady())
+            throw new RequestFailureException(503, "Jira execution is disabled pending security validation.");
+        if (stepIndex is < 0 or >= JiraWriteOperationPolicy.MaxActionsIncludingSubtasks ||
+            input.ExpectedRevision is < 2 or > 21 || input.PlanFingerprint is not { Length: 64 } ||
+            !input.PlanFingerprint.All(c => char.IsAsciiDigit(c) || c is >= 'A' and <= 'F'))
+            throw new RequestFailureException(400, "Invalid Jira execution request.");
+
+        bool replay;
+        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        {
+            var owner = await LatestAsync(company, employee, id, ct);
+            if (owner.Status != "confirmed" || owner.Revision != input.ExpectedRevision)
+                throw new RequestFailureException(409, "A matching confirmed Jira preview is required.");
+            await RecheckHistoricalLocalAsync(Scope(owner), ct);
+            var rows = await ExecutionRowsAsync(owner, ct);
+            if (stepIndex >= rows.Length || rows[stepIndex].StepIndex != stepIndex ||
+                rows.Any(r => r.PlanFingerprint != input.PlanFingerprint))
+                throw new RequestFailureException(409, "The staged Jira plan does not match this request.");
+            // All non-pending states are read-only replays. Recovery is explicit
+            // through the separate endpoint; never claim a different step.
+            replay = rows[stepIndex].State != "pending" || rows[stepIndex].AttemptId.HasValue;
+            await tx.CommitAsync(ct);
+        }
+        if (replay) return await ReadExecutionAsync(company, employee, id, ct);
+
+        var claim = await ClaimExecutionStepAsync(company, employee, id, input.ExpectedRevision, stepIndex, ct);
+        if (claim.Plan.PlanFingerprint != input.PlanFingerprint)
+            throw new RequestFailureException(409, "The reviewed Jira plan changed.");
+        await DispatchClaimedStepAsync(claim, ct);
+        return await ReadExecutionAsync(company, employee, id, ct);
     }
 
     public async Task<object> ReadExecutionAsync(string company, string employee, Guid id, CancellationToken ct)

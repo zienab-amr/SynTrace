@@ -67,6 +67,12 @@ public sealed class JiraWriteAuthorizationController(JiraWriteAuthorizationServi
         [FromServices] JiraPreviewStore store, CancellationToken ct) =>
         PreviewResult(() => store.ReadExecutionAsync(tenant.CompanyId, employee.EmployeeId, previewId, ct));
 
+    [HttpPost("preview/{previewId:guid}/execution/steps/{stepIndex:int}/execute")]
+    [RequestSizeLimit(4096)]
+    public Task<IActionResult> ExecuteStep(Guid previewId, int stepIndex, JiraExecutionStepRequest request,
+        [FromServices] JiraPreviewStore store, CancellationToken ct) =>
+        PreviewResult(() => store.ExecuteStepAsync(tenant.CompanyId, employee.EmployeeId, previewId, stepIndex, request, ct));
+
     [HttpPost("preview/{previewId:guid}/execution/steps/{stepIndex:int}/recover")]
     [RequestSizeLimit(4096)]
     public Task<IActionResult> RecoverExecution(Guid previewId, int stepIndex, JiraExecutionRecoveryRequest request,
