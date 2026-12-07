@@ -1,3 +1,4 @@
+import 'jira_creation_correlation_notice.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -124,6 +125,8 @@ class _JiraExplicitConfirmationDialogState
                       action.targetSummary ?? 'Target summary unavailable',
                     ),
                   ),
+              if (review.creationCorrelationMarkerAdded)
+                const JiraCreationCorrelationNotice(),
               if (containsDelete) ...[
                 Text(
                   'Deletion cannot be undone through SynTrace.',

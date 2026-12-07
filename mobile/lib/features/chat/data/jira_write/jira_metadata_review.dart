@@ -127,6 +127,7 @@ class JiraMetadataReview {
     this.explicitConfirmationText,
     required this.reviewedActions,
     required this.totalActionsIncludingSubtasks,
+    required this.creationCorrelationMarkerAdded,
     this.reviewExpiresAtUtc,
   });
 
@@ -141,6 +142,7 @@ class JiraMetadataReview {
   final String? explicitConfirmationText;
   final List<dynamic> reviewedActions;
   final int totalActionsIncludingSubtasks;
+  final bool creationCorrelationMarkerAdded;
   final DateTime? reviewExpiresAtUtc;
 
   factory JiraMetadataReview.fromJson(
@@ -201,6 +203,17 @@ class JiraMetadataReview {
     final explicitText = json['explicitConfirmationText'];
     final reviewedActions = json['reviewedActions'];
     final total = json['totalActionsIncludingSubtasks'];
+    final marker = json['creationCorrelationMarkerAdded'];
+
+    if (marker != null && marker is! bool) {
+      throw const FormatException('Invalid creation correlation marker.');
+    }
+
+    final hasCreation = actions.any((action) => action.operation == 'create');
+
+    if (marker != null && marker != hasCreation) {
+      throw const FormatException('Unexpected creation correlation marker.');
+    }
 
     final expectedTotal = expectedActions.fold<int>(
       0,
@@ -264,6 +277,7 @@ class JiraMetadataReview {
       explicitConfirmationText: explicitText as String?,
       reviewedActions: List.unmodifiable(reviewedActions),
       totalActionsIncludingSubtasks: total,
+      creationCorrelationMarkerAdded: marker == true,
       reviewExpiresAtUtc: expires,
     );
   }

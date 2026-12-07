@@ -1,3 +1,5 @@
+import 'jira_metadata_blocker_message.dart';
+import 'jira_creation_correlation_notice.dart';
 import 'jira_explicit_confirmation_dialog.dart';
 import 'dart:async';
 import 'package:dio/dio.dart';
@@ -487,15 +489,7 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
                   Icons.warning_amber,
                   color: Theme.of(context).colorScheme.error,
                 ),
-                title: Text(switch (blocker['code']) {
-                  'deleteSubtasksUnverified' =>
-                    'Unable to verify whether the issue has subtasks.',
-                  'deleteHasSubtasks' =>
-                    'This issue has subtasks. Automatic subtask deletion is disabled.',
-                  'conflictingDeleteTarget' =>
-                    'Another proposed operation conflicts with this deletion.',
-                  _ => '${blocker['code']}',
-                }),
+                title: Text(jiraMetadataBlockerMessage(blocker)),
                 subtitle: Text(
                   [
                     blocker['field'],
@@ -556,6 +550,8 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
                       ),
                     ),
                   if (!_mustReload && !_expired) ...[
+                    if (_review?.creationCorrelationMarkerAdded == true)
+                      const JiraCreationCorrelationNotice(),
                     for (final action in _options) _actionCard(action),
                     if (_review == null && _options.isNotEmpty)
                       const Text(
