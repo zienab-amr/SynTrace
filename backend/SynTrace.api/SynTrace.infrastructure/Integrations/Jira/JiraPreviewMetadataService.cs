@@ -1,0 +1,317 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json;
+using SynTrace.Application.DTOs.Requests;
+using SynTrace.Application.Exceptions;
+
+namespace SynTrace.Infrastructure.Integrations.Jira;
+
+public sealed record JiraMetadataChoice(string Id, string Name, string? Destination = null, string? DestinationId = null);
+public sealed record JiraMetadataField(string Key, string Name, bool Required, bool HasDefaultValue, bool CanSet);
+public sealed record JiraMetadataBlocker(string Code, string? Field = null, string? Detail = null);
+public sealed record JiraActionMetadata(int ActionIndex, string Operation, string? IssueKey,
+    string? IssueTypeId, string? SubtaskTypeId, string? AssigneeAccountId, string? TransitionId,
+    IReadOnlyList<JiraMetadataChoice> IssueTypes, IReadOnlyList<JiraMetadataChoice> SubtaskTypes,
+    IReadOnlyList<JiraMetadataChoice> Assignees, IReadOnlyList<JiraMetadataChoice> Transitions,
+    IReadOnlyList<JiraMetadataField> Fields, IReadOnlyList<JiraMetadataField> SubtaskFields,
+    IReadOnlyList<JiraMetadataBlocker> Blockers, bool AssigneeSearchLimited,
+    string? AssigneeSearch = null, int? NextAssigneeStartAt = null);
+
+// Only reads Jira. Metadata observations are not authorization to execute.
+// Future confirmation must resolve the same stored revision and choices again.
+public sealed class JiraPreviewMetadataService(JiraApiClient jira)
+{
+    private const int PageSize = 50;
+    private const int MaxMetadataItems = 500;
+    private sealed record IssueType(string Id, string Name, bool Subtask, int? HierarchyLevel);
+
+    internal async Task<IReadOnlyList<JiraActionMetadata>> ResolveAsync(JiraWriteAuthority scope,
+        JsonElement[] actions, IReadOnlyList<JiraPreviewActionChoice> choices, CancellationToken ct)
+    {
+        if (choices is null || choices.Count > 20 || choices.Any(c => c is null ||
+            c.ActionIndex < 0 || c.ActionIndex >= actions.Length || c.AssigneeStartAt is < 0 or > 999 ||
+            new[] { c.IssueTypeId, c.SubtaskTypeId, c.AssigneeAccountId, c.TransitionId, c.AssigneeSearch }
+                .Any(v => v is not null && (string.IsNullOrWhiteSpace(v) || v.Any(char.IsControl)))) ||
+            choices.Select(c => c.ActionIndex).Distinct().Count() != choices.Count)
+            throw new RequestFailureException(400, "Invalid Jira metadata selections.");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(2));
+        try
+        {
+            var results = new List<JiraActionMetadata>();
+            var choiceByIndex = choices.ToDictionary(c => c.ActionIndex);
+            List<IssueType>? types = null;
+            var createFields = new Dictionary<string, List<JiraMetadataField>>(StringComparer.Ordinal);
+            var connection = scope.PersonalConnectionId;
+            var projectPath = "/rest/api/3/issue/createmeta/" + Escape(scope.JiraProjectId) + "/issuetypes";
+
+            for (var index = 0; index < actions.Length; index++)
+            {
+                var action = actions[index];
+                var operation = Text(action, "operation") ?? throw InvalidMetadata();
+                var key = Text(action, "issueKey");
+                var target = scope.Targets.FirstOrDefault(t => t.Operation == operation && t.IssueKey == key)
+                    ?? throw new RequestFailureException(409, "Stored Jira target is no longer authorized.");
+                var choice = choiceByIndex.GetValueOrDefault(index) ?? new JiraPreviewActionChoice { ActionIndex = index };
+                if ((operation != "create" && (choice.IssueTypeId is not null || choice.SubtaskTypeId is not null)) ||
+                    (operation != "assign" && (choice.AssigneeAccountId is not null ||
+                        choice.AssigneeSearch is not null || choice.AssigneeStartAt != 0)) ||
+                    (operation != "transition" && choice.TransitionId is not null))
+                    throw new RequestFailureException(400, "Selection does not apply to this action.");
+
+                var blockers = new List<JiraMetadataBlocker>();
+                List<JiraMetadataChoice> issueChoices = [], subChoices = [], assignees = [], transitions = [];
+                List<JiraMetadataField> fields = [], subFields = [];
+                string? issueTypeId = null, subtaskTypeId = null, accountId = null, transitionId = null, search = null;
+                int? nextSearch = null;
+                bool searchLimited = false;
+                string issuePath = "/rest/api/3/issue/" + Escape(target.IssueId ?? "");
+
+                async Task<List<JiraMetadataField>> CreateFields(string id)
+                {
+                    if (createFields.TryGetValue(id, out var cached)) return cached;
+                    var rows = await ReadPages(connection, projectPath + "/" + Escape(id), "fields", deadline.Token);
+                    var result = rows.Select(f => Field(f, Text(f, "fieldId") ?? Text(f, "key") ??
+                        throw InvalidMetadata())).ToList();
+                    EnsureUniqueFields(result);
+                    createFields[id] = result;
+                    return result;
+                }
+
+                switch (operation)
+                {
+                    case "create":
+                    {
+                        if (types is null)
+                        {
+                            var rows = await ReadPages(connection, projectPath, "issueTypes", deadline.Token);
+                            types = rows.Select(x => new IssueType(RequiredText(x, "id"), RequiredText(x, "name"),
+                                RequiredBool(x, "subtask"), Number(x, "hierarchyLevel"))).ToList();
+                            if (types.Select(x => x.Id).Distinct(StringComparer.Ordinal).Count() != types.Count)
+                                throw InvalidMetadata();
+                        }
+                        var parentTypes = types.Where(t => !t.Subtask).ToArray();
+                        issueChoices = parentTypes.Select(t => new JiraMetadataChoice(t.Id, t.Name)).ToList();
+                        var parent = SelectType(parentTypes, choice.IssueTypeId, Text(action, "workType"));
+                        if (parent is null)
+                            blockers.Add(new("issueTypeSelectionRequired", Detail: Text(action, "workType")));
+                        else
+                        {
+                            issueTypeId = parent.Id;
+                            fields = await CreateFields(parent.Id);
+                            var supplied = new HashSet<string>(["project", "issuetype", "summary"], StringComparer.Ordinal);
+                            if (Text(action, "description") is not null || Count(action, "acceptance") > 0)
+                                supplied.Add("description");
+                            CheckCreate(fields, supplied, blockers, "parent");
+                        }
+
+                        if (Count(action, "subtasks") > 0)
+                        {
+                            // Do not attach subtasks to an Epic/higher hierarchy level.
+                            if (parent is not null && parent.HierarchyLevel != 0)
+                                blockers.Add(new("subtaskParentHierarchyUnverified"));
+                            var childTypes = types.Where(t => t.Subtask).ToArray();
+                            subChoices = childTypes.Select(t => new JiraMetadataChoice(t.Id, t.Name)).ToList();
+                            var child = SelectType(childTypes, choice.SubtaskTypeId, null);
+                            if (child is null) blockers.Add(new("subtaskTypeSelectionRequired"));
+                            else
+                            {
+                                subtaskTypeId = child.Id;
+                                subFields = await CreateFields(child.Id);
+                                CheckCreate(subFields, new HashSet<string>(["project", "issuetype", "summary", "parent"],
+                                    StringComparer.Ordinal), blockers, "subtask");
+                            }
+                        }
+                        else if (choice.SubtaskTypeId is not null)
+                            throw new RequestFailureException(400, "This action has no subtasks.");
+                        break;
+                    }
+                    case "edit":
+                    {
+                        var data = await Read(connection, issuePath + "/editmeta", deadline.Token);
+                        fields = ObjectFields(data, "fields");
+                        foreach (var field in new[] { "summary", "description" })
+                            if (Text(action, field) is not null && !fields.Any(f => f.Key == field && f.CanSet))
+                                blockers.Add(new("fieldNotEditable", field));
+                        break;
+                    }
+                    case "assign":
+                    {
+                        // Search by display text, but never resolve an identity from
+                        // a name alone (including a single or partial search match).
+                        search = choice.AssigneeSearch ?? RequiredText(action, "assignee");
+                        if (search.Length > 255 || choice.AssigneeAccountId is { Length: > 255 })
+                            throw new RequestFailureException(400, "Invalid assignee selection.");
+                        var basePath = "/rest/api/3/user/assignable/search?issueId=" + Escape(target.IssueId!);
+                        if (choice.AssigneeAccountId is { } requestedAccount)
+                        {
+                            var exact = await Read(connection, basePath + "&accountId=" + Escape(requestedAccount) +
+                                "&maxResults=50", deadline.Token);
+                            assignees = Users(exact);
+                            var match = assignees.SingleOrDefault(a => a.Id == requestedAccount);
+                            if (match is null) blockers.Add(new("assigneeNotCurrentlyAssignable"));
+                            else accountId = match.Id;
+                        }
+                        else
+                        {
+                            var size = Math.Min(100, 1000 - choice.AssigneeStartAt);
+                            var found = await Read(connection, basePath + "&query=" + Escape(search) +
+                                "&startAt=" + choice.AssigneeStartAt + "&maxResults=" + size, deadline.Token);
+                            assignees = Users(found);
+                            // Jira filters each window; a short page is not the last page.
+                            nextSearch = choice.AssigneeStartAt + size < 1000 ? choice.AssigneeStartAt + size : null;
+                            searchLimited = true;
+                            blockers.Add(new("assigneeSelectionRequired"));
+                        }
+                        break;
+                    }
+                    case "transition":
+                    {
+                        var data = await Read(connection, issuePath + "/transitions?expand=transitions.fields", deadline.Token);
+                        var rows = Array(data, "transitions").Where(t => !t.TryGetProperty("isAvailable", out var available) ||
+                                available.ValueKind == JsonValueKind.True).ToArray();
+                        if (rows.Length > MaxMetadataItems) throw InvalidMetadata();
+                        transitions = rows.Select(t =>
+                        {
+                            if (!t.TryGetProperty("to", out var to)) throw InvalidMetadata();
+                            return new JiraMetadataChoice(RequiredText(t, "id"), RequiredText(t, "name"),
+                                RequiredText(to, "name"), RequiredText(to, "id"));
+                        }).ToList();
+                        var requestedStatus = RequiredText(action, "status");
+                        var matches = transitions.Where(t => choice.TransitionId is not null
+                            ? t.Id == choice.TransitionId
+                            : string.Equals(t.Destination, requestedStatus, StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(t.Name, requestedStatus, StringComparison.OrdinalIgnoreCase)).ToArray();
+                        if (matches.Length != 1) blockers.Add(new("transitionSelectionRequired", Detail: requestedStatus));
+                        else
+                        {
+                            transitionId = matches[0].Id;
+                            var selected = rows.Single(t => Text(t, "id") == transitionId);
+                            fields = ObjectFields(selected, "fields");
+                            foreach (var f in fields.Where(f => f.Required))
+                                blockers.Add(new("transitionRequiredField", f.Key, f.Name));
+                        }
+                        break;
+                    }
+                    case "comment":
+                    case "delete":
+                        // No extra metadata needed beyond live actor/target authorization.
+                        break;
+                    default: throw InvalidMetadata();
+                }
+                results.Add(new(index, operation, key, issueTypeId, subtaskTypeId, accountId, transitionId,
+                    issueChoices, subChoices, assignees, transitions, fields, subFields, blockers,
+                    searchLimited, search, nextSearch));
+            }
+            return results;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        { throw new RequestFailureException(503, "Jira metadata lookup timed out."); }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        { throw new RequestFailureException(409, "Reconnect your personal Jira account."); }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+        { throw new RequestFailureException(403, "Current Jira metadata is not accessible to your account."); }
+        catch (HttpRequestException) { throw InvalidMetadata(); }
+        catch (CryptographicException)
+        { throw new RequestFailureException(409, "Reconnect your personal Jira account."); }
+        catch (InvalidOperationException) { throw InvalidMetadata(); }
+        catch (JsonException) { throw InvalidMetadata(); }
+    }
+
+    private static IssueType? SelectType(IReadOnlyList<IssueType> candidates, string? id, string? name)
+    {
+        var matches = candidates.Where(t => id is not null ? t.Id == id :
+            name is null || string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
+    }
+
+    private static void CheckCreate(List<JiraMetadataField> fields, HashSet<string> supplied,
+        List<JiraMetadataBlocker> blockers, string context)
+    {
+        // Project, issue type and parent are structural fields. Do not require
+        // that Jira lists them as editable screen fields.
+        foreach (var key in supplied.Where(k => k is "summary" or "description"))
+            if (!fields.Any(f => f.Key == key && f.CanSet))
+                blockers.Add(new("createFieldNotSettable", key, context));
+        foreach (var f in fields.Where(f => f.Required && !f.HasDefaultValue && !supplied.Contains(f.Key)))
+            blockers.Add(new("missingRequiredField", f.Key, context + ": " + f.Name));
+    }
+
+    private async Task<JsonElement> Read(string connection, string path, CancellationToken ct)
+    {
+        using var doc = await jira.SendAsync(connection, HttpMethod.Get, path, cancellationToken: ct);
+        return doc?.RootElement.Clone() ?? throw InvalidMetadata();
+    }
+
+    private async Task<List<JsonElement>> ReadPages(string connection, string path, string property, CancellationToken ct)
+    {
+        List<JsonElement> rows = [];
+        int start = 0;
+        while (start < MaxMetadataItems)
+        {
+            var data = await Read(connection, path + "?startAt=" + start + "&maxResults=" + PageSize, ct);
+            var page = Array(data, property);
+            var total = Number(data, "total");
+            if (Number(data, "startAt") != start || total is < 0 or > MaxMetadataItems ||
+                page.Length > PageSize || rows.Count + page.Length > MaxMetadataItems)
+                throw InvalidMetadata();
+            rows.AddRange(page);
+            if (total.HasValue)
+            {
+                if (rows.Count == total.Value) return rows;
+                if (rows.Count > total.Value || page.Length == 0) throw InvalidMetadata();
+            }
+            else if (Flag(data, "isLast")) return rows;
+            else if (page.Length == 0) throw InvalidMetadata();
+            start += page.Length;
+        }
+        throw InvalidMetadata();
+    }
+
+    private static List<JiraMetadataChoice> Users(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() > 100) throw InvalidMetadata();
+        return data.EnumerateArray().Where(u => Flag(u, "active"))
+            .Select(u => new JiraMetadataChoice(RequiredText(u, "accountId"), RequiredText(u, "displayName")))
+            .DistinctBy(u => u.Id, StringComparer.Ordinal).ToList();
+    }
+
+    private static List<JiraMetadataField> ObjectFields(JsonElement data, string key)
+    {
+        if (!data.TryGetProperty(key, out var value) || value.ValueKind != JsonValueKind.Object)
+            throw InvalidMetadata();
+        var fields = value.EnumerateObject().Select(p => Field(p.Value, p.Name)).ToList();
+        if (fields.Count > MaxMetadataItems) throw InvalidMetadata();
+        EnsureUniqueFields(fields);
+        return fields;
+    }
+
+    private static JiraMetadataField Field(JsonElement field, string key) =>
+        new(key, RequiredText(field, "name"), RequiredBool(field, "required"), Flag(field, "hasDefaultValue"),
+            field.TryGetProperty("operations", out var ops) && ops.ValueKind == JsonValueKind.Array &&
+            ops.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String && v.GetString() == "set"));
+
+    private static void EnsureUniqueFields(List<JiraMetadataField> fields)
+    {
+        if (fields.Select(f => f.Key).Distinct(StringComparer.Ordinal).Count() != fields.Count) throw InvalidMetadata();
+    }
+    private static string Escape(string value) => Uri.EscapeDataString(value);
+    private static string? Text(JsonElement e, string key) => e.ValueKind == JsonValueKind.Object &&
+        e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    private static string RequiredText(JsonElement e, string key) =>
+        Text(e, key) is { Length: > 0 } value ? value : throw InvalidMetadata();
+    private static bool Flag(JsonElement e, string key) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True;
+    private static bool RequiredBool(JsonElement e, string key) =>
+        e.TryGetProperty(key, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? v.GetBoolean() : throw InvalidMetadata();
+    private static int? Number(JsonElement e, string key) =>
+        e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : null;
+    private static int Count(JsonElement e, string key) =>
+        e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : 0;
+    private static JsonElement[] Array(JsonElement e, string key) =>
+        e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Array
+            ? v.EnumerateArray().ToArray() : throw InvalidMetadata();
+    private static RequestFailureException InvalidMetadata() => new(503, "Jira metadata is unavailable, incomplete or invalid.");
+}

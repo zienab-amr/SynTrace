@@ -38,6 +38,12 @@ public sealed class JiraWriteAuthorizationController(JiraWriteAuthorizationServi
         [FromServices] JiraPreviewStore store, CancellationToken ct) =>
         PreviewResult(() => store.ReviseAsync(tenant.CompanyId, employee.EmployeeId, previewId, request, ct));
 
+    [HttpPost("preview/{previewId:guid}/metadata")]
+    [RequestSizeLimit(16384)]
+    public Task<IActionResult> ResolveMetadata(Guid previewId, JiraPreviewMetadataRequest request,
+        [FromServices] JiraPreviewStore store, CancellationToken ct) =>
+        PreviewResult(() => store.ResolveMetadataAsync(tenant.CompanyId, employee.EmployeeId, previewId, request, ct));
+
     [HttpPost("preview/{previewId:guid}/discard")]
     [RequestSizeLimit(4096)]
     public async Task<IActionResult> DiscardPreview(Guid previewId, DiscardJiraPreviewRequest request,

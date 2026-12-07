@@ -112,6 +112,7 @@ namespace SynTrace.Infrastructure
             services.AddScoped<JiraWriteAuthorizationService>();
             services.AddScoped<JiraPreviewGateway>();
             services.AddScoped<JiraPreviewStore>();
+            services.AddScoped<JiraPreviewMetadataService>();
             services.AddHttpClient("SynTrace.JiraPreview")
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
             services.AddJiraIntegration(configuration);   

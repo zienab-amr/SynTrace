@@ -11,7 +11,8 @@ using SynTrace.Infrastructure.Services.Authorization;
 namespace SynTrace.Infrastructure.Integrations.Jira;
 
 public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway gateway,
-    JiraWriteAuthorizationService authorization, EmployeePermissionReader permissions)
+    JiraWriteAuthorizationService authorization, EmployeePermissionReader permissions,
+    JiraPreviewMetadataService metadata)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private const int MaxRevision = 20;
@@ -117,6 +118,31 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             ["revision:" + next.Revision], ct);
         await tx.CommitAsync(ct);
         return Response(next, generated.Authority, generated.Actions);
+    }
+
+    public async Task<object> ResolveMetadataAsync(string company, string employee, Guid id,
+        JiraPreviewMetadataRequest input, CancellationToken ct)
+    {
+        var row = await LatestAsync(company, employee, id, ct);
+        RequireDraft(row, input.ExpectedRevision);
+        var scope = Scope(row);
+        await RecheckLiveAsync(scope, ct);
+        var actions = Plan(row);
+        var resolved = await metadata.ResolveAsync(scope, actions, input.Choices, ct);
+        await RecheckLiveAsync(scope, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var latest = await LatestAsync(company, employee, id, ct);
+        RequireDraft(latest, input.ExpectedRevision);
+        await RecheckLocalAsync(scope, ct);
+        await tx.CommitAsync(ct);
+        return new
+        {
+            contractVersion = 1, previewId = id, revision = row.Revision, row.ProjectId, scope.ProjectKey,
+            state = resolved.All(a => a.Blockers.Count == 0) ? "readyForConfirmation" : "needsInput",
+            actions = resolved, checkedAtUtc = DateTime.UtcNow,
+            // This is an observation only; selections are not saved or executable yet.
+            persisted = false, executionEnabled = false
+        };
     }
 
     // Owners can discard even after write grants or Jira consent are removed.
