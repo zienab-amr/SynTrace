@@ -97,6 +97,109 @@ public sealed class JiraApiClient
         }
     }
 
+    internal sealed record MutationOutcome(string State, int? HttpStatus = null,
+        string? IssueId = null, string? IssueKey = null, string? CommentId = null);
+
+    // Intentionally fail closed. JW-09 must replace this gate with an atomic
+    // durable claim and persist every outcome before dispatching another step.
+    // There is no configuration switch, HTTP route, or worker enabling it.
+    private static bool DurableMutationDispatchReady() => false;
+
+    internal async Task<MutationOutcome> DispatchPreparedStepOnceAsync(JiraMutationPlan plan,
+        int stepIndex, string? durableParentIssueId, CancellationToken ct)
+    {
+        if (!DurableMutationDispatchReady()) return new("blockedPendingLedger");
+        if (stepIndex < 0 || stepIndex >= plan.Steps.Count) return new("notSent");
+        var step = plan.Steps[stepIndex];
+        var scope = plan.Authority;
+        // The caller must still revalidate live authority, review and target
+        // preconditions and acquire the durable step claim before this call.
+        // Never run through SendAsync's automatic refresh/rate-limit retries.
+        JiraConnection connection;
+        try
+        {
+            connection = await GetConnectionAsync(scope.PersonalConnectionId, ct);
+            if (connection.CompanyId != scope.CompanyId || connection.ConnectedByEmployeeId != scope.EmployeeId ||
+                connection.CloudId != scope.CloudId || connection.JiraAccountId != scope.JiraAccountId ||
+                connection.JiraConnectionType != SynTrace.Domain.Enums.JiraConnectionType.Employee ||
+                string.IsNullOrWhiteSpace(connection.EncryptedAccessToken) ||
+                !await _db.Companies.AnyAsync(c => c.CompanyId == scope.CompanyId &&
+                    c.SuspendedAtUtc == null, ct))
+                return new("notSent");
+        }
+        catch (InvalidOperationException) { return new("notSent"); }
+
+        object? body = step.Body;
+        if (step.ParentStepIndex.HasValue)
+        {
+            if (string.IsNullOrWhiteSpace(durableParentIssueId) || durableParentIssueId.Length > 64 ||
+                !durableParentIssueId.All(char.IsAsciiDigit) || step.Body is null)
+                return new("notSent");
+            var node = System.Text.Json.Nodes.JsonNode.Parse(step.Body.Value.GetRawText());
+            if (node is not System.Text.Json.Nodes.JsonObject obj ||
+                obj["fields"] is not System.Text.Json.Nodes.JsonObject fields)
+                return new("notSent");
+            fields["parent"] = new System.Text.Json.Nodes.JsonObject { ["id"] = durableParentIssueId };
+            body = obj;
+        }
+        else if (durableParentIssueId is not null) return new("notSent");
+
+        string token;
+        try { token = _protector.Unprotect(connection.EncryptedAccessToken); }
+        catch (System.Security.Cryptography.CryptographicException) { return new("notSent"); }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        using var client = _httpClientFactory.CreateClient("SynTrace.JiraMutation");
+        using var request = new HttpRequestMessage(new HttpMethod(step.Method),
+            $"{ApiBase}/ex/jira/{Uri.EscapeDataString(connection.CloudId)}{step.Path}");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (body is not null) request.Content = JsonContent.Create(body);
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            int code = (int)response.StatusCode;
+            // Do not turn ambiguous outcomes into a retry. Even 5xx responses
+            // can follow a committed remote mutation.
+            if (!response.IsSuccessStatusCode)
+                return new(code is 400 or 401 or 403 or 404 or 409 or 422 or 429
+                    ? "rejected" : "unknown", code);
+            if (step.Operation is not ("create" or "createSubtask" or "comment"))
+                return new(code == 204 ? "succeeded" : "unknown", code, step.TargetIssueId, step.TargetIssueKey);
+            if (code != 201 || response.Content.Headers.ContentLength is > 65536) return new("unknown", code);
+            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
+            using var buffer = new MemoryStream();
+            var bytes = new byte[4096];
+            int read;
+            while ((read = await stream.ReadAsync(bytes.AsMemory(), deadline.Token)) > 0)
+            {
+                if (buffer.Length + read > 65536) return new("unknown", code);
+                buffer.Write(bytes, 0, read);
+            }
+            using var doc = JsonDocument.Parse(buffer.ToArray());
+            static string? Text(JsonElement obj, string key) => obj.ValueKind == JsonValueKind.Object &&
+                obj.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            var id = Text(doc.RootElement, "id");
+            if (string.IsNullOrWhiteSpace(id) || id.Length > 64 || !id.All(char.IsAsciiDigit))
+                return new("unknown", code);
+            if (step.Operation == "comment")
+                return new("succeeded", code, step.TargetIssueId, step.TargetIssueKey, id);
+            var key = Text(doc.RootElement, "key");
+            if (key is null || !key.StartsWith(scope.ProjectKey + "-", StringComparison.Ordinal) ||
+                key.Length > 100 || key.Length == scope.ProjectKey.Length + 1 ||
+                !key[(scope.ProjectKey.Length + 1)..].All(char.IsAsciiDigit))
+                return new("unknown", code);
+            return new("succeeded", code, id, key);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or JsonException)
+        {
+            // Future ledger records this as unknown and reconciles; never resend.
+            return new("unknown");
+        }
+    }
+
     // Scope admission uses the provider's current resource grant, not the
     // scopes in appsettings or an assumed capability of an old access token.
     internal async Task<bool> HasPersonalWriteScopeAsync(string connectionId, string companyId,

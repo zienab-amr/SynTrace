@@ -116,6 +116,8 @@ namespace SynTrace.Infrastructure
             services.AddScoped<JiraPreviewReviewToken>();
             services.AddHttpClient("SynTrace.JiraPreview")
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            services.AddHttpClient("SynTrace.JiraMutation")
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
             services.AddJiraIntegration(configuration);   
 
             //JWT Token Service
