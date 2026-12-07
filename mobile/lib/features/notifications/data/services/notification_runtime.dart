@@ -122,6 +122,12 @@ class NotificationRuntime with WidgetsBindingObserver {
     _retry = Timer(const Duration(seconds: 15), _schedule);
   }
 
+  /// Push messages are refresh hints, never an authorized data source.
+  void refreshFromPush() {
+    if (!_allowed) return;
+    _requestFetch();
+  }
+
   void _requestFetch() {
     _fetchAgain = true;
     if (!_fetching) unawaited(_fetch());
@@ -184,8 +190,9 @@ class NotificationRuntime with WidgetsBindingObserver {
                 generation: generation,
               );
               if (generation != CacheSession.instance.generation ||
-                  CacheSession.instance.isBlocked)
+                  CacheSession.instance.isBlocked) {
                 continue;
+              }
               if (outcome != RefreshOutcome.refreshed) {
                 await CurrentUserService.instance.clearUser(
                   expectedGeneration: generation,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:syntrace/features/notifications/data/services/push_notification_runtime.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -57,6 +58,7 @@ Future<void> main() async {
   }
 
   runApp(const SynTraceApp());
+  unawaited(PushNotificationRuntime.instance.initialize());
   if (CurrentUserService.instance.user != null) {
     unawaited(_refreshRestoredProfile());
   }
