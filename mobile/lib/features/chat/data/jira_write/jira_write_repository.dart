@@ -1,3 +1,4 @@
+import 'jira_metadata_request.dart';
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
@@ -56,6 +57,38 @@ class JiraWriteRepository {
     }
 
     return result;
+  }
+
+  Future<Map<String, dynamic>> resolveMetadata({
+    required String previewId,
+    required JiraMetadataRequest metadata,
+    required JiraWriteRequest request,
+    required CancelToken token,
+  }) async {
+    return _persistentRequest(
+      previewId: previewId,
+      request: request,
+      token: token,
+      method: 'POST',
+      suffix: '/metadata',
+      body: metadata.toJson(),
+    );
+  }
+
+  Future<Map<String, dynamic>> confirmPreview({
+    required String previewId,
+    required JiraConfirmationRequest confirmation,
+    required JiraWriteRequest request,
+    required CancelToken token,
+  }) async {
+    return _persistentRequest(
+      previewId: previewId,
+      request: request,
+      token: token,
+      method: 'POST',
+      suffix: '/confirm',
+      body: confirmation.toJson(),
+    );
   }
 
   Future<Map<String, dynamic>> reloadPreview({
@@ -211,10 +244,29 @@ class JiraWriteRepository {
     if (result['contractVersion'] != 1 ||
         result['executionEnabled'] != false ||
         result['projectId'] != request.projectId ||
-        result['previewId'] != previewId ||
-        result['persisted'] != true ||
-        !const {'preview', 'clarification'}.contains(result['status'])) {
+        result['previewId'] != previewId) {
       throw const FormatException('Unexpected preview scope.');
+    }
+
+    if (suffix == '/metadata') {
+      if (result['persisted'] != false ||
+          result['revision'] != body?['expectedRevision'] ||
+          !const {
+            'needsInput',
+            'readyForConfirmation',
+          }.contains(result['state'])) {
+        throw const FormatException('Invalid metadata response.');
+      }
+    } else if (suffix == '/confirm' || result['status'] == 'confirmed') {
+      if (result['status'] != 'confirmed' ||
+          result['persisted'] != true ||
+          result['executed'] != false ||
+          result['executionState'] != 'notStarted') {
+        throw const FormatException('Unexpected confirmation response.');
+      }
+    } else if (result['persisted'] != true ||
+        !const {'preview', 'clarification'}.contains(result['status'])) {
+      throw const FormatException('Unexpected persistent preview response.');
     }
 
     return result;

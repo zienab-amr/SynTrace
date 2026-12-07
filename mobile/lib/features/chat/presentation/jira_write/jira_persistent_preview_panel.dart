@@ -1,3 +1,5 @@
+import '../../data/jira_write/jira_confirmed_preview.dart';
+import 'jira_metadata_review_screen.dart';
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -37,6 +39,36 @@ class _JiraPersistentPreviewPanelState
   final _instruction = TextEditingController();
 
   late JiraPersistentPreview _draft;
+  JiraConfirmedPreview? _confirmed;
+
+  Future<void> _openMetadata() async {
+    if (!_allowed ||
+        _busy ||
+        _requiresReload ||
+        _draft.isExpired ||
+        _confirmed != null)
+      return;
+    setState(() => _busy = true);
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) =>
+              JiraMetadataReviewScreen(draft: _draft, request: widget.request),
+        ),
+      );
+    } finally {
+      if (mounted && _allowed) {
+        setState(() {
+          _busy = false;
+          _requiresReload = true;
+          _editing = false;
+          _question = null;
+        });
+        await _perform(_PreviewOperation.reload);
+      }
+    }
+  }
+
   late final _access = PermissionRuntime.instance.cubit.state;
 
   CacheSessionGuard? _guard;
@@ -185,6 +217,28 @@ class _JiraPersistentPreviewPanelState
 
       if (!valid()) return;
 
+      if (response['status'] == 'confirmed') {
+        if (operation != _PreviewOperation.reload) {
+          throw const FormatException('Unexpected confirmation response.');
+        }
+        final receipt = JiraConfirmedPreview.fromJson(
+          response,
+          expectedPreviewId: _draft.id,
+          expectedProjectId: _draft.projectId,
+        );
+        if (receipt.reviewedRevision < _draft.revision ||
+            receipt.expiresAtUtc != _draft.expiresAtUtc) {
+          throw const FormatException('Unexpected confirmation revision.');
+        }
+        _instruction.clear();
+        setState(() {
+          _confirmed = receipt;
+          _requiresReload = false;
+          _editing = false;
+          _question = null;
+        });
+        return;
+      }
       if (response['status'] == 'clarification') {
         final question = response['question'];
 
@@ -290,6 +344,36 @@ class _JiraPersistentPreviewPanelState
   @override
   Widget build(BuildContext context) {
     if (!_allowed) return const SizedBox.shrink();
+    if (_confirmed != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.verified_outlined, size: 32),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Confirmation saved',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  Text('Revision ${_confirmed!.revision}'),
+                  Text('Reviewed revision ${_confirmed!.reviewedRevision}'),
+                  const Text('Not executed. No Jira changes have been made.'),
+                ],
+              ),
+            ),
+          ),
+          OutlinedButton(
+            onPressed: widget.onClosed,
+            child: const Text('Close receipt'),
+          ),
+        ],
+      );
+    }
 
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -354,6 +438,12 @@ class _JiraPersistentPreviewPanelState
             child: Text(_error!, style: TextStyle(color: colors.error)),
           ),
         if (!_requiresReload && !expired) JiraPreviewCard(preview: _draft.data),
+        if (!_requiresReload && !expired)
+          FilledButton.icon(
+            onPressed: _busy ? null : _openMetadata,
+            icon: const Icon(Icons.fact_check_outlined),
+            label: const Text('Review live Jira metadata'),
+          ),
         if (_question != null && !_requiresReload && !expired)
           Card(
             child: Padding(
@@ -422,14 +512,15 @@ class _JiraPersistentPreviewPanelState
           runSpacing: 8,
           children: [
             OutlinedButton.icon(
-              onPressed: _busy || expired
+              onPressed: _busy || (expired && !_requiresReload)
                   ? null
                   : () => _perform(_PreviewOperation.reload),
               icon: const Icon(Icons.refresh),
               label: const Text('Reload preview'),
             ),
             OutlinedButton.icon(
-              onPressed: _busy || expired || _requiresReload
+              onPressed:
+                  _busy || (expired && !_requiresReload) || _requiresReload
                   ? null
                   : _confirmDiscard,
               icon: Icon(Icons.delete_outline, color: colors.error),
