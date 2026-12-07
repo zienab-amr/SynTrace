@@ -27,6 +27,97 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
     IOptions<AiServiceOptions> options) : ControllerBase
 {
     private const int ContractVersion = 1;
+    private static readonly string[] RecordKinds =
+        ["versions", "jiraLinks", "githubLinks", "testCases", "testExecutions", "defectLinks", "deliveryDecisions"];
+
+    // Machine-readable negotiation for the trusted worker. Identity keys are
+    // HTTP property names; Neo4j can map them to its own property names.
+    [HttpGet("contract")]
+    public Task<IActionResult> Contract([FromQuery, Required, StringLength(450)] string companyId,
+        CancellationToken ct) =>
+        ReadAsync(companyId, null, (cursor, revision) => Task.FromResult<IActionResult>(Ok(new
+        {
+            contractVersion = ContractVersion, companyId, lifecycleRevision = revision,
+            highWatermark = cursor, recordKinds = RecordKinds, maxPageSize = 100,
+            cursorType = "int64", cursorScope = "company", invalidationMode = "authoritativeReplacement",
+            requiresCompletePages = true, finalValidationRequired = true,
+            currentAcceptance = "liveSqlEvaluationRequired",
+            impactAndCoverage = "liveSqlEvaluationRequired",
+            identities = new Dictionary<string, string[]>
+            {
+                ["requirements"] = ["companyId", "requirementId"],
+                ["versions"] = ["companyId", "requirementId", "sourceId", "sourceVersion", "evidenceId"],
+                ["jiraLinks"] = ["companyId", "linkId"],
+                ["githubLinks"] = ["companyId", "linkId"],
+                ["testCases"] = ["companyId", "testCaseId"],
+                ["testExecutions"] = ["companyId", "executionId"],
+                ["defectLinks"] = ["companyId", "linkId"],
+                ["deliveryDecisions"] = ["companyId", "decisionId"]
+            }
+        })), ct);
+
+    // A last SQL fence immediately before the worker's atomic Neo4j apply.
+    // This is not a distributed transaction or a promise that future SQL
+    // writes cannot occur. Subsequent changes must still be consumed.
+    [HttpGet("snapshot/validate")]
+    public Task<IActionResult> ValidateSnapshot([FromQuery, Required, StringLength(450)] string companyId,
+        [FromQuery, Range(0, long.MaxValue)] long? snapshotCursor,
+        [FromQuery, Required, StringLength(32)] string lifecycleRevision,
+        CancellationToken ct) =>
+        ReadAsync(companyId, snapshotCursor, (cursor, revision) =>
+            Task.FromResult<IActionResult>(snapshotCursor is null
+                ? BadRequest(new { code = "traceability_cursor_required" })
+                : Ok(new { contractVersion = ContractVersion, companyId,
+                    lifecycleRevision = revision, snapshotCursor = cursor, valid = true })),
+            ct, lifecycleRevision);
+
+    // Integration availability must not be inferred from an empty collection.
+    // This is project-level ingestion metadata, not an employee permission grant.
+    [HttpGet("snapshot/availability")]
+    public Task<IActionResult> Availability([FromQuery, Required, StringLength(450)] string companyId,
+        [FromQuery, Required, StringLength(450)] string projectId,
+        [FromQuery, Range(0, long.MaxValue)] long? snapshotCursor,
+        [FromQuery, Required, StringLength(32)] string lifecycleRevision,
+        CancellationToken ct) =>
+        ReadAsync(companyId, snapshotCursor, async (cursor, revision) =>
+        {
+            if (snapshotCursor is null || !ValidId(projectId))
+                return BadRequest(new { code = "invalid_traceability_scope_or_cursor" });
+            var project = await db.Projects.IgnoreQueryFilters().AsNoTracking()
+                .Where(p => p.CompanyId == companyId && p.ProjectId == projectId)
+                .Select(p => new { p.ProjectId, p.JiraProjectId }).SingleOrDefaultAsync(ct);
+            if (project is null || project.ProjectId != projectId)
+                return NotFound(new { code = "traceability_project_not_current" });
+            var mapped = await db.JiraProjects.IgnoreQueryFilters().AsNoTracking()
+                .Where(j => j.CompanyId == companyId && j.Id == project.JiraProjectId)
+                .Select(j => new { j.ExternalId, j.Key }).SingleOrDefaultAsync(ct);
+            var connection = await db.JiraConnections.AsNoTracking()
+                .Where(c => c.CompanyId == companyId && c.status &&
+                    c.JiraConnectionType == JiraConnectionType.Company)
+                .Select(c => new { c.Id, c.CloudId, c.LastSyncedAt, c.SyncStatus }).SingleOrDefaultAsync(ct);
+            var jiraState = mapped is null ? "notMapped" : connection is null ? "notConnected" :
+                connection.LastSyncedAt is null ? "notSynchronized" :
+                connection.SyncStatus == JiraSyncStatus.Completed ? "available" : "partial";
+
+            var bindings = from b in db.Set<GitHubRepositoryBinding>().AsNoTracking()
+                join c in db.Set<GitHubConnection>().AsNoTracking() on b.CompanyId equals c.CompanyId
+                join sync in db.Set<GitHubRepositorySync>().AsNoTracking() on b.Id equals sync.BindingId
+                where b.CompanyId == companyId && b.ProjectId == projectId && b.IsActive &&
+                    c.IsActive && !c.IsSuspended && c.InstallationId == b.InstallationId && !sync.Revoked
+                select new { sync.LastSuccessAtUtc, sync.CompletedVersion, sync.RequestedVersion, sync.LastFailure };
+            var total = await bindings.CountAsync(ct);
+            var synced = await bindings.CountAsync(b => b.LastSuccessAtUtc != null, ct);
+            var ready = await bindings.CountAsync(b => b.LastSuccessAtUtc != null &&
+                b.CompletedVersion >= b.RequestedVersion && b.LastFailure == null, ct);
+            var githubState = total == 0 ? "unavailable" : synced == 0 ? "notSynchronized" :
+                ready == total ? "available" : "partial";
+            return Ok(new { contractVersion = ContractVersion, companyId, projectId,
+                lifecycleRevision = revision, snapshotCursor = cursor,
+                jira = new { state = jiraState, connectionId = connection?.Id,
+                    cloudId = connection?.CloudId, projectExternalId = mapped?.ExternalId, projectKey = mapped?.Key },
+                github = new { state = githubState, activeBindings = total, synchronizedBindings = synced,
+                    readyBindings = ready } });
+        }, ct, lifecycleRevision);
 
     [HttpGet("changes")]
     public Task<IActionResult> Changes([FromQuery, Required, StringLength(450)] string companyId,
@@ -54,7 +145,8 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
         [FromQuery, StringLength(450)] string? projectId, [FromQuery] Guid? sourceId,
         [FromQuery] Guid? requirementId, [FromQuery, Range(0, long.MaxValue)] long? snapshotCursor,
         [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
-        [FromQuery, Range(1, 100)] int take = 30, CancellationToken ct = default) =>
+        [FromQuery, Range(1, 100)] int take = 30, CancellationToken ct = default,
+        [FromQuery, StringLength(32)] string? expectedLifecycleRevision = null) =>
         ReadAsync(companyId, snapshotCursor, async (cursor, lifecycleRevision) =>
         {
             if ((offset > 0 && snapshotCursor is null) || !ValidScope(projectId, sourceId, requirementId))
@@ -68,7 +160,7 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
             return Ok(new { contractVersion = ContractVersion, companyId, lifecycleRevision,
                 snapshotCursor = cursor, scope = new { projectId, sourceId, requirementId },
                 page.items, offset, take, page.nextOffset });
-        }, ct);
+        }, ct, expectedLifecycleRevision);
 
     // Each collection is independently bounded. Do not publish an incomplete
     // set as authoritative. Every page and collection uses the same cursor.
@@ -79,7 +171,8 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
         [FromQuery, Required, StringLength(32)] string kind,
         [FromQuery, Range(0, long.MaxValue)] long? snapshotCursor,
         [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
-        [FromQuery, Range(1, 100)] int take = 30, CancellationToken ct = default) =>
+        [FromQuery, Range(1, 100)] int take = 30, CancellationToken ct = default,
+        [FromQuery, StringLength(32)] string? expectedLifecycleRevision = null) =>
         ReadAsync(companyId, snapshotCursor, async (cursor, lifecycleRevision) =>
         {
             if (snapshotCursor is null || !ValidScope(projectId, sourceId, requirementId))
@@ -94,13 +187,16 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
                 x.RequirementId == requirementId);
             var executions = db.Set<RequirementTestExecution>().AsNoTracking();
 
+            IActionResult Envelope<T>(IEnumerable<T> items, int? nextOffset) =>
+                Ok(new { contractVersion = ContractVersion, companyId, lifecycleRevision,
+                    snapshotCursor = cursor, projectId, sourceId, requirementId,
+                    evidenceId = evidence, sourceVersion = current.SourceVersion,
+                    kind, items, offset, take, nextOffset });
+
             async Task<IActionResult> Result<T>(IQueryable<T> query)
             {
                 var page = await PageAsync(query, offset, take, ct);
-                return Ok(new { contractVersion = ContractVersion, companyId, lifecycleRevision,
-                    snapshotCursor = cursor, projectId, sourceId, requirementId,
-                    evidenceId = evidence, sourceVersion = current.SourceVersion,
-                    kind, page.items, offset, take, page.nextOffset });
+                return Envelope(page.items, page.nextOffset);
             }
 
             switch (kind)
@@ -194,30 +290,51 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
                     var defects = db.Set<RequirementDefectLink>().AsNoTracking().Where(x =>
                         x.CompanyId == companyId && x.ProjectId == projectId && x.SourceId == sourceId &&
                         x.RequirementId == requirementId);
-                    // Match only the failed execution of this exact linked evidence.
-                    // Latest execution is scoped to that test, never a different revision.
-                    var failed = from e in executions join t in cases on e.TestCaseId equals t.Id
-                        where e.Outcome == "failed"
-                        select new { e.Id, e.TestCaseId, e.Sequence, t.EvidenceId };
-                    return await Result(from l in defects join i in jira.Where(x => x.IssueType != null &&
-                            x.IssueType.ToLower() == "bug")
+                    var defectPage = await PageAsync(from l in defects join i in jira.Where(x =>
+                            x.IssueType != null && x.IssueType.ToLower() == "bug")
                         on new { l.ConnectionId, Id = l.JiraIssueId, ExternalId = l.IssueExternalId }
                         equals new { i.ConnectionId, i.Id, i.ExternalId }
                         orderby l.Id
-                        select new { linkId = l.Id, l.RequirementId, l.SourceId, l.EvidenceId, l.SourceVersion,
+                        select new { Link = l, Issue = i }, offset, take, ct);
+                    var executionIds = defectPage.items.Select(x => x.Link.TestExecutionId)
+                        .OfType<Guid>().Distinct().ToArray();
+                    var failed = await (from e in executions join t in cases on e.TestCaseId equals t.Id
+                        where executionIds.Contains(e.Id) && e.Outcome == "failed"
+                        select new { e.Id, e.TestCaseId, e.Sequence, t.EvidenceId })
+                        .ToDictionaryAsync(x => x.Id, ct);
+                    var caseIds = failed.Values.Select(x => x.TestCaseId).Distinct().ToArray();
+                    var latest = await executions.Where(e => caseIds.Contains(e.TestCaseId) &&
+                            !executions.Any(x => x.TestCaseId == e.TestCaseId && x.Sequence > e.Sequence))
+                        .Select(e => new { e.Id, e.TestCaseId, e.Sequence, e.Outcome })
+                        .ToDictionaryAsync(e => e.TestCaseId, ct);
+                    var defectItems = defectPage.items.Select(x =>
+                    {
+                        var l = x.Link;
+                        var i = x.Issue;
+                        var f = l.TestExecutionId is Guid id ? failed.GetValueOrDefault(id) : null;
+                        if (f?.EvidenceId != l.EvidenceId) f = null;
+                        var last = f is null ? null : latest.GetValueOrDefault(f.TestCaseId);
+                        var retest = l.EvidenceId != evidence ? "needsReview" :
+                            l.TestExecutionId is null ? "notLinked" : f is null ? "unavailable" :
+                            last is null || last.Sequence <= f.Sequence ? "pending" :
+                            last.Outcome switch { "passed" => "reportedPassed", "failed" => "reportedFailed",
+                                "blocked" => "blocked", _ => "unknown" };
+                        return new { linkId = l.Id, l.RequirementId, l.SourceId, l.EvidenceId, l.SourceVersion,
                             l.ConnectionId, jiraCloudId = i.CloudId, l.JiraIssueId, l.IssueExternalId,
                             issueKey = i.Key, i.Status, i.StatusCategory, l.CreatedAtUtc,
                             defectState = i.StatusCategory == "done" ? "closedInJira" :
-                                i.StatusCategory == "new" || i.StatusCategory == "indeterminate" ? "open" : "unknown",
+                                i.StatusCategory is "new" or "indeterminate" ? "open" : "unknown",
                             linkState = l.EvidenceId == evidence ? "confirmed" : "needsReview",
-                            testExecutionId = l.TestExecutionId,
-                            testCaseId = failed.Where(f => f.Id == l.TestExecutionId && f.EvidenceId == l.EvidenceId)
-                                .Select(f => (Guid?)f.TestCaseId).FirstOrDefault(),
-                            syncState = i.SyncStatus == JiraSyncStatus.Completed ? "available" : "partial" });
+                            testExecutionId = f?.Id, testCaseId = f?.TestCaseId,
+                            latestTestExecutionId = last?.Id, latestTestOutcome = last?.Outcome,
+                            retestState = retest,
+                            syncState = i.SyncStatus == JiraSyncStatus.Completed ? "available" : "partial" };
+                    }).ToArray();
+                    return Envelope(defectItems, defectPage.nextOffset);
                 default:
                     return BadRequest(new { code = "unsupported_traceability_record_kind" });
             }
-        }, ct);
+        }, ct, expectedLifecycleRevision);
 
     private IQueryable<TraceabilityChange> ChangesFor(string companyId) =>
         db.Set<TraceabilityChange>().AsNoTracking().Where(x => x.CompanyId == companyId);
@@ -280,7 +397,8 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
     }
 
     private async Task<IActionResult> ReadAsync(string companyId, long? expectedCursor,
-        Func<long, string, Task<IActionResult>> read, CancellationToken ct)
+        Func<long, string, Task<IActionResult>> read, CancellationToken ct,
+        string? expectedLifecycleRevision = null)
     {
         var expected = options.Value.ApiKey;
         if (!Request.Headers.TryGetValue("X-Internal-Api-Key", out var provided) || provided.Count != 1 ||
@@ -299,9 +417,15 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
             if (company.SuspendedAtUtc != null)
                 return StatusCode(403, new { code = "organization_suspended" });
             var cursor = await ChangesFor(companyId).MaxAsync(x => (long?)x.Id, ct) ?? 0;
+            var revision = company.LifecycleRevision?.ToString("N") ?? "initial";
+            if (expectedLifecycleRevision is not null &&
+                !string.Equals(expectedLifecycleRevision, revision, StringComparison.Ordinal))
+                return Conflict(new { code = "traceability_lifecycle_changed", snapshotCursor = cursor,
+                    lifecycleRevision = revision });
             if (expectedCursor.HasValue && expectedCursor.Value != cursor)
-                return Conflict(new { code = "traceability_snapshot_changed", snapshotCursor = cursor });
-            var result = await read(cursor, company.LifecycleRevision?.ToString("N") ?? "initial");
+                return Conflict(new { code = "traceability_snapshot_changed", snapshotCursor = cursor,
+                    lifecycleRevision = revision });
+            var result = await read(cursor, revision);
             await tx.CommitAsync(ct);
             return result;
         }
