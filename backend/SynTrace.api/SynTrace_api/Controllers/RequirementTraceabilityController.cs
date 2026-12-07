@@ -21,6 +21,10 @@ public sealed class RequirementTraceabilityController(RequirementTraceabilityRea
     public Task<TraceableRequirementPageDTO> List([FromQuery] RequirementTraceabilityQuery query,
         CancellationToken ct) => traceability.ListAsync(query, ct);
 
+    [HttpGet("matrix")]
+    public Task<RequirementMatrixPageDTO> Matrix([FromQuery] RequirementTraceabilityQuery query,
+        CancellationToken ct) => traceability.ReadMatrixAsync(query, ct);
+
     [HttpGet("{requirementId:guid}")]
     public Task<TraceableRequirementDTO> Detail(Guid requirementId,
         [FromQuery, Required, StringLength(450)] string projectId, CancellationToken ct)
