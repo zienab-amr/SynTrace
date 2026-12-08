@@ -30,12 +30,15 @@ public sealed class ProjectIntegrationsController(
     {
         var companyId = tenant.CompanyId;
         var employeeId = employee.EmployeeId;
-        var allProjects = await access.CanAccessAllProjectsAsync(companyId, employeeId, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var authority = await access.RequirePermissionAsync(companyId, employeeId, PermissionKeys.Projects.Read, ct);
+        var allProjects = authority.Allows(PermissionKeys.Projects.AccessAll);
         var projects = await db.Projects.AsNoTracking().Where(x => x.CompanyId == companyId &&
                 (allProjects || x.EmployeeProjects.Any(p => p.CompanyId == companyId && p.EmployeeId == employeeId)))
             .OrderBy(x => x.ProjectName).ThenBy(x => x.ProjectId).Skip(offset).Take(100)
             .Select(x => new { x.ProjectId, x.ProjectName, x.ClientId, x.Description, x.JiraProjectId,
                 status = x.ProjectStatus }).ToListAsync(ct);
+        await tx.CommitAsync(ct);
         return Ok(projects);
     }
 
@@ -47,6 +50,8 @@ public sealed class ProjectIntegrationsController(
         var name = request.Name.Trim();
         if (name.Length == 0)
             return BadRequest(new { message = "A project name is required." });
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var authority = await access.RequirePermissionAsync(companyId, employee.EmployeeId, PermissionKeys.Projects.Create, ct);
         if (!await db.Clients.AnyAsync(x => x.CompanyId == companyId && x.ClientId == request.ClientId, ct))
             return NotFound(new { message = "Client not found." });
         var project = new Project
@@ -58,7 +63,7 @@ public sealed class ProjectIntegrationsController(
 
         // A delegated creator must not create a project that they cannot access.
         // Keep existing admin behavior and create the membership atomically with the project.
-        if (!await access.CanAccessAllProjectsAsync(companyId, employee.EmployeeId, ct))
+        if (!authority.Allows(PermissionKeys.Projects.AccessAll))
         {
             db.EmployeeProjects.Add(new EmployeeProject
             {
@@ -67,6 +72,7 @@ public sealed class ProjectIntegrationsController(
             });
         }
         await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return StatusCode(StatusCodes.Status201Created, new { project.ProjectId, project.ProjectName, project.ClientId });
     }
 
@@ -74,7 +80,10 @@ public sealed class ProjectIntegrationsController(
     [HttpGet("{projectId}")]
     public async Task<IActionResult> Get(string projectId, CancellationToken ct)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await access.RequirePermissionAsync(tenant.CompanyId, employee.EmployeeId, PermissionKeys.Projects.Read, ct);
         var project = await access.ReadProjectAsync(tenant.CompanyId, employee.EmployeeId, projectId, ct);
+        await tx.CommitAsync(ct);
         return project is null ? NotFound() : Ok(new
         {
             project.ProjectId, project.ProjectName, project.Description, project.ClientId, project.JiraProjectId,
@@ -91,12 +100,15 @@ public sealed class ProjectIntegrationsController(
         if (name.Length == 0)
             return BadRequest(new { message = "A project name is required." });
         var employeeId = employee.EmployeeId;
-        var allProjects = await access.CanAccessAllProjectsAsync(companyId, employeeId, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var authority = await access.RequirePermissionAsync(companyId, employeeId, PermissionKeys.Projects.Update, ct);
+        var allProjects = authority.Allows(PermissionKeys.Projects.AccessAll);
         var updated = await db.Projects.Where(x => x.CompanyId == companyId && x.ProjectId == projectId &&
                 (allProjects || x.EmployeeProjects.Any(m => m.CompanyId == companyId && m.EmployeeId == employeeId)))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.ProjectName, name)
                 .SetProperty(x => x.Description, request.Description)
                 .SetProperty(x => x.ProjectStatus, request.Status), ct);
+        await tx.CommitAsync(ct);
         return updated == 0 ? NotFound() : NoContent();
     }
 
@@ -105,11 +117,15 @@ public sealed class ProjectIntegrationsController(
     public async Task<IActionResult> JiraOptions([FromQuery, Range(0, int.MaxValue)] int offset = 0, CancellationToken ct = default)
     {
         var companyId = tenant.CompanyId;
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await access.RequirePermissionAsync(companyId, employee.EmployeeId, PermissionKeys.Jira.ManageProjectMapping, ct);
         if (!await HasJiraConnectionAsync(companyId, ct))
             return Conflict(new { message = "Connect the company to Jira first." });
-        return Ok(await db.JiraProjects.AsNoTracking().Where(x => x.CompanyId == companyId)
+        var options = await db.JiraProjects.AsNoTracking().Where(x => x.CompanyId == companyId)
             .OrderBy(x => x.Key).ThenBy(x => x.Id).Skip(offset).Take(100)
-            .Select(x => new { jiraProjectId = x.Id, x.Key, x.Name }).ToListAsync(ct));
+            .Select(x => new { jiraProjectId = x.Id, x.Key, x.Name }).ToListAsync(ct);
+        await tx.CommitAsync(ct);
+        return Ok(options);
     }
 
     [HttpPut("{projectId}/jira")]
@@ -117,17 +133,20 @@ public sealed class ProjectIntegrationsController(
     public async Task<IActionResult> MapJira(string projectId, MapJiraRequest request, CancellationToken ct)
     {
         var companyId = tenant.CompanyId;
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var authority = await access.RequirePermissionAsync(companyId, employee.EmployeeId, PermissionKeys.Jira.ManageProjectMapping, ct);
         if (request.JiraProjectId is not null && !await db.JiraProjects.AsNoTracking()
                 .AnyAsync(x => x.Id == request.JiraProjectId && x.CompanyId == companyId, ct))
             return NotFound(new { message = "Jira project not found." });
         if (request.JiraProjectId is not null && !await HasJiraConnectionAsync(companyId, ct))
             return Conflict(new { message = "Connect the company to Jira first." });
 
-        var allProjects = await access.CanAccessAllProjectsAsync(companyId, employee.EmployeeId, ct);
+        var allProjects = authority.Allows(PermissionKeys.Projects.AccessAll);
         var employeeId = employee.EmployeeId;
         var updated = await db.Projects.Where(x => x.ProjectId == projectId && x.CompanyId == companyId &&
                 (allProjects || x.EmployeeProjects.Any(m => m.CompanyId == companyId && m.EmployeeId == employeeId)))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.JiraProjectId, request.JiraProjectId), ct);
+        await tx.CommitAsync(ct);
         return updated == 0 ? NotFound() : NoContent();
     }
 
@@ -137,6 +156,8 @@ public sealed class ProjectIntegrationsController(
     {
         var companyId = tenant.CompanyId;
         var employeeId = employee.EmployeeId;
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await access.RequirePermissionAsync(companyId, employeeId, PermissionKeys.Projects.Read, ct);
         var project = await access.ReadProjectAsync(companyId, employeeId, projectId, ct);
         if (project is null)
             return NotFound();
@@ -156,6 +177,7 @@ public sealed class ProjectIntegrationsController(
                                  member.Email,
                                  membership.Role
                              }).ToListAsync(ct);
+        await tx.CommitAsync(ct);
         return Ok(members);
     }
 
