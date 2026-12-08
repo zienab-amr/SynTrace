@@ -316,6 +316,7 @@ services:
 
 # ---------------- Web Frontends ----------------
   react-web:
+    logging: *bounded-logs
     profiles: [web]
     build:
       context: ./frontend/web
@@ -340,6 +341,7 @@ services:
     restart: unless-stopped
 
   flutter-web:
+    logging: *bounded-logs
     profiles: [web]
     build:
       context: ./mobile
