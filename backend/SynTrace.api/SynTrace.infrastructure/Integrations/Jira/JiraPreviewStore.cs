@@ -657,10 +657,35 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         var scope = plan.Authority;
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var now = DateTime.UtcNow;
-        var affected = await db.Set<JiraExecutionStep>()
-            .Where(r => r.PreviewId == plan.PreviewId && r.Revision == plan.ConfirmedRevision &&
-                r.StepIndex == claim.StepIndex && r.State == "sending" && r.AttemptId == claim.AttemptId &&
-                r.PlanFingerprint == plan.PlanFingerprint && r.StepFingerprint == fingerprint)
+        var attemptRows = db.Set<JiraExecutionStep>().Where(r =>
+            r.PreviewId == plan.PreviewId && r.Revision == plan.ConfirmedRevision &&
+            r.StepIndex == claim.StepIndex && r.AttemptId == claim.AttemptId &&
+            r.PlanFingerprint == plan.PlanFingerprint && r.StepFingerprint == fingerprint);
+        var recorded = await attemptRows.AsNoTracking().SingleOrDefaultAsync(ct)
+            ?? throw new RequestFailureException(409, "Jira attempt outcome requires reconciliation.");
+
+        // A slow but valid response can race stale-sending recovery. Only
+        // positive evidence may resolve unknown. Never turn uncertainty into
+        // a retryable failure or overwrite an independently reconciled result.
+        if (recorded.State == "succeeded")
+        {
+            if (outcome.State == "unknown" || (outcome.State == "succeeded" &&
+                recorded.ResultIssueId == outcome.IssueId && recorded.ResultIssueKey == outcome.IssueKey &&
+                recorded.ResultCommentId == outcome.CommentId))
+            {
+                await tx.CommitAsync(ct);
+                return;
+            }
+            throw new RequestFailureException(409, "Jira outcome conflicts with a recorded success.");
+        }
+        if (recorded.State == "unknown" && outcome.State == "unknown")
+        {
+            await tx.CommitAsync(ct);
+            return;
+        }
+        if (recorded.State != "sending" && !(recorded.State == "unknown" && outcome.State == "succeeded"))
+            throw new RequestFailureException(409, "Jira attempt outcome requires reconciliation.");
+        var affected = await attemptRows.Where(r => r.State == recorded.State)
             .ExecuteUpdateAsync(set => set
                 .SetProperty(r => r.State, outcome.State)
                 .SetProperty(r => r.CompletedAtUtc, (DateTime?)now)
@@ -672,7 +697,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             throw new RequestFailureException(409, "Jira attempt outcome requires reconciliation.");
         AuthorizationAudit.StageDelta(db, scope.CompanyId, scope.EmployeeId, "JiraPreview.RecordExecutionOutcome",
             "JiraWritePreview", plan.PreviewId.ToString("D"),
-            ["sending", "step:" + claim.StepIndex],
+            [recorded.State, "step:" + claim.StepIndex],
             [outcome.State, "revision:" + plan.ConfirmedRevision, "step:" + claim.StepIndex,
                 "attempt:" + claim.AttemptId.ToString("D")]);
         await db.SaveChangesAsync(ct);
@@ -751,6 +776,20 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             (step.ParentStepIndex is int pi && (latestRows[pi].State != "succeeded" ||
                 latestRows[pi].ResultIssueId != parentId)))
             throw new RequestFailureException(409, "Stored Jira parent result changed.");
+        // A late transport response or another recovery request may already
+        // have resolved this exact attempt while the Jira read was running.
+        var latestTarget = latestRows[stepIndex];
+        if (latestTarget.AttemptId != target.AttemptId ||
+            latestTarget.PlanFingerprint != target.PlanFingerprint ||
+            latestTarget.StepFingerprint != target.StepFingerprint)
+            throw new RequestFailureException(409, "Jira attempt identity changed. Reload.");
+        if (latestTarget.State == "succeeded")
+        {
+            if (latestTarget.ResultIssueId != observed.IssueId || latestTarget.ResultIssueKey != observed.IssueKey)
+                throw new RequestFailureException(409, "Jira reconciliation conflicts with a recorded success.");
+            await tx.CommitAsync(ct);
+            return "alreadySucceeded";
+        }
         // A unique positive observation may resolve the same unknown attempt.
         // Preserve the actual HTTP status; no response code is invented.
         var now = DateTime.UtcNow;
@@ -889,7 +928,29 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         }
         if (replay) return await ReadExecutionAsync(company, employee, id, ct);
 
-        var claim = await ClaimExecutionStepAsync(company, employee, id, input.ExpectedRevision, stepIndex, ct);
+        ExecutionClaim claim;
+        try
+        {
+            claim = await ClaimExecutionStepAsync(company, employee, id, input.ExpectedRevision, stepIndex, ct);
+        }
+        catch (RequestFailureException ex) when (ex.StatusCode == 409)
+        {
+            // A concurrent caller may have won the exact same claim after the
+            // first read. Return only the matching, authorized recorded step;
+            // unrelated conflicts and still-pending steps remain errors.
+            await using (var replayTx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+            {
+                var owner = await LatestAsync(company, employee, id, ct);
+                if (owner.Status != "confirmed" || owner.Revision != input.ExpectedRevision) throw;
+                await RecheckHistoricalLocalAsync(Scope(owner), ct);
+                var rows = await ExecutionRowsAsync(owner, ct);
+                if (stepIndex >= rows.Length || rows[stepIndex].StepIndex != stepIndex ||
+                    rows.Any(r => r.PlanFingerprint != input.PlanFingerprint) ||
+                    rows[stepIndex].State == "pending" || !rows[stepIndex].AttemptId.HasValue) throw;
+                await replayTx.CommitAsync(ct);
+            }
+            return await ReadExecutionAsync(company, employee, id, ct);
+        }
         if (claim.Plan.PlanFingerprint != input.PlanFingerprint)
             throw new RequestFailureException(409, "The reviewed Jira plan changed.");
         await DispatchClaimedStepAsync(claim, ct);
@@ -933,7 +994,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         historicalOnly,
         state = steps.Length == 0 ? "notStaged" : "staged",
         persisted = steps.Length != 0,
-        executionEnabled = false,
+        executionEnabled = !historicalOnly && JiraApiClient.DurableMutationDispatchReady(),
         executed = steps.Length != 0 && steps.All(s => s.State == "succeeded"),
         executionState = steps.Length != 0 && steps.All(s => s.State == "succeeded") ? "succeeded" :
             steps.Any(s => s.State == "unknown") ? "requiresReconciliation" :
