@@ -27,8 +27,17 @@ public sealed record MeetingPublicationPreparation(
     IReadOnlyList<MeetingPublicationBlocker> Blockers, string? PayloadFingerprint,
     bool ReadyForStaging, bool PublicationEnabled, bool Published);
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record MeetingPublicationRecoveryRequest(
+    [property: Required, Range(0, int.MaxValue)] int? ExpectedRevision,
+    [property: Required] Guid? RequestId,
+    [property: Required, StringLength(64, MinimumLength = 64)] string PayloadFingerprint,
+    bool RearmNotSent = false);
+public sealed record MeetingPublicationRecoveryResult(string Observation, MeetingPublicationStatus Publication);
+
 public sealed record MeetingPublicationStepStatus(int StepIndex, int? ParentStepIndex, string Operation,
-    string State, string? ResultIssueKey, int? HttpStatus, DateTime? AttemptStartedAtUtc, DateTime? CompletedAtUtc);
+    string State, string? ResultIssueKey, int? HttpStatus, DateTime? AttemptStartedAtUtc, DateTime? CompletedAtUtc,
+    bool RecoveryEligible);
 public sealed record MeetingPublicationStatus(int ContractVersion, Guid PublicationId, string MeetingId,
     string DraftId, int ApprovedRevision, Guid RequestId, string PayloadFingerprint, string State,
     bool PublicationEnabled, bool Published, string? JiraKey, IReadOnlyList<string> SubtaskKeys,
@@ -42,6 +51,8 @@ public interface IMeetingDraftPublisher
     Task<MeetingPublicationStatus> StageAsync(string meetingId, string draftId,
         MeetingPublicationRequest input, CancellationToken ct);
     Task<MeetingPublicationStatus> ReadStatusAsync(string meetingId, string draftId, CancellationToken ct);
+    Task<MeetingPublicationRecoveryResult> RecoverAsync(string meetingId, string draftId, int stepIndex,
+        MeetingPublicationRecoveryRequest input, CancellationToken ct);
     Task<PublishedDraft> PublishAsync(string meetingId, string draftId, MeetingPublicationRequest input,
         CancellationToken ct);
 }

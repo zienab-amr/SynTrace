@@ -26,6 +26,7 @@ public sealed class MeetingDraftPublisher(
     JiraApiClient jira, JiraPreviewMetadataService metadata, EmployeePermissionReader permissionReader) : IMeetingDraftPublisher
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly TimeSpan RecoveryGrace = TimeSpan.FromMinutes(5);
     private sealed record Draft(string ItemId, string Title, string? Description, string[] Acceptance,
         MeetingPublicationSubtask[] Subtasks, string Label, int Revision);
     private sealed record Scope(string CompanyId, string EmployeeId, string MeetingProject,
@@ -282,7 +283,192 @@ public sealed class MeetingDraftPublisher(
             parent?.ResultIssueKey, steps.Where(s => s.ParentStepIndex != null && s.State == "succeeded" &&
                 s.ResultIssueKey != null).Select(s => s.ResultIssueKey!).ToArray(),
             steps.Select(s => new MeetingPublicationStepStatus(s.StepIndex, s.ParentStepIndex, s.Operation,
-                s.State, s.ResultIssueKey, s.HttpStatus, s.AttemptStartedAtUtc, s.CompletedAtUtc)).ToArray());
+                s.State, s.ResultIssueKey, s.HttpStatus, s.AttemptStartedAtUtc, s.CompletedAtUtc,
+                (s.State is "claimed" or "sending") && s.AttemptStartedAtUtc.HasValue &&
+                    s.AttemptStartedAtUtc.Value <= DateTime.UtcNow.Subtract(RecoveryGrace))).ToArray());
+    }
+
+    private static Scope LedgerScope(MeetingPublication row) => new(row.CompanyId, row.EmployeeId,
+        row.MeetingProject, row.JiraProjectId, row.JiraProjectKey, row.ConnectionId, row.CloudId, row.JiraAccountId);
+
+    private sealed record StoredPlan(int Version, string MeetingId, string DraftId, ReviewedDraft Reviewed,
+        string ParentId, string? SubtaskId, JiraMetadataField[] ParentFields, JiraMetadataField[] SubtaskFields);
+
+    private static StoredPlan VerifyStoredPlan(MeetingPublication row, MeetingPublicationStep[] steps)
+    {
+        if (row.PayloadFingerprint != Convert.ToHexString(SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(row.PayloadJson))))
+            throw new RequestFailureException(409, "Stored publication payload changed.");
+        StoredPlan? plan;
+        try { plan = JsonSerializer.Deserialize<StoredPlan>(row.PayloadJson, Json); }
+        catch (JsonException) { throw new RequestFailureException(409, "Invalid stored publication payload."); }
+        if (plan is null || plan.Version != 1 || plan.MeetingId != row.MeetingId || plan.DraftId != row.DraftId ||
+            plan.Reviewed is null || plan.Reviewed.Scope != LedgerScope(row) || plan.Reviewed.Draft is not { } draft ||
+            draft.Revision != row.ApprovedRevision || draft.ItemId != row.ItemId ||
+            plan.ParentId != row.ParentIssueTypeId || plan.SubtaskId != row.SubtaskIssueTypeId ||
+            draft.Subtasks is null || draft.Acceptance is null || steps.Length != draft.Subtasks.Length + 1 ||
+            steps.Where((s, i) => s.StepIndex != i || s.ParentStepIndex != (i == 0 ? (int?)null : 0) ||
+                s.Operation != (i == 0 ? "create" : "createSubtask") ||
+                s.CorrelationMarker != "syntrace-meeting-" + row.Id.ToString("N") + "-" + i ||
+                s.StepFingerprint != StepDigest(row.PayloadFingerprint, i, s.ParentStepIndex,
+                    s.CorrelationMarker, s.PayloadJson)).Any())
+            throw new RequestFailureException(409, "Stored publication plan does not match its steps.");
+        // Verify each step is derived from the original reviewed payload, not
+        // merely from a self-consistent step hash.
+        var parent = JsonSerializer.Serialize(new { draft.Title, draft.Description, draft.Acceptance,
+            issueTypeId = row.ParentIssueTypeId, labels = new[] { "from-meeting", draft.Label } }, Json);
+        if (steps[0].PayloadJson != parent)
+            throw new RequestFailureException(409, "Stored parent payload changed.");
+        for (int i = 1; i < steps.Length; i++)
+        {
+            var child = draft.Subtasks[i - 1];
+            var payload = JsonSerializer.Serialize(new { child.Ordinal, child.Title, child.Tag, child.Assignee,
+                issueTypeId = row.SubtaskIssueTypeId, labels = new[] { "from-meeting" } }, Json);
+            if (child.Ordinal != i - 1 || steps[i].PayloadJson != payload)
+                throw new RequestFailureException(409, "Stored subtask payload changed.");
+        }
+        return plan;
+    }
+
+    // Explicit recovery. One bounded provider observation per request. No
+    // automatic mutation retry, no reset of an ambiguous sending attempt.
+    public async Task<MeetingPublicationRecoveryResult> RecoverAsync(string meetingId, string draftId,
+        int stepIndex, MeetingPublicationRecoveryRequest input, CancellationToken ct)
+    {
+        var request = new MeetingPublicationRequest(input.ExpectedRevision, input.RequestId,
+            PayloadFingerprint: input.PayloadFingerprint);
+        ValidateRequest(meetingId, draftId, request);
+        if (request.PayloadFingerprint is null || stepIndex is < 0 or > 50)
+            throw new RequestFailureException(400, "Invalid publication recovery request.");
+        await RequirePublishPermissionAsync(tenant.CompanyId, actor.EmployeeId, ct);
+
+        // Rearm only a definitely unsent step, and only with a fresh review of
+        // the identical payload. No old revision or changed metadata override.
+        PreparedPublication? fresh = null;
+        if (input.RearmNotSent)
+        {
+            var stored = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
+                ?? throw new RequestFailureException(404, "Meeting publication not found.");
+            await RecheckLedgerScopeAsync(stored, ct);
+            MatchRequest(stored, request);
+            fresh = await PrepareCoreAsync(meetingId, draftId, request with
+            {
+                ParentIssueTypeId = stored.ParentIssueTypeId, SubtaskIssueTypeId = stored.SubtaskIssueTypeId
+            }, ct);
+        }
+
+        MeetingPublication row;
+        MeetingPublicationStep target;
+        StoredPlan plan;
+        string? parentId;
+        string observation;
+        await using (var recoveryTx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        {
+            row = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
+                ?? throw new RequestFailureException(404, "Meeting publication not found.");
+            await RecheckLedgerScopeAsync(row, ct);
+            MatchRequest(row, request);
+            var steps = await ReadStepsAsync(row.Id, ct);
+            plan = VerifyStoredPlan(row, steps);
+            if (stepIndex >= steps.Length)
+                throw new RequestFailureException(404, "Publication step not found.");
+            target = steps[stepIndex];
+            parentId = stepIndex == 0 ? null : steps[0].ResultIssueId;
+            if (stepIndex > 0 && (steps[0].State != "succeeded" || !NumericId(parentId)))
+                throw new RequestFailureException(409, "A durable parent result is required.");
+            var now = DateTime.UtcNow;
+            if (input.RearmNotSent)
+            {
+                if (fresh is null || !fresh.Response.ReadyForStaging || fresh.PayloadJson != row.PayloadJson ||
+                    target.State != "notSent" || target.AttemptId is null ||
+                    steps.Take(stepIndex).Any(s => s.State != "succeeded") ||
+                    steps.Skip(stepIndex + 1).Any(s => s.State != "pending" || s.AttemptId.HasValue))
+                    throw new RequestFailureException(409, "Only the next definitely unsent step can be rearmed.");
+                var changed = await db.Set<MeetingPublicationStep>().Where(s => s.PublicationId == row.Id &&
+                    s.StepIndex == stepIndex && s.State == "notSent" && s.AttemptId == target.AttemptId &&
+                    s.StepFingerprint == target.StepFingerprint)
+                    .ExecuteUpdateAsync(set => set.SetProperty(s => s.State, "pending")
+                        .SetProperty(s => s.AttemptId, (Guid?)null)
+                        .SetProperty(s => s.AttemptStartedAtUtc, (DateTime?)null)
+                        .SetProperty(s => s.CompletedAtUtc, (DateTime?)null)
+                        .SetProperty(s => s.HttpStatus, (int?)null), ct);
+                if (changed != 1) throw new RequestFailureException(409, "Publication attempt changed. Reload.");
+                AuditRecovery(row, target, "pending", "MeetingPublication.RearmNotSent");
+                observation = "rearmedNotSent";
+            }
+            else if (target.State is "claimed" or "sending")
+            {
+                var cutoff = now.Subtract(RecoveryGrace);
+                if (target.AttemptId is null || target.AttemptStartedAtUtc is not DateTime started || started > cutoff)
+                    observation = "attemptStillActive";
+                else
+                {
+                    var next = target.State == "claimed" ? "notSent" : "unknown";
+                    var changed = await db.Set<MeetingPublicationStep>().Where(s => s.PublicationId == row.Id &&
+                        s.StepIndex == stepIndex && s.State == target.State && s.AttemptId == target.AttemptId &&
+                        s.AttemptStartedAtUtc <= cutoff && s.StepFingerprint == target.StepFingerprint)
+                        .ExecuteUpdateAsync(set => set.SetProperty(s => s.State, next)
+                            .SetProperty(s => s.CompletedAtUtc, (DateTime?)now), ct);
+                    if (changed != 1) throw new RequestFailureException(409, "Publication attempt changed. Reload.");
+                    AuditRecovery(row, target, next, "MeetingPublication.RecoverStaleAttempt");
+                    observation = next == "unknown" ? "reconcile" : "recoveredNotSent";
+                }
+            }
+            else observation = target.State == "unknown" ? "reconcile" :
+                target.State == "succeeded" ? "alreadySucceeded" :
+                target.State == "rejected" ? "manualReviewRequired" : "noChange";
+            await db.SaveChangesAsync(ct);
+            await recoveryTx.CommitAsync(ct);
+        }
+
+        if (observation == "reconcile")
+        {
+            // Do not require AI's draft to remain unpublished: the parent webhook
+            // may already have arrived. SQL is the execution history, AI is not a lock.
+            await RecheckLedgerScopeAsync(row, ct);
+            await VerifyProviderAsync(LedgerScope(row), ct);
+            var observed = await jira.ObserveMeetingCreationAsync(row, target, parentId,
+                stepIndex == 0 ? plan.Reviewed.Draft.Label : null, ct);
+            observation = observed.State;
+            if (observed.State == "observed")
+            {
+                await VerifyProviderAsync(LedgerScope(row), ct);
+                await using var outcomeTx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                var latest = await FindPublicationAsync(row.CompanyId, meetingId, draftId, ct)
+                    ?? throw new RequestFailureException(404, "Meeting publication not found.");
+                await RecheckLedgerScopeAsync(latest, ct);
+                MatchRequest(latest, request);
+                var current = await ReadStepsAsync(latest.Id, ct);
+                VerifyStoredPlan(latest, current);
+                if (latest.Id != row.Id || current[stepIndex].StepFingerprint != target.StepFingerprint ||
+                    (stepIndex > 0 && (current[0].State != "succeeded" || current[0].ResultIssueId != parentId)))
+                    throw new RequestFailureException(409, "Publication scope changed. Reload.");
+                var now = DateTime.UtcNow;
+                var changed = await db.Set<MeetingPublicationStep>().Where(s => s.PublicationId == row.Id &&
+                    s.StepIndex == stepIndex && s.State == "unknown" && s.AttemptId == target.AttemptId &&
+                    s.StepFingerprint == target.StepFingerprint)
+                    .ExecuteUpdateAsync(set => set.SetProperty(s => s.State, "succeeded")
+                        .SetProperty(s => s.ResultIssueId, observed.IssueId)
+                        .SetProperty(s => s.ResultIssueKey, observed.IssueKey)
+                        .SetProperty(s => s.CompletedAtUtc, (DateTime?)now), ct);
+                if (changed != 1) throw new RequestFailureException(409, "Publication attempt changed. Reload.");
+                AuditRecovery(row, target, "succeeded", "MeetingPublication.ReconcileCreation", observed.IssueKey);
+                await db.SaveChangesAsync(ct);
+                await outcomeTx.CommitAsync(ct);
+                observation = "reconciled";
+            }
+        }
+        return new(observation, await ReadStatusAsync(meetingId, draftId, ct));
+    }
+
+    private void AuditRecovery(MeetingPublication row, MeetingPublicationStep step,
+        string next, string operation, string? issueKey = null)
+    {
+        var after = new List<string> { next, "step:" + step.StepIndex, "revision:" + row.ApprovedRevision,
+            "attempt:" + step.AttemptId };
+        if (issueKey is not null) after.Add("issue:" + issueKey);
+        AuthorizationAudit.StageDelta(db, row.CompanyId, row.EmployeeId, operation, "MeetingPublication",
+            row.Id.ToString("D"), [step.State], after);
     }
 
     // Internal claim primitive; no caller is wired to it while publication is
@@ -304,6 +490,7 @@ public sealed class MeetingDraftPublisher(
                 System.Text.Encoding.UTF8.GetBytes(row.PayloadJson))), StringComparison.Ordinal))
             throw new RequestFailureException(409, "Stored publication payload changed.");
         var steps = await ReadStepsAsync(row.Id, ct);
+        VerifyStoredPlan(row, steps);
         if (steps.Length != prepared.Reviewed.Draft.Subtasks.Length + 1 ||
             steps.Where((s, i) => s.StepIndex != i || s.ParentStepIndex != (i == 0 ? (int?)null : 0) ||
                 s.Operation != (i == 0 ? "create" : "createSubtask") ||
