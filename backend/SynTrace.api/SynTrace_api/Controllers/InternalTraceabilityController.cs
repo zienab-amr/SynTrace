@@ -41,6 +41,7 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
             highWatermark = cursor, recordKinds = RecordKinds, maxPageSize = 100,
             cursorType = "int64", cursorScope = "company", invalidationMode = "authoritativeReplacement",
             requiresCompletePages = true, finalValidationRequired = true,
+            requiresLifecycleRevisionForPinnedReads = true,
             currentAcceptance = "liveSqlEvaluationRequired",
             impactAndCoverage = "liveSqlEvaluationRequired",
             identities = new Dictionary<string, string[]>
@@ -67,7 +68,9 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
         ReadAsync(companyId, snapshotCursor, (cursor, revision) =>
             Task.FromResult<IActionResult>(snapshotCursor is null
                 ? BadRequest(new { code = "traceability_cursor_required" })
-                : Ok(new { contractVersion = ContractVersion, companyId,
+                : string.IsNullOrWhiteSpace(lifecycleRevision)
+                    ? BadRequest(new { code = "traceability_lifecycle_revision_required" })
+                    : Ok(new { contractVersion = ContractVersion, companyId,
                     lifecycleRevision = revision, snapshotCursor = cursor, valid = true })),
             ct, lifecycleRevision);
 
@@ -83,6 +86,8 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
         {
             if (snapshotCursor is null || !ValidId(projectId))
                 return BadRequest(new { code = "invalid_traceability_scope_or_cursor" });
+            if (string.IsNullOrWhiteSpace(lifecycleRevision))
+                return BadRequest(new { code = "traceability_lifecycle_revision_required" });
             var project = await db.Projects.IgnoreQueryFilters().AsNoTracking()
                 .Where(p => p.CompanyId == companyId && p.ProjectId == projectId)
                 .Select(p => new { p.ProjectId, p.JiraProjectId }).SingleOrDefaultAsync(ct);
@@ -151,6 +156,10 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
         {
             if ((offset > 0 && snapshotCursor is null) || !ValidScope(projectId, sourceId, requirementId))
                 return BadRequest(new { code = "invalid_traceability_scope_or_pagination" });
+            // A pinned cursor is valid only within its original company lifecycle.
+            // First unpinned inventory reads return both values for subsequent pages.
+            if (snapshotCursor.HasValue && string.IsNullOrWhiteSpace(expectedLifecycleRevision))
+                return BadRequest(new { code = "traceability_lifecycle_revision_required" });
             var rows = Current(companyId);
             if (projectId is not null) rows = rows.Where(r => r.ProjectId == projectId);
             if (sourceId.HasValue) rows = rows.Where(r => r.SourceId == sourceId.Value);
@@ -177,6 +186,8 @@ public sealed class InternalTraceabilityController(SynTraceDbContext db,
         {
             if (snapshotCursor is null || !ValidScope(projectId, sourceId, requirementId))
                 return BadRequest(new { code = "invalid_traceability_scope_or_cursor" });
+            if (string.IsNullOrWhiteSpace(expectedLifecycleRevision))
+                return BadRequest(new { code = "traceability_lifecycle_revision_required" });
             var current = await Current(companyId).SingleOrDefaultAsync(r =>
                 r.ProjectId == projectId && r.SourceId == sourceId && r.RequirementId == requirementId, ct);
             if (current is null || current.ProjectId != projectId)
