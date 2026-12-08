@@ -2660,6 +2660,307 @@ namespace SynTrace.Infrastructure.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("SynTrace.Domain.Entities.MeetingRoom", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("CompanyId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("ProjectId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("HostEmployeeId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("Title")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<string>("MediaRoomName")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<string>("MediaRoomSid")
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<int>("Status")
+                    .HasColumnType("int");
+
+                b.Property<int>("ProcessingStatus")
+                    .HasColumnType("int");
+
+                b.Property<string>("AiSessionId")
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<string>("AnalysisSourceId")
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<long>("NextTranscriptSequence")
+                    .HasColumnType("bigint");
+
+                b.Property<DateTime>("CreatedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime?>("StartedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime?>("EndedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<byte[]>("RowVersion")
+                    .IsConcurrencyToken()
+                    .IsRequired()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("rowversion");
+
+                b.HasKey("Id");
+                b.HasAlternateKey("CompanyId", "Id");
+                b.HasIndex("ProjectId");
+                b.HasIndex("MediaRoomName").IsUnique();
+                b.HasIndex("CompanyId", "CreatedAtUtc");
+                b.ToTable("MeetingRooms", t =>
+                {
+                    t.HasCheckConstraint("CK_MeetingRooms_Sequence", "[NextTranscriptSequence] >= 1");
+                    t.HasCheckConstraint("CK_MeetingRooms_Status", "[Status] BETWEEN 0 AND 6 AND [ProcessingStatus] BETWEEN 0 AND 4");
+                });
+            });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.MeetingInvitation", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("CompanyId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<Guid>("MeetingRoomId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("CreatedByEmployeeId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("TokenHash")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("nvarchar(64)");
+
+                b.Property<DateTime>("CreatedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime>("ExpiresAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime?>("RevokedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<int>("MaxUses")
+                    .HasColumnType("int");
+
+                b.Property<int>("UseCount")
+                    .HasColumnType("int");
+
+                b.Property<byte[]>("RowVersion")
+                    .IsConcurrencyToken()
+                    .IsRequired()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("rowversion");
+
+                b.HasKey("Id");
+                b.HasAlternateKey("CompanyId", "MeetingRoomId", "Id");
+                b.HasIndex("TokenHash").IsUnique();
+                b.ToTable("MeetingInvitations", t =>
+                {
+                    t.HasCheckConstraint("CK_MeetingInvitations_Usage", "[MaxUses] > 0 AND [UseCount] >= 0 AND [UseCount] <= [MaxUses]");
+                    t.HasCheckConstraint("CK_MeetingInvitations_Expiry", "[ExpiresAtUtc] > [CreatedAtUtc]");
+                });
+            });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.MeetingParticipant", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("CompanyId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<Guid>("MeetingRoomId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<int>("Kind")
+                    .HasColumnType("int");
+
+                b.Property<string>("EmployeeId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<Guid?>("InvitationId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("MediaIdentity")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<string>("DisplayName")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<DateTime>("CreatedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime?>("FirstJoinedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime?>("LastLeftAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime?>("RemovedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime?>("TranscriptionConsentAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime?>("TranscriptionConsentWithdrawnAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<byte[]>("RowVersion")
+                    .IsConcurrencyToken()
+                    .IsRequired()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("rowversion");
+
+                b.HasKey("Id");
+                b.HasAlternateKey("CompanyId", "MeetingRoomId", "Id");
+                b.HasIndex("MeetingRoomId", "MediaIdentity").IsUnique();
+                b.HasIndex("MeetingRoomId", "EmployeeId").IsUnique().HasFilter("[EmployeeId] IS NOT NULL");
+                b.HasIndex("CompanyId", "MeetingRoomId", "InvitationId");
+                b.ToTable("MeetingParticipants", t =>
+                {
+                    t.HasCheckConstraint("CK_MeetingParticipants_Kind", "([Kind] = 0 AND [EmployeeId] IS NOT NULL AND [InvitationId] IS NULL) OR ([Kind] = 1 AND [EmployeeId] IS NULL AND [InvitationId] IS NOT NULL) OR ([Kind] = 2 AND [EmployeeId] IS NULL AND [InvitationId] IS NULL)");
+                });
+            });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.MeetingTranscriptSegment", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("CompanyId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<Guid>("MeetingRoomId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("ParticipantId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("SourceSegmentId")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<long>("SequenceNumber")
+                    .HasColumnType("bigint");
+
+                b.Property<long>("StartOffsetMs")
+                    .HasColumnType("bigint");
+
+                b.Property<long>("EndOffsetMs")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Text")
+                    .IsRequired()
+                    .HasMaxLength(4000)
+                    .HasColumnType("nvarchar(4000)");
+
+                b.Property<string>("Language")
+                    .HasMaxLength(32)
+                    .HasColumnType("nvarchar(32)");
+
+                b.Property<DateTime>("ReceivedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.HasKey("Id");
+                b.HasIndex("MeetingRoomId", "SequenceNumber").IsUnique();
+                b.HasIndex("MeetingRoomId", "ParticipantId", "SourceSegmentId").IsUnique();
+                b.HasIndex("CompanyId", "MeetingRoomId", "ParticipantId");
+                b.ToTable("MeetingTranscriptSegments", t =>
+                {
+                    t.HasCheckConstraint("CK_MeetingTranscriptSegments_Sequence", "[SequenceNumber] >= 1");
+                    t.HasCheckConstraint("CK_MeetingTranscriptSegments_Offsets", "[StartOffsetMs] >= 0 AND [EndOffsetMs] >= [StartOffsetMs]");
+                });
+            });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.MeetingRoom", b =>
+            {
+                b.HasOne("SynTrace.Domain.Entities.Project", null)
+                    .WithMany()
+                    .HasForeignKey("ProjectId")
+                    .OnDelete(DeleteBehavior.NoAction).IsRequired();
+                b.HasOne("SynTrace.Domain.Entities.Company", null)
+                    .WithMany()
+                    .HasForeignKey("CompanyId")
+                    .OnDelete(DeleteBehavior.NoAction).IsRequired();
+            });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.MeetingInvitation", b =>
+            {
+                b.HasOne("SynTrace.Domain.Entities.MeetingRoom", null)
+                    .WithMany()
+                    .HasForeignKey("CompanyId", "MeetingRoomId")
+                    .HasPrincipalKey("CompanyId", "Id")
+                    .OnDelete(DeleteBehavior.Cascade).IsRequired();
+            });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.MeetingParticipant", b =>
+            {
+                b.HasOne("SynTrace.Domain.Entities.MeetingRoom", null)
+                    .WithMany()
+                    .HasForeignKey("CompanyId", "MeetingRoomId")
+                    .HasPrincipalKey("CompanyId", "Id")
+                    .OnDelete(DeleteBehavior.Cascade).IsRequired();
+                b.HasOne("SynTrace.Domain.Entities.MeetingInvitation", null)
+                    .WithMany()
+                    .HasForeignKey("CompanyId", "MeetingRoomId", "InvitationId")
+                    .HasPrincipalKey("CompanyId", "MeetingRoomId", "Id")
+                    .OnDelete(DeleteBehavior.NoAction);
+            });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.MeetingTranscriptSegment", b =>
+            {
+                b.HasOne("SynTrace.Domain.Entities.MeetingParticipant", null)
+                    .WithMany()
+                    .HasForeignKey("CompanyId", "MeetingRoomId", "ParticipantId")
+                    .HasPrincipalKey("CompanyId", "MeetingRoomId", "Id")
+                    .OnDelete(DeleteBehavior.Cascade).IsRequired();
+            });
+
 #pragma warning restore 612, 618
         }
     }
