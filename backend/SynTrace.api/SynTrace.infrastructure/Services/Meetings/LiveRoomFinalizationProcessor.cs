@@ -44,7 +44,7 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
         return db.MeetingRooms.IgnoreQueryFilters().AsNoTracking()
             .Where(x => x.Status == MeetingRoomStatus.Ended &&
                 ((x.CaptureSealedAtUtc == null && x.EndedAtUtc <= drainCutoff) ||
-                 (x.CaptureSealedAtUtc != null && x.ProcessingStatus != MeetingProcessingStatus.Completed &&
+                 (x.CaptureSealedAtUtc != null && !(x.AiAnalysisInFlight && x.AiOperationId != null) && x.ProcessingStatus != MeetingProcessingStatus.Completed &&
                   (x.FinalizationAttemptAtUtc == null && (!x.AiAnalysisInFlight ||
                     (x.AiLastAttemptAtUtc == null || x.AiLastAttemptAtUtc <= DateTime.UtcNow.AddMinutes(-5))) ||
                    x.ProcessingStatus == MeetingProcessingStatus.Finalizing &&
@@ -79,6 +79,10 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
         var room = await db.MeetingRooms.IgnoreQueryFilters().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
         if (room is null || room.Status != MeetingRoomStatus.Ended || room.CaptureSealedAtUtc is null ||
             room.ProcessingStatus == MeetingProcessingStatus.Completed) return;
+
+        // A protocol-aware operation must be reconciled by its exact ID,
+        // not inferred from a potentially stale session view.
+        if (room.AiAnalysisInFlight && room.AiOperationId != null) return;
 
         if (room.FinalizationAttemptAtUtc is not null)
         {
@@ -142,12 +146,18 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
         }
 
         var session = room.AiSessionId ?? $"room-{Guid.NewGuid():N}";
+        Guid? operationId = options.Value.EnableMeetingOperationRecovery ? Guid.NewGuid() : null;
         var now = DateTime.UtcNow;
         var claimed = await db.MeetingRooms.IgnoreQueryFilters().Where(x =>
             x.Id == id && x.CompanyId == room.CompanyId && x.Status == MeetingRoomStatus.Ended &&
             x.CaptureSealedAtUtc != null && !x.AiAnalysisInFlight && x.FinalizationAttemptAtUtc == null &&
             x.NextTranscriptSequence == room.NextTranscriptSequence && x.AiSessionId == room.AiSessionId)
             .ExecuteUpdateAsync(u => u.SetProperty(x => x.AiSessionId, session)
+                .SetProperty(x => x.AiOperationId, operationId)
+                .SetProperty(x => x.AiOperationKind, operationId == null ? null : "end")
+                .SetProperty(x => x.AiOperationStage, operationId == null ? null : "start")
+                .SetProperty(x => x.AiOperationThroughSequence, operationId == null ? (long?)null : room.NextTranscriptSequence - 1)
+                .SetProperty(x => x.AiOperationCheckedAtUtc, (DateTime?)null)
                 .SetProperty(x => x.AiAnalysisInFlight, true)
                 .SetProperty(x => x.FinalizationAttemptAtUtc, now)
                 .SetProperty(x => x.AiLastAttemptAtUtc, now)
@@ -170,7 +180,7 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
             {
                 companyId = room.CompanyId, allowedProjects = allowed, projectKey = room.ProjectId,
                 title = room.Title, startedBy = room.HostEmployeeId
-            }, ct);
+            }, ct, MeetingOperationProtocol.Key(operationId, "start"));
             ValidateView(view.RootElement, room);
             if (Match(view.RootElement, "status", "ended"))
             {
@@ -184,13 +194,14 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
                 await FailAsync(room, "Final meeting permissions changed.", false, ct);
                 return;
             }
+            await MeetingOperationProtocol.AdvanceAsync(db, room, session, operationId, ct);
             using var ended = await SendAsync(HttpMethod.Post, path + "/end", new
             {
                 companyId = room.CompanyId, allowedProjects = allowed,
                 transcript = hasTranscript ? text.ToString() : null,
                 meetingDate = (room.StartedAtUtc ?? room.CreatedAtUtc).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 createdBy = room.HostEmployeeId
-            }, ct);
+            }, ct, MeetingOperationProtocol.Key(operationId, "apply"));
             await RecordEndedAsync(room, ended.RootElement, hasTranscript, ct);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
@@ -276,6 +287,11 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
         await Current(room).Where(x => x.AiAnalysisInFlight)
             .ExecuteUpdateAsync(u => u.SetProperty(x => x.AnalysisSourceId, source)
                 .SetProperty(x => x.AiAnalysisInFlight, false)
+                    .SetProperty(x => x.AiOperationId, (Guid?)null)
+                    .SetProperty(x => x.AiOperationKind, (string?)null)
+                    .SetProperty(x => x.AiOperationStage, (string?)null)
+                    .SetProperty(x => x.AiOperationThroughSequence, (long?)null)
+                    .SetProperty(x => x.AiOperationCheckedAtUtc, (DateTime?)null)
                 .SetProperty(x => x.ProcessingStatus, hasTranscript ? MeetingProcessingStatus.Finalizing : MeetingProcessingStatus.Completed)
                 .SetProperty(x => x.AiAnalysisError, (string?)null), ct);
     }
@@ -293,7 +309,11 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
 
     private Task<int> FailAsync(MeetingRoom room, string error, bool uncertain, CancellationToken ct) =>
         Current(room).ExecuteUpdateAsync(u => u.SetProperty(x => x.ProcessingStatus, MeetingProcessingStatus.Failed)
-            .SetProperty(x => x.AiAnalysisError, error).SetProperty(x => x.AiAnalysisInFlight, uncertain), ct);
+            .SetProperty(x => x.AiAnalysisError, error).SetProperty(x => x.AiAnalysisInFlight, uncertain)
+                .SetProperty(x => x.AiOperationId, x => uncertain ? x.AiOperationId : null)
+                .SetProperty(x => x.AiOperationKind, x => uncertain ? x.AiOperationKind : null)
+                .SetProperty(x => x.AiOperationStage, x => uncertain ? x.AiOperationStage : null)
+                .SetProperty(x => x.AiOperationThroughSequence, x => uncertain ? x.AiOperationThroughSequence : null), ct);
 
     private async Task<bool> AuthorizedAsync(MeetingRoom room, bool hasTranscript, CancellationToken ct)
     {
@@ -306,7 +326,7 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
     private bool Configured() => options.Value.EnableMeetingContract &&
         !string.IsNullOrWhiteSpace(options.Value.BaseUrl) && !string.IsNullOrWhiteSpace(options.Value.ApiKey);
 
-    private async Task<JsonDocument> SendAsync(HttpMethod method, string path, object? payload, CancellationToken ct)
+    private async Task<JsonDocument> SendAsync(HttpMethod method, string path, object? payload, CancellationToken ct, string? operationKey = null)
     {
         var cfg = options.Value;
         using var client = clients.CreateClient("SynTrace.LiveRoomAnalysis");
@@ -316,6 +336,7 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
         if (payload is not null) request.Content = JsonContent.Create(payload);
         request.Headers.Add("X-Internal-Api-Key", cfg.ApiKey);
         request.Headers.Add("X-Correlation-Id", Guid.NewGuid().ToString("N"));
+        if (operationKey is not null) request.Headers.Add("X-Meeting-Operation-Id", operationKey);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(cfg.TimeoutSeconds, 1, 180)));
         using var response = await client.SendAsync(request, timeout.Token);

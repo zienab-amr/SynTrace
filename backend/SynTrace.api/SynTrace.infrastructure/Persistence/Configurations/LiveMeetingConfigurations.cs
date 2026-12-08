@@ -22,6 +22,8 @@ public sealed class MeetingRoomConfiguration : IEntityTypeConfiguration<MeetingR
         entity.Property(x => x.MediaRoomSid).HasMaxLength(200);
         entity.Property(x => x.AiSessionId).HasMaxLength(200);
         entity.Property(x => x.AiAnalysisError).HasMaxLength(200);
+        entity.Property(x => x.AiOperationKind).HasMaxLength(32);
+        entity.Property(x => x.AiOperationStage).HasMaxLength(16);
         entity.Property(x => x.AnalysisSourceId).HasMaxLength(200);
         entity.Property(x => x.RowVersion).IsRowVersion().IsRequired();
         entity.HasAlternateKey(x => new { x.CompanyId, x.Id });

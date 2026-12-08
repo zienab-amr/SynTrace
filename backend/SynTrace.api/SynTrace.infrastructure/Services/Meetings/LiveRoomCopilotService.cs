@@ -102,6 +102,7 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             throw new RequestFailureException(409, "Transcript is not available.");
 
         var session = room.AiSessionId ?? $"room-{Guid.NewGuid():N}";
+        Guid? operationId = options.Value.EnableMeetingOperationRecovery ? Guid.NewGuid() : null;
         var claimed = await db.MeetingRooms.Where(x => x.CompanyId == room.CompanyId && x.Id == id &&
             x.HostEmployeeId == room.HostEmployeeId && x.Status == MeetingRoomStatus.Active &&
             !x.AiAnalysisInFlight && x.ProcessingStatus != MeetingProcessingStatus.Failed &&
@@ -109,6 +110,11 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             x.NextTranscriptSequence == room.NextTranscriptSequence)
             .ExecuteUpdateAsync(u => u.SetProperty(x => x.AiAnalysisInFlight, true)
                 .SetProperty(x => x.AiSessionId, session)
+                .SetProperty(x => x.AiOperationId, operationId)
+                .SetProperty(x => x.AiOperationKind, operationId == null ? null : action)
+                .SetProperty(x => x.AiOperationStage, operationId == null ? null : "start")
+                .SetProperty(x => x.AiOperationThroughSequence, operationId == null ? (long?)null : room.AiAnalyzedSequence)
+                .SetProperty(x => x.AiOperationCheckedAtUtc, (DateTime?)null)
                 .SetProperty(x => x.AiLastAttemptAtUtc, DateTime.UtcNow)
                 .SetProperty(x => x.AiAnalysisError, (string?)null)
                 .SetProperty(x => x.ProcessingStatus, MeetingProcessingStatus.Running), ct);
@@ -130,7 +136,7 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             {
                 companyId = room.CompanyId, allowedProjects = allowed, projectKey = room.ProjectId,
                 title = room.Title, startedBy = room.HostEmployeeId
-            }, ct);
+            }, ct, MeetingOperationProtocol.Key(operationId, "start"));
             ValidateView(started.RootElement, room, session);
             if (!Match(started.RootElement, "status", "live"))
                 throw new RequestFailureException(409, "Meeting AI session has ended.");
@@ -147,12 +153,13 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
                 throw new RequestFailureException(409, "Meeting changed.");
             }
 
+            await MeetingOperationProtocol.AdvanceAsync(db, room, session, operationId, ct);
             using var result = action == "wrap-up"
                 ? await SendAsync(HttpMethod.Post, path + "/wrap-up", new
-                    { companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString() }, ct)
+                    { companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString() }, ct, MeetingOperationProtocol.Key(operationId, "apply"))
                 : await SendAsync(HttpMethod.Post, path + "/assist", new
                     { companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString(),
-                        question, dismiss = dismiss is null ? Array.Empty<string>() : new[] { dismiss } }, ct);
+                        question, dismiss = dismiss is null ? Array.Empty<string>() : new[] { dismiss } }, ct, MeetingOperationProtocol.Key(operationId, "apply"));
             var root = result.RootElement;
             var suggestions = Suggestions(root);
             JsonElement? answer = root.TryGetProperty("answer", out var value) && value.ValueKind != JsonValueKind.Null
@@ -181,7 +188,12 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             await query.ExecuteUpdateAsync(u => u.SetProperty(x => x.ProcessingStatus, MeetingProcessingStatus.Failed)
                 .SetProperty(x => x.AiAnalysisError, "Live analysis needs reconciliation."), timeout.Token);
         else
-            await query.ExecuteUpdateAsync(u => u.SetProperty(x => x.AiAnalysisInFlight, false), timeout.Token);
+            await query.ExecuteUpdateAsync(u => u.SetProperty(x => x.AiAnalysisInFlight, false)
+                    .SetProperty(x => x.AiOperationId, (Guid?)null)
+                    .SetProperty(x => x.AiOperationKind, (string?)null)
+                    .SetProperty(x => x.AiOperationStage, (string?)null)
+                    .SetProperty(x => x.AiOperationThroughSequence, (long?)null)
+                    .SetProperty(x => x.AiOperationCheckedAtUtc, (DateTime?)null), timeout.Token);
     }
 
     private async Task<MeetingRoom> RequireAsync(Guid id, CancellationToken ct) =>
@@ -195,7 +207,7 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             throw new RequestFailureException(503, "Meeting AI is unavailable.");
     }
 
-    private async Task<JsonDocument> SendAsync(HttpMethod method, string path, object? payload, CancellationToken ct)
+    private async Task<JsonDocument> SendAsync(HttpMethod method, string path, object? payload, CancellationToken ct, string? operationKey = null)
     {
         EnsureConfigured();
         var cfg = options.Value;
@@ -206,6 +218,7 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
         if (payload is not null) request.Content = JsonContent.Create(payload);
         request.Headers.Add("X-Internal-Api-Key", cfg.ApiKey);
         request.Headers.Add("X-Correlation-Id", Guid.NewGuid().ToString("N"));
+        if (operationKey is not null) request.Headers.Add("X-Meeting-Operation-Id", operationKey);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(cfg.TimeoutSeconds, 1, 180)));
         try

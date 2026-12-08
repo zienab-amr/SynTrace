@@ -9,6 +9,8 @@ public sealed class AiServiceOptions
     public bool EnableSynTraceProjectScope { get; set; }
     // Enable only after the AI service implements the new permissions/scope contract.
     public bool EnableMeetingContract { get; set; }
+    // Opt in only after the AI implements the durable operation-status protocol.
+    public bool EnableMeetingOperationRecovery { get; set; }
     public int MeetingHistoryCount { get; set; } = 20;
     // Enable only after the internal AI SSE contract is deployed and verified.
     public bool EnableAssistantStreaming { get; set; }

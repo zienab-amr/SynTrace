@@ -82,6 +82,7 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
         }
 
         var session = room.AiSessionId ?? $"room-{Guid.NewGuid():N}";
+        Guid? operationId = options.Value.EnableMeetingOperationRecovery ? Guid.NewGuid() : null;
         var claimed = await db.MeetingRooms.IgnoreQueryFilters()
             .Where(x => x.CompanyId == room.CompanyId && x.Id == room.Id &&
                 x.Status == MeetingRoomStatus.Active && !x.AiAnalysisInFlight &&
@@ -89,6 +90,11 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
                 x.AiAnalyzedSequence == room.AiAnalyzedSequence && x.AiSessionId == room.AiSessionId)
             .ExecuteUpdateAsync(u => u.SetProperty(x => x.AiAnalysisInFlight, true)
                 .SetProperty(x => x.AiSessionId, session)
+                .SetProperty(x => x.AiOperationId, operationId)
+                .SetProperty(x => x.AiOperationKind, operationId == null ? null : "automatic")
+                .SetProperty(x => x.AiOperationStage, operationId == null ? null : "start")
+                .SetProperty(x => x.AiOperationThroughSequence, operationId == null ? (long?)null : through)
+                .SetProperty(x => x.AiOperationCheckedAtUtc, (DateTime?)null)
                 .SetProperty(x => x.AiLastAttemptAtUtc, DateTime.UtcNow)
                 .SetProperty(x => x.AiAnalysisError, (string?)null)
                 .SetProperty(x => x.ProcessingStatus, MeetingProcessingStatus.Running), ct);
@@ -110,7 +116,7 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
             {
                 companyId = room.CompanyId, allowedProjects = allowed, projectKey = project,
                 title = room.Title, startedBy = room.HostEmployeeId
-            }, ct);
+            }, ct, MeetingOperationProtocol.Key(operationId, "start"));
             if (!Match(started.RootElement, "sessionId", session) ||
                 !Match(started.RootElement, "projectKey", project, StringComparison.OrdinalIgnoreCase) ||
                 !Match(started.RootElement, "status", "live"))
@@ -121,11 +127,12 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
                 await FailClaimAsync(room, session, "Live analysis permission changed.", false, ct);
                 return;
             }
+            await MeetingOperationProtocol.AdvanceAsync(db, room, session, operationId, ct);
             using var result = await SendAsync(HttpMethod.Post, path + "/assist", new
             {
                 companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString(),
                 dismiss = Array.Empty<string>()
-            }, ct);
+            }, ct, MeetingOperationProtocol.Key(operationId, "apply"));
             var root = result.RootElement;
             // No trailing newline: the existing agent counts the last line
             // as provisional. It will see it again when a new segment arrives.
@@ -139,6 +146,11 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
                     x.AiSessionId == session && x.AiAnalysisInFlight && x.AiAnalyzedSequence == room.AiAnalyzedSequence)
                 .ExecuteUpdateAsync(u => u.SetProperty(x => x.AiAnalyzedSequence, through)
                     .SetProperty(x => x.AiAnalysisInFlight, false)
+                    .SetProperty(x => x.AiOperationId, (Guid?)null)
+                    .SetProperty(x => x.AiOperationKind, (string?)null)
+                    .SetProperty(x => x.AiOperationStage, (string?)null)
+                    .SetProperty(x => x.AiOperationThroughSequence, (long?)null)
+                    .SetProperty(x => x.AiOperationCheckedAtUtc, (DateTime?)null)
                     .SetProperty(x => x.AiAnalysisError, (string?)null), ct);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
@@ -169,10 +181,14 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
         db.MeetingRooms.IgnoreQueryFilters().Where(x => x.Id == room.Id && x.CompanyId == room.CompanyId &&
             x.AiSessionId == session && x.AiAnalysisInFlight)
             .ExecuteUpdateAsync(u => u.SetProperty(x => x.AiAnalysisInFlight, uncertain)
+                .SetProperty(x => x.AiOperationId, x => uncertain ? x.AiOperationId : null)
+                .SetProperty(x => x.AiOperationKind, x => uncertain ? x.AiOperationKind : null)
+                .SetProperty(x => x.AiOperationStage, x => uncertain ? x.AiOperationStage : null)
+                .SetProperty(x => x.AiOperationThroughSequence, x => uncertain ? x.AiOperationThroughSequence : null)
                 .SetProperty(x => x.AiAnalysisError, reason)
                 .SetProperty(x => x.ProcessingStatus, MeetingProcessingStatus.Failed), ct);
 
-    private async Task<JsonDocument> SendAsync(HttpMethod method, string path, object payload, CancellationToken ct)
+    private async Task<JsonDocument> SendAsync(HttpMethod method, string path, object payload, CancellationToken ct, string? operationKey = null)
     {
         var cfg = options.Value;
         using var client = clients.CreateClient("SynTrace.LiveRoomAnalysis");
@@ -182,6 +198,7 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
         { Content = JsonContent.Create(payload) };
         request.Headers.Add("X-Internal-Api-Key", cfg.ApiKey);
         request.Headers.Add("X-Correlation-Id", Guid.NewGuid().ToString("N"));
+        if (operationKey is not null) request.Headers.Add("X-Meeting-Operation-Id", operationKey);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(cfg.TimeoutSeconds, 1, 180)));
         using var response = await client.SendAsync(request, timeout.Token);

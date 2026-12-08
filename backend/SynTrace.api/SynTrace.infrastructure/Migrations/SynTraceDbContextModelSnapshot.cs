@@ -2739,6 +2739,13 @@ namespace SynTrace.Infrastructure.Migrations
 
                 b.Property<DateTime?>("MediaLastCheckedAtUtc").HasColumnType("datetime2");
 
+                b.Property<Guid?>("AiOperationId").HasColumnType("uniqueidentifier");
+                b.Property<string>("AiOperationKind").HasMaxLength(32).HasColumnType("nvarchar(32)");
+                b.Property<string>("AiOperationStage").HasMaxLength(16).HasColumnType("nvarchar(16)");
+                b.Property<long?>("AiOperationThroughSequence").HasColumnType("bigint");
+                b.Property<DateTime?>("AiOperationCheckedAtUtc").HasColumnType("datetime2");
+                b.Property<Guid?>("AiRecoveredOperationId").HasColumnType("uniqueidentifier");
+
                 b.HasKey("Id");
                 b.HasAlternateKey("CompanyId", "Id");
                 b.HasIndex("ProjectId");

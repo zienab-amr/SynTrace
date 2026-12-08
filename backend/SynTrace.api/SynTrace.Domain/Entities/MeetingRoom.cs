@@ -16,6 +16,12 @@ public sealed class MeetingRoom : ITenantOwned
     public string? AiSessionId { get; set; }
     public long AiAnalyzedSequence { get; set; }
     public bool AiAnalysisInFlight { get; set; }
+    public Guid? AiOperationId { get; set; }
+    public string? AiOperationKind { get; set; }
+    public string? AiOperationStage { get; set; }
+    public long? AiOperationThroughSequence { get; set; }
+    public DateTime? AiOperationCheckedAtUtc { get; set; }
+    public Guid? AiRecoveredOperationId { get; set; }
     public DateTime? AiLastAttemptAtUtc { get; set; }
     public string? AiAnalysisError { get; set; }
     public string? AnalysisSourceId { get; set; }
