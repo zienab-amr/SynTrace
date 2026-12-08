@@ -60,14 +60,15 @@ public sealed class MeetingGateway(
             linked = input.LinkedSourceId;
         }
 
+        var sourceId = Guid.NewGuid().ToString("D");
         return await SendAsync(HttpMethod.Post, "/meetings", new
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects,
-            sourceId = Guid.NewGuid().ToString("D"), projectKey = project,
+            sourceId, projectKey = project,
             sourceType = input.SourceType, title = input.Title, meetingDate = input.MeetingDate,
             text = input.Text, pdfBase64 = input.PdfBase64, createdBy = ctx.EmployeeId,
             glossary = input.Glossary, linkedSourceId = linked
-        }, ct);
+        }, ct, expectedSourceId: sourceId, expectedProject: project);
     }
 
     public async Task<MeetingGatewayResult> RetryAsync(string id, CancellationToken ct)
@@ -75,12 +76,13 @@ public sealed class MeetingGateway(
         var ctx = await GetContextAsync(ct);
         Require(ctx, MeetingPermission.Edit);
         Require(ctx, MeetingPermission.ReadPending);
-        if ((await ReadSourceAsync(ctx, id, ct)).Status != "failed")
+        var source = await ReadSourceAsync(ctx, id, ct);
+        if (source.Status != "failed")
             throw new RequestFailureException(409, "Only a meeting whose analysis failed can be retried.");
         return await SendAsync(HttpMethod.Post, Path(id) + "/retry", new
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects
-        }, ct);
+        }, ct, expectedProject: source.ProjectKey);
     }
 
     // Trusted internal caller only. This new AI endpoint is a required
@@ -272,7 +274,7 @@ public sealed class MeetingGateway(
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects, projectKey = project,
             title = input.Title, startedBy = ctx.EmployeeId
-        }, ct);
+        }, ct, expectedProject: project);
     }
 
     public async Task<MeetingGatewayResult> GetLiveSessionAsync(string sessionId, CancellationToken ct)
@@ -377,11 +379,11 @@ public sealed class MeetingGateway(
         Require(ctx, MeetingPermission.ReadPending);
         if (string.IsNullOrWhiteSpace(input.Text) || input.Text.Length > MaxDocument)
             throw new RequestFailureException(400, $"The meeting document must contain 1-{MaxDocument} characters.");
-        await RequirePendingAsync(ctx, id, ct);
+        var source = await RequirePendingAsync(ctx, id, ct);
         return await SendAsync(HttpMethod.Put, Path(id) + "/document", new
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects, text = input.Text, editedBy = ctx.EmployeeId
-        }, ct);
+        }, ct, expectedProject: source.ProjectKey);
     }
 
     public async Task<MeetingGatewayResult> RewriteDocumentAsync(string id, RewriteMeetingDocumentRequest input, CancellationToken ct)
@@ -421,12 +423,12 @@ public sealed class MeetingGateway(
             links.Any(pair => InvalidItemId(pair.Key) || pair.Value is null || pair.Value.Length > 500 ||
                 pair.Value.Any(key => !IsAllowedJiraKey(ctx, key))))
             throw new RequestFailureException(400, "Invalid review items or Jira links.");
-        await RequirePendingAsync(ctx, id, ct);
+        var source = await RequirePendingAsync(ctx, id, ct);
         return await SendAsync(HttpMethod.Post, Path(id) + "/review", new
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects,
             reviewerId = ctx.EmployeeId, approve, delete, links
-        }, ct);
+        }, ct, expectedProject: source.ProjectKey);
     }
 
     public async Task<MeetingGatewayResult> ReviewDraftAsync(string id, string draftId,
@@ -634,11 +636,13 @@ public sealed class MeetingGateway(
     private static void RequireRead(Context ctx, string status) =>
         Require(ctx, status == "approved" ? MeetingPermission.ReadApproved : MeetingPermission.ReadPending);
 
-    private async Task RequirePendingAsync(Context ctx, string id, CancellationToken ct)
+    private async Task<Source> RequirePendingAsync(Context ctx, string id, CancellationToken ct)
     {
-        if ((await ReadSourceAsync(ctx, id, ct)).Status != "pending_review")
+        var source = await ReadSourceAsync(ctx, id, ct);
+        if (source.Status != "pending_review")
             throw new RequestFailureException(409, "Meeting must be pending review.");
         // The AI service must enforce this condition atomically too; the preliminary GET is not a lock.
+        return source;
     }
 
     private async Task<Source> ReadSourceAsync(Context ctx, string id, CancellationToken ct)
@@ -713,14 +717,15 @@ public sealed class MeetingGateway(
         "&allowedProjects=" + Uri.EscapeDataString(string.Join(",", ctx.Projects));
 
     private async Task<MeetingGatewayResult> SendAsync(HttpMethod method, string path, object? payload,
-        CancellationToken ct, string? fileName = null)
+        CancellationToken ct, string? fileName = null, string? expectedSourceId = null, string? expectedProject = null)
     {
         var config = options.Value;
         if (string.IsNullOrWhiteSpace(config.BaseUrl) || string.IsNullOrWhiteSpace(config.ApiKey))
             throw new RequestFailureException(503, "AI service is not configured.");
         using var request = new HttpRequestMessage(method, config.BaseUrl.TrimEnd('/') + path);
         request.Headers.Add("X-Internal-Api-Key", config.ApiKey);
-        request.Headers.Add("X-Correlation-Id", Guid.NewGuid().ToString("N"));
+        var correlation = Guid.NewGuid().ToString("N");
+        request.Headers.Add("X-Correlation-Id", correlation);
         if (payload is not null) request.Content = JsonContent.Create(payload);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(config.TimeoutSeconds, 1, 180)));
@@ -743,12 +748,20 @@ public sealed class MeetingGateway(
                     400 or 413 or 422 => "Meeting request rejected by AI service.",
                     429 => "AI service rate limit reached.", _ => "AI meeting service is unavailable."
                 });
-            if (code == 204) return new(code, [], "application/json");
+            if (code == 204)
+            {
+                if (method != HttpMethod.Delete) throw MeetingResultValidator.Invalid();
+                return new(code, [], "application/json");
+            }
             var media = response.Content.Headers.ContentType?.MediaType;
             var expected = fileName is null ? "application/json" : "application/pdf";
             if (!string.Equals(media, expected, StringComparison.OrdinalIgnoreCase))
                 throw new RequestFailureException(503, "Unexpected AI response type.");
             var data = await response.Content.ReadAsByteArrayAsync(timeout.Token);
+            if (fileName is null)
+                MeetingResultValidator.Gateway(method, path, data, correlation, tenant.CompanyId, expectedSourceId, expectedProject);
+            else if (data.Length < 5 || !data.AsSpan(0, 5).SequenceEqual("%PDF-"u8))
+                throw MeetingResultValidator.Invalid();
             return new(code, data, expected, fileName);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

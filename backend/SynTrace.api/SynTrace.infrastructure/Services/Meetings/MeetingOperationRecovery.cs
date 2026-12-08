@@ -86,6 +86,7 @@ public sealed class MeetingOperationRecovery(SynTraceDbContext db, LiveRoomCopil
 
         if (room.AiOperationStage == "start")
         {
+            MeetingResultValidator.LiveView(result, session, room.ProjectId);
             if (!Match(result, "sessionId", session) || !Match(result, "projectKey", room.ProjectId) ||
                 !MeetingTranscriptProtocol.MatchesMode(room, result)) return;
             if (room.AiOperationKind == "end" && Match(result, "status", "ended"))
@@ -103,6 +104,7 @@ public sealed class MeetingOperationRecovery(SynTraceDbContext db, LiveRoomCopil
             await ReleaseAsync(query, room, true, true, source, ct);
             return;
         }
+        MeetingResultValidator.LiveSuggestions(result, through);
         if (!result.TryGetProperty("suggestions", out var suggestions) || suggestions.ValueKind != JsonValueKind.Array) return;
         if (room.UseIncrementalAiTranscript && !MeetingTranscriptProtocol.ExactSequence(result, "processedThroughSequence", through)) return;
         if (room.AiOperationKind == "automatic" && !MeetingTranscriptProtocol.AcknowledgesAnalysis(room, result, through)) return;

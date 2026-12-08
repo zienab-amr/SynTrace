@@ -121,6 +121,7 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
             var allowed = new[] { project };
             using var started = await SendAsync(HttpMethod.Put, path, MeetingTranscriptProtocol.StartPayload(room),
                 ct, MeetingOperationProtocol.Key(operationId, "start"));
+            MeetingResultValidator.LiveView(started.RootElement, session, room.ProjectId);
             if (!Match(started.RootElement, "sessionId", session) ||
                 !Match(started.RootElement, "projectKey", project, StringComparison.OrdinalIgnoreCase) ||
                 !Match(started.RootElement, "status", "live") ||
@@ -142,6 +143,7 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
                         dismiss = Array.Empty<string>() },
                 ct, MeetingOperationProtocol.Key(operationId, "apply"));
             var root = result.RootElement;
+            MeetingResultValidator.LiveSuggestions(root, through);
             // No trailing newline: the existing agent counts the last line
             // as provisional. It will see it again when a new segment arrives.
             if (!MeetingTranscriptProtocol.AcknowledgesAnalysis(room, root, through) ||

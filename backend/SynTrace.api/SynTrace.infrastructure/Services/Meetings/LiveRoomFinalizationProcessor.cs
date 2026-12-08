@@ -249,6 +249,7 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
             }
             using var result = await SendAsync(HttpMethod.Get, "/meetings/" + Uri.EscapeDataString(source) + Query(room), null, ct);
             var root = result.RootElement;
+            MeetingResultValidator.Source(root, room.CompanyId, source, room.ProjectId);
             if (!Match(root, "sourceId", source) || !Match(root, "projectKey", room.ProjectId, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Invalid meeting source scope.");
             if (Match(root, "status", "pending_review") || Match(root, "status", "approved"))

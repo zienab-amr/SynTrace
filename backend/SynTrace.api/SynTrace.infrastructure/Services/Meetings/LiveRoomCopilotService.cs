@@ -29,6 +29,7 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             {
                 using var result = await SendAsync(HttpMethod.Get, SessionPath(session) + Query(room), null, ct);
                 ValidateView(result.RootElement, room, session);
+                MeetingResultValidator.LiveView(result.RootElement, session, room.ProjectId);
                 suggestions = Suggestions(result.RootElement);
             }
             catch (RequestFailureException ex) when (ex.StatusCode == 404 && room.AiAnalyzedSequence == 0)
@@ -59,6 +60,7 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
         var current = await RequireAsync(id, ct);
         if (current.AiSessionId != session || current.AiRecoveredOperationId != operationId)
             throw new RequestFailureException(409, "Recovered answer changed. Reload.");
+        MeetingResultValidator.LiveSuggestions(result, null);
         JsonElement? answer = result.TryGetProperty("answer", out var value) && value.ValueKind != JsonValueKind.Null
             ? value.Clone() : null;
         return new(operationId, answer);
@@ -161,6 +163,7 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             using var started = await SendAsync(HttpMethod.Put, path, MeetingTranscriptProtocol.StartPayload(room),
                 ct, MeetingOperationProtocol.Key(operationId, "start"));
             ValidateView(started.RootElement, room, session);
+            MeetingResultValidator.LiveView(started.RootElement, session, room.ProjectId);
             if (!Match(started.RootElement, "status", "live") || !MeetingTranscriptProtocol.MatchesMode(room, started.RootElement))
                 throw new RequestFailureException(409, "Meeting AI session has ended.");
             if (dismiss is not null && !Suggestions(started.RootElement).EnumerateArray()
@@ -194,6 +197,7 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
                         question, dismiss = dismiss is null ? Array.Empty<string>() : new[] { dismiss } };
             using var result = await SendAsync(HttpMethod.Post, path + suffix, payload, ct, MeetingOperationProtocol.Key(operationId, "apply"));
             var root = result.RootElement;
+            MeetingResultValidator.LiveSuggestions(root, room.AiAnalyzedSequence);
             if (room.UseIncrementalAiTranscript && !MeetingTranscriptProtocol.ExactSequence(root, "processedThroughSequence", room.AiAnalyzedSequence))
                 throw new RequestFailureException(503, "Invalid transcript acknowledgement.");
             var suggestions = Suggestions(root);
