@@ -31,6 +31,13 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
         var scope = new JiraProjectionScope(_db, e.CompanyId, e.JiraConnectionId);
         if (!await scope.IsActiveAsync(ct))
             return JiraEventProcessingResult.Ignored;
+        // A queued message must still identify the current Jira cloud. The
+        // tenant/connection pair alone must not authorize another site's data.
+        var cloud = await _db.JiraConnections.AsNoTracking()
+            .Where(c => c.Id == e.JiraConnectionId && c.CompanyId == e.CompanyId && c.status)
+            .Select(c => c.CloudId).SingleOrDefaultAsync(ct);
+        if (string.IsNullOrWhiteSpace(cloud) || !string.Equals(cloud, e.CloudId, StringComparison.Ordinal))
+            return JiraEventProcessingResult.Ignored;
 
         if (await _db.ProcessedJiraEvents.IgnoreQueryFilters().AnyAsync(p => p.CompanyId == e.CompanyId
             && p.JiraConnectionId == e.JiraConnectionId && p.EventId == e.EventId, ct))

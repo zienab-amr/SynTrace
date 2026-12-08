@@ -264,17 +264,35 @@ internal sealed class GitHubSyncStore(SynTraceDbContext db, GitHubInstallationRe
     public Task<List<GitHubDataOutbox>> PendingAsync(CancellationToken ct)
         => Outbox.AsNoTracking()
             .Where(x => db.Companies.Any(c => c.CompanyId == x.CompanyId && c.SuspendedAtUtc == null) &&
-                !Outbox.Any(prior => prior.BindingId == x.BindingId && prior.SourceVersion < x.SourceVersion))
-            .OrderBy(x => x.OccurredAtUtc).Take(20).ToListAsync(ct);
+                !Outbox.Any(prior => prior.BindingId == x.BindingId && prior.SourceVersion < x.SourceVersion) &&
+                (x.EventType == RevokedEvent ||
+                    (Bindings.IgnoreQueryFilters().Any(b => b.Id == x.BindingId && b.IsActive &&
+                        b.CompanyId == x.CompanyId && b.ProjectId == x.ProjectId &&
+                        b.InstallationId == x.InstallationId && b.RepositoryId == x.RepositoryId) &&
+                     Sync.Any(s => s.BindingId == x.BindingId && !s.Revoked) &&
+                     Connections.IgnoreQueryFilters().Any(c => c.CompanyId == x.CompanyId &&
+                         c.InstallationId == x.InstallationId && c.IsActive && !c.IsSuspended))))
+            .OrderBy(x => x.OccurredAtUtc).ThenBy(x => x.BindingId).ThenBy(x => x.SourceVersion)
+            .Take(20).ToListAsync(ct);
 
     public async Task<bool> MayPublishAsync(GitHubDataOutbox row, CancellationToken ct)
     {
-        if (row.EventType == RevokedEvent)
-            return await Outbox.AnyAsync(x => x.BindingId == row.BindingId && x.SourceVersion == row.SourceVersion, ct);
-        return await Outbox.AnyAsync(x => x.BindingId == row.BindingId && x.SourceVersion == row.SourceVersion, ct)
-            && await Bindings.IgnoreQueryFilters().AnyAsync(x => x.Id == row.BindingId && x.IsActive, ct)
-            && await Sync.AnyAsync(x => x.BindingId == row.BindingId && !x.Revoked, ct)
-            && await IsConnectionActiveAsync(row.CompanyId, row.InstallationId, ct);
+        // One database view for the exact queued event and its current authority.
+        // False means do not send, not permission to acknowledge/delete the event.
+        return await Outbox.AsNoTracking().AnyAsync(x =>
+            x.BindingId == row.BindingId && x.SourceVersion == row.SourceVersion &&
+            x.CompanyId == row.CompanyId && x.ProjectId == row.ProjectId &&
+            x.InstallationId == row.InstallationId && x.RepositoryId == row.RepositoryId &&
+            x.EventType == row.EventType &&
+            db.Companies.Any(c => c.CompanyId == x.CompanyId && c.SuspendedAtUtc == null) &&
+            !Outbox.Any(prior => prior.BindingId == x.BindingId && prior.SourceVersion < x.SourceVersion) &&
+            (x.EventType == RevokedEvent ||
+                (Bindings.IgnoreQueryFilters().Any(b => b.Id == x.BindingId && b.IsActive &&
+                    b.CompanyId == x.CompanyId && b.ProjectId == x.ProjectId &&
+                    b.InstallationId == x.InstallationId && b.RepositoryId == x.RepositoryId) &&
+                 Sync.Any(s => s.BindingId == x.BindingId && !s.Revoked) &&
+                 Connections.IgnoreQueryFilters().Any(c => c.CompanyId == x.CompanyId &&
+                     c.InstallationId == x.InstallationId && c.IsActive && !c.IsSuspended))), ct);
     }
 
     public Task AckAsync(GitHubDataOutbox row, CancellationToken ct)
