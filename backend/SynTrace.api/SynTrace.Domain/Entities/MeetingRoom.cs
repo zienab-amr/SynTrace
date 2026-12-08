@@ -19,6 +19,7 @@ public sealed class MeetingRoom : ITenantOwned
     public DateTime? AiLastAttemptAtUtc { get; set; }
     public string? AiAnalysisError { get; set; }
     public string? AnalysisSourceId { get; set; }
+    public DateTime? MediaLastCheckedAtUtc { get; set; }
     public DateTime? CaptureStopAtUtc { get; set; }
     public DateTime? CaptureSealedAtUtc { get; set; }
     public bool CaptureIncomplete { get; set; }

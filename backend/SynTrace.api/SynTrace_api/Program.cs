@@ -76,6 +76,7 @@ builder.Services.AddHostedService<AssistantBackgroundNotifier>();
 builder.Services.AddHostedService<CompaniesSnapshotHostedService>();
 builder.Services.AddHostedService<SynTrace.Api.Health.LiveRoomAnalysisHostedService>();
 builder.Services.AddHostedService<SynTrace.Api.Health.LiveRoomFinalizationHostedService>();
+builder.Services.AddHostedService<SynTrace.Api.Health.LiveRoomMediaRecoveryHostedService>();
 builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
 builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
 builder.Services.AddScoped<SynTrace.Infrastructure.Services.Platform.PlatformOrganizationService>();

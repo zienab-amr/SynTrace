@@ -244,6 +244,7 @@ public sealed class MeetingRoomService(
     public async Task<MeetingRoomResponse> EndAsync(Guid id, CancellationToken ct)
     {
         string roomName;
+        string? roomSid;
         // Commit the admission barrier first. Never roll back to Active after
         // an ambiguous remote deletion. Ending is an explicitly retryable state.
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
@@ -266,6 +267,7 @@ public sealed class MeetingRoomService(
                 throw new RequestFailureException(409, "This meeting cannot be ended.");
 
             roomName = room.MediaRoomName;
+            roomSid = room.MediaRoomSid;
             if (room.Status == MeetingRoomStatus.Active)
             {
                 room.Status = MeetingRoomStatus.Ending;
@@ -281,7 +283,9 @@ public sealed class MeetingRoomService(
 
         // No SQL transaction is held during remote deletion. DeleteRoom
         // disconnects all media participants; a missing room is also closed.
-        await media.DeleteAsync(roomName, ct);
+        var remote = await media.FindAsync(roomName, ct);
+        if (remote is not null && string.Equals(remote.Sid, roomSid, StringComparison.Ordinal))
+            await media.DeleteAsync(roomName, ct);
 
         // Re-read because webhook/retry processing may have completed the
         // state transition while the provider request was in flight.

@@ -184,6 +184,7 @@ namespace SynTrace.Infrastructure
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
             services.AddScoped<SynTrace.Infrastructure.Services.Meetings.LiveRoomAnalysisProcessor>();
             services.AddScoped<SynTrace.Infrastructure.Services.Meetings.LiveRoomFinalizationProcessor>();
+            services.AddScoped<SynTrace.Infrastructure.Services.Meetings.LiveRoomMediaReconciler>();
             services.AddScoped<SynTrace.Infrastructure.Services.Meetings.LiveRoomCopilotAccess>();
             services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingCopilotService,
                 SynTrace.Infrastructure.Services.Meetings.LiveRoomCopilotService>();

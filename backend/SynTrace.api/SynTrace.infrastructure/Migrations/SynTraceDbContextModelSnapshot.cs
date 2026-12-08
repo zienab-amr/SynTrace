@@ -2737,6 +2737,8 @@ namespace SynTrace.Infrastructure.Migrations
                 b.Property<bool>("CaptureIncomplete").HasColumnType("bit");
                 b.Property<DateTime?>("FinalizationAttemptAtUtc").HasColumnType("datetime2");
 
+                b.Property<DateTime?>("MediaLastCheckedAtUtc").HasColumnType("datetime2");
+
                 b.HasKey("Id");
                 b.HasAlternateKey("CompanyId", "Id");
                 b.HasIndex("ProjectId");

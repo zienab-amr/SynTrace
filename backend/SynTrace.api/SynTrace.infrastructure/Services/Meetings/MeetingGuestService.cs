@@ -169,9 +169,13 @@ public sealed class MeetingGuestService(SynTraceDbContext db, ICurrentTenant ten
             throw new RequestFailureException(400, "An explicit transcription choice is required.");
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var (participant, room, invite) = await ResolveGuestSessionAsync(request.GuestSessionToken, ct);
-        if (room.Status != MeetingRoomStatus.Active ||
+        var canWithdraw = !consent && room.CaptureSealedAtUtc == null &&
+            room.Status is (MeetingRoomStatus.Ending or MeetingRoomStatus.Ended);
+        if ((room.Status != MeetingRoomStatus.Active && !canWithdraw) ||
             (consent && (invite.RevokedAtUtc is not null || participant.RemovedAtUtc is not null ||
-                         participant.GuestSessionExpiresAtUtc <= DateTime.UtcNow)))
+                         participant.GuestSessionExpiresAtUtc <= DateTime.UtcNow ||
+                         !await db.Companies.AsNoTracking().AnyAsync(x =>
+                            x.CompanyId == room.CompanyId && x.SuspendedAtUtc == null, ct))))
             throw InvalidInvitation();
 
         var result = MeetingConsent.Apply(participant, consent);

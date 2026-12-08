@@ -87,8 +87,10 @@ public sealed class MeetingParticipantService(SynTraceDbContext db, ICurrentTena
             await db.MeetingRooms.AsNoTracking().SingleOrDefaultAsync(x =>
                 x.CompanyId == tenant.CompanyId && x.Id == id, ct)
                 ?? throw new RequestFailureException(404, "Meeting room was not found.");
-        if (room.Status != MeetingRoomStatus.Active)
-            throw new RequestFailureException(409, "The meeting is not active.");
+        var canWithdraw = !consent && room.CaptureSealedAtUtc == null &&
+            room.Status is (MeetingRoomStatus.Ending or MeetingRoomStatus.Ended);
+        if (room.Status != MeetingRoomStatus.Active && !canWithdraw)
+            throw new RequestFailureException(409, "Meeting capture is not active.");
         var participant = await db.MeetingParticipants.SingleOrDefaultAsync(x =>
             x.CompanyId == room.CompanyId && x.MeetingRoomId == id &&
             x.Kind == MeetingParticipantKind.Employee && x.EmployeeId == employee.EmployeeId, ct)

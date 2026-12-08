@@ -45,11 +45,14 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
             .Where(x => x.Status == MeetingRoomStatus.Ended &&
                 ((x.CaptureSealedAtUtc == null && x.EndedAtUtc <= drainCutoff) ||
                  (x.CaptureSealedAtUtc != null && x.ProcessingStatus != MeetingProcessingStatus.Completed &&
-                  (x.FinalizationAttemptAtUtc == null && !x.AiAnalysisInFlight ||
-                   x.ProcessingStatus == MeetingProcessingStatus.Finalizing ||
+                  (x.FinalizationAttemptAtUtc == null && (!x.AiAnalysisInFlight ||
+                    (x.AiLastAttemptAtUtc == null || x.AiLastAttemptAtUtc <= DateTime.UtcNow.AddMinutes(-5))) ||
+                   x.ProcessingStatus == MeetingProcessingStatus.Finalizing &&
+                    (!x.AiAnalysisInFlight || x.FinalizationAttemptAtUtc <= DateTime.UtcNow.AddMinutes(-7)) ||
                    x.AnalysisSourceId != null && x.ProcessingStatus == MeetingProcessingStatus.Failed ||
                    x.FinalizationAttemptAtUtc != null && x.AiAnalysisInFlight &&
-                     x.ProcessingStatus != MeetingProcessingStatus.Failed))) &&
+                     x.ProcessingStatus != MeetingProcessingStatus.Failed &&
+                     x.FinalizationAttemptAtUtc <= DateTime.UtcNow.AddMinutes(-7)))) &&
                 (x.AiLastAttemptAtUtc == null || x.AiLastAttemptAtUtc <= cutoff))
             .OrderBy(x => x.AiLastAttemptAtUtc).ThenBy(x => x.Id).Select(x => x.Id).Take(16).ToArrayAsync(ct);
     }
@@ -89,7 +92,7 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
         {
             // A live/interactive AI request has not yet acknowledged completion.
             // Never call /end concurrently with it.
-            if (room.AiLastAttemptAtUtc < DateTime.UtcNow.AddMinutes(-5))
+            if (room.AiLastAttemptAtUtc is null || room.AiLastAttemptAtUtc < DateTime.UtcNow.AddMinutes(-5))
                 await MarkUnstartedAsync(room, "Previous live analysis requires reconciliation.", ct);
             return;
         }
