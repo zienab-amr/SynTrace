@@ -39,6 +39,12 @@ public sealed class PlatformOperatorAuthenticationHandler(
             !header.StartsWith("Platform ", StringComparison.Ordinal))
             return Task.FromResult(AuthenticateResult.NoResult());
 
+        // The machine credential is a reusable high-privilege bearer secret.
+        // Fail closed on HTTP even if HTTPS redirection is unavailable.
+        // Forwarded HTTPS is accepted only through the configured trusted proxy.
+        if (!Request.IsHttps || Request.Cookies.ContainsKey(PlatformBrowserSessions.CookieName))
+            return Failed();
+
         var credential = header["Platform ".Length..];
         var split = credential.IndexOf('.');
         if (!configuration.GetValue<bool>("PlatformAdministration:Enabled") ||
