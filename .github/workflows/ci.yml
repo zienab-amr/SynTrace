@@ -46,7 +46,24 @@ jobs:
           snapshot=$(mktemp -d)
           trap 'rm -rf "$snapshot"' EXIT
           git archive HEAD | tar -x -C "$snapshot"
-          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner "$snapshot"
+          # Print only rule IDs and source locations, never matched text.
+          scan() {
+            local status=0
+            rm -f "$RUNNER_TEMP/gitleaks-report.json"
+            "$RUNNER_TEMP/gitleaks" "$@" --redact=100 --no-banner --report-format json --report-path "$RUNNER_TEMP/gitleaks-report.json" || status=$?
+            if [[ -f "$RUNNER_TEMP/gitleaks-report.json" ]]; then
+              python3 - "$RUNNER_TEMP/gitleaks-report.json" "$snapshot" <<'PY'
+          import json, pathlib, sys
+          report = json.loads(pathlib.Path(sys.argv[1]).read_text()) or []
+          for item in report:
+              path = str(item.get("File", "")).removeprefix(sys.argv[2] + "/")
+              print(json.dumps({"rule": item.get("RuleID"), "file": path, "line": item.get("StartLine"), "commit": item.get("Commit")}, ensure_ascii=True))
+          PY
+              rm -f "$RUNNER_TEMP/gitleaks-report.json"
+            fi
+            return "$status"
+          }
+          scan dir "$snapshot"
           base=""
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             base="$BASE_SHA"
@@ -54,9 +71,9 @@ jobs:
             base="$BEFORE_SHA"
           fi
           if [[ "$base" =~ ^[0-9a-f]{40}$ && "$base" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "$base^{commit}" 2>/dev/null; then
-            "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner --log-opts="$base..HEAD" .
+            scan git --log-opts="$base..HEAD" .
           else
-            "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner .
+            scan git .
           fi
 
   backend-validation:
@@ -148,6 +165,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Validate deployment shell syntax
+        run: bash -n scripts/deployment/backup-recovery.sh && bash -n scripts/deployment/restore-check.sh
 
       - name: Validate Compose
         env:
