@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SynTrace.Application.DTOs.Responses;
+using SynTrace.Application.Exceptions;
 using SynTrace.Domain.Entities;
 using SynTrace.Domain.Entities.Jira;
 using SynTrace.Domain.Interfaces;
@@ -178,6 +179,20 @@ public sealed class JiraApiClient
         }
         else if (step.ParentStepIndex.HasValue || durableParentIssueId is not null) return new("notSent");
 
+        // All provider preflight reads are finished. Check current local grants
+        // again and reload the connection, since parent GET may refresh its token.
+        try
+        {
+            await permit.RevalidateAsync(ct);
+            connection = await GetConnectionAsync(scope.PersonalConnectionId, ct);
+            if (connection.CompanyId != scope.CompanyId || connection.ConnectedByEmployeeId != scope.EmployeeId ||
+                connection.CloudId != scope.CloudId || connection.JiraAccountId != scope.JiraAccountId ||
+                connection.JiraConnectionType != SynTrace.Domain.Enums.JiraConnectionType.Employee ||
+                string.IsNullOrWhiteSpace(connection.EncryptedAccessToken))
+                return new("notSent");
+        }
+        catch (Exception ex) when (ex is RequestFailureException or InvalidOperationException or OperationCanceledException)
+        { return new("notSent"); }
         string token;
         try { token = _protector.Unprotect(connection.EncryptedAccessToken); }
         catch (System.Security.Cryptography.CryptographicException) { return new("notSent"); }
@@ -287,6 +302,9 @@ public sealed class JiraApiClient
                     s.CorrelationMarker == step.CorrelationMarker, tokenCt))
                 return new("notSent");
 
+            try { await permit.RevalidateAsync(tokenCt); }
+            catch (Exception ex) when (ex is RequestFailureException or InvalidOperationException or OperationCanceledException)
+            { return new("notSent"); }
             string token;
             try { token = _protector.Unprotect(connection.EncryptedAccessToken); }
             catch (System.Security.Cryptography.CryptographicException) { return new("notSent"); }

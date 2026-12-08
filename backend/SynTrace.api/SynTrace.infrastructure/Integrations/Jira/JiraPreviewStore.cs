@@ -513,10 +513,11 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
 
     // The permit exists only after the claimed -> sending transaction commits.
     // A repeated invocation with the same permit cannot enter transport twice.
-    internal sealed class ExecutionDispatchPermit(ExecutionClaim claim)
+    internal sealed class ExecutionDispatchPermit(ExecutionClaim claim, Func<CancellationToken, Task> revalidate)
     {
         private int consumed;
         internal ExecutionClaim Claim { get; } = claim;
+        internal Task RevalidateAsync(CancellationToken ct) => revalidate(ct);
         internal bool TryConsume() => Interlocked.Exchange(ref consumed, 1) == 0;
     }
 
@@ -590,7 +591,8 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         try
         {
             outcome = await jira.DispatchPreparedStepOnceAsync(
-                new ExecutionDispatchPermit(new(fresh, claim.StepIndex, claim.AttemptId, claim.DurableParentIssueId)), ct);
+                new ExecutionDispatchPermit(new(fresh, claim.StepIndex, claim.AttemptId, claim.DurableParentIssueId),
+                    token => RecheckSendingFenceAsync(claim, fingerprint, token)), ct);
         }
         catch (Exception)
         {
@@ -604,6 +606,32 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         using var saveDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await PersistOutcomeAsync(claim, fingerprint, outcome, saveDeadline.Token);
         return outcome;
+    }
+
+    // Recheck after transport preflight reads (including the live parent GET).
+    // This narrows, but cannot eliminate, the cross-system revocation race.
+    private async Task RecheckSendingFenceAsync(ExecutionClaim claim, string fingerprint, CancellationToken ct)
+    {
+        var plan = claim.Plan;
+        var scope = plan.Authority;
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var owner = await LatestAsync(scope.CompanyId, scope.EmployeeId, plan.PreviewId, ct);
+        if (owner.Status != "confirmed" || owner.Revision != plan.ConfirmedRevision ||
+            owner.ExpiresAtUtc <= DateTime.UtcNow || !SameScope(Scope(owner), scope))
+            throw new RequestFailureException(409, "The confirmed Jira plan changed or expired.");
+        await RecheckStepLocalAsync(plan, claim.StepIndex, ct);
+        var rows = await ExecutionRowsAsync(owner, ct);
+        if (claim.StepIndex < 0 || claim.StepIndex >= rows.Length ||
+            rows[claim.StepIndex].State != "sending" ||
+            rows[claim.StepIndex].AttemptId != claim.AttemptId ||
+            rows[claim.StepIndex].PlanFingerprint != plan.PlanFingerprint ||
+            rows[claim.StepIndex].StepFingerprint != fingerprint ||
+            rows.Take(claim.StepIndex).Any(r => r.State != "succeeded") ||
+            (plan.Steps[claim.StepIndex].ParentStepIndex is int parent &&
+                (parent < 0 || parent >= claim.StepIndex || rows[parent].ResultIssueId != claim.DurableParentIssueId)) ||
+            owner.ExpiresAtUtc <= DateTime.UtcNow)
+            throw new RequestFailureException(409, "Jira sending authorization changed.");
+        await tx.CommitAsync(ct);
     }
 
     private static JiraApiClient.MutationOutcome NormalizeOutcome(JiraMutationStep step,

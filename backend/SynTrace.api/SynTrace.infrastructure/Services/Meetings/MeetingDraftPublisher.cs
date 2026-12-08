@@ -751,13 +751,14 @@ public sealed class MeetingDraftPublisher(
     internal static bool PublicationDispatchReady() => false;
 
     internal sealed class PublicationDispatchPermit(MeetingPublication publication,
-        MeetingPublicationStep step, string? parentId, JsonElement body)
+        MeetingPublicationStep step, string? parentId, JsonElement body, Func<CancellationToken, Task> revalidate)
     {
         private int consumed;
         internal MeetingPublication Publication { get; } = publication;
         internal MeetingPublicationStep Step { get; } = step;
         internal string? ParentId { get; } = parentId;
         internal JsonElement Body { get; } = body;
+        internal Task RevalidateAsync(CancellationToken ct) => revalidate(ct);
         internal bool TryConsume() => Interlocked.Exchange(ref consumed, 1) == 0;
     }
 
@@ -813,7 +814,8 @@ public sealed class MeetingDraftPublisher(
         try
         {
             result = await jira.DispatchMeetingCreationOnceAsync(
-                new PublicationDispatchPermit(row, target, parentId, body), ct);
+                new PublicationDispatchPermit(row, target, parentId, body,
+                    token => RecheckSendingFenceAsync(row, target, parentId, attempt, token)), ct);
         }
         catch (Exception)
         {
@@ -829,6 +831,27 @@ public sealed class MeetingDraftPublisher(
         using var outcomeDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await RecordOutcomeAsync(row, target, attempt, result, outcomeDeadline.Token);
         return result;
+    }
+
+    // Last local authorization fence after remote preflight and before POST.
+    private async Task RecheckSendingFenceAsync(MeetingPublication original, MeetingPublicationStep step,
+        string? parentId, Guid attempt, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var row = await FindPublicationAsync(original.CompanyId, original.MeetingId, original.DraftId, ct)
+            ?? throw new RequestFailureException(404, "Meeting publication not found.");
+        await RecheckLedgerScopeAsync(row, ct);
+        var steps = await ReadStepsAsync(row.Id, ct);
+        VerifyStoredPlan(row, steps);
+        if (row.Id != original.Id || row.PayloadFingerprint != original.PayloadFingerprint ||
+            row.PayloadJson != original.PayloadJson || LedgerScope(row) != LedgerScope(original) ||
+            step.StepIndex < 0 || step.StepIndex >= steps.Length ||
+            steps[step.StepIndex].State != "sending" || steps[step.StepIndex].AttemptId != attempt ||
+            steps[step.StepIndex].StepFingerprint != step.StepFingerprint ||
+            steps.Take(step.StepIndex).Any(s => s.State != "succeeded") ||
+            (step.StepIndex > 0 && steps[0].ResultIssueId != parentId))
+            throw new RequestFailureException(409, "Publication sending authorization changed.");
+        await tx.CommitAsync(ct);
     }
 
     private static JsonElement BuildCreateBody(MeetingPublication row, StoredPlan plan,
