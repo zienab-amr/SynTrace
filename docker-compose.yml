@@ -1,3 +1,9 @@
+x-bounded-logs: &bounded-logs
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 # Backend only:   docker compose up -d --build
 # Whole system:   docker compose --profile ai up -d --build
 # Values come from .env next to this file. See .env.example.
@@ -51,6 +57,7 @@ x-ai-env: &ai-env
 
 services:
   sqlserver:
+    logging: *bounded-logs
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: syntrace-sqlserver
     environment:
@@ -69,6 +76,7 @@ services:
     restart: unless-stopped
 
   migrate:
+    logging: *bounded-logs
     build:
       context: ./backend/SynTrace.api
       dockerfile: Dockerfile
@@ -81,6 +89,7 @@ services:
     restart: "no"
 
   backend:
+    logging: *bounded-logs
     build:
       context: ./backend/SynTrace.api
       dockerfile: Dockerfile
@@ -152,6 +161,7 @@ services:
     restart: unless-stopped
 
   worker:
+    logging: *bounded-logs
     build:
       context: ./backend/SynTrace.api
       dockerfile: SynTrace.Worker/Dockerfile
@@ -179,6 +189,7 @@ services:
     restart: unless-stopped
 
   rabbitmq:
+    logging: *bounded-logs
     image: rabbitmq:4.4.0-management
     container_name: syntrace-rabbitmq
     hostname: rabbitmq
@@ -208,6 +219,7 @@ services:
 
   # ---------------- AI: only with --profile ai ----------------
   neo4j:
+    logging: *bounded-logs
     image: neo4j:5-community
     profiles: [ai]
     environment:
@@ -226,6 +238,7 @@ services:
     restart: unless-stopped
 
   ollama:
+    logging: *bounded-logs
     image: ollama/ollama:latest
     profiles: [ai]
     volumes:
@@ -238,6 +251,7 @@ services:
     restart: unless-stopped
 
   ollama-pull:
+    logging: *bounded-logs
     image: ollama/ollama:latest
     profiles: [ai]
     environment:
@@ -249,6 +263,7 @@ services:
     restart: "no"
 
   ai-setup:
+    logging: *bounded-logs
     <<: *ai
     environment: *ai-env
     command: ["python", "-m", "syntrace_ai.workers.setup_constraints"]
@@ -258,6 +273,7 @@ services:
     restart: "no"
 
   ai-service:
+    logging: *bounded-logs
     <<: *ai
     environment: *ai-env
     ports:
@@ -270,6 +286,7 @@ services:
     restart: unless-stopped
 
   ai-consumer:
+    logging: *bounded-logs
     <<: *ai
     environment:
       <<: *ai-env
@@ -285,6 +302,7 @@ services:
     restart: unless-stopped
 
   ai-knowledge-worker:
+    logging: *bounded-logs
     <<: *ai
     environment:
       <<: *ai-env

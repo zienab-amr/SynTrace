@@ -167,7 +167,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validate deployment shell syntax
-        run: bash -n scripts/deployment/backup-recovery.sh && bash -n scripts/deployment/restore-check.sh
+        run: |
+          for script in scripts/deployment/*.sh; do bash -n "$script"; test -x "$script"; done
 
       - name: Validate Compose
         env:

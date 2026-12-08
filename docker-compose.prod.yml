@@ -1,9 +1,16 @@
 services:
   backend:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Staging
+      Diagnostics__EnableLocalApiDocs: ${SYNTRACE_ENABLE_LOCAL_API_DOCS:-false}
+      Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Warning
     image: ghcr.io/zienab-amr/syntrace-backend:${RELEASE_TAG:?Set RELEASE_TAG}
     build: !reset null
 
   worker:
+    environment:
+      DOTNET_ENVIRONMENT: Staging
+      Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Warning
     image: ghcr.io/zienab-amr/syntrace-worker:${RELEASE_TAG:?Set RELEASE_TAG}
     build: !reset null
 

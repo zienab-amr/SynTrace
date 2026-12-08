@@ -111,6 +111,11 @@ if [[ "$MODE" == "final" ]]; then
         fi
     done
     echo "PASS: Internal API routes are hidden at the public gateway"
+    for PATH_SUFFIX in /scalar /scalar/v1 /openapi/v1.json /swagger /health/rbac /health/push; do
+        HTTP_STATUS=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8082$PATH_SUFFIX" || true)
+        [[ "$HTTP_STATUS" == "404" ]] || { echo "FAIL: public diagnostic exposure ($PATH_SUFFIX: $HTTP_STATUS)"; exit 1; }
+    done
+    echo "PASS: Sensitive diagnostics hidden at the gateway"
 
     echo "Checking worker stability..."
     for ((i=1; i<=7; i++)); do

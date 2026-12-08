@@ -192,7 +192,7 @@ app.UseStatusCodePages(async status =>
 });
 
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
+if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Diagnostics:EnableLocalApiDocs"))
 {
     app.MapOpenApi();
     app.MapScalarApiReference();
