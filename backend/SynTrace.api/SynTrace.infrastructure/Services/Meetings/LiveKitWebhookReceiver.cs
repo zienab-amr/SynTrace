@@ -65,12 +65,9 @@ public sealed class LiveKitWebhookReceiver(
                             x.RevokedAtUtc == null).ToListAsync(ct);
                     foreach (var invite in invitations) invite.RevokedAtUtc = endedAt;
 
-                    var participants = await db.MeetingParticipants.IgnoreQueryFilters()
-                        .Where(x => x.CompanyId == room.CompanyId && x.MeetingRoomId == room.Id &&
-                            x.FirstJoinedAtUtc != null).ToListAsync(ct);
-                    foreach (var participant in participants)
-                        if (participant.LastLeftAtUtc is null || participant.LastLeftAtUtc < endedAt)
-                            participant.LastLeftAtUtc = endedAt;
+                    // Do not invent a departure timestamp for people who
+                    // left earlier. Room termination is recorded on the room;
+                    // participant history comes from participant events.
                 }
             }
             else if (kind is "participant_joined" or "participant_left")
@@ -92,9 +89,6 @@ public sealed class LiveKitWebhookReceiver(
                     {
                         if (participant.FirstJoinedAtUtc is null || at < participant.FirstJoinedAtUtc)
                             participant.FirstJoinedAtUtc = at;
-                        if (room.EndedAtUtc is DateTime ended &&
-                            (participant.LastLeftAtUtc is null || participant.LastLeftAtUtc < ended))
-                            participant.LastLeftAtUtc = ended;
                     }
                     else if (participant.LastLeftAtUtc is null || at > participant.LastLeftAtUtc)
                         participant.LastLeftAtUtc = at;
