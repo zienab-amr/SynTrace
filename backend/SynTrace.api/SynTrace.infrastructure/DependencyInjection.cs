@@ -164,6 +164,8 @@ namespace SynTrace.Infrastructure
             services.AddScoped<IAssistantAccessContextProvider>(sp => sp.GetRequiredService<AssistantAccessContextProvider>());
             services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingPermissionService,
                 SynTrace.Infrastructure.Services.Meetings.MeetingPermissionService>();
+            services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingRoomService,
+                SynTrace.Infrastructure.Services.Meetings.MeetingRoomService>();
             services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingGateway,
                 SynTrace.Infrastructure.Services.Meetings.MeetingGateway>();
             services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingDraftPublisher,
