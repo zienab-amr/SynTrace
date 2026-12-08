@@ -105,6 +105,9 @@ public sealed class MeetingGuestService(SynTraceDbContext db, ICurrentTenant ten
             x.CompanyId == invite.CompanyId && x.Id == invite.MeetingRoomId, ct);
         if (room is null || room.Status is not (MeetingRoomStatus.Created or MeetingRoomStatus.Active))
             throw InvalidInvitation();
+        if (!await db.Companies.AsNoTracking().AnyAsync(x =>
+            x.CompanyId == room.CompanyId && x.SuspendedAtUtc == null, ct))
+            throw InvalidInvitation();
         if (room.Status == MeetingRoomStatus.Created)
             throw new RequestFailureException(409, "The host has not started the meeting.");
         if (string.IsNullOrWhiteSpace(room.MediaRoomSid)) throw InvalidInvitation();

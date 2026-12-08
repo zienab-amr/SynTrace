@@ -88,6 +88,12 @@ public sealed class MeetingRoomsController(IMeetingRoomService rooms) : Controll
         [FromServices] IMeetingParticipantService participants, CancellationToken ct) =>
         participants.UpdateOwnConsentAsync(id, request, ct);
 
+    [HttpGet("{id:guid}/transcript")]
+    public Task<MeetingTranscriptPage> Transcript(Guid id,
+        [FromServices] IMeetingTranscriptService transcript, CancellationToken ct,
+        [FromQuery] long after = 0, [FromQuery] int take = 100) =>
+        transcript.ReadAsync(id, after, take, ct);
+
     [HttpPost("{id:guid}/cancel")]
     public Task<MeetingRoomResponse> Cancel(Guid id, CancellationToken ct) =>
         rooms.CancelAsync(id, ct);
