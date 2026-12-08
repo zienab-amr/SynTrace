@@ -216,7 +216,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('a closed meeting cannot approve or publish a pending draft', (
+  testWidgets('an unavailable pending draft cannot be reviewed or published', (
     tester,
   ) async {
     final repository = _Repository()
@@ -242,7 +242,7 @@ void main() {
     expect(find.text('Publish "SSO login" to Jira'), findsNothing);
     expect(
       find.text(
-        'This meeting is closed. The draft was not approved for publication.',
+        'This draft is not currently available for review or publication.',
       ),
       findsOneWidget,
     );

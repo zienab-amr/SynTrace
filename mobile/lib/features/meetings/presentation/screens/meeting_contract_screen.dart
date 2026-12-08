@@ -1,3 +1,10 @@
+import 'package:dio/dio.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+
+import '../../data/models/meeting_draft_review_policy.dart';
+import '../../data/models/meeting_draft_review_request.dart';
+import 'meeting_draft_editor_screen.dart';
+
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:syntrace/core/permissions/permission_state.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
@@ -937,6 +944,140 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     });
   }
 
+  bool _canReviewDraft(
+    Map<String, dynamic> meeting,
+    Map<String, dynamic> item,
+    Map<String, dynamic> draft,
+  ) {
+    if (_busy || _publishedKeys.containsKey(draft['id'])) {
+      return false;
+    }
+
+    bool allows(String key) =>
+        _can(key) && PermissionRuntime.instance.cubit.allows(key);
+
+    return MeetingDraftReviewPolicy.isReviewable(
+          meeting: meeting,
+          item: item,
+          draft: draft,
+        ) &&
+        (MeetingDraftReviewPolicy.canSave(allows) ||
+            MeetingDraftReviewPolicy.canApprove(allows));
+  }
+
+  Future<void> _reviewDraft(
+    Map<String, dynamic> meeting,
+    Map<String, dynamic> item,
+    Map<String, dynamic> draft,
+  ) async {
+    if (!_canReviewDraft(meeting, item, draft)) return;
+
+    final id = meeting['sourceId'];
+    final project = meeting['projectKey'];
+    final draftId = draft['id'];
+    final revision = MeetingDraftReviewPolicy.revisionOf(draft);
+
+    if (id is! String ||
+        project is! String ||
+        draftId is! String ||
+        revision == null) {
+      return;
+    }
+
+    final access = PermissionRuntime.instance.cubit.state;
+
+    bool allows(String key) => _can(key) && access.allows(key);
+
+    bool isAllowed() =>
+        mounted &&
+        identical(access, PermissionRuntime.instance.cubit.state) &&
+        identical(meeting, _meeting) &&
+        _canReviewDraft(meeting, item, draft);
+
+    final request = await Navigator.push<MeetingDraftReviewRequest>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PermissionDetailBoundary(
+          access: access,
+          child: MeetingDraftEditorScreen(
+            draft: draft,
+            revision: revision,
+            canEdit: MeetingDraftReviewPolicy.canSave(allows),
+            canApprove: MeetingDraftReviewPolicy.canApprove(allows),
+            isAllowed: isAllowed,
+          ),
+        ),
+      ),
+    );
+
+    if (!mounted ||
+        request == null ||
+        !isAllowed() ||
+        !MeetingDraftReviewPolicy.allowsRequest(request, allows)) {
+      return;
+    }
+
+    await _perform(() async {
+      try {
+        final updated = await _api.reviewDraft(
+          id,
+          draftId,
+          projectKey: project,
+          request: request,
+        );
+
+        if (!mounted ||
+            !identical(access, PermissionRuntime.instance.cubit.state)) {
+          return;
+        }
+
+        _show(updated, reset: false);
+
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(
+              request.action == MeetingDraftAction.approve
+                  ? 'Draft approved. It has not been published to Jira.'
+                  : 'Draft changes saved.',
+            ),
+          ),
+        );
+      } on DioException catch (error) {
+        final status = error.response?.statusCode;
+
+        if (status != 409) rethrow;
+
+        // Reload only. Never replay the review mutation.
+        if (!mounted ||
+            !identical(access, PermissionRuntime.instance.cubit.state)) {
+          return;
+        }
+
+        setState(() => _meeting = null);
+
+        final latest = await _api.get(id);
+
+        if (!mounted ||
+            !identical(access, PermissionRuntime.instance.cubit.state)) {
+          return;
+        }
+
+        if (latest['sourceId'] != id || latest['projectKey'] != project) {
+          throw const FormatException('Unexpected refreshed meeting scope.');
+        }
+
+        _show(latest, reset: true);
+
+        setState(() {
+          _section = 'Jira drafts';
+          _error =
+              'The draft changed. The meeting was refreshed. '
+              'Review the latest revision before submitting again.';
+        });
+      }
+    });
+  }
+
   void _publish(String meetingId, Map<String, dynamic> draft) => unawaited(
     _perform(() async {
       final result = await _api.publishDraft(meetingId, draft['id'] as String);
@@ -1340,6 +1481,15 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                         ),
                     ],
                   )
+                else if (_canReviewDraft(meeting, item, draft))
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.rate_review_outlined),
+                      label: const Text('Review draft'),
+                      onPressed: () => _reviewDraft(meeting, item, draft),
+                    ),
+                  )
                 else if (_publishedKeys[draft['id']] case final key?)
                   SelectableText('Published to Jira: $key')
                 else if (draft['jiraKey'] == null && status == 'approved')
@@ -1347,7 +1497,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                     alignment: AlignmentDirectional.centerStart,
                     child: draft['status'] != 'approved'
                         ? const Text(
-                            'This meeting is closed. The draft was not approved for publication.',
+                            'This draft is not currently available for review or publication.',
                           )
                         : draft['stale'] == true || item['needsReview'] == true
                         ? const Text(
