@@ -2,11 +2,13 @@ using Microsoft.AspNetCore.SignalR;
 using SynTrace.Application.Contracts.Assistant;
 using SynTrace.Infrastructure.Services.Assistant;
 using SynTrace.Infrastructure.Services.Authorization;
+using SynTrace.Infrastructure.Identity;
+using SynTrace.Infrastructure.Persistence.Context;
 
 namespace SynTrace.Api.Realtime;
 
 public sealed class AssistantBackgroundNotifier(IServiceScopeFactory scopes,
-    IHubContext<ProjectStatusHub> hub, ILogger<AssistantBackgroundNotifier> logger) : BackgroundService
+    ProjectStatusSubscriptions subscriptions, IHubContext<ProjectStatusHub> hub, ILogger<AssistantBackgroundNotifier> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -53,10 +55,20 @@ public sealed class AssistantBackgroundNotifier(IServiceScopeFactory scopes,
         // endpoint; re-check the current history grant before even sending the hint.
         var permissions = scope.ServiceProvider.GetRequiredService<EmployeePermissionReader>();
         if (!await permissions.CanReadAssistantHistoryAsync(job.CompanyId, job.EmployeeId, ct)) return;
-        await hub.Clients.Group(ProjectStatusHub.AssistantGroup(job.CompanyId, job.EmployeeId))
-            .SendAsync("assistantAnswerReady", new
+        var db = scope.ServiceProvider.GetRequiredService<SynTraceDbContext>();
+        foreach (var connection in subscriptions.Connections(job.CompanyId, job.EmployeeId))
+        {
+            if (!await JwtSessionValidator.IsActiveAsync(db, connection.Identity, ct))
+            {
+                subscriptions.RemoveConnection(connection.Connection);
+                continue;
+            }
+            if (!await permissions.CanReadAssistantHistoryAsync(job.CompanyId, job.EmployeeId, ct)) return;
+            if (!subscriptions.IsConnected(connection.Connection, connection.Identity)) continue;
+            await hub.Clients.Client(connection.Connection).SendAsync("assistantAnswerReady", new
             {
                 conversationId = job.ConversationId, messageId = job.MessageId, status = completion.Status
             }, ct);
+        }
     }
 }

@@ -11,6 +11,8 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.SignalR;
 using SynTrace.Api.Realtime;
+using SynTrace.Infrastructure.Identity;
+using SynTrace.Infrastructure.Persistence.Context;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.DTOs.Responses;
 using SynTrace.Infrastructure.Services.Assistant;
@@ -114,12 +116,13 @@ public sealed class AssistantController(IMediator mediator) : ControllerBase
     public async Task<IActionResult> CancelByClientMessageId(string clientMessageId,
         [FromServices] AssistantCancellationService cancellation,
         [FromServices] IHubContext<ProjectStatusHub> hub,
+        [FromServices] ProjectStatusSubscriptions subscriptions, [FromServices] SynTraceDbContext db,
         [FromServices] ICurrentTenant tenant, [FromServices] ICurrentEmployee employee,
         [FromServices] EmployeePermissionReader permissions, [FromServices] ILogger<AssistantController> logger,
         CancellationToken ct)
     {
         var result = await cancellation.CancelAsync(clientMessageId, null, true, ct);
-        await NotifyCancellationAsync(result, hub, tenant.CompanyId, employee.EmployeeId, permissions, logger);
+        await NotifyCancellationAsync(result, hub, subscriptions, db, tenant.CompanyId, employee.EmployeeId, permissions, logger);
         return Ok(result);
     }
 
@@ -128,17 +131,19 @@ public sealed class AssistantController(IMediator mediator) : ControllerBase
     public async Task<IActionResult> CancelMessage(string conversationId, string messageId,
         [FromServices] AssistantCancellationService cancellation,
         [FromServices] IHubContext<ProjectStatusHub> hub,
+        [FromServices] ProjectStatusSubscriptions subscriptions, [FromServices] SynTraceDbContext db,
         [FromServices] ICurrentTenant tenant, [FromServices] ICurrentEmployee employee,
         [FromServices] EmployeePermissionReader permissions, [FromServices] ILogger<AssistantController> logger,
         CancellationToken ct)
     {
         var result = await cancellation.CancelAsync(messageId, conversationId, false, ct);
-        await NotifyCancellationAsync(result, hub, tenant.CompanyId, employee.EmployeeId, permissions, logger);
+        await NotifyCancellationAsync(result, hub, subscriptions, db, tenant.CompanyId, employee.EmployeeId, permissions, logger);
         return Ok(result);
     }
 
     private static async Task NotifyCancellationAsync(AssistantCancellationResponseDTO result,
-        IHubContext<ProjectStatusHub> hub, string companyId, string employeeId,
+        IHubContext<ProjectStatusHub> hub, ProjectStatusSubscriptions subscriptions,
+        SynTraceDbContext db, string companyId, string employeeId,
         EmployeePermissionReader permissions, ILogger<AssistantController> logger)
     {
         // SQL has committed already. SignalR is an optional history-refresh hint,
@@ -146,13 +151,21 @@ public sealed class AssistantController(IMediator mediator) : ControllerBase
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         try
         {
-            if (await permissions.CanReadAssistantHistoryAsync(companyId, employeeId, timeout.Token))
-                await hub.Clients.Group(ProjectStatusHub.AssistantGroup(companyId, employeeId))
-                    .SendAsync("assistantAnswerReady", new
-                    {
-                        conversationId = result.ConversationId, messageId = result.MessageId,
-                        clientMessageId = result.ClientMessageId, status = result.Status
-                    }, timeout.Token);
+            foreach (var connection in subscriptions.Connections(companyId, employeeId))
+            {
+                if (!await JwtSessionValidator.IsActiveAsync(db, connection.Identity, timeout.Token))
+                {
+                    subscriptions.RemoveConnection(connection.Connection);
+                    continue;
+                }
+                if (!await permissions.CanReadAssistantHistoryAsync(companyId, employeeId, timeout.Token)) return;
+                if (!subscriptions.IsConnected(connection.Connection, connection.Identity)) continue;
+                await hub.Clients.Client(connection.Connection).SendAsync("assistantAnswerReady", new
+                {
+                    conversationId = result.ConversationId, messageId = result.MessageId,
+                    clientMessageId = result.ClientMessageId, status = result.Status
+                }, timeout.Token);
+            }
         }
         catch (Exception ex)
         {
