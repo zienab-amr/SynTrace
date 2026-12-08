@@ -31,6 +31,11 @@ public sealed class MeetingRoomsController(IMeetingRoomService rooms) : Controll
     public Task<MeetingRoomResponse> Start(Guid id, CancellationToken ct) =>
         rooms.StartAsync(id, ct);
 
+    [HttpPost("{id:guid}/join")]
+    [RequestSizeLimit(4096)]
+    public Task<JoinMeetingRoomResponse> Join(Guid id, JoinMeetingRoomRequest request, CancellationToken ct) =>
+        rooms.JoinAsync(id, request, ct);
+
     [HttpPost("{id:guid}/cancel")]
     public Task<MeetingRoomResponse> Cancel(Guid id, CancellationToken ct) =>
         rooms.CancelAsync(id, ct);

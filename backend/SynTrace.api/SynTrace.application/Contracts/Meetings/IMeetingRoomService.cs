@@ -17,11 +17,26 @@ public sealed record MeetingRoomResponse(
 public sealed record MeetingRoomPage(
     IReadOnlyList<MeetingRoomResponse> Items, int Page, int PageSize, int TotalCount);
 
+// Null consent is allowed on reconnect only after the participant made a choice.
+public sealed record JoinMeetingRoomRequest(bool? TranscriptionConsent = null);
+
+public sealed record JoinMeetingRoomResponse(
+    Guid MeetingId,
+    Guid ParticipantId,
+    string ParticipantIdentity,
+    string DisplayName,
+    bool IsHost,
+    bool TranscriptionConsent,
+    string ServerUrl,
+    string ParticipantToken,
+    DateTimeOffset ExpiresAt);
+
 public interface IMeetingRoomService
 {
     Task<MeetingRoomResponse> CreateAsync(CreateMeetingRoomRequest request, CancellationToken ct);
     Task<MeetingRoomResponse> GetAsync(Guid id, CancellationToken ct);
     Task<MeetingRoomPage> ListAsync(string projectId, int page, int pageSize, CancellationToken ct);
     Task<MeetingRoomResponse> StartAsync(Guid id, CancellationToken ct);
+    Task<JoinMeetingRoomResponse> JoinAsync(Guid id, JoinMeetingRoomRequest request, CancellationToken ct);
     Task<MeetingRoomResponse> CancelAsync(Guid id, CancellationToken ct);
 }

@@ -16,7 +16,8 @@ public sealed class MeetingRoomService(
     ICurrentEmployee employee,
     IMeetingPermissionService permissions,
     ProjectIntegrationAccess projects,
-    ILiveKitRoomClient media) : IMeetingRoomService
+    ILiveKitRoomClient media,
+    ILiveKitTokenIssuer tokens) : IMeetingRoomService
 {
     public async Task<MeetingRoomResponse> CreateAsync(CreateMeetingRoomRequest request, CancellationToken ct)
     {
@@ -128,6 +129,93 @@ public sealed class MeetingRoomService(
         }
 
         return Map(room);
+    }
+
+    public async Task<JoinMeetingRoomResponse> JoinAsync(Guid id, JoinMeetingRoomRequest request, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await RequireReadAsync(ct);
+        var room = await ReadRoomAsync(id, ct);
+        await RequireProjectAsync(room.ProjectId, ct);
+
+        if (room.Status != MeetingRoomStatus.Active || string.IsNullOrWhiteSpace(room.MediaRoomSid))
+            throw new RequestFailureException(409, "The meeting is not active.");
+
+        var actor = await db.Employees.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.CompanyId == tenant.CompanyId && x.Id == employee.EmployeeId, ct)
+            ?? throw new RequestFailureException(403, "Employee is not available.");
+
+        var participant = await db.MeetingParticipants.SingleOrDefaultAsync(x =>
+            x.CompanyId == tenant.CompanyId && x.MeetingRoomId == room.Id &&
+            x.Kind == MeetingParticipantKind.Employee && x.EmployeeId == actor.Id, ct);
+
+        if (participant?.RemovedAtUtc is not null)
+            throw new RequestFailureException(403, "Meeting participant was removed.");
+
+        if (request.TranscriptionConsent is null &&
+            (participant is null || (participant.TranscriptionConsentAtUtc is null &&
+                participant.TranscriptionConsentWithdrawnAtUtc is null)))
+            throw new RequestFailureException(400, "Choose whether to consent to transcription before joining.");
+
+        // Never recreate a closed or replaced provider room from a join request.
+        // Disable automatic room creation in the LiveKit Cloud project as well.
+        var remote = await media.FindAsync(room.MediaRoomName, ct);
+        if (remote is null || !string.Equals(remote.Sid, room.MediaRoomSid, StringComparison.Ordinal))
+            throw new RequestFailureException(409, "The media room is no longer available.");
+
+        if (participant is null)
+        {
+            var name = string.Join(" ", new[] { actor.FirstName, actor.LastName }
+                .Where(x => !string.IsNullOrWhiteSpace(x))).Trim();
+            name = new string(name.Where(c => !char.IsControl(c)).Take(200).ToArray()).Trim();
+            var participantId = Guid.NewGuid();
+            participant = new MeetingParticipant
+            {
+                Id = participantId,
+                CompanyId = tenant.CompanyId,
+                MeetingRoomId = room.Id,
+                Kind = MeetingParticipantKind.Employee,
+                EmployeeId = actor.Id,
+                MediaIdentity = $"employee-{participantId:N}",
+                DisplayName = string.IsNullOrWhiteSpace(name) ? "Employee" : name
+            };
+            db.MeetingParticipants.Add(participant);
+        }
+
+        var now = DateTime.UtcNow;
+        var hasConsent = participant.TranscriptionConsentAtUtc is not null &&
+            participant.TranscriptionConsentWithdrawnAtUtc is null;
+
+        if (request.TranscriptionConsent == true && !hasConsent)
+        {
+            participant.TranscriptionConsentAtUtc = now;
+            participant.TranscriptionConsentWithdrawnAtUtc = null;
+        }
+        else if (request.TranscriptionConsent == false &&
+            participant.TranscriptionConsentWithdrawnAtUtc is null)
+        {
+            participant.TranscriptionConsentWithdrawnAtUtc = now;
+        }
+
+        // Issuance is not proof of actual media connection. FirstJoinedAtUtc
+        // and LastLeftAtUtc are populated by the verified provider lifecycle.
+        var connection = tokens.IssueParticipant(room.MediaRoomName,
+            participant.MediaIdentity, participant.DisplayName);
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new RequestFailureException(409, "Participant changed. Reload and retry.");
+        }
+
+        return new JoinMeetingRoomResponse(room.Id, participant.Id, participant.MediaIdentity,
+            participant.DisplayName, room.HostEmployeeId == actor.Id,
+            participant.TranscriptionConsentAtUtc is not null && participant.TranscriptionConsentWithdrawnAtUtc is null,
+            connection.ServerUrl, connection.ParticipantToken, connection.ExpiresAt);
     }
 
     public async Task<MeetingRoomResponse> CancelAsync(Guid id, CancellationToken ct)
