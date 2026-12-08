@@ -83,6 +83,60 @@ public sealed class MeetingGateway(
         }, ct);
     }
 
+    // Trusted internal caller only. This new AI endpoint is a required
+    // dependency; missing/invalid acknowledgement must never authorize a send.
+    public async Task EnsurePublicationReservationAsync(string id, string draftId,
+        MeetingPublicationReservationRequest input, CancellationToken ct)
+    {
+        var path = Path(id) + "/drafts/" + SafeId(draftId, "draft") + "/publication-reservation";
+        var ctx = await GetContextAsync(ct);
+        RequireOperation(MeetingOperationPolicy.CanPublishJiraTasks(ctx.Grants));
+        if (!ctx.Projects.Contains(input.ProjectKey, StringComparer.Ordinal) ||
+            !ctx.JiraKeys.Contains(input.JiraProjectKey, StringComparer.Ordinal))
+            throw new RequestFailureException(403, "Meeting publication project is not accessible.");
+        if (input.PublicationId == Guid.Empty || input.ApprovedRevision < 0 ||
+            input.PayloadFingerprint is not { Length: 64 } ||
+            (input.ParentIssueId is null) != (input.ParentIssueKey is null))
+            throw new RequestFailureException(409, "Invalid publication reservation identity.");
+        var result = await SendAsync(HttpMethod.Put, path, new
+        {
+            contractVersion = 1, companyId = ctx.CompanyId, reviewerId = ctx.EmployeeId,
+            allowedProjects = new[] { input.ProjectKey },
+            input.ProjectKey, input.ItemId, input.PublicationId, input.ApprovedRevision,
+            input.PayloadFingerprint, input.JiraProjectId, input.JiraProjectKey, input.CloudId,
+            expectedDraft = new { input.Title, input.Description, input.Acceptance, input.Subtasks, input.JiraLabel },
+            input.ParentIssueId, input.ParentIssueKey
+        }, ct);
+        try
+        {
+            using var doc = JsonDocument.Parse(result.Body);
+            var root = doc.RootElement;
+            static bool ExactNullable(JsonElement obj, string key, string? expected) =>
+                obj.TryGetProperty(key, out var value) && (expected is null
+                    ? value.ValueKind == JsonValueKind.Null
+                    : value.ValueKind == JsonValueKind.String && value.GetString() == expected);
+            if (result.StatusCode != 200 || root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("contractVersion", out var version) ||
+                version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var v) || v != 1 ||
+                DraftText(root, "state") != "reserved" || DraftText(root, "companyId") != ctx.CompanyId ||
+                DraftText(root, "reviewerId") != ctx.EmployeeId ||
+                DraftText(root, "sourceId") != id || DraftText(root, "draftId") != draftId ||
+                DraftText(root, "itemId") != input.ItemId || DraftText(root, "projectKey") != input.ProjectKey ||
+                !Guid.TryParse(DraftText(root, "publicationId"), out var publicationId) ||
+                publicationId != input.PublicationId ||
+                !root.TryGetProperty("approvedRevision", out var revision) ||
+                revision.ValueKind != JsonValueKind.Number || !revision.TryGetInt32(out var r) ||
+                r != input.ApprovedRevision || DraftText(root, "payloadFingerprint") != input.PayloadFingerprint ||
+                DraftText(root, "jiraProjectId") != input.JiraProjectId ||
+                DraftText(root, "jiraProjectKey") != input.JiraProjectKey || DraftText(root, "cloudId") != input.CloudId ||
+                !ExactNullable(root, "parentIssueId", input.ParentIssueId) ||
+                !ExactNullable(root, "parentIssueKey", input.ParentIssueKey))
+                throw new RequestFailureException(503, "AI publication reservation acknowledgement did not match.");
+        }
+        catch (JsonException)
+        { throw new RequestFailureException(503, "Invalid AI publication reservation acknowledgement."); }
+    }
+
     public async Task<MeetingGatewayResult> DeleteAsync(string id, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);

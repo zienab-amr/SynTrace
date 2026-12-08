@@ -333,6 +333,79 @@ public sealed class MeetingDraftPublisher(
         return plan;
     }
 
+    private sealed record ReservedContinuation(MeetingPublication Publication, string? ParentId, string? ParentKey,
+        int StepIndex, string StepState, Guid? AttemptId, string StepFingerprint);
+
+    // Never read the mutable AI draft as if it were the original review after
+    // publication starts. The SQL plan is immutable; AI must atomically hold
+    // the matching reservation, including across a parent webhook.
+    private async Task<ReservedContinuation> ValidateContinuationAsync(string meetingId, string draftId,
+        int index, MeetingPublicationRequest request, string expectedState, Guid? expectedAttempt, CancellationToken ct)
+    {
+        if (!PublicationDispatchReady())
+            throw new RequestFailureException(503, "Meeting publication dispatch is disabled pending reservation validation.");
+        ValidateRequest(meetingId, draftId, request);
+        if (index is < 0 or > 50 || request.PayloadFingerprint is null)
+            throw new RequestFailureException(400, "Invalid publication continuation.");
+        var row = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
+            ?? throw new RequestFailureException(404, "Meeting publication not found.");
+        await RecheckLedgerScopeAsync(row, ct);
+        MatchRequest(row, request);
+        var steps = await ReadStepsAsync(row.Id, ct);
+        var plan = VerifyStoredPlan(row, steps);
+        if (index >= steps.Length || steps[index].State != expectedState ||
+            (expectedState == "notSent" ? !steps[index].AttemptId.HasValue : steps[index].AttemptId != expectedAttempt) ||
+            steps.Take(index).Any(s => s.State != "succeeded") ||
+            steps.Skip(index + 1).Any(s => s.State != "pending" || s.AttemptId.HasValue))
+            throw new RequestFailureException(409, "Publication step is not eligible for continuation.");
+        var parentId = index == 0 ? null : steps[0].ResultIssueId;
+        var parentKey = index == 0 ? null : steps[0].ResultIssueKey;
+        if (index > 0 && (!NumericId(parentId) || string.IsNullOrWhiteSpace(parentKey)))
+            throw new RequestFailureException(409, "A durable parent result is required.");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(3));
+        var token = deadline.Token;
+        await VerifyProviderAsync(LedgerScope(row), token);
+        var draft = plan.Reviewed.Draft;
+        var resolved = await metadata.ResolveMeetingCreateAsync(row.ConnectionId, row.JiraProjectId,
+            row.ParentIssueTypeId, row.SubtaskIssueTypeId, draft.Subtasks.Length != 0, token);
+        if (resolved.Blockers.Length != 0 || resolved.ParentId != row.ParentIssueTypeId ||
+            resolved.SubtaskId != row.SubtaskIssueTypeId ||
+            Digest(resolved.ParentFields) != Digest(plan.ParentFields) ||
+            Digest(resolved.SubtaskFields) != Digest(plan.SubtaskFields) ||
+            draft.Subtasks.Any(s => s.Assignee is not null) ||
+            (draft.Subtasks.Any(s => s.Tag is not null) &&
+                !resolved.SubtaskFields.Any(f => f.Key == "description" && f.CanSet)))
+            throw new RequestFailureException(409, "Publication metadata or assignee resolution changed. Review is required.");
+
+        // The acknowledgement is required even after a successful reservation
+        // on a previous request. No lease timeout or fallback GET can substitute.
+        await RecheckLedgerScopeAsync(row, token);
+        await meetings.EnsurePublicationReservationAsync(meetingId, draftId, new(
+            row.MeetingProject, row.ItemId, row.Id, row.ApprovedRevision, row.PayloadFingerprint,
+            row.JiraProjectId, row.JiraProjectKey, row.CloudId, draft.Title, draft.Description,
+            draft.Acceptance, draft.Subtasks, draft.Label, parentId, parentKey), token);
+        await VerifyProviderAsync(LedgerScope(row), token);
+        await RecheckLedgerScopeAsync(row, token);
+        return new(row, parentId, parentKey, index, steps[index].State,
+            steps[index].AttemptId, steps[index].StepFingerprint);
+    }
+
+    private static void MatchContinuation(ReservedContinuation reservation, MeetingPublication row,
+        MeetingPublicationStep[] steps, int index)
+    {
+        if (row.Id != reservation.Publication.Id || row.PayloadJson != reservation.Publication.PayloadJson ||
+            row.PayloadFingerprint != reservation.Publication.PayloadFingerprint ||
+            LedgerScope(row) != LedgerScope(reservation.Publication) ||
+            index != reservation.StepIndex || index < 0 || index >= steps.Length ||
+            steps[index].State != reservation.StepState || steps[index].AttemptId != reservation.AttemptId ||
+            steps[index].StepFingerprint != reservation.StepFingerprint ||
+            (index > 0 && (steps.Length == 0 || steps[0].State != "succeeded" ||
+                steps[0].ResultIssueId != reservation.ParentId || steps[0].ResultIssueKey != reservation.ParentKey)))
+            throw new RequestFailureException(409, "Publication reservation or durable parent changed.");
+    }
+
     // Explicit recovery. One bounded provider observation per request. No
     // automatic mutation retry, no reset of an ambiguous sending attempt.
     public async Task<MeetingPublicationRecoveryResult> RecoverAsync(string meetingId, string draftId,
@@ -347,18 +420,9 @@ public sealed class MeetingDraftPublisher(
 
         // Rearm only a definitely unsent step, and only with a fresh review of
         // the identical payload. No old revision or changed metadata override.
-        PreparedPublication? fresh = null;
+        ReservedContinuation? reservation = null;
         if (input.RearmNotSent)
-        {
-            var stored = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
-                ?? throw new RequestFailureException(404, "Meeting publication not found.");
-            await RecheckLedgerScopeAsync(stored, ct);
-            MatchRequest(stored, request);
-            fresh = await PrepareCoreAsync(meetingId, draftId, request with
-            {
-                ParentIssueTypeId = stored.ParentIssueTypeId, SubtaskIssueTypeId = stored.SubtaskIssueTypeId
-            }, ct);
-        }
+            reservation = await ValidateContinuationAsync(meetingId, draftId, stepIndex, request, "notSent", null, ct);
 
         MeetingPublication row;
         MeetingPublicationStep target;
@@ -382,8 +446,10 @@ public sealed class MeetingDraftPublisher(
             var now = DateTime.UtcNow;
             if (input.RearmNotSent)
             {
-                if (fresh is null || !fresh.Response.ReadyForStaging || fresh.PayloadJson != row.PayloadJson ||
-                    target.State != "notSent" || target.AttemptId is null ||
+                if (reservation is null)
+                    throw new RequestFailureException(409, "Publication reservation is required.");
+                MatchContinuation(reservation, row, steps, stepIndex);
+                if (target.State != "notSent" || target.AttemptId is null ||
                     steps.Take(stepIndex).Any(s => s.State != "succeeded") ||
                     steps.Skip(stepIndex + 1).Any(s => s.State != "pending" || s.AttemptId.HasValue))
                     throw new RequestFailureException(409, "Only the next definitely unsent step can be rearmed.");
@@ -499,18 +565,7 @@ public sealed class MeetingDraftPublisher(
         ValidateRequest(meetingId, draftId, input);
         if (attempt == Guid.Empty || index is < 0 or > 50 || input.PayloadFingerprint is null)
             throw new RequestFailureException(400, "Invalid publication attempt.");
-        var original = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
-            ?? throw new RequestFailureException(404, "Meeting publication not found.");
-        await RecheckLedgerScopeAsync(original, ct);
-        MatchRequest(original, input);
-        // This preflight is insufficient as a cross-service lock; the gate
-        // must remain closed until reservation-aware continuation is implemented.
-        var prepared = await PrepareCoreAsync(meetingId, draftId, input with
-        {
-            ParentIssueTypeId = original.ParentIssueTypeId, SubtaskIssueTypeId = original.SubtaskIssueTypeId
-        }, ct);
-        if (!prepared.Response.ReadyForStaging || prepared.PayloadJson != original.PayloadJson)
-            throw new RequestFailureException(409, "Publication needs a current review.");
+        var reservation = await ValidateContinuationAsync(meetingId, draftId, index, input, "claimed", attempt, ct);
 
         MeetingPublication row;
         MeetingPublicationStep target;
@@ -522,10 +577,9 @@ public sealed class MeetingDraftPublisher(
                 ?? throw new RequestFailureException(404, "Meeting publication not found.");
             await RecheckLedgerScopeAsync(row, ct);
             MatchRequest(row, input);
-            if (row.Id != original.Id || row.PayloadJson != prepared.PayloadJson)
-                throw new RequestFailureException(409, "Publication plan changed.");
             var steps = await ReadStepsAsync(row.Id, ct);
             var plan = VerifyStoredPlan(row, steps);
+            MatchContinuation(reservation, row, steps, index);
             if (index >= steps.Length || steps[index].State != "claimed" ||
                 steps[index].AttemptId != attempt ||
                 steps.Take(index).Any(s => s.State != "succeeded") ||
@@ -664,27 +718,16 @@ public sealed class MeetingDraftPublisher(
         if (!PublicationDispatchReady())
             throw new RequestFailureException(503, "Meeting publication dispatch is disabled.");
         ValidateRequest(meetingId, draftId, input);
-        var prepared = await PrepareCoreAsync(meetingId, draftId, input, ct);
-        if (!prepared.Response.ReadyForStaging || prepared.Response.PayloadFingerprint != input.PayloadFingerprint)
-            throw new RequestFailureException(409, "Publication needs a current review.");
+        var reservation = await ValidateContinuationAsync(meetingId, draftId, index, input, "pending", null, ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var row = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
             ?? throw new RequestFailureException(404, "Meeting publication not found.");
         await RecheckLedgerScopeAsync(row, ct);
         MatchRequest(row, input);
-        if (row.PayloadJson != prepared.PayloadJson ||
-            !string.Equals(row.PayloadFingerprint, Convert.ToHexString(SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(row.PayloadJson))), StringComparison.Ordinal))
-            throw new RequestFailureException(409, "Stored publication payload changed.");
         var steps = await ReadStepsAsync(row.Id, ct);
         VerifyStoredPlan(row, steps);
-        if (steps.Length != prepared.Reviewed.Draft.Subtasks.Length + 1 ||
-            steps.Where((s, i) => s.StepIndex != i || s.ParentStepIndex != (i == 0 ? (int?)null : 0) ||
-                s.Operation != (i == 0 ? "create" : "createSubtask") ||
-                s.CorrelationMarker != "syntrace-meeting-" + row.Id.ToString("N") + "-" + i ||
-                s.StepFingerprint != StepDigest(row.PayloadFingerprint, i, s.ParentStepIndex,
-                    s.CorrelationMarker, s.PayloadJson)).Any() ||
-            index < 0 || index >= steps.Length || steps[index].StepIndex != index ||
+        MatchContinuation(reservation, row, steps, index);
+        if (index < 0 || index >= steps.Length || steps[index].StepIndex != index ||
             steps[index].State != "pending" || steps[index].AttemptId is not null ||
             steps.Take(index).Any(s => s.State != "succeeded") ||
             steps.Skip(index + 1).Any(s => s.State != "pending" || s.AttemptId.HasValue) ||
