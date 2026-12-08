@@ -20,6 +20,45 @@ concurrency:
 
 jobs:
 
+  secret-scanning:
+    name: Release Secret Scanning
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install verified Gitleaks
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 -o "$archive" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan tracked release files and introduced commits
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          snapshot=$(mktemp -d)
+          trap 'rm -rf "$snapshot"' EXIT
+          git archive HEAD | tar -x -C "$snapshot"
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner "$snapshot"
+          base=""
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            base="$BASE_SHA"
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            base="$BEFORE_SHA"
+          fi
+          if [[ "$base" =~ ^[0-9a-f]{40}$ && "$base" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner --log-opts="$base..HEAD" .
+          else
+            "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner .
+          fi
+
   backend-validation:
     name: Backend and EF Validation
     runs-on: ubuntu-latest
@@ -128,6 +167,7 @@ jobs:
       - backend-validation
       - docker-build
       - infrastructure-validation
+      - secret-scanning
 
     if: github.event_name == 'push' && github.ref == 'refs/heads/sprint-5'
 
@@ -185,13 +225,6 @@ jobs:
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Login to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Generate image metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -202,7 +235,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
-      - name: Build and Publish Image
+      - name: Build exact release candidate
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
@@ -210,8 +243,47 @@ jobs:
           target: ${{ matrix.target }}
           build-args: ${{ matrix.build_args }}
           platforms: linux/amd64
-          push: true
+          push: false
+          load: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Install verified vulnerability scanner
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/grype.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 -o "$archive" https://github.com/anchore/grype/releases/download/v0.121.3/grype_0.121.3_linux_amd64.tar.gz
+          echo "e9da18cc1429e786722e32161288103600efffd8e483c90761f90485bd1bec85  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" grype
+
+      - name: Check release image for credential files
+        env:
+          IMAGE: ghcr.io/zienab-amr/${{ matrix.image }}:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          container=$(docker create --entrypoint /bin/true "$IMAGE")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          docker export "$container" | python3 scripts/deployment/check-image-secrets.py
+
+      - name: Scan image dependencies and enforce critical vulnerability gate
+        env:
+          IMAGE: ghcr.io/zienab-amr/${{ matrix.image }}:${{ github.sha }}
+          GRYPE_DB_VALIDATE_AGE: "true"
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/grype" "docker:$IMAGE" --output table
+          "$RUNNER_TEMP/grype" "docker:$IMAGE" --only-fixed --fail-on critical --output table
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish scanned image
+        env:
+          IMAGE: ghcr.io/zienab-amr/${{ matrix.image }}:${{ github.sha }}
+        run: docker push "$IMAGE"

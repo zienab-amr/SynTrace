@@ -82,7 +82,8 @@ def main():
 
     required = {
         "Backend and EF Validation",
-        "Docker Compose Validation"
+        "Docker Compose Validation",
+        "Release Secret Scanning"
     }
 
     for service in [
