@@ -36,6 +36,17 @@ public sealed class MeetingRoomsController(IMeetingRoomService rooms) : Controll
     public Task<JoinMeetingRoomResponse> Join(Guid id, JoinMeetingRoomRequest request, CancellationToken ct) =>
         rooms.JoinAsync(id, request, ct);
 
+    [HttpPost("{id:guid}/leave")]
+    public async Task<IActionResult> Leave(Guid id, CancellationToken ct)
+    {
+        await rooms.LeaveAsync(id, ct);
+        return NoContent();
+    }
+
+    [HttpPost("{id:guid}/end")]
+    public Task<MeetingRoomResponse> End(Guid id, CancellationToken ct) =>
+        rooms.EndAsync(id, ct);
+
     [HttpPost("{id:guid}/cancel")]
     public Task<MeetingRoomResponse> Cancel(Guid id, CancellationToken ct) =>
         rooms.CancelAsync(id, ct);

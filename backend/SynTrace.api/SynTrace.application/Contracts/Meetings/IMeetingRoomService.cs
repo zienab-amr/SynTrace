@@ -38,5 +38,7 @@ public interface IMeetingRoomService
     Task<MeetingRoomPage> ListAsync(string projectId, int page, int pageSize, CancellationToken ct);
     Task<MeetingRoomResponse> StartAsync(Guid id, CancellationToken ct);
     Task<JoinMeetingRoomResponse> JoinAsync(Guid id, JoinMeetingRoomRequest request, CancellationToken ct);
+    Task LeaveAsync(Guid id, CancellationToken ct);
+    Task<MeetingRoomResponse> EndAsync(Guid id, CancellationToken ct);
     Task<MeetingRoomResponse> CancelAsync(Guid id, CancellationToken ct);
 }

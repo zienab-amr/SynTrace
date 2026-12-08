@@ -218,6 +218,99 @@ public sealed class MeetingRoomService(
             connection.ServerUrl, connection.ParticipantToken, connection.ExpiresAt);
     }
 
+    public async Task LeaveAsync(Guid id, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        // Current authenticated employee may always leave their own participation,
+        // even if their meeting or project grants were revoked during the call.
+        var room = await ReadRoomAsync(id, ct);
+        var participant = await db.MeetingParticipants.SingleOrDefaultAsync(x =>
+            x.CompanyId == tenant.CompanyId && x.MeetingRoomId == id &&
+            x.Kind == MeetingParticipantKind.Employee && x.EmployeeId == employee.EmployeeId, ct)
+            ?? throw new RequestFailureException(404, "Meeting participant was not found.");
+
+        if (room.Status == MeetingRoomStatus.Active)
+        {
+            await media.RemoveParticipantAsync(room.MediaRoomName, participant.MediaIdentity, ct);
+            // Voluntary departure is not a moderation ban. Rejoining still
+            // requires all current permissions and a new scoped token.
+            if (participant.FirstJoinedAtUtc is not null)
+                participant.LastLeftAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+    }
+
+    public async Task<MeetingRoomResponse> EndAsync(Guid id, CancellationToken ct)
+    {
+        string roomName;
+        // Commit the admission barrier first. Never roll back to Active after
+        // an ambiguous remote deletion. Ending is an explicitly retryable state.
+        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        {
+            var grants = await GetGrantsAsync(ct);
+            if (!grants.Contains(MeetingPermission.ManageLiveSessions))
+                throw new RequestFailureException(403, "Meeting management permission is required.");
+
+            var room = await ReadRoomAsync(id, ct, tracking: true);
+            await RequireProjectAsync(room.ProjectId, ct);
+            if (room.HostEmployeeId != employee.EmployeeId)
+                throw new RequestFailureException(403, "Only the meeting host can end this meeting.");
+
+            if (room.Status == MeetingRoomStatus.Ended)
+            {
+                await tx.CommitAsync(ct);
+                return Map(room);
+            }
+            if (room.Status != MeetingRoomStatus.Active && room.Status != MeetingRoomStatus.Ending)
+                throw new RequestFailureException(409, "This meeting cannot be ended.");
+
+            roomName = room.MediaRoomName;
+            if (room.Status == MeetingRoomStatus.Active)
+            {
+                room.Status = MeetingRoomStatus.Ending;
+                var now = DateTime.UtcNow;
+                var invitations = await db.MeetingInvitations.Where(x =>
+                    x.CompanyId == tenant.CompanyId && x.MeetingRoomId == id &&
+                    x.RevokedAtUtc == null).ToListAsync(ct);
+                foreach (var invitation in invitations)
+                    invitation.RevokedAtUtc = now;
+
+                await db.SaveChangesAsync(ct);
+            }
+
+            await tx.CommitAsync(ct);
+        }
+
+        // No SQL transaction is held during remote deletion. DeleteRoom
+        // disconnects all media participants; a missing room is also closed.
+        await media.DeleteAsync(roomName, ct);
+
+        // Re-read because webhook/retry processing may have completed the
+        // state transition while the provider request was in flight.
+        db.ChangeTracker.Clear();
+        await using var finalize = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var current = await ReadRoomAsync(id, ct, tracking: true);
+        if (current.Status == MeetingRoomStatus.Ended)
+        {
+            await finalize.CommitAsync(ct);
+            return Map(current);
+        }
+        if (current.Status != MeetingRoomStatus.Ending)
+            throw new RequestFailureException(409, "Meeting state changed. Reload and retry.");
+
+        current.Status = MeetingRoomStatus.Ended;
+        current.EndedAtUtc = DateTime.UtcNow;
+        // Do not mark AI processing complete when only the media has ended.
+        // Final transcript/analysis orchestration is handled separately.
+        if (current.ProcessingStatus == MeetingProcessingStatus.Running)
+            current.ProcessingStatus = MeetingProcessingStatus.Finalizing;
+
+        await db.SaveChangesAsync(ct);
+        await finalize.CommitAsync(ct);
+        return Map(current);
+    }
+
     public async Task<MeetingRoomResponse> CancelAsync(Guid id, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);

@@ -55,7 +55,25 @@ public sealed class LiveKitRoomClient(HttpClient http, IOptions<LiveKitOptions> 
             EnsureSuccess(response);
     }
 
-    private async Task<HttpResponseMessage> SendAsync(string method, object body, string grant, CancellationToken ct)
+    public async Task RemoveParticipantAsync(string roomName, string participantIdentity, CancellationToken ct)
+    {
+        ValidateName(roomName);
+        if (string.IsNullOrWhiteSpace(participantIdentity) || participantIdentity.Length > 200 ||
+            participantIdentity.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_' and not '.'))
+            throw new RequestFailureException(400, "Invalid meeting participant identity.");
+
+        // Explicit Cloud revocation cutoff also works for a participant who
+        // already disconnected locally. A new authorized Join can issue a token.
+        using var response = await SendAsync("RemoveParticipant",
+            new { room = roomName, identity = participantIdentity,
+                revoke_token_ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture) },
+            "roomAdmin", ct, roomName);
+        if (response.StatusCode != HttpStatusCode.NotFound)
+            EnsureSuccess(response);
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(string method, object body, string grant, CancellationToken ct,
+        string? roomName = null)
     {
         var config = options.Value;
         if (!config.Enabled ||
@@ -74,13 +92,15 @@ public sealed class LiveKitRoomClient(HttpClient http, IOptions<LiveKitOptions> 
             Path = $"/twirp/livekit.RoomService/{method}"
         }.Uri;
         var now = DateTimeOffset.UtcNow;
+        var video = new Dictionary<string, object> { [grant] = true };
+        if (roomName is not null) video["room"] = roomName;
         var payload = new JwtPayload
         {
             ["iss"] = config.ApiKey,
             ["nbf"] = now.AddSeconds(-5).ToUnixTimeSeconds(),
             ["iat"] = now.ToUnixTimeSeconds(),
             ["exp"] = now.AddSeconds(60).ToUnixTimeSeconds(),
-            ["video"] = new Dictionary<string, object> { [grant] = true }
+            ["video"] = video
         };
         var credentials = new SigningCredentials(
             new SymmetricSecurityKey(Encoding.UTF8.GetBytes(config.ApiSecret)),

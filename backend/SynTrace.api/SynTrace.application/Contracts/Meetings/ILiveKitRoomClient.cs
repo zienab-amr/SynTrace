@@ -9,4 +9,5 @@ public interface ILiveKitRoomClient
     Task<LiveKitMediaRoom> CreateAsync(string roomName, CancellationToken ct);
     Task<LiveKitMediaRoom?> FindAsync(string roomName, CancellationToken ct);
     Task DeleteAsync(string roomName, CancellationToken ct);
+    Task RemoveParticipantAsync(string roomName, string participantIdentity, CancellationToken ct);
 }
