@@ -1,3 +1,4 @@
+using System.Data;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -7,6 +8,9 @@ using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Meetings;
 using SynTrace.Application.Exceptions;
 using SynTrace.Domain.Enums;
+using SynTrace.Domain.Entities.Jira;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Infrastructure.Services.Authorization;
 using SynTrace.Infrastructure.Integrations.Jira;
 using SynTrace.Infrastructure.Persistence.Context;
 using SynTrace.Infrastructure.Services.Assistant;
@@ -17,9 +21,9 @@ namespace SynTrace.Infrastructure.Services.Meetings;
 // company Jira connection policy. Preparation is read-only. MD-03/04 must
 // replace the old in-memory publication mechanism before any Jira mutation.
 public sealed class MeetingDraftPublisher(
-    IMeetingGateway meetings, IMeetingPermissionService permissionService, ICurrentTenant tenant,
+    IMeetingGateway meetings, ICurrentTenant tenant,
     ICurrentEmployee actor, AssistantProjectAccess projectAccess, SynTraceDbContext db,
-    JiraApiClient jira, JiraPreviewMetadataService metadata) : IMeetingDraftPublisher
+    JiraApiClient jira, JiraPreviewMetadataService metadata, EmployeePermissionReader permissionReader) : IMeetingDraftPublisher
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private sealed record Draft(string ItemId, string Title, string? Description, string[] Acceptance,
@@ -28,7 +32,14 @@ public sealed class MeetingDraftPublisher(
         string JiraProjectId, string JiraProjectKey, string ConnectionId, string CloudId, string JiraAccountId);
     private sealed record ReviewedDraft(Scope Scope, Draft Draft);
 
+    private sealed record PreparedPublication(MeetingPublicationPreparation Response, ReviewedDraft Reviewed,
+        string PayloadJson);
+
     public async Task<MeetingPublicationPreparation> PrepareAsync(string meetingId, string draftId,
+        MeetingPublicationRequest input, CancellationToken ct) =>
+        (await PrepareCoreAsync(meetingId, draftId, input, ct)).Response;
+
+    private async Task<PreparedPublication> PrepareCoreAsync(string meetingId, string draftId,
         MeetingPublicationRequest input, CancellationToken ct)
     {
         ValidateRequest(meetingId, draftId, input);
@@ -57,21 +68,23 @@ public sealed class MeetingDraftPublisher(
         // revision, actor, site, project, selected issue types and field metadata.
         // RequestId is a separate idempotency identifier; MD-03 will persist
         // the logical draft identity and reject reused IDs with changed payloads.
-        var fingerprint = blockers.Count == 0 ? Digest(new
+        var payload = new
         {
             version = 1, meetingId, draftId, reviewed = initial,
             resolved.ParentId, resolved.SubtaskId, resolved.ParentFields, resolved.SubtaskFields
-        }) : null;
+        };
+        var fingerprint = blockers.Count == 0 ? Digest(payload) : null;
         if (input.PayloadFingerprint is not null && input.PayloadFingerprint != fingerprint)
             throw new RequestFailureException(409, "The publication payload changed. Prepare it again.");
 
         var draft = initial.Draft;
-        return new(1, meetingId, draftId, draft.Revision, input.RequestId!.Value, scope.JiraProjectKey,
+        var response = new MeetingPublicationPreparation(1, meetingId, draftId, draft.Revision, input.RequestId!.Value, scope.JiraProjectKey,
             draft.Title, draft.Description, draft.Acceptance, draft.Subtasks,
             resolved.ParentId, resolved.SubtaskId,
             resolved.ParentChoices.Select(t => new MeetingPublicationIssueType(t.Id, t.Name)).ToArray(),
             resolved.SubtaskChoices.Select(t => new MeetingPublicationIssueType(t.Id, t.Name)).ToArray(),
             blockers, fingerprint, blockers.Count == 0, false, false);
+        return new(response, initial, JsonSerializer.Serialize(payload, Json));
     }
 
     public async Task<PublishedDraft> PublishAsync(string meetingId, string draftId,
@@ -88,12 +101,237 @@ public sealed class MeetingDraftPublisher(
 
     private async Task RequirePublishPermissionAsync(string company, string employee, CancellationToken ct)
     {
-        var grants = await permissionService.GetForEmployeeAsync(company, employee, ct);
-        if (!MeetingOperationPolicy.CanPublishJiraTasks(grants))
+        // The normal request permission service caches a snapshot; publication
+        // must reload the SQL grants on every authorization fence.
+        var snapshot = await permissionReader.LoadAsync(company, employee, ct);
+        if (snapshot is null || !snapshot.Allows(MeetingPermission.ReadApproved) ||
+            !snapshot.Allows(MeetingPermission.PublishJiraTasks))
             throw new RequestFailureException(403, "Meeting publication permission is required.");
         if (!await db.Companies.AsNoTracking().AnyAsync(c => c.CompanyId == company &&
                 c.SuspendedAtUtc == null, ct))
             throw new RequestFailureException(403, "Organization integration is unavailable.");
+    }
+
+    // A draft has one logical publication across revisions, request IDs,
+    // and employees. Never create a second parent merely by changing the revision.
+    private static string LogicalKey(string company, string draft) => Digest(new { company, draft });
+    private static string RequestKey(string company, Guid request) => Digest(new { company, request });
+
+    private async Task<MeetingPublication?> FindPublicationAsync(string company, string meetingId,
+        string draftId, CancellationToken ct)
+    {
+        var key = LogicalKey(company, draftId);
+        var row = await db.Set<MeetingPublication>().AsNoTracking().SingleOrDefaultAsync(x =>
+            x.LogicalKey == key && x.CompanyId == company, ct);
+        if (row is not null && (row.CompanyId != company || row.MeetingId != meetingId || row.DraftId != draftId))
+            throw new RequestFailureException(409, "The draft already has a different publication identity.");
+        return row;
+    }
+
+    private async Task RecheckLedgerScopeAsync(MeetingPublication row, CancellationToken ct)
+    {
+        if (row.CompanyId != tenant.CompanyId || row.EmployeeId != actor.EmployeeId)
+            throw new RequestFailureException(404, "Meeting publication not found.");
+        await RequirePublishPermissionAsync(row.CompanyId, row.EmployeeId, ct);
+        var snapshot = await permissionReader.LoadAsync(row.CompanyId, row.EmployeeId, ct);
+        if (snapshot is null) throw new RequestFailureException(403, "Meeting publication access changed.");
+        var all = snapshot.Allows(PermissionKeys.Projects.AccessAll);
+        var projects = db.Projects.IgnoreQueryFilters().AsNoTracking().Where(p => p.CompanyId == row.CompanyId &&
+            (all || p.EmployeeProjects.Any(m => m.CompanyId == row.CompanyId && m.EmployeeId == row.EmployeeId)));
+        var mapping = await db.JiraProjects.IgnoreQueryFilters().AsNoTracking().SingleOrDefaultAsync(p =>
+            p.CompanyId == row.CompanyId && p.ExternalId == row.JiraProjectId && p.Key == row.JiraProjectKey, ct);
+        if (mapping is null || mapping.CompanyId != row.CompanyId || mapping.ExternalId != row.JiraProjectId ||
+            mapping.Key != row.JiraProjectKey ||
+            !(row.MeetingProject == row.JiraProjectKey
+                ? all || await projects.AnyAsync(p => p.JiraProjectId == mapping.Id, ct)
+                : await projects.AnyAsync(p => p.ProjectId == row.MeetingProject && p.JiraProjectId == mapping.Id, ct)))
+            throw new RequestFailureException(403, "Meeting publication project access changed.");
+        if (!await db.JiraConnections.AsNoTracking().AnyAsync(c => c.Id == row.ConnectionId &&
+            c.CompanyId == row.CompanyId && c.CloudId == row.CloudId && c.JiraAccountId == row.JiraAccountId &&
+            c.status && c.JiraConnectionType == JiraConnectionType.Company && c.LastSyncedAt != null &&
+            c.EncryptedAccessToken != "", ct))
+            throw new RequestFailureException(409, "Meeting publication Jira connection changed.");
+    }
+
+    private static void MatchRequest(MeetingPublication row, MeetingPublicationRequest input)
+    {
+        if (row.RequestId != input.RequestId || row.ApprovedRevision != input.ExpectedRevision ||
+            row.PayloadFingerprint != input.PayloadFingerprint ||
+            (input.ParentIssueTypeId is not null && row.ParentIssueTypeId != input.ParentIssueTypeId) ||
+            (input.SubtaskIssueTypeId is not null && row.SubtaskIssueTypeId != input.SubtaskIssueTypeId))
+            throw new RequestFailureException(409, "This draft already has a different publication plan. Reload status.");
+    }
+
+    public async Task<MeetingPublicationStatus> StageAsync(string meetingId, string draftId,
+        MeetingPublicationRequest input, CancellationToken ct)
+    {
+        ValidateRequest(meetingId, draftId, input);
+        await RequirePublishPermissionAsync(tenant.CompanyId, actor.EmployeeId, ct);
+        if (input.PayloadFingerprint is null)
+            throw new RequestFailureException(400, "Prepare and review the publication payload first.");
+
+        var existing = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct);
+        if (existing is not null)
+        {
+            await RecheckLedgerScopeAsync(existing, ct);
+            MatchRequest(existing, input);
+            return await ReadStatusAsync(meetingId, draftId, ct);
+        }
+
+        var prepared = await PrepareCoreAsync(meetingId, draftId, input, ct);
+        var review = prepared.Response;
+        if (!review.ReadyForStaging || review.PayloadFingerprint != input.PayloadFingerprint ||
+            review.ParentIssueTypeId is null)
+            throw new RequestFailureException(409, "Publication preparation is incomplete.");
+        var scope = prepared.Reviewed.Scope;
+        var draft = prepared.Reviewed.Draft;
+        var now = DateTime.UtcNow;
+        var row = new MeetingPublication
+        {
+            Id = Guid.NewGuid(), LogicalKey = LogicalKey(scope.CompanyId, draftId),
+            RequestKey = RequestKey(scope.CompanyId, input.RequestId!.Value),
+            CompanyId = scope.CompanyId, EmployeeId = scope.EmployeeId, MeetingId = meetingId,
+            DraftId = draftId, ItemId = draft.ItemId, MeetingProject = scope.MeetingProject,
+            JiraProjectId = scope.JiraProjectId, JiraProjectKey = scope.JiraProjectKey,
+            ConnectionId = scope.ConnectionId, CloudId = scope.CloudId, JiraAccountId = scope.JiraAccountId,
+            ApprovedRevision = draft.Revision, RequestId = input.RequestId.Value,
+            PayloadFingerprint = review.PayloadFingerprint!, PayloadJson = prepared.PayloadJson,
+            ParentIssueTypeId = review.ParentIssueTypeId, SubtaskIssueTypeId = review.SubtaskIssueTypeId,
+            CreatedAtUtc = now, State = "staged"
+        };
+        // The immutable per-step content is derived only from the reviewed draft.
+        // Each ordinal is independent, even for identical child titles.
+        var steps = new List<MeetingPublicationStep>();
+        void AddStep(int index, int? parent, object payload)
+        {
+            var marker = "syntrace-meeting-" + row.Id.ToString("N") + "-" + index;
+            var json = JsonSerializer.Serialize(payload, Json);
+            steps.Add(new MeetingPublicationStep
+            {
+                PublicationId = row.Id, StepIndex = index, ParentStepIndex = parent,
+                Operation = parent is null ? "create" : "createSubtask", PayloadJson = json,
+                StepFingerprint = StepDigest(row.PayloadFingerprint, index, parent, marker, json),
+                CorrelationMarker = marker, State = "pending", CreatedAtUtc = now
+            });
+        }
+        AddStep(0, null, new { draft.Title, draft.Description, draft.Acceptance,
+            issueTypeId = row.ParentIssueTypeId, labels = new[] { "from-meeting", draft.Label } });
+        foreach (var child in draft.Subtasks)
+            AddStep(child.Ordinal + 1, 0, new { child.Ordinal, child.Title, child.Tag, child.Assignee,
+                issueTypeId = row.SubtaskIssueTypeId, labels = new[] { "from-meeting" } });
+
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await RecheckLedgerScopeAsync(row, ct);
+        // No HTTP inside this transaction. Cross-service draft reservation is
+        // still required before any dispatch; staging is not remote execution.
+        var latest = await FindPublicationAsync(scope.CompanyId, meetingId, draftId, ct);
+        if (latest is not null)
+        {
+            await RecheckLedgerScopeAsync(latest, ct);
+            MatchRequest(latest, input);
+            var previous = await ReadStepsAsync(latest.Id, ct);
+            await tx.CommitAsync(ct);
+            return Status(latest, previous);
+        }
+        if (await db.Set<MeetingPublication>().AnyAsync(x => x.RequestKey == row.RequestKey, ct))
+            throw new RequestFailureException(409, "The publication request ID is already in use.");
+        db.Set<MeetingPublication>().Add(row);
+        db.Set<MeetingPublicationStep>().AddRange(steps);
+        AuthorizationAudit.StageDelta(db, row.CompanyId, row.EmployeeId, "MeetingPublication.Stage",
+            "MeetingPublication", row.Id.ToString("D"), [], ["staged", "revision:" + row.ApprovedRevision]);
+        try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
+        catch (DbUpdateException ex) when (ex.GetBaseException() is Microsoft.Data.SqlClient.SqlException
+            { Number: 2601 or 2627 or 1205 })
+        { throw new RequestFailureException(409, "Publication staging changed. Reload status."); }
+        return Status(row, steps.ToArray());
+    }
+
+    private static string StepDigest(string plan, int index, int? parent, string marker, string payloadJson) =>
+        Digest(new { plan, index, parent, marker, payloadJson });
+
+    private Task<MeetingPublicationStep[]> ReadStepsAsync(Guid publicationId, CancellationToken ct) =>
+        db.Set<MeetingPublicationStep>().AsNoTracking().Where(x => x.PublicationId == publicationId)
+            .OrderBy(x => x.StepIndex).ToArrayAsync(ct);
+
+    public async Task<MeetingPublicationStatus> ReadStatusAsync(string meetingId, string draftId, CancellationToken ct)
+    {
+        if (!ValidIdentifier(meetingId) || !ValidIdentifier(draftId))
+            throw new RequestFailureException(400, "Invalid meeting publication identity.");
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var row = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
+            ?? throw new RequestFailureException(404, "Meeting publication not found.");
+        await RecheckLedgerScopeAsync(row, ct);
+        var steps = await ReadStepsAsync(row.Id, ct);
+        await tx.CommitAsync(ct);
+        // No payload, connection IDs, fingerprints of individual steps or
+        // provider credentials leave this status endpoint.
+        return Status(row, steps);
+    }
+
+    private static MeetingPublicationStatus Status(MeetingPublication row, MeetingPublicationStep[] steps)
+    {
+        var parent = steps.SingleOrDefault(s => s.StepIndex == 0);
+        var complete = steps.Length != 0 && steps.All(s => s.State == "succeeded");
+        var state = complete ? "completed" :
+            steps.Any(s => s.State == "unknown") ? "outcomeUnknown" :
+            steps.Any(s => s.State is "claimed" or "sending") ? "inProgress" :
+            steps.Any(s => s.State == "succeeded") ? "partial" :
+            steps.Any(s => s.State is "rejected" or "notSent") ? "stopped" : row.State;
+        return new(1, row.Id, row.MeetingId, row.DraftId, row.ApprovedRevision, row.RequestId,
+            row.PayloadFingerprint, state, false, complete,
+            parent?.ResultIssueKey, steps.Where(s => s.ParentStepIndex != null && s.State == "succeeded" &&
+                s.ResultIssueKey != null).Select(s => s.ResultIssueKey!).ToArray(),
+            steps.Select(s => new MeetingPublicationStepStatus(s.StepIndex, s.ParentStepIndex, s.Operation,
+                s.State, s.ResultIssueKey, s.HttpStatus, s.AttemptStartedAtUtc, s.CompletedAtUtc)).ToArray());
+    }
+
+    // Internal claim primitive; no caller is wired to it while publication is
+    // disabled. MD-04 must add cross-service reservation and actual dispatch fencing.
+    internal async Task<Guid> ClaimStepAsync(string meetingId, string draftId, int index,
+        MeetingPublicationRequest input, CancellationToken ct)
+    {
+        ValidateRequest(meetingId, draftId, input);
+        var prepared = await PrepareCoreAsync(meetingId, draftId, input, ct);
+        if (!prepared.Response.ReadyForStaging || prepared.Response.PayloadFingerprint != input.PayloadFingerprint)
+            throw new RequestFailureException(409, "Publication needs a current review.");
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var row = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
+            ?? throw new RequestFailureException(404, "Meeting publication not found.");
+        await RecheckLedgerScopeAsync(row, ct);
+        MatchRequest(row, input);
+        if (row.PayloadJson != prepared.PayloadJson ||
+            !string.Equals(row.PayloadFingerprint, Convert.ToHexString(SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(row.PayloadJson))), StringComparison.Ordinal))
+            throw new RequestFailureException(409, "Stored publication payload changed.");
+        var steps = await ReadStepsAsync(row.Id, ct);
+        if (steps.Length != prepared.Reviewed.Draft.Subtasks.Length + 1 ||
+            steps.Where((s, i) => s.StepIndex != i || s.ParentStepIndex != (i == 0 ? (int?)null : 0) ||
+                s.Operation != (i == 0 ? "create" : "createSubtask") ||
+                s.CorrelationMarker != "syntrace-meeting-" + row.Id.ToString("N") + "-" + i ||
+                s.StepFingerprint != StepDigest(row.PayloadFingerprint, i, s.ParentStepIndex,
+                    s.CorrelationMarker, s.PayloadJson)).Any() ||
+            index < 0 || index >= steps.Length || steps[index].StepIndex != index ||
+            steps[index].State != "pending" || steps[index].AttemptId is not null ||
+            steps.Take(index).Any(s => s.State != "succeeded") ||
+            steps.Skip(index + 1).Any(s => s.State != "pending" || s.AttemptId.HasValue) ||
+            (index > 0 && (steps[0].State != "succeeded" || !NumericId(steps[0].ResultIssueId))))
+            throw new RequestFailureException(409, "Publication step is not eligible for a new attempt.");
+        var attempt = Guid.NewGuid();
+        var target = steps[index];
+        var now = DateTime.UtcNow;
+        var changed = await db.Set<MeetingPublicationStep>().Where(s => s.PublicationId == row.Id &&
+            s.StepIndex == index && s.State == "pending" && s.AttemptId == null &&
+            s.StepFingerprint == target.StepFingerprint)
+            .ExecuteUpdateAsync(set => set.SetProperty(s => s.State, "claimed")
+                .SetProperty(s => s.AttemptId, (Guid?)attempt)
+                .SetProperty(s => s.AttemptStartedAtUtc, (DateTime?)now), ct);
+        if (changed != 1) throw new RequestFailureException(409, "Publication step already claimed.");
+        AuthorizationAudit.StageDelta(db, row.CompanyId, row.EmployeeId, "MeetingPublication.Claim",
+            "MeetingPublication", row.Id.ToString("D"), ["pending"], ["claimed", "step:" + index,
+                "attempt:" + attempt.ToString("D")]);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return attempt;
     }
 
     private async Task<ReviewedDraft> ReadReviewedDraftAsync(string meetingId, string draftId, int revision,

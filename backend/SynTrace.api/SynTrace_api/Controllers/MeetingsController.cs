@@ -107,6 +107,19 @@ public sealed class MeetingsController(IMeetingGateway meetings) : ControllerBas
         [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
         Ok(await publisher.PrepareAsync(id, draftId, request, ct));
 
+    [HttpPost("{id}/drafts/{draftId}/publish/stage")]
+    [RequestSizeLimit(4096)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> StageDraftPublication(string id, string draftId, MeetingPublicationRequest request,
+        [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
+        Ok(await publisher.StageAsync(id, draftId, request, ct));
+
+    [HttpGet("{id}/drafts/{draftId}/publication")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetDraftPublication(string id, string draftId,
+        [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
+        Ok(await publisher.ReadStatusAsync(id, draftId, ct));
+
     [HttpPost("{id}/drafts/{draftId}/publish")]
     [RequestSizeLimit(4096)]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
