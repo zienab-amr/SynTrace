@@ -254,7 +254,9 @@ void main() {
     );
   });
 
-  testWidgets('an approved draft is published to Jira', (tester) async {
+  testWidgets('draft approval never directly publishes to Jira', (
+    tester,
+  ) async {
     final repository = _Repository()
       ..status = 'pending_review'
       ..grants = {
@@ -289,14 +291,13 @@ void main() {
     await tester.tap(submit);
     await tester.pumpAndSettle();
     expect(repository.calls, contains('approve d1'));
-    final publish = find.text('Publish "SSO login" to Jira');
-    await tester.ensureVisible(publish);
-    await tester.pumpAndSettle();
-    await tester.tap(publish);
-    await tester.pumpAndSettle();
-    expect(repository.calls, contains('publish d1'));
-    expect(find.text('Created TEAM-9.'), findsOneWidget);
-    expect(publish, findsNothing);
+    expect(find.text('Review publication'), findsOneWidget);
+    expect(find.text('Publish "SSO login" to Jira'), findsNothing);
+    expect(
+      repository.calls.where((call) => call.startsWith('publish ')),
+      isEmpty,
+    );
+    expect(find.text('Created TEAM-9.'), findsNothing);
   });
 
   testWidgets('the project meetings list opens a meeting', (tester) async {

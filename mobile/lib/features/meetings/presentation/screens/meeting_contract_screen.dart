@@ -1,3 +1,6 @@
+import '../../data/repositories/meeting_publication_repository.dart';
+import 'meeting_publication_screen.dart';
+
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 
@@ -93,6 +96,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   DateTime _date = DateTime.now();
   Timer? _poll;
   bool _busy = false;
+  CancelToken? _draftReviewToken;
   String _section = 'Overview';
   final _recent = <String, String>{};
   String? _listProject;
@@ -131,6 +135,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
 
   @override
   void dispose() {
+    _draftReviewToken?.cancel();
     _poll?.cancel();
     _title.dispose();
     _text.dispose();
@@ -1017,87 +1022,153 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
       return;
     }
 
-    await _perform(() async {
-      try {
-        final updated = await _api.reviewDraft(
-          id,
-          draftId,
-          projectKey: project,
-          request: request,
-        );
+    final token = CancelToken();
+    _draftReviewToken?.cancel();
+    _draftReviewToken = token;
 
-        if (!mounted ||
-            !identical(access, PermissionRuntime.instance.cubit.state)) {
-          return;
-        }
-
-        _show(updated, reset: false);
-
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            content: Text(
-              request.action == MeetingDraftAction.approve
-                  ? 'Draft approved. It has not been published to Jira.'
-                  : 'Draft changes saved.',
-            ),
-          ),
-        );
-      } on DioException catch (error) {
-        final status = error.response?.statusCode;
-
-        if (status != 409) rethrow;
-
-        // Reload only. Never replay the review mutation.
-        if (!mounted ||
-            !identical(access, PermissionRuntime.instance.cubit.state)) {
-          return;
-        }
-
-        setState(() => _meeting = null);
-
-        final latest = await _api.get(id);
-
-        if (!mounted ||
-            !identical(access, PermissionRuntime.instance.cubit.state)) {
-          return;
-        }
-
-        if (latest['sourceId'] != id || latest['projectKey'] != project) {
-          throw const FormatException('Unexpected refreshed meeting scope.');
-        }
-
-        _show(latest, reset: true);
-
-        setState(() {
-          _section = 'Jira drafts';
-          _error =
-              'The draft changed. The meeting was refreshed. '
-              'Review the latest revision before submitting again.';
-        });
+    final runtime = PermissionRuntime.instance.cubit;
+    final subscription = runtime.stream.listen((_) {
+      if (!identical(access, runtime.state)) {
+        token.cancel('Meeting review access changed.');
       }
     });
+
+    try {
+      await _perform(() async {
+        try {
+          final updated = await _api.reviewDraft(
+            id,
+            draftId,
+            projectKey: project,
+            request: request,
+            cancelToken: token,
+          );
+
+          if (!mounted ||
+              !identical(access, PermissionRuntime.instance.cubit.state)) {
+            return;
+          }
+
+          _show(updated, reset: false);
+
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: Text(
+                request.action == MeetingDraftAction.approve
+                    ? 'Draft approved. It has not been published to Jira.'
+                    : 'Draft changes saved.',
+              ),
+            ),
+          );
+        } on DioException catch (error) {
+          final status = error.response?.statusCode;
+
+          final uncertain =
+              status == null ||
+              status == 408 ||
+              (status >= 500 && status <= 599);
+
+          if (token.isCancelled) return;
+
+          if (status != 409 && !uncertain) rethrow;
+
+          // Reload only. Never replay the review mutation.
+          if (!mounted ||
+              !identical(access, PermissionRuntime.instance.cubit.state)) {
+            return;
+          }
+
+          setState(() => _meeting = null);
+
+          final latest = await _api.get(id);
+
+          if (!mounted ||
+              !identical(access, PermissionRuntime.instance.cubit.state)) {
+            return;
+          }
+
+          if (latest['sourceId'] != id || latest['projectKey'] != project) {
+            throw const FormatException('Unexpected refreshed meeting scope.');
+          }
+
+          _show(latest, reset: true);
+
+          setState(() {
+            _section = 'Jira drafts';
+            _error =
+                'The review outcome required verification. The meeting was refreshed. '
+                'Review the latest revision before submitting again.';
+          });
+        }
+      });
+    } finally {
+      await subscription.cancel();
+      if (identical(_draftReviewToken, token)) {
+        _draftReviewToken = null;
+      }
+    }
   }
 
-  void _publish(String meetingId, Map<String, dynamic> draft) => unawaited(
-    _perform(() async {
-      final result = await _api.publishDraft(meetingId, draft['id'] as String);
-      if (!mounted) return;
-      final key = result['jiraKey'];
-      if (key is String && key.isNotEmpty) {
-        setState(() => _publishedKeys[draft['id'] as String] = key);
-      }
-      final failed = (result['failedSubtasks'] as List? ?? const []).length;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(
-          content: Text(
-            'Created ${result['jiraKey']}'
-            '${failed > 0 ? '; $failed subtask(s) could not be created' : ''}.',
+  Future<void> _openPublication(
+    Map<String, dynamic> meeting,
+    Map<String, dynamic> item,
+    Map<String, dynamic> draft,
+  ) async {
+    final runtime = PermissionRuntime.instance.cubit;
+    final access = runtime.state;
+    bool allowed() =>
+        mounted &&
+        identical(access, runtime.state) &&
+        access.snapshot != null &&
+        _can('Meetings.ReadApproved') &&
+        _can('Meetings.PublishJiraTasks') &&
+        MeetingPublicationRepository.canAccess(access.allows);
+    if (_busy ||
+        !allowed() ||
+        !identical(meeting, _meeting) ||
+        meeting['status'] != 'approved' ||
+        draft['status'] != 'approved') {
+      return;
+    }
+
+    final id = meeting['sourceId'];
+    final draftId = draft['id'];
+    final projectKey = meeting['projectKey'];
+    if (id is! String || draftId is! String || projectKey is! String) return;
+    final revision = MeetingDraftReviewPolicy.revisionOf(draft);
+    final key = draft['jiraKey'];
+    final canPrepare =
+        revision != null &&
+        item['status'] == 'approved' &&
+        item['needsReview'] == false &&
+        draft['stale'] == false &&
+        (key == null || (key is String && key.trim().isEmpty));
+
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PermissionDetailBoundary(
+          access: access,
+          child: MeetingPublicationScreen(
+            meetingId: id,
+            draftId: draftId,
+            meetingProjectKey: projectKey,
+            revision: revision,
+            canPrepare: canPrepare,
+            isAllowed: allowed,
+            onMeetingReloaded: (latest) {
+              if (!allowed() ||
+                  latest['sourceId'] != id ||
+                  latest['projectKey'] != projectKey) {
+                return;
+              }
+              _show(latest, reset: false);
+            },
           ),
         ),
-      );
-      _show(await _api.get(meetingId), reset: false);
-    }),
-  );
+      ),
+    );
+  }
 
   Widget _createForm(BuildContext context) => Form(
     key: _form,
@@ -1490,29 +1561,30 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                       onPressed: () => _reviewDraft(meeting, item, draft),
                     ),
                   )
-                else if (_publishedKeys[draft['id']] case final key?)
-                  SelectableText('Published to Jira: $key')
-                else if (draft['jiraKey'] == null && status == 'approved')
+                else if (status == 'approved' && draft['status'] == 'approved')
                   Align(
                     alignment: AlignmentDirectional.centerStart,
-                    child: draft['status'] != 'approved'
-                        ? const Text(
-                            'This draft is not currently available for review or publication.',
-                          )
-                        : draft['stale'] == true || item['needsReview'] == true
-                        ? const Text(
-                            'This draft needs review before publication.',
-                          )
-                        : !_can('Meetings.PublishJiraTasks') ||
-                              !_can('Meetings.ReadApproved')
+                    child:
+                        !_can('Meetings.PublishJiraTasks') ||
+                            !_can('Meetings.ReadApproved')
                         ? const Text(
                             'Publishing requires permission to read approved meetings and publish Jira tasks.',
                           )
-                        : FilledButton.icon(
-                            icon: const Icon(Icons.upload_outlined),
-                            label: Text('Publish "${draft['title']}" to Jira'),
-                            onPressed: _busy ? null : () => _publish(id, draft),
+                        : OutlinedButton.icon(
+                            icon: const Icon(Icons.fact_check_outlined),
+                            label: const Text('Review publication'),
+                            onPressed:
+                                _busy ||
+                                    !MeetingPublicationRepository.canAccess(
+                                      PermissionRuntime.instance.cubit.allows,
+                                    )
+                                ? null
+                                : () => _openPublication(meeting, item, draft),
                           ),
+                  )
+                else if (draft['jiraKey'] == null && status == 'approved')
+                  const Text(
+                    'This draft is not currently available for review or publication.',
                   ),
             ],
           ],

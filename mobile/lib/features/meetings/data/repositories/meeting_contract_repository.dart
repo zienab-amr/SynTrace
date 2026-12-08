@@ -306,16 +306,16 @@ class MeetingContractRepository {
     await _api.delete(_livePath(sessionId), options: _requestOptions),
   );
 
-  /// Creates the Jira ticket of an approved draft: {jiraKey, url, subtaskKeys, failedSubtasks}.
+  /// The legacy publish route now executes step zero. Direct publication
+  /// is deliberately unavailable until the guarded release is approved.
   Future<Map<String, dynamic>> publishDraft(
     String meetingId,
     String draftId,
-  ) async => _body(
-    await _api.post(
-      '${_meetingPath(meetingId)}/drafts/${Uri.encodeComponent(draftId)}/publish',
-      options: _requestOptions,
-    ),
-  );
+  ) async {
+    throw UnsupportedError(
+      'Use the reviewed publication plan. Direct Jira execution is disabled.',
+    );
+  }
 
   List<Map<String, dynamic>> _list(Map<String, dynamic> body, String field) => [
     for (final row in body[field] as List? ?? const [])

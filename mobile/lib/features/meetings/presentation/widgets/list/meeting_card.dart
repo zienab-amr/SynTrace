@@ -31,10 +31,7 @@ class MeetingCard extends StatelessWidget {
     ];
     return WorkspaceRecordRow(
       title: meeting.title,
-      subtitle: [
-        if (clientName != null) clientName!,
-        'Version ${meeting.version}',
-      ].join(' · '),
+      subtitle: [?clientName, 'Version ${meeting.version}'].join(' · '),
       icon: Icons.event_note_outlined,
       status: MeetingStatusBadge(status: meeting.status),
       metadata: Text(
