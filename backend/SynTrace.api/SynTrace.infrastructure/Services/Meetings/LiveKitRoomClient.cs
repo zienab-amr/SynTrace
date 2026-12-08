@@ -1,0 +1,147 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
+using SynTrace.Application.Contracts.Meetings;
+using SynTrace.Application.Exceptions;
+using SynTrace.Infrastructure.Options;
+
+namespace SynTrace.Infrastructure.Services.Meetings;
+
+public sealed class LiveKitRoomClient(HttpClient http, IOptions<LiveKitOptions> options) : ILiveKitRoomClient
+{
+    public async Task<LiveKitMediaRoom> CreateAsync(string roomName, CancellationToken ct)
+    {
+        ValidateName(roomName);
+        // CreateRoom is safe to repeat with the same room name; no recording
+        // or dispatch is requested. Empty rooms eventually expire on LiveKit.
+        using var response = await SendAsync("CreateRoom",
+            new { name = roomName, empty_timeout = 600, departure_timeout = 60 },
+            "roomCreate", ct);
+        EnsureSuccess(response);
+        using var json = await ReadJsonAsync(response, ct);
+        return ReadRoom(json.RootElement, roomName);
+    }
+
+    public async Task<LiveKitMediaRoom?> FindAsync(string roomName, CancellationToken ct)
+    {
+        ValidateName(roomName);
+        using var response = await SendAsync("ListRooms", new { names = new[] { roomName } },
+            "roomList", ct);
+        EnsureSuccess(response);
+        using var json = await ReadJsonAsync(response, ct);
+        if (!json.RootElement.TryGetProperty("rooms", out var rooms))
+            return null; // protobuf JSON can omit an empty repeated field.
+        if (rooms.ValueKind != JsonValueKind.Array)
+            throw new RequestFailureException(502, "Invalid media room response.");
+        foreach (var room in rooms.EnumerateArray())
+        {
+            if (room.TryGetProperty("name", out var name) && name.GetString() == roomName)
+                return ReadRoom(room, roomName);
+        }
+        return null;
+    }
+
+    public async Task DeleteAsync(string roomName, CancellationToken ct)
+    {
+        ValidateName(roomName);
+        using var response = await SendAsync("DeleteRoom", new { room = roomName },
+            "roomCreate", ct);
+        if (response.StatusCode != HttpStatusCode.NotFound)
+            EnsureSuccess(response);
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(string method, object body, string grant, CancellationToken ct)
+    {
+        var config = options.Value;
+        if (!config.Enabled ||
+            !Uri.TryCreate(config.Url, UriKind.Absolute, out var server) ||
+            server.Scheme != "wss" || string.IsNullOrWhiteSpace(server.Host) ||
+            !string.IsNullOrEmpty(server.UserInfo) || !string.IsNullOrEmpty(server.Query) ||
+            !string.IsNullOrEmpty(server.Fragment) || server.AbsolutePath != "/" ||
+            string.IsNullOrWhiteSpace(config.ApiKey) || string.IsNullOrWhiteSpace(config.ApiSecret) ||
+            Encoding.UTF8.GetByteCount(config.ApiSecret) < 32)
+            throw new RequestFailureException(503, "Live meeting media is not configured.");
+
+        var endpoint = new UriBuilder(server)
+        {
+            Scheme = "https",
+            Port = server.IsDefaultPort ? -1 : server.Port,
+            Path = $"/twirp/livekit.RoomService/{method}"
+        }.Uri;
+        var now = DateTimeOffset.UtcNow;
+        var payload = new JwtPayload
+        {
+            ["iss"] = config.ApiKey,
+            ["nbf"] = now.AddSeconds(-5).ToUnixTimeSeconds(),
+            ["iat"] = now.ToUnixTimeSeconds(),
+            ["exp"] = now.AddSeconds(60).ToUnixTimeSeconds(),
+            ["video"] = new Dictionary<string, object> { [grant] = true }
+        };
+        var credentials = new SigningCredentials(
+            new SymmetricSecurityKey(Encoding.UTF8.GetBytes(config.ApiSecret)),
+            SecurityAlgorithms.HmacSha256);
+        var token = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(new JwtHeader(credentials), payload));
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = JsonContent.Create(body)
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        try
+        {
+            return await http.SendAsync(request, ct);
+        }
+        catch (HttpRequestException)
+        {
+            throw new RequestFailureException(503, "Live meeting media service is unavailable.");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new RequestFailureException(504, "Live meeting media service timed out.");
+        }
+    }
+
+    private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
+            return await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+        }
+        catch (JsonException)
+        {
+            throw new RequestFailureException(502, "Invalid media room response.");
+        }
+    }
+
+    private static LiveKitMediaRoom ReadRoom(JsonElement room, string expectedName)
+    {
+        if (room.ValueKind != JsonValueKind.Object ||
+            !room.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String ||
+            name.GetString() != expectedName ||
+            !room.TryGetProperty("sid", out var sid) || sid.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(sid.GetString()) || sid.GetString()!.Length > 200)
+            throw new RequestFailureException(502, "Invalid media room response.");
+        return new(sid.GetString()!, expectedName);
+    }
+
+    private static void EnsureSuccess(HttpResponseMessage response)
+    {
+        if (!response.IsSuccessStatusCode)
+            throw new RequestFailureException(
+                response.StatusCode == HttpStatusCode.TooManyRequests ? 503 : 502,
+                "Live meeting media operation failed.");
+    }
+
+    private static void ValidateName(string name)
+    {
+        if (name is null || !name.StartsWith("syntrace-", StringComparison.Ordinal) ||
+            !Guid.TryParseExact(name[9..], "N", out _))
+            throw new RequestFailureException(400, "Invalid media room name.");
+    }
+}

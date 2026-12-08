@@ -15,7 +15,8 @@ public sealed class MeetingRoomService(
     ICurrentTenant tenant,
     ICurrentEmployee employee,
     IMeetingPermissionService permissions,
-    ProjectIntegrationAccess projects) : IMeetingRoomService
+    ProjectIntegrationAccess projects,
+    ILiveKitRoomClient media) : IMeetingRoomService
 {
     public async Task<MeetingRoomResponse> CreateAsync(CreateMeetingRoomRequest request, CancellationToken ct)
     {
@@ -85,6 +86,48 @@ public sealed class MeetingRoomService(
             .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
         await tx.CommitAsync(ct);
         return new(rooms.Select(Map).ToArray(), page, pageSize, count);
+    }
+
+    public async Task<MeetingRoomResponse> StartAsync(Guid id, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var grants = await GetGrantsAsync(ct);
+        if (!grants.Contains(MeetingPermission.ManageLiveSessions) || !MeetingOperationPolicy.CanCreate(grants))
+            throw new RequestFailureException(403, "Meeting start permission is required.");
+
+        var room = await ReadRoomAsync(id, ct, tracking: true);
+        await RequireProjectAsync(room.ProjectId, ct);
+        if (room.HostEmployeeId != employee.EmployeeId)
+            throw new RequestFailureException(403, "Only the meeting host can start this meeting.");
+
+        if (room.Status == MeetingRoomStatus.Active)
+        {
+            await tx.CommitAsync(ct);
+            return Map(room);
+        }
+        if (room.Status != MeetingRoomStatus.Created)
+            throw new RequestFailureException(409, "This meeting cannot be started.");
+
+        // Acquire the write lock before calling the provider. A failure rolls
+        // the transaction back to Created. The stable server-generated name
+        // makes a retry safe if LiveKit created the room before a timeout.
+        room.Status = MeetingRoomStatus.Starting;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            var created = await media.CreateAsync(room.MediaRoomName, ct);
+            room.MediaRoomSid = created.Sid;
+            room.Status = MeetingRoomStatus.Active;
+            room.StartedAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new RequestFailureException(409, "Meeting state changed. Reload and retry.");
+        }
+
+        return Map(room);
     }
 
     public async Task<MeetingRoomResponse> CancelAsync(Guid id, CancellationToken ct)

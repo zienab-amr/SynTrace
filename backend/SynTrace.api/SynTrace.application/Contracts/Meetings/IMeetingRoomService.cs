@@ -22,5 +22,6 @@ public interface IMeetingRoomService
     Task<MeetingRoomResponse> CreateAsync(CreateMeetingRoomRequest request, CancellationToken ct);
     Task<MeetingRoomResponse> GetAsync(Guid id, CancellationToken ct);
     Task<MeetingRoomPage> ListAsync(string projectId, int page, int pageSize, CancellationToken ct);
+    Task<MeetingRoomResponse> StartAsync(Guid id, CancellationToken ct);
     Task<MeetingRoomResponse> CancelAsync(Guid id, CancellationToken ct);
 }

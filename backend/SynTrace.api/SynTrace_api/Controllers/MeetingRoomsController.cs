@@ -27,6 +27,10 @@ public sealed class MeetingRoomsController(IMeetingRoomService rooms) : Controll
         [FromQuery] int page = 1, [FromQuery] int pageSize = 20) =>
         rooms.ListAsync(projectId, page, pageSize, ct);
 
+    [HttpPost("{id:guid}/start")]
+    public Task<MeetingRoomResponse> Start(Guid id, CancellationToken ct) =>
+        rooms.StartAsync(id, ct);
+
     [HttpPost("{id:guid}/cancel")]
     public Task<MeetingRoomResponse> Cancel(Guid id, CancellationToken ct) =>
         rooms.CancelAsync(id, ct);
