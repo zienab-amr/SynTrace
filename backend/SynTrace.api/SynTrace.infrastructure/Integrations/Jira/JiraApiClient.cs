@@ -11,6 +11,7 @@ using SynTrace.Domain.Entities.Jira;
 using SynTrace.Domain.Interfaces;
 using SynTrace.Infrastructure.Options;
 using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Infrastructure.Services.Meetings;
 
 namespace SynTrace.Infrastructure.Integrations.Jira;
 
@@ -231,6 +232,102 @@ public sealed class JiraApiClient
             // The caller records unknown in the durable ledger; never resend.
             return new("unknown");
         }
+    }
+
+    // Single-attempt company-connection transport. The permit is generated
+    // only after the publication's claimed -> sending fence commits.
+    internal async Task<MutationOutcome> DispatchMeetingCreationOnceAsync(
+        MeetingDraftPublisher.PublicationDispatchPermit permit, CancellationToken ct)
+    {
+        if (!MeetingDraftPublisher.PublicationDispatchReady()) return new("blockedPendingLedger");
+        if (!permit.TryConsume()) return new("unknown");
+        var row = permit.Publication;
+        var step = permit.Step;
+        if (step.PublicationId != row.Id || step.AttemptId is not Guid attempt ||
+            step.Operation is not ("create" or "createSubtask") ||
+            (step.Operation == "createSubtask") != (permit.ParentId is not null))
+            return new("notSent");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var tokenCt = deadline.Token;
+        try
+        {
+            // Resolve the parent only by the persisted successful result.
+            if (permit.ParentId is { } parentId)
+            {
+                if (parentId.Length is < 1 or > 64 || !parentId.All(char.IsAsciiDigit) ||
+                    !await _db.Set<MeetingPublicationStep>().AsNoTracking().AnyAsync(s =>
+                        s.PublicationId == row.Id && s.StepIndex == 0 && s.State == "succeeded" &&
+                        s.ResultIssueId == parentId, tokenCt))
+                    return new("notSent");
+                using var parent = await SendAsync(row.ConnectionId, HttpMethod.Get,
+                    "/rest/api/3/issue/" + parentId + "?fields=project", cancellationToken: tokenCt);
+                if (parent is null || ReadReconcileText(parent.RootElement, "id") != parentId ||
+                    !parent.RootElement.TryGetProperty("fields", out var pf) ||
+                    !pf.TryGetProperty("project", out var pp) ||
+                    ReadReconcileText(pp, "id") != row.JiraProjectId)
+                    return new("notSent");
+            }
+
+            var connection = await GetConnectionAsync(row.ConnectionId, tokenCt);
+            if (connection.CompanyId != row.CompanyId || connection.CloudId != row.CloudId ||
+                connection.JiraAccountId != row.JiraAccountId ||
+                connection.JiraConnectionType != SynTrace.Domain.Enums.JiraConnectionType.Company ||
+                string.IsNullOrWhiteSpace(connection.EncryptedAccessToken) ||
+                !await _db.Companies.AnyAsync(c => c.CompanyId == row.CompanyId && c.SuspendedAtUtc == null, tokenCt))
+                return new("notSent");
+            if (!await _db.Set<MeetingPublication>().AsNoTracking().AnyAsync(p =>
+                p.Id == row.Id && p.CompanyId == row.CompanyId && p.EmployeeId == row.EmployeeId &&
+                p.PayloadFingerprint == row.PayloadFingerprint && p.ConnectionId == row.ConnectionId &&
+                p.CloudId == row.CloudId && p.JiraAccountId == row.JiraAccountId, tokenCt) ||
+                !await _db.Set<MeetingPublicationStep>().AsNoTracking().AnyAsync(s =>
+                    s.PublicationId == row.Id && s.StepIndex == step.StepIndex && s.State == "sending" &&
+                    s.AttemptId == attempt && s.StepFingerprint == step.StepFingerprint &&
+                    s.CorrelationMarker == step.CorrelationMarker, tokenCt))
+                return new("notSent");
+
+            string token;
+            try { token = _protector.Unprotect(connection.EncryptedAccessToken); }
+            catch (System.Security.Cryptography.CryptographicException) { return new("notSent"); }
+
+            // No refresh, rate-limit retry or redirects on a mutation.
+            using var client = _httpClientFactory.CreateClient("SynTrace.JiraMutation");
+            using var request = new HttpRequestMessage(HttpMethod.Post,
+                $"{ApiBase}/ex/jira/{Uri.EscapeDataString(connection.CloudId)}/rest/api/3/issue");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            request.Content = JsonContent.Create(permit.Body);
+            tokenCt.ThrowIfCancellationRequested();
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, tokenCt);
+            int code = (int)response.StatusCode;
+            if (!response.IsSuccessStatusCode)
+                return new(code is 400 or 401 or 403 or 404 or 409 or 422 or 429 ? "rejected" : "unknown", code);
+            if (code != 201 || response.Content.Headers.ContentLength is > 65536)
+                return new("unknown", code);
+            await using var stream = await response.Content.ReadAsStreamAsync(tokenCt);
+            using var buffer = new MemoryStream();
+            var bytes = new byte[4096];
+            int read;
+            while ((read = await stream.ReadAsync(bytes.AsMemory(), tokenCt)) > 0)
+            {
+                if (buffer.Length + read > 65536) return new("unknown", code);
+                buffer.Write(bytes, 0, read);
+            }
+            using var doc = JsonDocument.Parse(buffer.ToArray());
+            var id = ReadReconcileText(doc.RootElement, "id");
+            var key = ReadReconcileText(doc.RootElement, "key");
+            if (id is not { Length: > 0 and <= 64 } || !id.All(char.IsAsciiDigit) ||
+                key is not { Length: > 0 and <= 64 } ||
+                !key.StartsWith(row.JiraProjectKey + "-", StringComparison.Ordinal) ||
+                key.Length <= row.JiraProjectKey.Length + 1 ||
+                !key[(row.JiraProjectKey.Length + 1)..].All(char.IsAsciiDigit))
+                return new("unknown", code);
+            return new("succeeded", code, id, key);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or
+            JsonException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
+        { return new("unknown"); }
     }
 
     private const string CreationPropertyKey = "syntrace.execution.attempt.v1";

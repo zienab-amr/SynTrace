@@ -56,6 +56,9 @@ public sealed class MeetingDraftPublisher(
         // drop or guess these assignments. Tags are retained in the reviewed content.
         foreach (var child in initial.Draft.Subtasks.Where(s => s.Assignee is not null))
             blockers.Add(new("subtaskAssigneeResolutionRequired", "subtasks", "ordinal:" + child.Ordinal));
+        if (initial.Draft.Subtasks.Any(s => s.Tag is not null) &&
+            !resolved.SubtaskFields.Any(f => f.Key == "description" && f.CanSet))
+            blockers.Add(new("createFieldNotSettable", "description", "subtask tag"));
 
         var current = await ReadReviewedDraftAsync(meetingId, draftId, input.ExpectedRevision.Value, deadline.Token);
         if (Digest(initial) != Digest(current))
@@ -471,11 +474,195 @@ public sealed class MeetingDraftPublisher(
             row.Id.ToString("D"), [step.State], after);
     }
 
-    // Internal claim primitive; no caller is wired to it while publication is
-    // disabled. MD-04 must add cross-service reservation and actual dispatch fencing.
+    // Both the SQL orchestrator and the provider transport require this gate.
+    // Do not enable before the AI reservation contract, legacy publication
+    // admission policy and real end-to-end validation are in place.
+    internal static bool PublicationDispatchReady() => false;
+
+    internal sealed class PublicationDispatchPermit(MeetingPublication publication,
+        MeetingPublicationStep step, string? parentId, JsonElement body)
+    {
+        private int consumed;
+        internal MeetingPublication Publication { get; } = publication;
+        internal MeetingPublicationStep Step { get; } = step;
+        internal string? ParentId { get; } = parentId;
+        internal JsonElement Body { get; } = body;
+        internal bool TryConsume() => Interlocked.Exchange(ref consumed, 1) == 0;
+    }
+
+    // Deliberately internal: no public route or worker calls this yet. A
+    // committed sending fence is mandatory before entering transport.
+    internal async Task<JiraApiClient.MutationOutcome> DispatchClaimedStepAsync(string meetingId,
+        string draftId, int index, Guid attempt, MeetingPublicationRequest input, CancellationToken ct)
+    {
+        if (!PublicationDispatchReady()) return new("blockedPendingLedger");
+        ValidateRequest(meetingId, draftId, input);
+        if (attempt == Guid.Empty || index is < 0 or > 50 || input.PayloadFingerprint is null)
+            throw new RequestFailureException(400, "Invalid publication attempt.");
+        var original = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
+            ?? throw new RequestFailureException(404, "Meeting publication not found.");
+        await RecheckLedgerScopeAsync(original, ct);
+        MatchRequest(original, input);
+        // This preflight is insufficient as a cross-service lock; the gate
+        // must remain closed until reservation-aware continuation is implemented.
+        var prepared = await PrepareCoreAsync(meetingId, draftId, input with
+        {
+            ParentIssueTypeId = original.ParentIssueTypeId, SubtaskIssueTypeId = original.SubtaskIssueTypeId
+        }, ct);
+        if (!prepared.Response.ReadyForStaging || prepared.PayloadJson != original.PayloadJson)
+            throw new RequestFailureException(409, "Publication needs a current review.");
+
+        MeetingPublication row;
+        MeetingPublicationStep target;
+        string? parentId;
+        JsonElement body;
+        await using (var fenceTx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        {
+            row = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
+                ?? throw new RequestFailureException(404, "Meeting publication not found.");
+            await RecheckLedgerScopeAsync(row, ct);
+            MatchRequest(row, input);
+            if (row.Id != original.Id || row.PayloadJson != prepared.PayloadJson)
+                throw new RequestFailureException(409, "Publication plan changed.");
+            var steps = await ReadStepsAsync(row.Id, ct);
+            var plan = VerifyStoredPlan(row, steps);
+            if (index >= steps.Length || steps[index].State != "claimed" ||
+                steps[index].AttemptId != attempt ||
+                steps.Take(index).Any(s => s.State != "succeeded") ||
+                steps.Skip(index + 1).Any(s => s.State != "pending" || s.AttemptId.HasValue))
+                throw new RequestFailureException(409, "Publication attempt is not eligible to send.");
+            target = steps[index];
+            parentId = index == 0 ? null : steps[0].ResultIssueId;
+            if (index > 0 && (!NumericId(parentId) || string.IsNullOrWhiteSpace(steps[0].ResultIssueKey)))
+                throw new RequestFailureException(409, "A durable parent result is required.");
+            body = BuildCreateBody(row, plan, target, parentId, attempt);
+            var now = DateTime.UtcNow;
+            var changed = await db.Set<MeetingPublicationStep>().Where(s =>
+                s.PublicationId == row.Id && s.StepIndex == index && s.State == "claimed" &&
+                s.AttemptId == attempt && s.StepFingerprint == target.StepFingerprint)
+                .ExecuteUpdateAsync(set => set.SetProperty(s => s.State, "sending")
+                    .SetProperty(s => s.AttemptStartedAtUtc, (DateTime?)now), ct);
+            if (changed != 1) throw new RequestFailureException(409, "Publication attempt changed.");
+            AuditRecovery(row, target, "sending", "MeetingPublication.Dispatch");
+            await db.SaveChangesAsync(ct);
+            await fenceTx.CommitAsync(ct);
+        }
+
+        // Never hold SQL locks across a remote write. A failed outcome save
+        // leaves the durable sending fence intact for later reconciliation.
+        JiraApiClient.MutationOutcome result;
+        try
+        {
+            result = await jira.DispatchMeetingCreationOnceAsync(
+                new PublicationDispatchPermit(row, target, parentId, body), ct);
+        }
+        catch (Exception)
+        {
+            result = new("unknown");
+        }
+        if (result.State == "succeeded" && (!NumericId(result.IssueId) ||
+            result.IssueKey is not { Length: > 0 and <= 64 }))
+            result = new("unknown", result.HttpStatus);
+        if (result.State is not ("succeeded" or "unknown" or "rejected" or "notSent"))
+            result = new("unknown", result.HttpStatus);
+        if (result.State != "succeeded")
+            result = new(result.State, result.HttpStatus);
+        using var outcomeDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await RecordOutcomeAsync(row, target, attempt, result, outcomeDeadline.Token);
+        return result;
+    }
+
+    private static JsonElement BuildCreateBody(MeetingPublication row, StoredPlan plan,
+        MeetingPublicationStep step, string? parentId, Guid attempt)
+    {
+        var draft = plan.Reviewed.Draft;
+        var fields = new Dictionary<string, object>
+        {
+            ["project"] = new { id = row.JiraProjectId },
+            ["issuetype"] = new { id = step.StepIndex == 0 ? row.ParentIssueTypeId : row.SubtaskIssueTypeId }
+        };
+        if (step.StepIndex == 0)
+        {
+            fields["summary"] = draft.Title;
+            fields["labels"] = new[] { "from-meeting", draft.Label, step.CorrelationMarker };
+            var paragraphs = new List<object>();
+            if (!string.IsNullOrEmpty(draft.Description))
+                foreach (var line in draft.Description.Split('\n'))
+                    paragraphs.Add(Paragraph(line));
+            if (draft.Acceptance.Length > 0)
+            {
+                paragraphs.Add(new { type = "heading", attrs = new { level = 3 },
+                    content = new[] { new { type = "text", text = "Acceptance criteria" } } });
+                paragraphs.Add(new { type = "bulletList", content = draft.Acceptance.Select(a =>
+                    new { type = "listItem", content = new[] { Paragraph(a) } }).ToArray() });
+            }
+            if (paragraphs.Count == 0) paragraphs.Add(Paragraph("From an approved meeting."));
+            fields["description"] = new { type = "doc", version = 1, content = paragraphs };
+        }
+        else
+        {
+            var child = draft.Subtasks[step.StepIndex - 1];
+            if (!NumericId(parentId) || child.Assignee is not null)
+                throw new RequestFailureException(409, "Subtask parent or assignee needs review.");
+            fields["summary"] = child.Title;
+            fields["parent"] = new { id = parentId };
+            fields["labels"] = new[] { "from-meeting", step.CorrelationMarker };
+            if (child.Tag is not null)
+            {
+                if (!plan.SubtaskFields.Any(f => f.Key == "description" && f.CanSet))
+                    throw new RequestFailureException(409, "Subtask tag cannot be retained in Jira.");
+                fields["description"] = new { type = "doc", version = 1,
+                    content = new[] { Paragraph("Tag: " + child.Tag) } };
+            }
+        }
+        return JsonSerializer.SerializeToElement(new
+        {
+            fields,
+            properties = new[] { new { key = JiraApiClient.MeetingCreationPropertyKey,
+                value = new { version = 1, marker = step.CorrelationMarker,
+                    stepFingerprint = step.StepFingerprint, attemptId = attempt.ToString("D") } } }
+        }, Json);
+    }
+
+    private static object Paragraph(string text)
+    {
+        var content = text.Length == 0 ? Array.Empty<object>() :
+            new object[] { new { type = "text", text } };
+        return new { type = "paragraph", content };
+    }
+
+    private async Task RecordOutcomeAsync(MeetingPublication row, MeetingPublicationStep step,
+        Guid attempt, JiraApiClient.MutationOutcome result, CancellationToken ct)
+    {
+        // Recording a historical remote effect must not depend on a permission
+        // that may have been revoked after the network request was sent.
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var now = DateTime.UtcNow;
+        var changed = await db.Set<MeetingPublicationStep>().Where(s =>
+            s.PublicationId == row.Id && s.StepIndex == step.StepIndex && s.State == "sending" &&
+            s.AttemptId == attempt && s.StepFingerprint == step.StepFingerprint)
+            .ExecuteUpdateAsync(set => set.SetProperty(s => s.State, result.State)
+                .SetProperty(s => s.HttpStatus, result.HttpStatus)
+                .SetProperty(s => s.ResultIssueId, result.IssueId)
+                .SetProperty(s => s.ResultIssueKey, result.IssueKey)
+                .SetProperty(s => s.CompletedAtUtc, (DateTime?)now), ct);
+        if (changed != 1)
+            throw new RequestFailureException(409, "Publication outcome requires reconciliation.");
+        AuthorizationAudit.StageDelta(db, row.CompanyId, row.EmployeeId, "MeetingPublication.RecordOutcome",
+            "MeetingPublication", row.Id.ToString("D"), ["sending"],
+            [result.State, "step:" + step.StepIndex, "attempt:" + attempt.ToString("D"),
+                "revision:" + row.ApprovedRevision]);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
+    // Internal claim primitive; the gate prevents premature consumption of
+    // attempts before reservation-aware dispatch is available.
     internal async Task<Guid> ClaimStepAsync(string meetingId, string draftId, int index,
         MeetingPublicationRequest input, CancellationToken ct)
     {
+        if (!PublicationDispatchReady())
+            throw new RequestFailureException(503, "Meeting publication dispatch is disabled.");
         ValidateRequest(meetingId, draftId, input);
         var prepared = await PrepareCoreAsync(meetingId, draftId, input, ct);
         if (!prepared.Response.ReadyForStaging || prepared.Response.PayloadFingerprint != input.PayloadFingerprint)
