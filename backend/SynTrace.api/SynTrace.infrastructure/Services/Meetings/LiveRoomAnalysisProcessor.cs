@@ -105,7 +105,7 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
         {
             if (!await AuthorizedAsync(room, ct))
             {
-                await FailClaimAsync(room, session, "Live analysis permission changed.", false, ct);
+                await FailClaimAsync(room, session, operationId, "Live analysis permission changed.", false, ct);
                 return;
             }
             uncertain = true;
@@ -124,7 +124,7 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
 
             if (!await AuthorizedAsync(room, ct))
             {
-                await FailClaimAsync(room, session, "Live analysis permission changed.", false, ct);
+                await FailClaimAsync(room, session, operationId, "Live analysis permission changed.", false, ct);
                 return;
             }
             await MeetingOperationProtocol.AdvanceAsync(db, room, session, operationId, ct);
@@ -143,7 +143,7 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
 
             await db.MeetingRooms.IgnoreQueryFilters()
                 .Where(x => x.CompanyId == room.CompanyId && x.Id == room.Id &&
-                    x.AiSessionId == session && x.AiAnalysisInFlight && x.AiAnalyzedSequence == room.AiAnalyzedSequence)
+                    x.AiSessionId == session && x.AiAnalysisInFlight && x.AiOperationId == operationId && x.AiAnalyzedSequence == room.AiAnalyzedSequence)
                 .ExecuteUpdateAsync(u => u.SetProperty(x => x.AiAnalyzedSequence, through)
                     .SetProperty(x => x.AiAnalysisInFlight, false)
                     .SetProperty(x => x.AiOperationId, (Guid?)null)
@@ -157,7 +157,7 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
         {
             // Timeout may mean AI is still running. Do not send a competing
             // request until the attempt is explicitly reconciled.
-            await FailClaimAsync(room, session, "Live analysis needs reconciliation.", uncertain, ct);
+            await FailClaimAsync(room, session, operationId, "Live analysis needs reconciliation.", uncertain, ct);
         }
         // On process shutdown the durable in-flight marker intentionally
         // remains; a restart cannot overlap an unconfirmed AI request.
@@ -177,9 +177,9 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
             .ExecuteUpdateAsync(u => u.SetProperty(x => x.AiAnalysisError, reason)
                 .SetProperty(x => x.ProcessingStatus, MeetingProcessingStatus.Failed), ct);
 
-    private Task<int> FailClaimAsync(MeetingRoom room, string session, string reason, bool uncertain, CancellationToken ct) =>
+    private Task<int> FailClaimAsync(MeetingRoom room, string session, Guid? operationId, string reason, bool uncertain, CancellationToken ct) =>
         db.MeetingRooms.IgnoreQueryFilters().Where(x => x.Id == room.Id && x.CompanyId == room.CompanyId &&
-            x.AiSessionId == session && x.AiAnalysisInFlight)
+            x.AiSessionId == session && x.AiAnalysisInFlight && x.AiOperationId == operationId)
             .ExecuteUpdateAsync(u => u.SetProperty(x => x.AiAnalysisInFlight, uncertain)
                 .SetProperty(x => x.AiOperationId, x => uncertain ? x.AiOperationId : null)
                 .SetProperty(x => x.AiOperationKind, x => uncertain ? x.AiOperationKind : null)

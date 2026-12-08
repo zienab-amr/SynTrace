@@ -40,7 +40,7 @@ public sealed class MeetingOperationRecovery(SynTraceDbContext db, LiveRoomCopil
             !Guid.TryParseExact(session[5..], "N", out _) ||
             room.AiOperationStage is not ("start" or "apply") ||
             room.AiOperationKind is not ("automatic" or "ask" or "dismiss" or "wrap-up" or "end") ||
-            room.AiOperationThroughSequence is not long through || through < 0) return;
+            room.AiOperationThroughSequence is not long through || through < 0 || through >= room.NextTranscriptSequence) return;
         var stale = DateTime.UtcNow.AddMinutes(-7);
         var poll = DateTime.UtcNow.AddSeconds(-30);
         var query = db.MeetingRooms.IgnoreQueryFilters().Where(x => x.Id == room.Id && x.CompanyId == room.CompanyId &&
@@ -138,7 +138,7 @@ public sealed class MeetingOperationRecovery(SynTraceDbContext db, LiveRoomCopil
             : !applied ? "Previous AI session initialization recovered; retry action if needed."
             : room.AiOperationKind == "ask" ? "Previous question completed; refresh copilot." : null;
         return query.ExecuteUpdateAsync(u => u.SetProperty(x => x.AiAnalysisInFlight, false)
-            .SetProperty(x => x.AiRecoveredOperationId, succeeded && applied ? room.AiOperationId : null)
+            .SetProperty(x => x.AiRecoveredOperationId, x => succeeded && applied && room.AiOperationKind == "ask" ? room.AiOperationId : x.AiRecoveredOperationId)
             .SetProperty(x => x.AiOperationId, (Guid?)null)
             .SetProperty(x => x.AiOperationKind, (string?)null)
             .SetProperty(x => x.AiOperationStage, (string?)null)

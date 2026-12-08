@@ -98,6 +98,11 @@ public sealed class MeetingRoomsController(IMeetingRoomService rooms) : Controll
     public Task<MeetingCopilotState> Copilot(Guid id, [FromServices] IMeetingCopilotService copilot, CancellationToken ct) =>
         copilot.GetAsync(id, ct);
 
+    [HttpGet("{id:guid}/copilot/recovered-answer/{operationId:guid}")]
+    public Task<MeetingRecoveredAnswer> RecoveredAnswer(Guid id, Guid operationId,
+        [FromServices] IMeetingCopilotService copilot, CancellationToken ct) =>
+        copilot.ReadRecoveredAnswerAsync(id, operationId, ct);
+
     [HttpPost("{id:guid}/copilot/ask")]
     [RequestSizeLimit(4096)]
     public Task<MeetingCopilotActionResponse> AskCopilot(Guid id, MeetingCopilotQuestion request,

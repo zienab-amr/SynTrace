@@ -62,7 +62,7 @@ public sealed class MeetingRoomNotifier(MeetingRoomSubscriptions subscriptions, 
                     }
                     var version = string.Join("|", room.Status, room.ProcessingStatus, room.NextTranscriptSequence,
                         room.AiAnalyzedSequence, room.AiAnalysisInFlight, room.AiLastAttemptAtUtc?.Ticks,
-                        room.AiAnalysisError, room.CaptureSealedAtUtc?.Ticks, room.CaptureIncomplete, room.AnalysisSourceId);
+                        room.AiAnalysisError, room.CaptureSealedAtUtc?.Ticks, room.CaptureIncomplete, room.AnalysisSourceId, room.AiRecoveredOperationId);
                     if (version == watch.LastVersion || !subscriptions.IsCurrent(watch)) continue;
                     // Invalidation only: do not place transcript or suggestions
                     // in SignalR messages, room groups, or provider data channels.

@@ -40,7 +40,28 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
                 throw new RequestFailureException(409, "Meeting analysis changed. Reload.");
         }
         return new(id, room.Status.ToString(), room.ProcessingStatus.ToString(), room.AiAnalysisInFlight,
-            room.NextTranscriptSequence - 1, room.AiAnalyzedSequence, room.AiAnalysisError, suggestions);
+            room.NextTranscriptSequence - 1, room.AiAnalyzedSequence, room.AiAnalysisError, suggestions, room.AiRecoveredOperationId);
+    }
+
+    public async Task<MeetingRecoveredAnswer> ReadRecoveredAnswerAsync(Guid id, Guid operationId, CancellationToken ct)
+    {
+        var room = await RequireAsync(id, ct);
+        if (operationId == Guid.Empty || room.AiRecoveredOperationId != operationId || room.AiSessionId is not string session)
+            throw new RequestFailureException(404, "Recovered answer is unavailable.");
+        var key = MeetingOperationProtocol.Key(operationId, "apply")!;
+        using var response = await SendAsync(HttpMethod.Get, SessionPath(session) + "/operations/" + key + Query(room), null, ct);
+        var root = response.RootElement;
+        if (!Match(root, "operationId", key) || !Match(root, "sessionId", session) ||
+            !Match(root, "companyId", room.CompanyId) || !Match(root, "projectKey", room.ProjectId) ||
+            !Match(root, "action", "assist") || !Match(root, "status", "completed") ||
+            !root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object)
+            throw new RequestFailureException(503, "Recovered answer is unavailable.");
+        var current = await RequireAsync(id, ct);
+        if (current.AiSessionId != session || current.AiRecoveredOperationId != operationId)
+            throw new RequestFailureException(409, "Recovered answer changed. Reload.");
+        JsonElement? answer = result.TryGetProperty("answer", out var value) && value.ValueKind != JsonValueKind.Null
+            ? value.Clone() : null;
+        return new(operationId, answer);
     }
 
     public Task<MeetingCopilotActionResponse> AskAsync(Guid id, MeetingCopilotQuestion request, CancellationToken ct)
@@ -169,21 +190,21 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
         }
         catch
         {
-            await ReleaseAsync(room, session, remoteMutationStarted && !acknowledged, CancellationToken.None);
+            await ReleaseAsync(room, session, operationId, remoteMutationStarted && !acknowledged, CancellationToken.None);
             throw;
         }
-        await ReleaseAsync(room, session, false, CancellationToken.None);
+        await ReleaseAsync(room, session, operationId, false, CancellationToken.None);
         // A permission change while the model was running must not disclose content.
         await RequireAsync(id, ct);
         return output;
     }
 
-    private async Task ReleaseAsync(MeetingRoom room, string session, bool uncertain, CancellationToken ct)
+    private async Task ReleaseAsync(MeetingRoom room, string session, Guid? operationId, bool uncertain, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var query = db.MeetingRooms.IgnoreQueryFilters().Where(x => x.Id == room.Id &&
-            x.CompanyId == room.CompanyId && x.AiSessionId == session && x.AiAnalysisInFlight);
+            x.CompanyId == room.CompanyId && x.AiSessionId == session && x.AiAnalysisInFlight && x.AiOperationId == operationId);
         if (uncertain)
             await query.ExecuteUpdateAsync(u => u.SetProperty(x => x.ProcessingStatus, MeetingProcessingStatus.Failed)
                 .SetProperty(x => x.AiAnalysisError, "Live analysis needs reconciliation."), timeout.Token);
