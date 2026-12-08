@@ -13,7 +13,7 @@ regexes = ['''^\s*private const string CreationPropertyKey = "syntrace\.executio
 
 [[allowlists]]
 description = "Existing public Android Firebase client key"
-targetRules = ["gcp-api-key"]
+targetRules = ["gcp-api-key", "generic-api-key"]
 condition = "AND"
 paths = ['''(?:^|/)mobile/android/app/google-services\.json$''']
 regexTarget = "line"
@@ -21,7 +21,7 @@ regexes = ['''^\s*"current_key"\s*:\s*"AIzaS[y]DE6fc0MZ1wIywk6G38lcdtmahoA4Xiok0
 
 [[allowlists]]
 description = "Existing public Flutter Firebase client keys"
-targetRules = ["gcp-api-key"]
+targetRules = ["gcp-api-key", "generic-api-key"]
 condition = "AND"
 paths = ['''(?:^|/)mobile/lib/firebase_options\.dart$''']
 regexTarget = "line"
