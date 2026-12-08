@@ -15,7 +15,7 @@ public sealed class PushDevicesController(PushDeviceService devices, IConfigurat
 {
     [HttpGet("status")]
     [HasPermission(PermissionKeys.Notifications.Read)]
-    public IActionResult Status() => Ok(new { enabled = FcmPushSender.IsConfigured(config) });
+    public IActionResult Status() => Ok(new { enabled = FcmPushSender.HasUsableCredential(config) });
 
     [HttpPost]
     [HasPermission(PermissionKeys.Notifications.Read)]

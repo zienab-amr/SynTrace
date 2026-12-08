@@ -31,7 +31,7 @@ public sealed class PushDeviceService(SynTraceDbContext db, ICurrentTenant tenan
             request.Token.Any(char.IsWhiteSpace) || request.Token.Any(char.IsControl) ||
             request.RefreshToken.Length is < 64 or > 128 || request.RefreshToken.Contains(':'))
             throw new RequestFailureException(400, "Invalid push registration.");
-        if (!FcmPushSender.IsConfigured(config))
+        if (!FcmPushSender.HasUsableCredential(config))
             throw new RequestFailureException(503, "Mobile push delivery is not configured.");
         var company = tenant.CompanyId;
         var actor = employee.EmployeeId;

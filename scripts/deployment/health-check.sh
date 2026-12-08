@@ -88,6 +88,12 @@ for CONTAINER in "${CONTAINERS[@]}"; do
 done
 
 if [[ "$MODE" == "final" ]]; then
+    if ! curl -fsS --max-time 5 "http://127.0.0.1:8081/health/push" >/dev/null 2>&1; then
+        echo "WARN: Push configuration is unavailable; core deployment checks continue."
+    else
+        echo "PASS: Push configuration (disabled or valid local credentials)"
+    fi
+
     echo "Checking internal API isolation at the public gateway..."
     for PATH_SUFFIX in \
         '/api/internal/meetings/active' \
