@@ -86,7 +86,8 @@ public sealed class MeetingOperationRecovery(SynTraceDbContext db, LiveRoomCopil
 
         if (room.AiOperationStage == "start")
         {
-            if (!Match(result, "sessionId", session) || !Match(result, "projectKey", room.ProjectId)) return;
+            if (!Match(result, "sessionId", session) || !Match(result, "projectKey", room.ProjectId) ||
+                !MeetingTranscriptProtocol.MatchesMode(room, result)) return;
             if (room.AiOperationKind == "end" && Match(result, "status", "ended"))
             {
                 if (!TrySource(result, room, out var existingSource)) return;
@@ -103,9 +104,8 @@ public sealed class MeetingOperationRecovery(SynTraceDbContext db, LiveRoomCopil
             return;
         }
         if (!result.TryGetProperty("suggestions", out var suggestions) || suggestions.ValueKind != JsonValueKind.Array) return;
-        if (room.AiOperationKind == "automatic" &&
-            (!result.TryGetProperty("linesSeen", out var seen) || !seen.TryGetInt64(out var lines) ||
-             lines < Math.Max(0, through - 1) || lines > through)) return;
+        if (room.UseIncrementalAiTranscript && !MeetingTranscriptProtocol.ExactSequence(result, "processedThroughSequence", through)) return;
+        if (room.AiOperationKind == "automatic" && !MeetingTranscriptProtocol.AcknowledgesAnalysis(room, result, through)) return;
         await ReleaseAsync(query, room, true, true, null, ct);
     }
 
@@ -120,7 +120,8 @@ public sealed class MeetingOperationRecovery(SynTraceDbContext db, LiveRoomCopil
     private static bool TrySource(JsonElement result, MeetingRoom room, out string? source)
     {
         source = null;
-        if (!Match(result, "sessionId", room.AiSessionId!) || !Match(result, "status", "ended")) return false;
+        if (!Match(result, "sessionId", room.AiSessionId!) || !Match(result, "status", "ended") ||
+            (room.UseIncrementalAiTranscript && !MeetingTranscriptProtocol.ExactSequence(result, "transcriptThroughSequence", room.NextTranscriptSequence - 1))) return false;
         if (result.TryGetProperty("sourceId", out var value) && value.ValueKind == JsonValueKind.String)
             source = value.GetString();
         return room.NextTranscriptSequence > 1 ? source == "live-" + room.AiSessionId : source is null;

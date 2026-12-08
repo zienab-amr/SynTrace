@@ -1,5 +1,7 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using SynTrace.Infrastructure.Options;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Meetings;
 using SynTrace.Application.Exceptions;
@@ -17,7 +19,8 @@ public sealed class MeetingRoomService(
     IMeetingPermissionService permissions,
     ProjectIntegrationAccess projects,
     ILiveKitRoomClient media,
-    ILiveKitTokenIssuer tokens) : IMeetingRoomService
+    ILiveKitTokenIssuer tokens,
+    IOptions<AiServiceOptions> aiOptions) : IMeetingRoomService
 {
     public async Task<MeetingRoomResponse> CreateAsync(CreateMeetingRoomRequest request, CancellationToken ct)
     {
@@ -53,6 +56,8 @@ public sealed class MeetingRoomService(
             ProjectId = projectId,
             HostEmployeeId = employee.EmployeeId,
             Title = title,
+            UseIncrementalAiTranscript = aiOptions.Value.EnableMeetingContract &&
+                aiOptions.Value.EnableMeetingOperationRecovery && aiOptions.Value.EnableIncrementalMeetingTranscript,
             MediaRoomName = $"syntrace-{Guid.NewGuid():N}"
         };
         db.MeetingRooms.Add(room);

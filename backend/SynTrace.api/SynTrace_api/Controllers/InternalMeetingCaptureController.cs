@@ -54,6 +54,16 @@ public sealed class InternalMeetingCaptureController(IMeetingTranscriptService t
         return transcripts.CompleteCaptureAsync(id, request, ct);
     }
 
+    [HttpGet("{id:guid}/analysis/transcript")]
+    public Task<MeetingAnalysisTranscriptPage> AnalysisTranscript(Guid id, [FromQuery] string sessionId,
+        [FromQuery] long after, [FromHeader(Name = "X-Meeting-Operation-Id")] string operationId,
+        [FromServices] SynTrace.Infrastructure.Services.Meetings.MeetingAnalysisTranscriptReader reader,
+        CancellationToken ct, [FromQuery] int take = 16)
+    {
+        AuthorizeWorker();
+        return reader.ReadAsync(id, sessionId, operationId, after, take, ct);
+    }
+
     private void AuthorizeWorker()
     {
         var expected = options.Value.ApiKey;

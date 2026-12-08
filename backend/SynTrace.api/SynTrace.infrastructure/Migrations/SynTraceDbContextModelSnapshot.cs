@@ -2746,6 +2746,8 @@ namespace SynTrace.Infrastructure.Migrations
                 b.Property<DateTime?>("AiOperationCheckedAtUtc").HasColumnType("datetime2");
                 b.Property<Guid?>("AiRecoveredOperationId").HasColumnType("uniqueidentifier");
 
+                b.Property<bool>("UseIncrementalAiTranscript").HasColumnType("bit");
+
                 b.HasKey("Id");
                 b.HasAlternateKey("CompanyId", "Id");
                 b.HasIndex("ProjectId");

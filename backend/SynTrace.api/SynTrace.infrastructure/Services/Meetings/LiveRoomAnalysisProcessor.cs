@@ -30,6 +30,7 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
         var cutoff = DateTime.UtcNow.AddSeconds(-8);
         return await db.MeetingRooms.IgnoreQueryFilters().AsNoTracking()
             .Where(x => x.Status == MeetingRoomStatus.Active && !x.AiAnalysisInFlight &&
+                (!x.UseIncrementalAiTranscript || options.Value.EnableMeetingOperationRecovery) &&
                 x.ProcessingStatus != MeetingProcessingStatus.Failed &&
                 x.NextTranscriptSequence > x.AiAnalyzedSequence + 1 &&
                 (x.AiLastAttemptAtUtc == null || x.AiLastAttemptAtUtc <= cutoff))
@@ -42,37 +43,43 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
         var room = await db.MeetingRooms.IgnoreQueryFilters().AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == id, ct);
         if (room is null || room.Status != MeetingRoomStatus.Active || room.AiAnalysisInFlight ||
-            room.ProcessingStatus == MeetingProcessingStatus.Failed || !await AuthorizedAsync(room, ct))
+            room.ProcessingStatus == MeetingProcessingStatus.Failed ||
+            (room.UseIncrementalAiTranscript && !options.Value.EnableMeetingOperationRecovery) || !await AuthorizedAsync(room, ct))
             return;
 
         // Always render the same persisted prefix: one final segment per
         // line. Advance a bounded number of new lines so the existing agent
         // cannot silently discard a large backlog via its 6000-char window.
-        var rows = await (from s in db.MeetingTranscriptSegments.IgnoreQueryFilters().AsNoTracking()
-                          join p in db.MeetingParticipants.IgnoreQueryFilters().AsNoTracking()
-                            on s.ParticipantId equals p.Id
-                          where s.CompanyId == room.CompanyId && s.MeetingRoomId == room.Id &&
-                              p.CompanyId == room.CompanyId && p.MeetingRoomId == room.Id
-                          orderby s.SequenceNumber
-                          select new { s.SequenceNumber, s.Text, p.DisplayName })
-            .Take(MaxRows + 1).ToListAsync(ct);
-
         var text = new StringBuilder();
         var through = 0L;
-        var fresh = 0;
-        foreach (var row in rows)
+        if (room.UseIncrementalAiTranscript)
+            through = Math.Min(room.NextTranscriptSequence - 1, room.AiAnalyzedSequence + 25);
+        else
         {
-            if (row.SequenceNumber != through + 1) break;
-            var line = $"{OneLine(row.DisplayName)}: {OneLine(row.Text)}";
-            var extra = line.Length + (text.Length == 0 ? 0 : 1);
-            if (row.SequenceNumber > room.AiAnalyzedSequence &&
-                (fresh + extra > NewTextBudget || text.Length + extra > MaxTranscript || through >= MaxRows))
-                break;
-            if (text.Length + extra > MaxTranscript || through >= MaxRows) break;
-            if (row.SequenceNumber > room.AiAnalyzedSequence) fresh += extra;
-            if (text.Length != 0) text.Append('\n');
-            text.Append(line);
-            through = row.SequenceNumber;
+            var rows = await (from s in db.MeetingTranscriptSegments.IgnoreQueryFilters().AsNoTracking()
+                              join p in db.MeetingParticipants.IgnoreQueryFilters().AsNoTracking()
+                                on s.ParticipantId equals p.Id
+                              where s.CompanyId == room.CompanyId && s.MeetingRoomId == room.Id &&
+                                  p.CompanyId == room.CompanyId && p.MeetingRoomId == room.Id
+                              orderby s.SequenceNumber
+                              select new { s.SequenceNumber, s.Text, p.DisplayName })
+                .Take(MaxRows + 1).ToListAsync(ct);
+
+            var fresh = 0;
+            foreach (var row in rows)
+            {
+                if (row.SequenceNumber != through + 1) break;
+                var line = $"{OneLine(row.DisplayName)}: {OneLine(row.Text)}";
+                var extra = line.Length + (text.Length == 0 ? 0 : 1);
+                if (row.SequenceNumber > room.AiAnalyzedSequence &&
+                    (fresh + extra > NewTextBudget || text.Length + extra > MaxTranscript || through >= MaxRows))
+                    break;
+                if (text.Length + extra > MaxTranscript || through >= MaxRows) break;
+                if (row.SequenceNumber > room.AiAnalyzedSequence) fresh += extra;
+                if (text.Length != 0) text.Append('\n');
+                text.Append(line);
+                through = row.SequenceNumber;
+            }
         }
         if (through <= room.AiAnalyzedSequence)
         {
@@ -112,14 +119,12 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
             var path = "/live-sessions/" + session;
             var project = room.ProjectId;
             var allowed = new[] { project };
-            using var started = await SendAsync(HttpMethod.Put, path, new
-            {
-                companyId = room.CompanyId, allowedProjects = allowed, projectKey = project,
-                title = room.Title, startedBy = room.HostEmployeeId
-            }, ct, MeetingOperationProtocol.Key(operationId, "start"));
+            using var started = await SendAsync(HttpMethod.Put, path, MeetingTranscriptProtocol.StartPayload(room),
+                ct, MeetingOperationProtocol.Key(operationId, "start"));
             if (!Match(started.RootElement, "sessionId", session) ||
                 !Match(started.RootElement, "projectKey", project, StringComparison.OrdinalIgnoreCase) ||
-                !Match(started.RootElement, "status", "live"))
+                !Match(started.RootElement, "status", "live") ||
+                !MeetingTranscriptProtocol.MatchesMode(room, started.RootElement))
                 throw new InvalidOperationException("Invalid live session response.");
 
             if (!await AuthorizedAsync(room, ct))
@@ -128,16 +133,18 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
                 return;
             }
             await MeetingOperationProtocol.AdvanceAsync(db, room, session, operationId, ct);
-            using var result = await SendAsync(HttpMethod.Post, path + "/assist", new
-            {
-                companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString(),
-                dismiss = Array.Empty<string>()
-            }, ct, MeetingOperationProtocol.Key(operationId, "apply"));
+            using var result = await SendAsync(HttpMethod.Post, path + "/assist",
+                room.UseIncrementalAiTranscript
+                    ? (object)new { companyId = room.CompanyId, allowedProjects = allowed,
+                        transcriptRef = MeetingTranscriptProtocol.Reference(room, room.AiAnalyzedSequence, through),
+                        dismiss = Array.Empty<string>() }
+                    : new { companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString(),
+                        dismiss = Array.Empty<string>() },
+                ct, MeetingOperationProtocol.Key(operationId, "apply"));
             var root = result.RootElement;
             // No trailing newline: the existing agent counts the last line
             // as provisional. It will see it again when a new segment arrives.
-            if (!root.TryGetProperty("linesSeen", out var seen) || !seen.TryGetInt64(out var lines) ||
-                lines < Math.Max(0, through - 1) || lines > through ||
+            if (!MeetingTranscriptProtocol.AcknowledgesAnalysis(room, root, through) ||
                 !root.TryGetProperty("suggestions", out var suggestions) || suggestions.ValueKind != JsonValueKind.Array)
                 throw new InvalidOperationException("Invalid live analysis acknowledgement.");
 

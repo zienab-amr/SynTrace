@@ -89,6 +89,8 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
     {
         EnsureConfigured();
         var room = await RequireAsync(id, ct);
+        if (room.UseIncrementalAiTranscript && !options.Value.EnableMeetingOperationRecovery)
+            throw new RequestFailureException(503, "Incremental meeting operation recovery is unavailable.");
         if (room.Status != MeetingRoomStatus.Active)
             throw new RequestFailureException(409, "Meeting is not active.");
         if (room.AiAnalysisInFlight || room.ProcessingStatus == MeetingProcessingStatus.Failed)
@@ -101,27 +103,30 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             throw new RequestFailureException(404, "Suggestion is unavailable.");
 
         // Exact same frozen, one-line-per-segment prefix as the automatic worker.
-        var rows = await (from s in db.MeetingTranscriptSegments.AsNoTracking()
-                          join p in db.MeetingParticipants.AsNoTracking() on s.ParticipantId equals p.Id
-                          where s.CompanyId == room.CompanyId && s.MeetingRoomId == id &&
-                              s.SequenceNumber <= room.AiAnalyzedSequence &&
-                              p.CompanyId == room.CompanyId && p.MeetingRoomId == id
-                          orderby s.SequenceNumber
-                          select new { s.SequenceNumber, s.Text, p.DisplayName }).Take(20001).ToListAsync(ct);
         var text = new StringBuilder();
-        long count = 0;
-        foreach (var row in rows)
+        if (!room.UseIncrementalAiTranscript)
         {
-            if (row.SequenceNumber != ++count || count > 20000)
+            var rows = await (from s in db.MeetingTranscriptSegments.AsNoTracking()
+                              join p in db.MeetingParticipants.AsNoTracking() on s.ParticipantId equals p.Id
+                              where s.CompanyId == room.CompanyId && s.MeetingRoomId == id &&
+                                  s.SequenceNumber <= room.AiAnalyzedSequence &&
+                                  p.CompanyId == room.CompanyId && p.MeetingRoomId == id
+                              orderby s.SequenceNumber
+                              select new { s.SequenceNumber, s.Text, p.DisplayName }).Take(20001).ToListAsync(ct);
+            long count = 0;
+            foreach (var row in rows)
+            {
+                if (row.SequenceNumber != ++count || count > 20000)
+                    throw new RequestFailureException(409, "Transcript is not available.");
+                if (text.Length != 0) text.Append('\n');
+                text.Append(OneLine(row.DisplayName)).Append(": ").Append(OneLine(row.Text));
+                if (text.Length > 400000)
+                    throw new RequestFailureException(409, "Transcript exceeds the current analysis limit.");
+            }
+            if (count != room.AiAnalyzedSequence)
                 throw new RequestFailureException(409, "Transcript is not available.");
-            if (text.Length != 0) text.Append('\n');
-            text.Append(OneLine(row.DisplayName)).Append(": ").Append(OneLine(row.Text));
-            if (text.Length > 400000)
-                throw new RequestFailureException(409, "Transcript exceeds the current analysis limit.");
-        }
-        if (count != room.AiAnalyzedSequence)
-            throw new RequestFailureException(409, "Transcript is not available.");
 
+        }
         var session = room.AiSessionId ?? $"room-{Guid.NewGuid():N}";
         Guid? operationId = options.Value.EnableMeetingOperationRecovery ? Guid.NewGuid() : null;
         var claimed = await db.MeetingRooms.Where(x => x.CompanyId == room.CompanyId && x.Id == id &&
@@ -153,13 +158,10 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             var path = SessionPath(session);
             var allowed = new[] { room.ProjectId };
             remoteMutationStarted = true;
-            using var started = await SendAsync(HttpMethod.Put, path, new
-            {
-                companyId = room.CompanyId, allowedProjects = allowed, projectKey = room.ProjectId,
-                title = room.Title, startedBy = room.HostEmployeeId
-            }, ct, MeetingOperationProtocol.Key(operationId, "start"));
+            using var started = await SendAsync(HttpMethod.Put, path, MeetingTranscriptProtocol.StartPayload(room),
+                ct, MeetingOperationProtocol.Key(operationId, "start"));
             ValidateView(started.RootElement, room, session);
-            if (!Match(started.RootElement, "status", "live"))
+            if (!Match(started.RootElement, "status", "live") || !MeetingTranscriptProtocol.MatchesMode(room, started.RootElement))
                 throw new RequestFailureException(409, "Meeting AI session has ended.");
             if (dismiss is not null && !Suggestions(started.RootElement).EnumerateArray()
                 .Any(x => Match(x, "id", dismiss)))
@@ -175,13 +177,25 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             }
 
             await MeetingOperationProtocol.AdvanceAsync(db, room, session, operationId, ct);
-            using var result = action == "wrap-up"
-                ? await SendAsync(HttpMethod.Post, path + "/wrap-up", new
-                    { companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString() }, ct, MeetingOperationProtocol.Key(operationId, "apply"))
-                : await SendAsync(HttpMethod.Post, path + "/assist", new
-                    { companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString(),
-                        question, dismiss = dismiss is null ? Array.Empty<string>() : new[] { dismiss } }, ct, MeetingOperationProtocol.Key(operationId, "apply"));
+            var suffix = action == "wrap-up" ? "/wrap-up" : "/assist";
+            object payload;
+            if (room.UseIncrementalAiTranscript)
+            {
+                var reference = MeetingTranscriptProtocol.Reference(room, 0, room.AiAnalyzedSequence);
+                payload = action == "wrap-up"
+                    ? (object)new { companyId = room.CompanyId, allowedProjects = allowed, transcriptRef = reference }
+                    : new { companyId = room.CompanyId, allowedProjects = allowed, transcriptRef = reference,
+                        question, dismiss = dismiss is null ? Array.Empty<string>() : new[] { dismiss } };
+            }
+            else
+                payload = action == "wrap-up"
+                    ? (object)new { companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString() }
+                    : new { companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString(),
+                        question, dismiss = dismiss is null ? Array.Empty<string>() : new[] { dismiss } };
+            using var result = await SendAsync(HttpMethod.Post, path + suffix, payload, ct, MeetingOperationProtocol.Key(operationId, "apply"));
             var root = result.RootElement;
+            if (room.UseIncrementalAiTranscript && !MeetingTranscriptProtocol.ExactSequence(root, "processedThroughSequence", room.AiAnalyzedSequence))
+                throw new RequestFailureException(503, "Invalid transcript acknowledgement.");
             var suggestions = Suggestions(root);
             JsonElement? answer = root.TryGetProperty("answer", out var value) && value.ValueKind != JsonValueKind.Null
                 ? value.Clone() : null;

@@ -114,37 +114,40 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
             await MarkUnstartedAsync(room, "Final meeting analysis is not authorized.", ct);
             return;
         }
-        if (!Configured()) return;
+        if (!Configured() || (room.UseIncrementalAiTranscript && !options.Value.EnableMeetingOperationRecovery)) return;
 
-        var rows = await (from s in db.MeetingTranscriptSegments.IgnoreQueryFilters().AsNoTracking()
-                          join p in db.MeetingParticipants.IgnoreQueryFilters().AsNoTracking() on s.ParticipantId equals p.Id
-                          where s.CompanyId == room.CompanyId && s.MeetingRoomId == id &&
-                              p.CompanyId == room.CompanyId && p.MeetingRoomId == id
-                          orderby s.SequenceNumber
-                          select new { s.SequenceNumber, s.Text, p.DisplayName }).Take(20001).ToListAsync(ct);
         var text = new StringBuilder();
-        long count = 0;
-        foreach (var row in rows)
+        if (!room.UseIncrementalAiTranscript)
         {
-            if (row.SequenceNumber != ++count || count > 20000)
+            var rows = await (from s in db.MeetingTranscriptSegments.IgnoreQueryFilters().AsNoTracking()
+                              join p in db.MeetingParticipants.IgnoreQueryFilters().AsNoTracking() on s.ParticipantId equals p.Id
+                              where s.CompanyId == room.CompanyId && s.MeetingRoomId == id &&
+                                  p.CompanyId == room.CompanyId && p.MeetingRoomId == id
+                              orderby s.SequenceNumber
+                              select new { s.SequenceNumber, s.Text, p.DisplayName }).Take(20001).ToListAsync(ct);
+            long count = 0;
+            foreach (var row in rows)
             {
-                await MarkUnstartedAsync(room, "Final transcript has a sequence gap or exceeds the analysis limit.", ct);
+                if (row.SequenceNumber != ++count || count > 20000)
+                {
+                    await MarkUnstartedAsync(room, "Final transcript has a sequence gap or exceeds the analysis limit.", ct);
+                    return;
+                }
+                if (text.Length != 0) text.Append('\n');
+                text.Append(OneLine(row.DisplayName)).Append(": ").Append(OneLine(row.Text));
+                if (text.Length > MaxSource)
+                {
+                    await MarkUnstartedAsync(room, "Final transcript exceeds 150000 characters; full transcript is preserved.", ct);
+                    return;
+                }
+            }
+            if (count != room.NextTranscriptSequence - 1)
+            {
+                await MarkUnstartedAsync(room, "Final transcript sequence is incomplete.", ct);
                 return;
             }
-            if (text.Length != 0) text.Append('\n');
-            text.Append(OneLine(row.DisplayName)).Append(": ").Append(OneLine(row.Text));
-            if (text.Length > MaxSource)
-            {
-                await MarkUnstartedAsync(room, "Final transcript exceeds 150000 characters; full transcript is preserved.", ct);
-                return;
-            }
-        }
-        if (count != room.NextTranscriptSequence - 1)
-        {
-            await MarkUnstartedAsync(room, "Final transcript sequence is incomplete.", ct);
-            return;
-        }
 
+        }
         var session = room.AiSessionId ?? $"room-{Guid.NewGuid():N}";
         Guid? operationId = options.Value.EnableMeetingOperationRecovery ? Guid.NewGuid() : null;
         var now = DateTime.UtcNow;
@@ -176,12 +179,11 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
             }
             var path = SessionPath(session);
             var allowed = new[] { room.ProjectId };
-            using var view = await SendAsync(HttpMethod.Put, path, new
-            {
-                companyId = room.CompanyId, allowedProjects = allowed, projectKey = room.ProjectId,
-                title = room.Title, startedBy = room.HostEmployeeId
-            }, ct, MeetingOperationProtocol.Key(operationId, "start"));
+            using var view = await SendAsync(HttpMethod.Put, path, MeetingTranscriptProtocol.StartPayload(room),
+                ct, MeetingOperationProtocol.Key(operationId, "start"));
             ValidateView(view.RootElement, room);
+            if (!MeetingTranscriptProtocol.MatchesMode(room, view.RootElement))
+                throw new InvalidOperationException("Invalid transcript mode.");
             if (Match(view.RootElement, "status", "ended"))
             {
                 await RecordEndedAsync(room, view.RootElement, hasTranscript, ct);
@@ -195,13 +197,14 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
                 return;
             }
             await MeetingOperationProtocol.AdvanceAsync(db, room, session, operationId, ct);
-            using var ended = await SendAsync(HttpMethod.Post, path + "/end", new
-            {
-                companyId = room.CompanyId, allowedProjects = allowed,
-                transcript = hasTranscript ? text.ToString() : null,
-                meetingDate = (room.StartedAtUtc ?? room.CreatedAtUtc).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                createdBy = room.HostEmployeeId
-            }, ct, MeetingOperationProtocol.Key(operationId, "apply"));
+            var date = (room.StartedAtUtc ?? room.CreatedAtUtc).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            object payload = room.UseIncrementalAiTranscript
+                ? (object)new { companyId = room.CompanyId, allowedProjects = allowed,
+                    transcriptRef = MeetingTranscriptProtocol.Reference(room, 0, room.NextTranscriptSequence - 1),
+                    meetingDate = date, createdBy = room.HostEmployeeId, captureIncomplete = room.CaptureIncomplete }
+                : new { companyId = room.CompanyId, allowedProjects = allowed, transcript = hasTranscript ? text.ToString() : null,
+                    meetingDate = date, createdBy = room.HostEmployeeId };
+            using var ended = await SendAsync(HttpMethod.Post, path + "/end", payload, ct, MeetingOperationProtocol.Key(operationId, "apply"));
             await RecordEndedAsync(room, ended.RootElement, hasTranscript, ct);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
@@ -277,7 +280,8 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
     private async Task RecordEndedAsync(MeetingRoom room, JsonElement root, bool hasTranscript, CancellationToken ct)
     {
         var session = room.AiSessionId!;
-        if (!Match(root, "sessionId", session) || !Match(root, "status", "ended"))
+        if (!Match(root, "sessionId", session) || !Match(root, "status", "ended") ||
+            (room.UseIncrementalAiTranscript && !MeetingTranscriptProtocol.ExactSequence(root, "transcriptThroughSequence", room.NextTranscriptSequence - 1)))
             throw new InvalidOperationException("Invalid final meeting acknowledgement.");
         string? source = null;
         if (root.TryGetProperty("sourceId", out var prop) && prop.ValueKind == JsonValueKind.String)

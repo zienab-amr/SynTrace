@@ -11,6 +11,8 @@ public sealed class AiServiceOptions
     public bool EnableMeetingContract { get; set; }
     // Opt in only after the AI implements the durable operation-status protocol.
     public bool EnableMeetingOperationRecovery { get; set; }
+    // New rooms only; never silently change the transcript protocol of a session.
+    public bool EnableIncrementalMeetingTranscript { get; set; }
     public int MeetingHistoryCount { get; set; } = 20;
     // Enable only after the internal AI SSE contract is deployed and verified.
     public bool EnableAssistantStreaming { get; set; }
