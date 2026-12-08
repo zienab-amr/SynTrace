@@ -164,20 +164,120 @@ public sealed class MeetingDraftPublisher(
             resolved.ParentId, resolved.SubtaskId,
             resolved.ParentChoices.Select(t => new MeetingPublicationIssueType(t.Id, t.Name)).ToArray(),
             resolved.SubtaskChoices.Select(t => new MeetingPublicationIssueType(t.Id, t.Name)).ToArray(),
-            blockers, fingerprint, blockers.Count == 0, false, false, assigneeOptions);
+            blockers, fingerprint, blockers.Count == 0, PublicationDispatchReady(), false, assigneeOptions);
         return new(response, initial, JsonSerializer.Serialize(payload, Json), selected);
     }
 
-    public async Task<PublishedDraft> PublishAsync(string meetingId, string draftId,
-        MeetingPublicationRequest input, CancellationToken ct)
+    // The public publish command always refers to step zero. Replaying it
+    // can never advance a batch or create another parent.
+    public Task<MeetingPublicationStatus> PublishAsync(string meetingId, string draftId,
+        MeetingPublicationRequest input, CancellationToken ct) =>
+        ExecuteStepAsync(meetingId, draftId, 0, input, ct);
+
+    public async Task<MeetingPublicationStatus> ExecuteStepAsync(string meetingId, string draftId,
+        int stepIndex, MeetingPublicationRequest input, CancellationToken ct)
     {
         ValidateRequest(meetingId, draftId, input);
         await RequirePublishPermissionAsync(tenant.CompanyId, actor.EmployeeId, ct);
+        if (input.PayloadFingerprint is null || stepIndex is < 0 or > 50)
+            throw new RequestFailureException(400, "Prepare and stage the publication payload first.");
+        if (!PublicationDispatchReady())
+            throw new RequestFailureException(503, "Meeting publication dispatch is disabled pending security validation.");
+
+        bool replay;
+        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        {
+            var row = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
+                ?? throw new RequestFailureException(404, "Meeting publication not found.");
+            await RecheckLedgerScopeAsync(row, ct);
+            MatchRequest(row, input);
+            var steps = await ReadStepsAsync(row.Id, ct);
+            VerifyStoredPlan(row, steps);
+            if (stepIndex >= steps.Length)
+                throw new RequestFailureException(404, "Publication step not found.");
+            replay = steps[stepIndex].State != "pending" || steps[stepIndex].AttemptId.HasValue;
+            await tx.CommitAsync(ct);
+            if (replay) return Status(row, steps);
+        }
+        // Claims and dispatch recheck all grants, reservation and the exact
+        // attempt. A losing concurrent request gets a conflict, never a new step.
+        var attempt = await ClaimStepAsync(meetingId, draftId, stepIndex, input, ct);
+        await DispatchClaimedStepAsync(meetingId, draftId, stepIndex, attempt, input, ct);
+        return await ReadStatusAsync(meetingId, draftId, ct);
+    }
+
+    private static MeetingPublicationIssueResult[] CompletedIssues(MeetingPublication row,
+        MeetingPublicationStep[] steps)
+    {
+        VerifyStoredPlan(row, steps);
+        if (steps.Length == 0 || steps.Any(s => s.State != "succeeded" || !s.AttemptId.HasValue ||
+            !NumericId(s.ResultIssueId) || s.ResultIssueKey is not { Length: > 0 and <= 64 } ||
+            !s.ResultIssueKey.StartsWith(row.JiraProjectKey + "-", StringComparison.Ordinal) ||
+            s.ResultIssueKey.Length <= row.JiraProjectKey.Length + 1 ||
+            !s.ResultIssueKey[(row.JiraProjectKey.Length + 1)..].All(char.IsAsciiDigit)) ||
+            steps.Select(s => s.ResultIssueId).Distinct(StringComparer.Ordinal).Count() != steps.Length ||
+            steps.Select(s => s.ResultIssueKey).Distinct(StringComparer.Ordinal).Count() != steps.Length)
+            throw new RequestFailureException(409, "All publication steps need verified successful results before completion.");
+        return steps.Select(s => new MeetingPublicationIssueResult(s.StepIndex,
+            s.ResultIssueId!, s.ResultIssueKey!)).ToArray();
+    }
+
+    public async Task<MeetingPublicationStatus> CompleteAsync(string meetingId, string draftId,
+        MeetingPublicationRequest input, CancellationToken ct)
+    {
+        ValidateRequest(meetingId, draftId, input);
         if (input.PayloadFingerprint is null)
-            throw new RequestFailureException(400, "Prepare and review the publication payload first.");
-        // No legacy bypass: even a valid prepared payload cannot trigger a Jira
-        // create before MD-03/04 and end-to-end validation. No retrying transport.
-        throw new RequestFailureException(503, "Meeting draft publication is disabled pending durable execution validation.");
+            throw new RequestFailureException(400, "A matching publication fingerprint is required.");
+        MeetingPublication original;
+        MeetingPublicationIssueResult[] issues;
+        await using (var readTx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        {
+            original = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
+                ?? throw new RequestFailureException(404, "Meeting publication not found.");
+            await RecheckLedgerScopeAsync(original, ct);
+            MatchRequest(original, input);
+            var steps = await ReadStepsAsync(original.Id, ct);
+            issues = CompletedIssues(original, steps);
+            await readTx.CommitAsync(ct);
+            if (original.State == "completed") return Status(original, steps);
+        }
+        // All Jira effects are already recorded; no mutation is dispatched.
+        // The AI must finalize the SAME reservation idempotently, including
+        // if its prior acknowledgement was lost before SQL could record it.
+        await RecheckLedgerScopeAsync(original, ct);
+        await meetings.CompletePublicationAsync(meetingId, draftId, new(
+            original.MeetingProject, original.ItemId, original.Id, original.ApprovedRevision,
+            original.PayloadFingerprint, original.JiraProjectId, original.JiraProjectKey,
+            original.CloudId, issues), ct);
+
+        // Persist historical acknowledgement independently of request abort.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        await using (var writeTx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token))
+        {
+            var latest = await FindPublicationAsync(original.CompanyId, meetingId, draftId, token)
+                ?? throw new RequestFailureException(404, "Meeting publication not found.");
+            MatchRequest(latest, input);
+            var current = await ReadStepsAsync(latest.Id, token);
+            if (latest.Id != original.Id || latest.PayloadJson != original.PayloadJson ||
+                LedgerScope(latest) != LedgerScope(original) ||
+                Digest(CompletedIssues(latest, current)) != Digest(issues))
+                throw new RequestFailureException(409, "Publication completion results changed.");
+            if (latest.State != "completed")
+            {
+                var changed = await db.Set<MeetingPublication>().Where(p => p.Id == original.Id &&
+                    p.CompanyId == original.CompanyId && p.PayloadFingerprint == original.PayloadFingerprint &&
+                    p.State == latest.State).ExecuteUpdateAsync(set => set.SetProperty(p => p.State, "completed"), token);
+                if (changed != 1)
+                    throw new RequestFailureException(409, "Publication completion changed. Reload.");
+                AuthorizationAudit.StageDelta(db, original.CompanyId, original.EmployeeId,
+                    "MeetingPublication.Complete", "MeetingPublication", original.Id.ToString("D"),
+                    [latest.State], ["completed", "revision:" + original.ApprovedRevision]);
+                await db.SaveChangesAsync(token);
+            }
+            await writeTx.CommitAsync(token);
+        }
+        return await ReadStatusAsync(meetingId, draftId, ct);
     }
 
     private async Task RequirePublishPermissionAsync(string company, string employee, CancellationToken ct)
@@ -361,19 +461,20 @@ public sealed class MeetingDraftPublisher(
     {
         var parent = steps.SingleOrDefault(s => s.StepIndex == 0);
         var complete = steps.Length != 0 && steps.All(s => s.State == "succeeded");
-        var state = complete ? "completed" :
+        var synced = complete && row.State == "completed";
+        var state = complete ? (synced ? "completed" : "completionPending") :
             steps.Any(s => s.State == "unknown") ? "outcomeUnknown" :
             steps.Any(s => s.State is "claimed" or "sending") ? "inProgress" :
             steps.Any(s => s.State == "succeeded") ? "partial" :
             steps.Any(s => s.State is "rejected" or "notSent") ? "stopped" : row.State;
         return new(1, row.Id, row.MeetingId, row.DraftId, row.ApprovedRevision, row.RequestId,
-            row.PayloadFingerprint, state, false, complete,
+            row.PayloadFingerprint, state, PublicationDispatchReady(), complete,
             parent?.ResultIssueKey, steps.Where(s => s.ParentStepIndex != null && s.State == "succeeded" &&
                 s.ResultIssueKey != null).Select(s => s.ResultIssueKey!).ToArray(),
             steps.Select(s => new MeetingPublicationStepStatus(s.StepIndex, s.ParentStepIndex, s.Operation,
                 s.State, s.ResultIssueKey, s.HttpStatus, s.AttemptStartedAtUtc, s.CompletedAtUtc,
                 (s.State is "claimed" or "sending") && s.AttemptStartedAtUtc.HasValue &&
-                    s.AttemptStartedAtUtc.Value <= DateTime.UtcNow.Subtract(RecoveryGrace))).ToArray());
+                    s.AttemptStartedAtUtc.Value <= DateTime.UtcNow.Subtract(RecoveryGrace))).ToArray(), synced);
     }
 
     private static Scope LedgerScope(MeetingPublication row) => new(row.CompanyId, row.EmployeeId,
@@ -660,8 +761,8 @@ public sealed class MeetingDraftPublisher(
         internal bool TryConsume() => Interlocked.Exchange(ref consumed, 1) == 0;
     }
 
-    // Deliberately internal: no public route or worker calls this yet. A
-    // committed sending fence is mandatory before entering transport.
+    // The guarded explicit-step route calls this only after a successful
+    // claim. A committed sending fence is mandatory before entering transport.
     internal async Task<JiraApiClient.MutationOutcome> DispatchClaimedStepAsync(string meetingId,
         string draftId, int index, Guid attempt, MeetingPublicationRequest input, CancellationToken ct)
     {

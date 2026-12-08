@@ -135,6 +135,20 @@ public sealed class MeetingsController(IMeetingGateway meetings) : ControllerBas
         [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
         Ok(await publisher.PublishAsync(id, draftId, request, ct));
 
+    [HttpPost("{id}/drafts/{draftId}/publication/steps/{stepIndex:int}/execute")]
+    [RequestSizeLimit(32768)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> ExecutePublicationStep(string id, string draftId, int stepIndex,
+        MeetingPublicationRequest request, [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
+        Ok(await publisher.ExecuteStepAsync(id, draftId, stepIndex, request, ct));
+
+    [HttpPost("{id}/drafts/{draftId}/publication/complete")]
+    [RequestSizeLimit(32768)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> CompletePublication(string id, string draftId,
+        MeetingPublicationRequest request, [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
+        Ok(await publisher.CompleteAsync(id, draftId, request, ct));
+
     [HttpGet("permissions")]
     public async Task<IActionResult> GetPermissions([FromServices] IMeetingPermissionService permissionService,
         [FromServices] ICurrentTenant tenant, [FromServices] ICurrentEmployee employee, CancellationToken ct)

@@ -51,7 +51,7 @@ public sealed record MeetingPublicationStepStatus(int StepIndex, int? ParentStep
 public sealed record MeetingPublicationStatus(int ContractVersion, Guid PublicationId, string MeetingId,
     string DraftId, int ApprovedRevision, Guid RequestId, string PayloadFingerprint, string State,
     bool PublicationEnabled, bool Published, string? JiraKey, IReadOnlyList<string> SubtaskKeys,
-    IReadOnlyList<MeetingPublicationStepStatus> Steps);
+    IReadOnlyList<MeetingPublicationStepStatus> Steps, bool AiCompletionSynced);
 
 /// <summary>Prepares an approved draft; publication remains gated until the durable ledger is ready.</summary>
 public interface IMeetingDraftPublisher
@@ -63,6 +63,10 @@ public interface IMeetingDraftPublisher
     Task<MeetingPublicationStatus> ReadStatusAsync(string meetingId, string draftId, CancellationToken ct);
     Task<MeetingPublicationRecoveryResult> RecoverAsync(string meetingId, string draftId, int stepIndex,
         MeetingPublicationRecoveryRequest input, CancellationToken ct);
-    Task<PublishedDraft> PublishAsync(string meetingId, string draftId, MeetingPublicationRequest input,
+    Task<MeetingPublicationStatus> PublishAsync(string meetingId, string draftId, MeetingPublicationRequest input,
         CancellationToken ct);
+    Task<MeetingPublicationStatus> ExecuteStepAsync(string meetingId, string draftId, int stepIndex,
+        MeetingPublicationRequest input, CancellationToken ct);
+    Task<MeetingPublicationStatus> CompleteAsync(string meetingId, string draftId,
+        MeetingPublicationRequest input, CancellationToken ct);
 }

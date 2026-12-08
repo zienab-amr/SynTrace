@@ -33,8 +33,18 @@ public sealed record MeetingPublicationReservationRequest(
     IReadOnlyList<MeetingPublicationSubtask> Subtasks, string JiraLabel,
     string? ParentIssueId, string? ParentIssueKey);
 
+// Completion is a distinct idempotent acknowledgement of recorded Jira
+// results, not a request to create Jira issues or release uncertain attempts.
+public sealed record MeetingPublicationIssueResult(int StepIndex, string IssueId, string IssueKey);
+public sealed record MeetingPublicationCompletionRequest(
+    string ProjectKey, string ItemId, Guid PublicationId, int ApprovedRevision, string PayloadFingerprint,
+    string JiraProjectId, string JiraProjectKey, string CloudId,
+    IReadOnlyList<MeetingPublicationIssueResult> Issues);
+
 public interface IMeetingGateway
 {
+    Task CompletePublicationAsync(string id, string draftId,
+        MeetingPublicationCompletionRequest input, CancellationToken ct);
     Task EnsurePublicationReservationAsync(string id, string draftId,
         MeetingPublicationReservationRequest input, CancellationToken ct);
     Task<MeetingGatewayResult> CreateAsync(CreateMeetingRequest input, CancellationToken ct);
