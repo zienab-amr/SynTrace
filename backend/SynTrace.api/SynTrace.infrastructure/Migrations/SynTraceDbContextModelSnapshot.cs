@@ -2852,7 +2852,15 @@ namespace SynTrace.Infrastructure.Migrations
                     .ValueGeneratedOnAddOrUpdate()
                     .HasColumnType("rowversion");
 
+                b.Property<string>("GuestSessionTokenHash")
+                    .HasMaxLength(64)
+                    .HasColumnType("nvarchar(64)");
+
+                b.Property<DateTime?>("GuestSessionExpiresAtUtc")
+                    .HasColumnType("datetime2");
+
                 b.HasKey("Id");
+                b.HasIndex("GuestSessionTokenHash").IsUnique().HasFilter("[GuestSessionTokenHash] IS NOT NULL");
                 b.HasAlternateKey("CompanyId", "MeetingRoomId", "Id");
                 b.HasIndex("MeetingRoomId", "MediaIdentity").IsUnique();
                 b.HasIndex("MeetingRoomId", "EmployeeId").IsUnique().HasFilter("[EmployeeId] IS NOT NULL");

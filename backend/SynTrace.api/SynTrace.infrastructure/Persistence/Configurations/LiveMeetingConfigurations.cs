@@ -70,6 +70,8 @@ public sealed class MeetingParticipantConfiguration : IEntityTypeConfiguration<M
         entity.HasKey(x => x.Id);
         entity.Property(x => x.CompanyId).HasMaxLength(450).IsRequired();
         entity.Property(x => x.EmployeeId).HasMaxLength(450);
+        entity.Property(x => x.GuestSessionTokenHash).HasMaxLength(64);
+        entity.HasIndex(x => x.GuestSessionTokenHash).IsUnique().HasFilter("[GuestSessionTokenHash] IS NOT NULL");
         entity.Property(x => x.MediaIdentity).HasMaxLength(200).IsRequired();
         entity.Property(x => x.DisplayName).HasMaxLength(200).IsRequired();
         entity.Property(x => x.RowVersion).IsRowVersion().IsRequired();

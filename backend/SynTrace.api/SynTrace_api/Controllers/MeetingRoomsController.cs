@@ -47,6 +47,22 @@ public sealed class MeetingRoomsController(IMeetingRoomService rooms) : Controll
     public Task<MeetingRoomResponse> End(Guid id, CancellationToken ct) =>
         rooms.EndAsync(id, ct);
 
+    [HttpPost("{id:guid}/invitations")]
+    [RequestSizeLimit(4096)]
+    public Task<CreateMeetingInvitationResponse> CreateInvitation(Guid id, CreateMeetingInvitationRequest request,
+        [FromServices] IMeetingGuestService guests, CancellationToken ct) =>
+        guests.CreateInvitationAsync(id, request, ct);
+
+    [HttpGet("{id:guid}/invitations")]
+    public Task<MeetingInvitationPage> ListInvitations(Guid id, [FromServices] IMeetingGuestService guests,
+        CancellationToken ct, [FromQuery] int page = 1, [FromQuery] int pageSize = 20) =>
+        guests.ListInvitationsAsync(id, page, pageSize, ct);
+
+    [HttpPost("{id:guid}/invitations/{invitationId:guid}/revoke")]
+    public Task<MeetingInvitationResponse> RevokeInvitation(Guid id, Guid invitationId,
+        [FromServices] IMeetingGuestService guests, CancellationToken ct) =>
+        guests.RevokeInvitationAsync(id, invitationId, ct);
+
     [HttpPost("{id:guid}/cancel")]
     public Task<MeetingRoomResponse> Cancel(Guid id, CancellationToken ct) =>
         rooms.CancelAsync(id, ct);

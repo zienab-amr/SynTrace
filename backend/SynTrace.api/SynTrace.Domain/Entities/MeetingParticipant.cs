@@ -10,6 +10,8 @@ public sealed class MeetingParticipant : ITenantOwned
     public MeetingParticipantKind Kind { get; set; }
     public string? EmployeeId { get; set; }
     public Guid? InvitationId { get; set; }
+    public string? GuestSessionTokenHash { get; set; }
+    public DateTime? GuestSessionExpiresAtUtc { get; set; }
     // Assigned by SynTrace, never accepted from a client as authorization.
     public string MediaIdentity { get; set; } = null!;
     public string DisplayName { get; set; } = null!;

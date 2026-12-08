@@ -329,6 +329,10 @@ public sealed class MeetingRoomService(
         if (room.Status != MeetingRoomStatus.Created)
             throw new RequestFailureException(409, "Only a meeting that has not started can be cancelled.");
 
+        var invites = await db.MeetingInvitations.Where(x =>
+            x.CompanyId == tenant.CompanyId && x.MeetingRoomId == id && x.RevokedAtUtc == null).ToListAsync(ct);
+        foreach (var invite in invites) invite.RevokedAtUtc = DateTime.UtcNow;
+
         room.Status = MeetingRoomStatus.Cancelled;
         room.EndedAtUtc = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
