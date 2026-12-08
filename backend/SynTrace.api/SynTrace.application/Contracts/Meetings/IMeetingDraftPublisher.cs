@@ -7,12 +7,21 @@ public sealed record PublishedDraft(string JiraKey, string? Url, IReadOnlyList<s
     IReadOnlyList<string> FailedSubtasks);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record MeetingSubtaskAssigneeChoice(int Ordinal, string? AccountId = null,
+    string? Search = null, int StartAt = 0);
+public sealed record MeetingSubtaskAssigneeSelection(int Ordinal, string AccountId);
+public sealed record MeetingAssigneeOption(string AccountId, string DisplayName);
+public sealed record MeetingSubtaskAssigneeOptions(int Ordinal, string? SuggestedName, string? SelectedAccountId,
+    IReadOnlyList<MeetingAssigneeOption> Options, int? NextStartAt, bool SearchLimited);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record MeetingPublicationRequest(
     [property: Required, Range(0, int.MaxValue)] int? ExpectedRevision,
     [property: Required] Guid? RequestId,
     [property: StringLength(64)] string? ParentIssueTypeId = null,
     [property: StringLength(64)] string? SubtaskIssueTypeId = null,
-    [property: StringLength(64, MinimumLength = 64)] string? PayloadFingerprint = null);
+    [property: StringLength(64, MinimumLength = 64)] string? PayloadFingerprint = null,
+    IReadOnlyList<MeetingSubtaskAssigneeChoice>? AssigneeChoices = null);
 
 public sealed record MeetingPublicationIssueType(string Id, string Name);
 public sealed record MeetingPublicationBlocker(string Code, string? Field = null, string? Detail = null);
@@ -25,7 +34,8 @@ public sealed record MeetingPublicationPreparation(
     IReadOnlyList<MeetingPublicationIssueType> ParentIssueTypes,
     IReadOnlyList<MeetingPublicationIssueType> SubtaskIssueTypes,
     IReadOnlyList<MeetingPublicationBlocker> Blockers, string? PayloadFingerprint,
-    bool ReadyForStaging, bool PublicationEnabled, bool Published);
+    bool ReadyForStaging, bool PublicationEnabled, bool Published,
+    IReadOnlyList<MeetingSubtaskAssigneeOptions> SubtaskAssignees);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record MeetingPublicationRecoveryRequest(

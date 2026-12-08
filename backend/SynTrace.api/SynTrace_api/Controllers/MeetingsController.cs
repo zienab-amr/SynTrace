@@ -101,14 +101,14 @@ public sealed class MeetingsController(IMeetingGateway meetings) : ControllerBas
         ToAction(await meetings.DeleteLiveSessionAsync(sessionId, ct));
 
     [HttpPost("{id}/drafts/{draftId}/publish/prepare")]
-    [RequestSizeLimit(4096)]
+    [RequestSizeLimit(32768)]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> PrepareDraftPublication(string id, string draftId, MeetingPublicationRequest request,
         [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
         Ok(await publisher.PrepareAsync(id, draftId, request, ct));
 
     [HttpPost("{id}/drafts/{draftId}/publish/stage")]
-    [RequestSizeLimit(4096)]
+    [RequestSizeLimit(32768)]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> StageDraftPublication(string id, string draftId, MeetingPublicationRequest request,
         [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
@@ -129,7 +129,7 @@ public sealed class MeetingsController(IMeetingGateway meetings) : ControllerBas
         Ok(await publisher.RecoverAsync(id, draftId, stepIndex, request, ct));
 
     [HttpPost("{id}/drafts/{draftId}/publish")]
-    [RequestSizeLimit(4096)]
+    [RequestSizeLimit(32768)]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> PublishDraft(string id, string draftId, MeetingPublicationRequest request,
         [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>

@@ -34,7 +34,80 @@ public sealed class MeetingDraftPublisher(
     private sealed record ReviewedDraft(Scope Scope, Draft Draft);
 
     private sealed record PreparedPublication(MeetingPublicationPreparation Response, ReviewedDraft Reviewed,
-        string PayloadJson);
+        string PayloadJson, MeetingSubtaskAssigneeSelection[] Assignees);
+
+    private static bool ValidAccount(string? value) => value is { Length: > 0 and <= 255 } &&
+        !value.Any(c => char.IsControl(c) || char.IsWhiteSpace(c));
+
+    private static MeetingSubtaskAssigneeSelection[] SelectedAssignees(MeetingPublicationRequest request) =>
+        (request.AssigneeChoices ?? []).Where(c => c.AccountId is not null)
+            .Select(c => new MeetingSubtaskAssigneeSelection(c.Ordinal, c.AccountId!))
+            .OrderBy(c => c.Ordinal).ToArray();
+
+    private async Task RequireAssignPermissionAsync(Scope scope, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await jira.SendAsync(scope.ConnectionId, HttpMethod.Get,
+                "/rest/api/3/mypermissions?projectId=" + Uri.EscapeDataString(scope.JiraProjectId) +
+                "&permissions=ASSIGN_ISSUES", cancellationToken: ct);
+            if (response is null || !response.RootElement.TryGetProperty("permissions", out var grants) ||
+                grants.ValueKind != JsonValueKind.Object || !grants.TryGetProperty("ASSIGN_ISSUES", out var grant) ||
+                grant.ValueKind != JsonValueKind.Object || !grant.TryGetProperty("havePermission", out var flag) ||
+                flag.ValueKind != JsonValueKind.True)
+                throw new RequestFailureException(403, "The company Jira account cannot assign issues in this project.");
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        { throw new RequestFailureException(409, "Reconnect the company Jira account."); }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+        { throw new RequestFailureException(403, "Jira assignment permission is unavailable."); }
+        catch (HttpRequestException) { throw new RequestFailureException(503, "Jira assignment validation is unavailable."); }
+        catch (InvalidOperationException) { throw new RequestFailureException(409, "The company Jira connection changed."); }
+        catch (CryptographicException) { throw new RequestFailureException(409, "Reconnect the company Jira account."); }
+        catch (JsonException) { throw new RequestFailureException(503, "Invalid Jira assignment permission response."); }
+    }
+
+    private async Task<MeetingSubtaskAssigneeOptions[]> ResolveAssigneesAsync(Scope scope, Draft draft,
+        MeetingPublicationRequest request, JiraMetadataField[] fields, List<MeetingPublicationBlocker> blockers,
+        CancellationToken ct)
+    {
+        var choices = (request.AssigneeChoices ?? []).ToDictionary(c => c.Ordinal);
+        if (choices.Keys.Any(i => i >= draft.Subtasks.Length))
+            throw new RequestFailureException(400, "Unknown subtask ordinal.");
+        var options = new List<MeetingSubtaskAssigneeOptions>();
+        var required = fields.Any(f => f.Key == "assignee" && f.Required && !f.HasDefaultValue);
+        var writable = fields.Any(f => f.Key == "assignee" && f.CanSet);
+        if (draft.Subtasks.Any(c => c.Assignee is not null) || required || choices.Count != 0)
+            await RequireAssignPermissionAsync(scope, ct);
+        // Do not infer a unique account from a display name, even for one result.
+        foreach (var child in draft.Subtasks)
+        {
+            var choice = choices.GetValueOrDefault(child.Ordinal);
+            if (child.Assignee is null && choice is null && !required) continue;
+            if (!writable)
+            {
+                blockers.Add(new("createFieldNotSettable", "assignee", "ordinal:" + child.Ordinal));
+                continue;
+            }
+            var search = choice?.Search ?? child.Assignee;
+            var start = choice?.StartAt ?? 0;
+            var account = choice?.AccountId;
+            // Explicit empty search is not a user-directory dump. Ask for a query.
+            var found = account is not null || !string.IsNullOrWhiteSpace(search)
+                ? await metadata.ReadMeetingAssignableUsersAsync(scope.ConnectionId, scope.JiraProjectId,
+                    account, search, start, ct) : [];
+            var selected = account is not null && found.Any(u => u.Id == account) ? account : null;
+            if (account is not null && selected is null)
+                blockers.Add(new("assigneeNotCurrentlyAssignable", "assignee", "ordinal:" + child.Ordinal));
+            else if (selected is null && (child.Assignee is not null || required || choice is not null))
+                blockers.Add(new("subtaskAssigneeResolutionRequired", "assignee", "ordinal:" + child.Ordinal));
+            options.Add(new(child.Ordinal, child.Assignee, selected,
+                found.Select(u => new MeetingAssigneeOption(u.Id, u.Name)).ToArray(),
+                account is null && !string.IsNullOrWhiteSpace(search) && start + 50 < 1000 ? start + 50 : null,
+                account is null));
+        }
+        return options.ToArray();
+    }
 
     public async Task<MeetingPublicationPreparation> PrepareAsync(string meetingId, string draftId,
         MeetingPublicationRequest input, CancellationToken ct) =>
@@ -49,13 +122,16 @@ public sealed class MeetingDraftPublisher(
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
         await VerifyProviderAsync(scope, deadline.Token);
+        var selected = SelectedAssignees(input);
         var resolved = await metadata.ResolveMeetingCreateAsync(scope.ConnectionId, scope.JiraProjectId,
-            input.ParentIssueTypeId, input.SubtaskIssueTypeId, initial.Draft.Subtasks.Length != 0, deadline.Token);
+            input.ParentIssueTypeId, input.SubtaskIssueTypeId, initial.Draft.Subtasks.Length != 0, deadline.Token,
+            allChildrenAssigned: selected.Length == initial.Draft.Subtasks.Length,
+            allChildrenHaveTags: initial.Draft.Subtasks.All(s => s.Tag is not null));
         var blockers = resolved.Blockers.Select(b => new MeetingPublicationBlocker(b.Code, b.Field, b.Detail)).ToList();
-        // Draft assignees are display text, not Jira account IDs. Do not silently
-        // drop or guess these assignments. Tags are retained in the reviewed content.
-        foreach (var child in initial.Draft.Subtasks.Where(s => s.Assignee is not null))
-            blockers.Add(new("subtaskAssigneeResolutionRequired", "subtasks", "ordinal:" + child.Ordinal));
+        if ((input.AssigneeChoices ?? []).Any(c => c.Ordinal >= initial.Draft.Subtasks.Length))
+            throw new RequestFailureException(400, "Unknown subtask ordinal.");
+        var assigneeOptions = resolved.SubtaskId is null ? [] :
+            await ResolveAssigneesAsync(scope, initial.Draft, input, resolved.SubtaskFields, blockers, deadline.Token);
         if (initial.Draft.Subtasks.Any(s => s.Tag is not null) &&
             !resolved.SubtaskFields.Any(f => f.Key == "description" && f.CanSet))
             blockers.Add(new("createFieldNotSettable", "description", "subtask tag"));
@@ -74,8 +150,9 @@ public sealed class MeetingDraftPublisher(
         // the logical draft identity and reject reused IDs with changed payloads.
         var payload = new
         {
-            version = 1, meetingId, draftId, reviewed = initial,
-            resolved.ParentId, resolved.SubtaskId, resolved.ParentFields, resolved.SubtaskFields
+            version = 2, meetingId, draftId, reviewed = initial,
+            resolved.ParentId, resolved.SubtaskId, resolved.ParentFields, resolved.SubtaskFields,
+            assignees = selected
         };
         var fingerprint = blockers.Count == 0 ? Digest(payload) : null;
         if (input.PayloadFingerprint is not null && input.PayloadFingerprint != fingerprint)
@@ -87,8 +164,8 @@ public sealed class MeetingDraftPublisher(
             resolved.ParentId, resolved.SubtaskId,
             resolved.ParentChoices.Select(t => new MeetingPublicationIssueType(t.Id, t.Name)).ToArray(),
             resolved.SubtaskChoices.Select(t => new MeetingPublicationIssueType(t.Id, t.Name)).ToArray(),
-            blockers, fingerprint, blockers.Count == 0, false, false);
-        return new(response, initial, JsonSerializer.Serialize(payload, Json));
+            blockers, fingerprint, blockers.Count == 0, false, false, assigneeOptions);
+        return new(response, initial, JsonSerializer.Serialize(payload, Json), selected);
     }
 
     public async Task<PublishedDraft> PublishAsync(string meetingId, string draftId,
@@ -159,6 +236,13 @@ public sealed class MeetingDraftPublisher(
 
     private static void MatchRequest(MeetingPublication row, MeetingPublicationRequest input)
     {
+        if (input.AssigneeChoices is not null)
+        {
+            using var doc = JsonDocument.Parse(row.PayloadJson);
+            if (!doc.RootElement.TryGetProperty("assignees", out var assignees) ||
+                Digest(SelectedAssignees(input)) != Digest(assignees.Deserialize<MeetingSubtaskAssigneeSelection[]>(Json)))
+                throw new RequestFailureException(409, "Publication assignee choices changed.");
+        }
         if (row.RequestId != input.RequestId || row.ApprovedRevision != input.ExpectedRevision ||
             row.PayloadFingerprint != input.PayloadFingerprint ||
             (input.ParentIssueTypeId is not null && row.ParentIssueTypeId != input.ParentIssueTypeId) ||
@@ -222,6 +306,7 @@ public sealed class MeetingDraftPublisher(
             issueTypeId = row.ParentIssueTypeId, labels = new[] { "from-meeting", draft.Label } });
         foreach (var child in draft.Subtasks)
             AddStep(child.Ordinal + 1, 0, new { child.Ordinal, child.Title, child.Tag, child.Assignee,
+                assigneeAccountId = prepared.Assignees.SingleOrDefault(a => a.Ordinal == child.Ordinal)?.AccountId,
                 issueTypeId = row.SubtaskIssueTypeId, labels = new[] { "from-meeting" } });
 
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -295,7 +380,8 @@ public sealed class MeetingDraftPublisher(
         row.MeetingProject, row.JiraProjectId, row.JiraProjectKey, row.ConnectionId, row.CloudId, row.JiraAccountId);
 
     private sealed record StoredPlan(int Version, string MeetingId, string DraftId, ReviewedDraft Reviewed,
-        string ParentId, string? SubtaskId, JiraMetadataField[] ParentFields, JiraMetadataField[] SubtaskFields);
+        string ParentId, string? SubtaskId, JiraMetadataField[] ParentFields, JiraMetadataField[] SubtaskFields,
+        MeetingSubtaskAssigneeSelection[] Assignees);
 
     private static StoredPlan VerifyStoredPlan(MeetingPublication row, MeetingPublicationStep[] steps)
     {
@@ -305,11 +391,15 @@ public sealed class MeetingDraftPublisher(
         StoredPlan? plan;
         try { plan = JsonSerializer.Deserialize<StoredPlan>(row.PayloadJson, Json); }
         catch (JsonException) { throw new RequestFailureException(409, "Invalid stored publication payload."); }
-        if (plan is null || plan.Version != 1 || plan.MeetingId != row.MeetingId || plan.DraftId != row.DraftId ||
+        if (plan is null || plan.Version != 2 || plan.MeetingId != row.MeetingId || plan.DraftId != row.DraftId ||
             plan.Reviewed is null || plan.Reviewed.Scope != LedgerScope(row) || plan.Reviewed.Draft is not { } draft ||
             draft.Revision != row.ApprovedRevision || draft.ItemId != row.ItemId ||
             plan.ParentId != row.ParentIssueTypeId || plan.SubtaskId != row.SubtaskIssueTypeId ||
-            draft.Subtasks is null || draft.Acceptance is null || steps.Length != draft.Subtasks.Length + 1 ||
+            draft.Subtasks is null || draft.Acceptance is null || plan.Assignees is null ||
+            plan.Assignees.Any(a => a is null || a.Ordinal < 0 || a.Ordinal >= draft.Subtasks.Length || !ValidAccount(a.AccountId)) ||
+            plan.Assignees.Select(a => a.Ordinal).Distinct().Count() != plan.Assignees.Length ||
+            draft.Subtasks.Any(s => s.Assignee is not null && !plan.Assignees.Any(a => a.Ordinal == s.Ordinal)) ||
+            steps.Length != draft.Subtasks.Length + 1 ||
             steps.Where((s, i) => s.StepIndex != i || s.ParentStepIndex != (i == 0 ? (int?)null : 0) ||
                 s.Operation != (i == 0 ? "create" : "createSubtask") ||
                 s.CorrelationMarker != "syntrace-meeting-" + row.Id.ToString("N") + "-" + i ||
@@ -326,6 +416,7 @@ public sealed class MeetingDraftPublisher(
         {
             var child = draft.Subtasks[i - 1];
             var payload = JsonSerializer.Serialize(new { child.Ordinal, child.Title, child.Tag, child.Assignee,
+                assigneeAccountId = plan.Assignees.SingleOrDefault(a => a.Ordinal == child.Ordinal)?.AccountId,
                 issueTypeId = row.SubtaskIssueTypeId, labels = new[] { "from-meeting" } }, Json);
             if (child.Ordinal != i - 1 || steps[i].PayloadJson != payload)
                 throw new RequestFailureException(409, "Stored subtask payload changed.");
@@ -368,16 +459,29 @@ public sealed class MeetingDraftPublisher(
         var token = deadline.Token;
         await VerifyProviderAsync(LedgerScope(row), token);
         var draft = plan.Reviewed.Draft;
+        if (request.AssigneeChoices is not null && Digest(SelectedAssignees(request)) != Digest(plan.Assignees))
+            throw new RequestFailureException(409, "Publication assignee choices changed.");
         var resolved = await metadata.ResolveMeetingCreateAsync(row.ConnectionId, row.JiraProjectId,
-            row.ParentIssueTypeId, row.SubtaskIssueTypeId, draft.Subtasks.Length != 0, token);
+            row.ParentIssueTypeId, row.SubtaskIssueTypeId, draft.Subtasks.Length != 0, token,
+            allChildrenAssigned: plan.Assignees.Length == draft.Subtasks.Length,
+            allChildrenHaveTags: draft.Subtasks.All(s => s.Tag is not null));
         if (resolved.Blockers.Length != 0 || resolved.ParentId != row.ParentIssueTypeId ||
             resolved.SubtaskId != row.SubtaskIssueTypeId ||
             Digest(resolved.ParentFields) != Digest(plan.ParentFields) ||
             Digest(resolved.SubtaskFields) != Digest(plan.SubtaskFields) ||
-            draft.Subtasks.Any(s => s.Assignee is not null) ||
+            (plan.Assignees.Length != 0 && !resolved.SubtaskFields.Any(f => f.Key == "assignee" && f.CanSet)) ||
             (draft.Subtasks.Any(s => s.Tag is not null) &&
                 !resolved.SubtaskFields.Any(f => f.Key == "description" && f.CanSet)))
             throw new RequestFailureException(409, "Publication metadata or assignee resolution changed. Review is required.");
+
+        if (index > 0 && plan.Assignees.SingleOrDefault(a => a.Ordinal == index - 1) is { } assignment)
+        {
+            await RequireAssignPermissionAsync(LedgerScope(row), token);
+            var users = await metadata.ReadMeetingAssignableUsersAsync(row.ConnectionId, row.JiraProjectId,
+                assignment.AccountId, null, 0, token);
+            if (!users.Any(u => u.Id == assignment.AccountId))
+                throw new RequestFailureException(409, "The reviewed subtask assignee is no longer assignable.");
+        }
 
         // The acknowledgement is required even after a successful reservation
         // on a previous request. No lease timeout or fallback GET can substitute.
@@ -656,8 +760,11 @@ public sealed class MeetingDraftPublisher(
         else
         {
             var child = draft.Subtasks[step.StepIndex - 1];
-            if (!NumericId(parentId) || child.Assignee is not null)
+            var assignment = plan.Assignees.SingleOrDefault(a => a.Ordinal == child.Ordinal);
+            if (!NumericId(parentId) || (child.Assignee is not null && assignment is null))
                 throw new RequestFailureException(409, "Subtask parent or assignee needs review.");
+            if (assignment is not null)
+                fields["assignee"] = new { accountId = assignment.AccountId };
             fields["summary"] = child.Title;
             fields["parent"] = new { id = parentId };
             fields["labels"] = new[] { "from-meeting", step.CorrelationMarker };
@@ -898,6 +1005,13 @@ public sealed class MeetingDraftPublisher(
             input.RequestId is not Guid requestId || requestId == Guid.Empty ||
             (input.ParentIssueTypeId is not null && !NumericId(input.ParentIssueTypeId)) ||
             (input.SubtaskIssueTypeId is not null && !NumericId(input.SubtaskIssueTypeId)) ||
+            (input.AssigneeChoices is { } choices && (choices.Count > 50 ||
+                choices.Any(c => c is null || c.Ordinal is < 0 or > 49 ||
+                    (c.AccountId is not null && !ValidAccount(c.AccountId)) ||
+                    (c.Search is not null && (c.Search.Length > 255 || c.Search.Any(char.IsControl))) ||
+                    c.StartAt is < 0 or > 950 || c.StartAt % 50 != 0 ||
+                    (c.AccountId is not null && (c.Search is not null || c.StartAt != 0))) ||
+                choices.Select(c => c.Ordinal).Distinct().Count() != choices.Count)) ||
             (input.PayloadFingerprint is not null && (input.PayloadFingerprint.Length != 64 ||
                 !input.PayloadFingerprint.All(c => char.IsAsciiDigit(c) || c is >= 'A' and <= 'F'))))
             throw new RequestFailureException(400, "Invalid meeting publication request.");

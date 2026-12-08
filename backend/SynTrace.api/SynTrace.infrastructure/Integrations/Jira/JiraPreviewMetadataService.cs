@@ -255,7 +255,8 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
         JiraMetadataField[] ParentFields, JiraMetadataField[] SubtaskFields, JiraMetadataBlocker[] Blockers);
 
     internal async Task<MeetingCreateMetadata> ResolveMeetingCreateAsync(string connection, string projectId,
-        string? parentTypeId, string? subtaskTypeId, bool hasSubtasks, CancellationToken ct)
+        string? parentTypeId, string? subtaskTypeId, bool hasSubtasks, CancellationToken ct,
+        bool allChildrenAssigned = false, bool allChildrenHaveTags = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(2));
@@ -282,10 +283,12 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
                 var fields = rows.Select(f => Field(f, Text(f, "fieldId") ?? Text(f, "key") ??
                     throw InvalidMetadata())).OrderBy(f => f.Key, StringComparer.Ordinal).ToList();
                 EnsureUniqueFields(fields);
-                CheckCreate(fields, new HashSet<string>(type.Subtask
+                var supplied = new HashSet<string>(type.Subtask
                     ? new[] { "project", "issuetype", "summary", "labels", "parent" }
-                    : new[] { "project", "issuetype", "summary", "labels", "description" }, StringComparer.Ordinal),
-                    blockers, type.Subtask ? "subtask" : "parent");
+                    : new[] { "project", "issuetype", "summary", "labels", "description" }, StringComparer.Ordinal);
+                if (type.Subtask && allChildrenAssigned) supplied.Add("assignee");
+                if (type.Subtask && allChildrenHaveTags) supplied.Add("description");
+                CheckCreate(fields, supplied, blockers, type.Subtask ? "subtask" : "parent");
                 return fields.ToArray();
             }
             var parentFields = parent is null ? [] : await Fields(parent);
@@ -304,6 +307,28 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
         catch (InvalidOperationException) { throw InvalidMetadata(); }
         catch (JsonException) { throw InvalidMetadata(); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw InvalidMetadata(); }
+    }
+
+    internal async Task<JiraMetadataChoice[]> ReadMeetingAssignableUsersAsync(string connection, string projectId,
+        string? accountId, string? search, int startAt, CancellationToken ct)
+    {
+        var path = "/rest/api/3/user/assignable/search?projectKeyOrId=" + Escape(projectId);
+        path += accountId is not null ? "&accountId=" + Escape(accountId) + "&maxResults=100" :
+            "&query=" + Escape(search ?? "") + "&startAt=" + startAt + "&maxResults=50";
+        try
+        {
+            var data = await Read(connection, path, ct);
+            return Users(data).Where(u => u.Id.Length <= 255 && !u.Id.Any(char.IsControl))
+                .OrderBy(u => u.Name, StringComparer.Ordinal).ThenBy(u => u.Id, StringComparer.Ordinal).ToArray();
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        { throw new RequestFailureException(409, "Reconnect the company Jira account."); }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+        { throw new RequestFailureException(403, "Assignable Jira users are not accessible."); }
+        catch (HttpRequestException) { throw InvalidMetadata(); }
+        catch (CryptographicException) { throw new RequestFailureException(409, "Reconnect the company Jira account."); }
+        catch (InvalidOperationException) { throw InvalidMetadata(); }
+        catch (JsonException) { throw InvalidMetadata(); }
     }
 
     private static IssueType? SelectType(IReadOnlyList<IssueType> candidates, string? id, string? name)
