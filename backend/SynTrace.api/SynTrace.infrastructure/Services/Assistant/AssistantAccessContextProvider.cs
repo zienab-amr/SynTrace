@@ -1,5 +1,7 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Http;
+using SynTrace.Infrastructure.Identity;
 using Microsoft.Extensions.Options;
 using SynTrace.Application.Contracts.Assistant;
 using SynTrace.Application.Contracts.Authorization;
@@ -21,7 +23,8 @@ public sealed class AssistantAccessContextProvider(
     IOptions<AiServiceOptions> options,
     IEffectivePermissionService effectivePermissions,
     IEmployeeIdentityLookupRepository identities,
-    EmployeePermissionReader permissionReader) : IAssistantAccessContextProvider
+    EmployeePermissionReader permissionReader,
+    IHttpContextAccessor httpContextAccessor) : IAssistantAccessContextProvider
 {
     public async Task<AssistantAccessContext> GetForCurrentEmployeeAsync(
         string companyId, string employeeId, CancellationToken ct)
@@ -62,6 +65,14 @@ public sealed class AssistantAccessContextProvider(
         if (caller is null ||
             !string.Equals(caller.CompanyId, companyId, StringComparison.Ordinal) ||
             !string.Equals(caller.EmployeeId, employeeId, StringComparison.Ordinal))
+            return new AssistantAccessContext(new([], []), null, false);
+
+        // HTTP authentication validates the JWT at request start only. An
+        // SSE request can outlive logout, refresh rotation or session revocation.
+        // Keep this check inside the same transaction as the fresh source scope.
+        var identity = JwtSessionValidator.ReadIdentity(httpContextAccessor.HttpContext?.User);
+        if (identity is null || identity.CompanyId != companyId || identity.EmployeeId != employeeId ||
+            !await JwtSessionValidator.IsActiveAsync(db, identity, ct))
             return new AssistantAccessContext(new([], []), null, false);
 
         return await ReadTrustedScopeAsync(companyId, employeeId, ct);
