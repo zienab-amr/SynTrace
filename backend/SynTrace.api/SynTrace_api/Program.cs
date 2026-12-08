@@ -72,6 +72,7 @@ builder.Services.AddHostedService<ProjectStatusNotifier>();
 builder.Services.AddHostedService<PendingAssistantCleanupHostedService>();
 builder.Services.AddHostedService<AssistantBackgroundNotifier>();
 builder.Services.AddHostedService<CompaniesSnapshotHostedService>();
+builder.Services.AddHostedService<SynTrace.Api.Health.LiveRoomAnalysisHostedService>();
 builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
 builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
 builder.Services.AddScoped<SynTrace.Infrastructure.Services.Platform.PlatformOrganizationService>();

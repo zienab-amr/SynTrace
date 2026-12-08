@@ -2727,6 +2727,11 @@ namespace SynTrace.Infrastructure.Migrations
                     .ValueGeneratedOnAddOrUpdate()
                     .HasColumnType("rowversion");
 
+                b.Property<long>("AiAnalyzedSequence").HasColumnType("bigint");
+                b.Property<bool>("AiAnalysisInFlight").HasColumnType("bit");
+                b.Property<DateTime?>("AiLastAttemptAtUtc").HasColumnType("datetime2");
+                b.Property<string>("AiAnalysisError").HasMaxLength(200).HasColumnType("nvarchar(200)");
+
                 b.HasKey("Id");
                 b.HasAlternateKey("CompanyId", "Id");
                 b.HasIndex("ProjectId");

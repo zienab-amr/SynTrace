@@ -14,6 +14,10 @@ public sealed class MeetingRoom : ITenantOwned
     public MeetingRoomStatus Status { get; set; } = MeetingRoomStatus.Created;
     public MeetingProcessingStatus ProcessingStatus { get; set; } = MeetingProcessingStatus.NotStarted;
     public string? AiSessionId { get; set; }
+    public long AiAnalyzedSequence { get; set; }
+    public bool AiAnalysisInFlight { get; set; }
+    public DateTime? AiLastAttemptAtUtc { get; set; }
+    public string? AiAnalysisError { get; set; }
     public string? AnalysisSourceId { get; set; }
     public long NextTranscriptSequence { get; set; } = 1;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;

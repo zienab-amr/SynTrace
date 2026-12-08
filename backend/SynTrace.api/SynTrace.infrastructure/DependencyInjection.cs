@@ -180,6 +180,9 @@ namespace SynTrace.Infrastructure
 
             //AI service
             services.Configure<AiServiceOptions>(configuration.GetSection(AiServiceOptions.SectionName));
+            services.AddHttpClient("SynTrace.LiveRoomAnalysis")
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            services.AddScoped<SynTrace.Infrastructure.Services.Meetings.LiveRoomAnalysisProcessor>();
             services.Configure<LiveKitOptions>(configuration.GetSection(LiveKitOptions.SectionName));
             services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingTranscriptService,
                 SynTrace.Infrastructure.Services.Meetings.MeetingTranscriptService>();

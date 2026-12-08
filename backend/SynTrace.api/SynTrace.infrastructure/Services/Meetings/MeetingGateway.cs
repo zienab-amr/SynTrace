@@ -691,7 +691,14 @@ public sealed class MeetingGateway(
     private static string ProjectPath(string project, string suffix) =>
         "/projects/" + Uri.EscapeDataString(project) + suffix;
 
-    private static string LivePath(string sessionId) => "/live-sessions/" + SafeId(sessionId, "live session");
+    private static string LivePath(string sessionId)
+    {
+        // Managed room sessions have a private host-only access path. Legacy
+        // manual meeting APIs must not bypass it, even within the same project.
+        if (sessionId.StartsWith("room-", StringComparison.OrdinalIgnoreCase))
+            throw new RequestFailureException(404, "Meeting session was not found.");
+        return "/live-sessions/" + SafeId(sessionId, "live session");
+    }
 
     private static string SafeId(string? id, string what)
     {
