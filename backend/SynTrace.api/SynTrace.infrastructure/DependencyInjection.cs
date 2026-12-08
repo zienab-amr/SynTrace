@@ -181,6 +181,8 @@ namespace SynTrace.Infrastructure
             //AI service
             services.Configure<AiServiceOptions>(configuration.GetSection(AiServiceOptions.SectionName));
             services.Configure<LiveKitOptions>(configuration.GetSection(LiveKitOptions.SectionName));
+            services.AddScoped<SynTrace.Application.Contracts.Meetings.ILiveKitWebhookReceiver,
+                SynTrace.Infrastructure.Services.Meetings.LiveKitWebhookReceiver>();
             services.AddHttpClient<SynTrace.Application.Contracts.Meetings.ILiveKitRoomClient,
                 SynTrace.Infrastructure.Services.Meetings.LiveKitRoomClient>(client =>
                 {
