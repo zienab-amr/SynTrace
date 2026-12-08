@@ -103,6 +103,11 @@ services:
       AiService__EnableSynTraceProjectScope: "true"
       AiService__EnableMeetingContract: ${SYNTRACE_ENABLE_MEETING_CONTRACT:-false}
       AiService__MeetingHistoryCount: ${SYNTRACE_MEETING_HISTORY_COUNT:-20}
+      LiveKit__Enabled: ${LIVEKIT_ENABLED:-false}
+      LiveKit__Url: ${LIVEKIT_URL:-}
+      LiveKit__ApiKey: ${LIVEKIT_API_KEY:-}
+      LiveKit__ApiSecret: ${LIVEKIT_API_SECRET:-}
+      LiveKit__TokenLifetimeSeconds: ${LIVEKIT_TOKEN_LIFETIME_SECONDS:-300}
       GithubOAuth__AppId: ${SYNTRACE_GITHUB_APP_ID:-0}
       GithubOAuth__AppSlug: ${SYNTRACE_GITHUB_APP_SLUG:-}
       GithubOAuth__ClientId: ${SYNTRACE_GITHUB_CLIENT_ID:-}

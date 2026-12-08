@@ -178,6 +178,9 @@ namespace SynTrace.Infrastructure
 
             //AI service
             services.Configure<AiServiceOptions>(configuration.GetSection(AiServiceOptions.SectionName));
+            services.Configure<LiveKitOptions>(configuration.GetSection(LiveKitOptions.SectionName));
+            services.AddSingleton<SynTrace.Application.Contracts.Meetings.ILiveKitTokenIssuer,
+                SynTrace.Infrastructure.Services.Meetings.LiveKitTokenIssuer>();
             services.AddDataProtection();
             services.AddScoped<SynTrace.Infrastructure.Services.Assistant.AssistantTraceabilityGrant>();
             services.AddScoped<IAssistantClient, AssistantClient>();
