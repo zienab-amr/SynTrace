@@ -130,7 +130,8 @@ public sealed class MeetingTranscriptService(SynTraceDbContext db, ICurrentTenan
             var started = Utc(room.StartedAtUtc!.Value);
             var capturedFrom = started.AddMilliseconds(segment.StartOffsetMs);
             var capturedUntil = started.AddMilliseconds(segment.EndOffsetMs);
-            var cutoff = room.EndedAtUtc is DateTime ended ? Utc(ended) : DateTimeOffset.UtcNow;
+            var cutoff = room.CaptureStopAtUtc is DateTime stop ? Utc(stop)
+                : room.EndedAtUtc is DateTime ended ? Utc(ended) : DateTimeOffset.UtcNow;
             if (!await SpeakerAllowedAsync(room, p, ct) ||
                 p.TranscriptionConsentAtUtc is not DateTime consent ||
                 Utc(consent) != segment.ConsentAtUtc || capturedFrom < Utc(consent) || capturedUntil > cutoff)
@@ -153,6 +154,27 @@ public sealed class MeetingTranscriptService(SynTraceDbContext db, ICurrentTenan
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return new(receipts);
+    }
+
+    public async Task<CompleteMeetingCaptureResponse> CompleteCaptureAsync(Guid id,
+        CompleteMeetingCaptureRequest request, CancellationToken ct)
+    {
+        if (request.WorkerParticipantId == Guid.Empty || request.FullyFlushed is not bool fullyFlushed)
+            throw new RequestFailureException(400, "A capture worker and explicit flush result are required.");
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var room = await db.MeetingRooms.IgnoreQueryFilters().SingleOrDefaultAsync(x => x.Id == id, ct)
+            ?? throw new RequestFailureException(404, "Meeting room was not found.");
+        if (room.Status != MeetingRoomStatus.Ended)
+            throw new RequestFailureException(409, "Wait until the media room has ended.");
+        if (!await HostCanUseCopilotAsync(room, ct) ||
+            !await db.MeetingParticipants.IgnoreQueryFilters().AnyAsync(x =>
+                x.CompanyId == room.CompanyId && x.MeetingRoomId == id && x.Id == request.WorkerParticipantId &&
+                x.Kind == MeetingParticipantKind.TranscriptionWorker && x.RemovedAtUtc == null, ct))
+            throw new RequestFailureException(403, "Capture completion is not authorized.");
+        if (room.CaptureSealedAtUtc is null)
+            await MeetingCaptureSeal.SealAsync(db, room, !fullyFlushed, ct);
+        await tx.CommitAsync(ct);
+        return new(id, room.NextTranscriptSequence - 1, Utc(room.CaptureSealedAtUtc!.Value), room.CaptureIncomplete);
     }
 
     public async Task<MeetingTranscriptPage> ReadAsync(Guid id, long after, int take, CancellationToken ct)
@@ -184,10 +206,13 @@ public sealed class MeetingTranscriptService(SynTraceDbContext db, ICurrentTenan
     {
         var room = await db.MeetingRooms.IgnoreQueryFilters().SingleOrDefaultAsync(x => x.Id == id, ct)
             ?? throw new RequestFailureException(404, "Meeting room was not found.");
-        var drain = allowDrain && room.Status == MeetingRoomStatus.Ended && room.EndedAtUtc is DateTime end &&
-            end.AddMinutes(1) >= DateTime.UtcNow;
-        if (room.StartedAtUtc is null || string.IsNullOrWhiteSpace(room.MediaRoomSid) ||
-            (room.Status != MeetingRoomStatus.Active && !drain))
+        var drain = allowDrain && room.CaptureSealedAtUtc == null &&
+            ((room.Status == MeetingRoomStatus.Ending && room.CaptureStopAtUtc is DateTime stop &&
+                stop.AddSeconds(90) >= DateTime.UtcNow) ||
+             (room.Status == MeetingRoomStatus.Ended && room.EndedAtUtc is DateTime end &&
+                end.AddSeconds(90) >= DateTime.UtcNow));
+        if (room.CaptureSealedAtUtc is not null || room.StartedAtUtc is null ||
+            string.IsNullOrWhiteSpace(room.MediaRoomSid) || (room.Status != MeetingRoomStatus.Active && !drain))
             throw new RequestFailureException(409, "Meeting capture is not active.");
         if (!await HostCanUseCopilotAsync(room, ct))
             throw new RequestFailureException(403, "Meeting capture is not authorized.");

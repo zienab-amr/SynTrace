@@ -115,6 +115,11 @@ public sealed class MeetingRoomsController(IMeetingRoomService rooms) : Controll
         [FromServices] IMeetingCopilotService copilot, CancellationToken ct) =>
         copilot.WrapUpAsync(id, ct);
 
+    [HttpGet("{id:guid}/finalization")]
+    public Task<MeetingFinalizationState> Finalization(Guid id,
+        [FromServices] SynTrace.Infrastructure.Services.Meetings.LiveRoomFinalizationProcessor finalization, CancellationToken ct) =>
+        finalization.ReadStateAsync(id, ct);
+
     [HttpPost("{id:guid}/cancel")]
     public Task<MeetingRoomResponse> Cancel(Guid id, CancellationToken ct) =>
         rooms.CancelAsync(id, ct);

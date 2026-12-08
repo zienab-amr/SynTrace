@@ -57,13 +57,12 @@ public sealed class LiveKitWebhookReceiver(
                     var endedAt = room.StartedAtUtc is DateTime start && at < start ? start : at;
                     room.Status = MeetingRoomStatus.Ended;
                     room.EndedAtUtc = endedAt;
-                    if (room.ProcessingStatus == MeetingProcessingStatus.Running)
+                    room.CaptureStopAtUtc ??= endedAt;
+                    if (room.ProcessingStatus is MeetingProcessingStatus.Running or MeetingProcessingStatus.NotStarted)
                         room.ProcessingStatus = MeetingProcessingStatus.Finalizing;
 
-                    var invitations = await db.MeetingInvitations.IgnoreQueryFilters()
-                        .Where(x => x.CompanyId == room.CompanyId && x.MeetingRoomId == room.Id &&
-                            x.RevokedAtUtc == null).ToListAsync(ct);
-                    foreach (var invite in invitations) invite.RevokedAtUtc = endedAt;
+                    // Room status blocks guest admission immediately. Invitation
+                    // revocation is finalized with the transcript seal.
 
                     // Do not invent a departure timestamp for people who
                     // left earlier. Room termination is recorded on the room;

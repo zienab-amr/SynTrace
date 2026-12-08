@@ -269,12 +269,9 @@ public sealed class MeetingRoomService(
             if (room.Status == MeetingRoomStatus.Active)
             {
                 room.Status = MeetingRoomStatus.Ending;
-                var now = DateTime.UtcNow;
-                var invitations = await db.MeetingInvitations.Where(x =>
-                    x.CompanyId == tenant.CompanyId && x.MeetingRoomId == id &&
-                    x.RevokedAtUtc == null).ToListAsync(ct);
-                foreach (var invitation in invitations)
-                    invitation.RevokedAtUtc = now;
+                // Ending itself blocks admission. Keep unrevoked guest consent
+                // valid for already captured speech until the transcript is sealed.
+                room.CaptureStopAtUtc ??= DateTime.UtcNow;
 
                 await db.SaveChangesAsync(ct);
             }
@@ -301,9 +298,10 @@ public sealed class MeetingRoomService(
 
         current.Status = MeetingRoomStatus.Ended;
         current.EndedAtUtc = DateTime.UtcNow;
+        current.CaptureStopAtUtc ??= current.EndedAtUtc;
         // Do not mark AI processing complete when only the media has ended.
         // Final transcript/analysis orchestration is handled separately.
-        if (current.ProcessingStatus == MeetingProcessingStatus.Running)
+        if (current.ProcessingStatus is MeetingProcessingStatus.Running or MeetingProcessingStatus.NotStarted)
             current.ProcessingStatus = MeetingProcessingStatus.Finalizing;
 
         await db.SaveChangesAsync(ct);

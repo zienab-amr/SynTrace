@@ -2732,6 +2732,11 @@ namespace SynTrace.Infrastructure.Migrations
                 b.Property<DateTime?>("AiLastAttemptAtUtc").HasColumnType("datetime2");
                 b.Property<string>("AiAnalysisError").HasMaxLength(200).HasColumnType("nvarchar(200)");
 
+                b.Property<DateTime?>("CaptureStopAtUtc").HasColumnType("datetime2");
+                b.Property<DateTime?>("CaptureSealedAtUtc").HasColumnType("datetime2");
+                b.Property<bool>("CaptureIncomplete").HasColumnType("bit");
+                b.Property<DateTime?>("FinalizationAttemptAtUtc").HasColumnType("datetime2");
+
                 b.HasKey("Id");
                 b.HasAlternateKey("CompanyId", "Id");
                 b.HasIndex("ProjectId");

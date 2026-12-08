@@ -46,6 +46,14 @@ public sealed class InternalMeetingCaptureController(IMeetingTranscriptService t
         return transcripts.SubmitAsync(id, request, ct);
     }
 
+    [HttpPost("{id:guid}/capture/complete")]
+    [RequestSizeLimit(4096)]
+    public Task<CompleteMeetingCaptureResponse> Complete(Guid id, CompleteMeetingCaptureRequest request, CancellationToken ct)
+    {
+        AuthorizeWorker();
+        return transcripts.CompleteCaptureAsync(id, request, ct);
+    }
+
     private void AuthorizeWorker()
     {
         var expected = options.Value.ApiKey;

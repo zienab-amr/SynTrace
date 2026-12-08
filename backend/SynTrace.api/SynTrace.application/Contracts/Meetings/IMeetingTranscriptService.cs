@@ -17,11 +17,16 @@ public sealed record MeetingTranscriptItem(Guid Id, long SequenceNumber, Guid Pa
     long StartOffsetMs, long EndOffsetMs, string Text, string? Language, DateTimeOffset ReceivedAtUtc);
 public sealed record MeetingTranscriptPage(IReadOnlyList<MeetingTranscriptItem> Items, long NextAfter, bool HasMore);
 
+public sealed record CompleteMeetingCaptureRequest(Guid WorkerParticipantId, bool? FullyFlushed);
+public sealed record CompleteMeetingCaptureResponse(Guid MeetingId, long TranscriptSequence,
+    DateTimeOffset SealedAtUtc, bool CaptureIncomplete);
+
 public interface IMeetingTranscriptService
 {
     Task<ActiveMeetingCapturePage> ListActiveAsync(int page, int pageSize, CancellationToken ct);
     Task<MeetingCaptureConnection> ConnectWorkerAsync(Guid id, CancellationToken ct);
     Task<MeetingCapturePolicy> GetCapturePolicyAsync(Guid id, CancellationToken ct);
     Task<SubmitMeetingTranscriptResponse> SubmitAsync(Guid id, SubmitMeetingTranscriptRequest request, CancellationToken ct);
+    Task<CompleteMeetingCaptureResponse> CompleteCaptureAsync(Guid id, CompleteMeetingCaptureRequest request, CancellationToken ct);
     Task<MeetingTranscriptPage> ReadAsync(Guid id, long after, int take, CancellationToken ct);
 }
