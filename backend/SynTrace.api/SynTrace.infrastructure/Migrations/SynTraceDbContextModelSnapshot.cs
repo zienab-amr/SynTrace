@@ -2880,6 +2880,8 @@ namespace SynTrace.Infrastructure.Migrations
                 b.Property<DateTime?>("GuestSessionExpiresAtUtc")
                     .HasColumnType("datetime2");
 
+                b.Property<DateTime?>("MediaRevocationConfirmedAtUtc").HasColumnType("datetime2");
+
                 b.HasKey("Id");
                 b.HasIndex("GuestSessionTokenHash").IsUnique().HasFilter("[GuestSessionTokenHash] IS NOT NULL");
                 b.HasAlternateKey("CompanyId", "MeetingRoomId", "Id");

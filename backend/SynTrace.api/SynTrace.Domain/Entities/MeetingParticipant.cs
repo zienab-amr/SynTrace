@@ -19,6 +19,7 @@ public sealed class MeetingParticipant : ITenantOwned
     public DateTime? FirstJoinedAtUtc { get; set; }
     public DateTime? LastLeftAtUtc { get; set; }
     public DateTime? RemovedAtUtc { get; set; }
+    public DateTime? MediaRevocationConfirmedAtUtc { get; set; }
     public DateTime? TranscriptionConsentAtUtc { get; set; }
     public DateTime? TranscriptionConsentWithdrawnAtUtc { get; set; }
     public byte[] RowVersion { get; set; } = [];

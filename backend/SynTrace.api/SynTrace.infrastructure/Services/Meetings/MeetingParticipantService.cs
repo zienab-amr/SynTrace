@@ -52,6 +52,8 @@ public sealed class MeetingParticipantService(SynTraceDbContext db, ICurrentTena
     public async Task RemoveAsync(Guid id, Guid participantId, CancellationToken ct)
     {
         string roomName;
+        string? roomSid;
+        string companyId;
         string identity;
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
         {
@@ -68,12 +70,38 @@ public sealed class MeetingParticipantService(SynTraceDbContext db, ICurrentTena
             // still attempts provider disconnection if the first call failed.
             participant.RemovedAtUtc ??= DateTime.UtcNow;
             MeetingConsent.Apply(participant, false);
+            // An anonymous person could create a fresh session using the same
+            // shared link. Revoke the entire invitation, not just their session.
+            if (participant.Kind == MeetingParticipantKind.Guest && participant.InvitationId is Guid invitationId)
+            {
+                var invite = await db.MeetingInvitations.SingleOrDefaultAsync(x =>
+                    x.CompanyId == room.CompanyId && x.MeetingRoomId == id && x.Id == invitationId, ct);
+                if (invite is not null)
+                {
+                    invite.RevokedAtUtc ??= DateTime.UtcNow;
+                    var guests = await db.MeetingParticipants.Where(x => x.CompanyId == room.CompanyId &&
+                        x.MeetingRoomId == id && x.InvitationId == invitationId && x.Kind == MeetingParticipantKind.Guest &&
+                        x.RemovedAtUtc == null).ToListAsync(ct);
+                    foreach (var guest in guests)
+                    {
+                        guest.RemovedAtUtc = DateTime.UtcNow;
+                        MeetingConsent.Apply(guest, false);
+                    }
+                }
+            }
             roomName = room.MediaRoomName;
+            roomSid = room.MediaRoomSid;
+            companyId = room.CompanyId;
             identity = participant.MediaIdentity;
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
         }
+        var remote = await media.FindAsync(roomName, ct);
+        if (remote is null || !string.Equals(remote.Sid, roomSid, StringComparison.Ordinal)) return;
         await media.RemoveParticipantAsync(roomName, identity, ct);
+        await db.MeetingParticipants.Where(x => x.CompanyId == companyId && x.MeetingRoomId == id &&
+            x.Id == participantId && x.RemovedAtUtc != null)
+            .ExecuteUpdateAsync(u => u.SetProperty(x => x.MediaRevocationConfirmedAtUtc, DateTime.UtcNow), ct);
     }
 
     public async Task<MeetingConsentResponse> UpdateOwnConsentAsync(Guid id, UpdateMeetingConsentRequest request, CancellationToken ct)

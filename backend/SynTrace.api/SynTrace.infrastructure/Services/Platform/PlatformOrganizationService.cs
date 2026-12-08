@@ -106,6 +106,18 @@ public sealed class PlatformOrganizationService(SynTraceDbContext db, PendingAss
 
                 if (suspend)
                 {
+                    // Close admission atomically with suspension; the media
+                    // recovery worker will finish provider-side closure.
+                    await db.MeetingRooms.IgnoreQueryFilters().Where(r => r.CompanyId == companyId &&
+                        (r.Status == MeetingRoomStatus.Active || r.Status == MeetingRoomStatus.Starting))
+                        .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, MeetingRoomStatus.Ending)
+                            .SetProperty(r => r.CaptureStopAtUtc, r => r.CaptureStopAtUtc ?? now.UtcDateTime), ct);
+                    await db.MeetingRooms.IgnoreQueryFilters().Where(r => r.CompanyId == companyId &&
+                        r.Status == MeetingRoomStatus.Created)
+                        .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, MeetingRoomStatus.Cancelled)
+                            .SetProperty(r => r.EndedAtUtc, now.UtcDateTime), ct);
+                    await db.MeetingInvitations.IgnoreQueryFilters().Where(i => i.CompanyId == companyId && i.RevokedAtUtc == null)
+                        .ExecuteUpdateAsync(s => s.SetProperty(i => i.RevokedAtUtc, now.UtcDateTime), ct);
                     // Invalidate every employee session permanently. Resuming does
                     // not revive previous JWTs, refresh tokens or device registrations.
                     var employeeIds = db.Employees.IgnoreQueryFilters().Where(e => e.CompanyId == companyId)

@@ -8,12 +8,13 @@ using SynTrace.Domain.Entities;
 using SynTrace.Domain.Enums;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Infrastructure.Services.Authorization;
 
 namespace SynTrace.Infrastructure.Services.Meetings;
 
 public sealed class MeetingGuestService(SynTraceDbContext db, ICurrentTenant tenant, ICurrentEmployee employee,
     IMeetingPermissionService permissions, ProjectIntegrationAccess projects,
-    ILiveKitRoomClient media, ILiveKitTokenIssuer tokens) : IMeetingGuestService
+    ILiveKitRoomClient media, ILiveKitTokenIssuer tokens, EmployeePermissionReader permissionReader) : IMeetingGuestService
 {
     public async Task<CreateMeetingInvitationResponse> CreateInvitationAsync(Guid id,
         CreateMeetingInvitationRequest request, CancellationToken ct)
@@ -105,9 +106,7 @@ public sealed class MeetingGuestService(SynTraceDbContext db, ICurrentTenant ten
             x.CompanyId == invite.CompanyId && x.Id == invite.MeetingRoomId, ct);
         if (room is null || room.Status is not (MeetingRoomStatus.Created or MeetingRoomStatus.Active))
             throw InvalidInvitation();
-        if (!await db.Companies.AsNoTracking().AnyAsync(x =>
-            x.CompanyId == room.CompanyId && x.SuspendedAtUtc == null, ct))
-            throw InvalidInvitation();
+        if (!await HostAllowedAsync(room, ct)) throw InvalidInvitation();
         if (room.Status == MeetingRoomStatus.Created)
             throw new RequestFailureException(409, "The host has not started the meeting.");
         if (string.IsNullOrWhiteSpace(room.MediaRoomSid)) throw InvalidInvitation();
@@ -174,8 +173,7 @@ public sealed class MeetingGuestService(SynTraceDbContext db, ICurrentTenant ten
         if ((room.Status != MeetingRoomStatus.Active && !canWithdraw) ||
             (consent && (invite.RevokedAtUtc is not null || participant.RemovedAtUtc is not null ||
                          participant.GuestSessionExpiresAtUtc <= DateTime.UtcNow ||
-                         !await db.Companies.AsNoTracking().AnyAsync(x =>
-                            x.CompanyId == room.CompanyId && x.SuspendedAtUtc == null, ct))))
+                         !await HostAllowedAsync(room, ct))))
             throw InvalidInvitation();
 
         var result = MeetingConsent.Apply(participant, consent);
@@ -191,7 +189,11 @@ public sealed class MeetingGuestService(SynTraceDbContext db, ICurrentTenant ten
         // A guest may leave even when their invitation was revoked. They
         // cannot use this operation to disconnect anybody else's identity.
         if (room.Status == MeetingRoomStatus.Active)
-            await media.RemoveParticipantAsync(room.MediaRoomName, participant.MediaIdentity, ct);
+        {
+            var remote = await media.FindAsync(room.MediaRoomName, ct);
+            if (remote is not null && string.Equals(remote.Sid, room.MediaRoomSid, StringComparison.Ordinal))
+                await media.RemoveParticipantAsync(room.MediaRoomName, participant.MediaIdentity, ct);
+        }
         await tx.CommitAsync(ct);
     }
 
@@ -210,6 +212,13 @@ public sealed class MeetingGuestService(SynTraceDbContext db, ICurrentTenant ten
             x.Id == participant.InvitationId, ct)
             ?? throw InvalidInvitation();
         return (participant, room, invite);
+    }
+
+    private async Task<bool> HostAllowedAsync(MeetingRoom room, CancellationToken ct)
+    {
+        var grants = await permissionReader.LoadAsync(room.CompanyId, room.HostEmployeeId, ct);
+        return grants is not null && grants.Allows(MeetingPermission.ManageLiveSessions) &&
+            await projects.ReadProjectAsync(room.CompanyId, room.HostEmployeeId, room.ProjectId, ct) is not null;
     }
 
     private async Task<MeetingRoom> RequireHostAsync(Guid id, CancellationToken ct)

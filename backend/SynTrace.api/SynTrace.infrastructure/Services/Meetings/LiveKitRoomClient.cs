@@ -55,11 +55,34 @@ public sealed class LiveKitRoomClient(HttpClient http, IOptions<LiveKitOptions> 
             EnsureSuccess(response);
     }
 
+    public async Task<IReadOnlyList<string>> ListParticipantIdentitiesAsync(string roomName, CancellationToken ct)
+    {
+        ValidateName(roomName);
+        using var response = await SendAsync("ListParticipants", new { room = roomName }, "roomAdmin", ct, roomName);
+        EnsureSuccess(response);
+        using var json = await ReadJsonAsync(response, ct);
+        if (json.RootElement.ValueKind != JsonValueKind.Object)
+            throw new RequestFailureException(502, "Invalid media participant response.");
+        if (!json.RootElement.TryGetProperty("participants", out var rows)) return [];
+        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > 10000)
+            throw new RequestFailureException(502, "Invalid media participant response.");
+        var identities = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty("identity", out var identity) ||
+                identity.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(identity.GetString()) ||
+                identity.GetString()!.Length > 200)
+                throw new RequestFailureException(502, "Invalid media participant identity.");
+            identities.Add(identity.GetString()!);
+        }
+        return identities.ToArray();
+    }
+
     public async Task RemoveParticipantAsync(string roomName, string participantIdentity, CancellationToken ct)
     {
         ValidateName(roomName);
         if (string.IsNullOrWhiteSpace(participantIdentity) || participantIdentity.Length > 200 ||
-            participantIdentity.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_' and not '.'))
+            participantIdentity.Any(char.IsControl))
             throw new RequestFailureException(400, "Invalid meeting participant identity.");
 
         // Explicit Cloud revocation cutoff also works for a participant who
