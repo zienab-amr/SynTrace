@@ -17,4 +17,9 @@ public interface IMeetingGuestService
     Task<MeetingInvitationPage> ListInvitationsAsync(Guid id, int page, int pageSize, CancellationToken ct);
     Task<MeetingInvitationResponse> RevokeInvitationAsync(Guid id, Guid invitationId, CancellationToken ct);
     Task<JoinMeetingRoomResponse> JoinAsync(JoinMeetingGuestRequest request, CancellationToken ct);
+    Task<MeetingConsentResponse> UpdateConsentAsync(UpdateGuestConsentRequest request, CancellationToken ct);
+    Task LeaveAsync(LeaveMeetingGuestRequest request, CancellationToken ct);
 }
+
+public sealed record UpdateGuestConsentRequest(string GuestSessionToken, bool? TranscriptionConsent);
+public sealed record LeaveMeetingGuestRequest(string GuestSessionToken);

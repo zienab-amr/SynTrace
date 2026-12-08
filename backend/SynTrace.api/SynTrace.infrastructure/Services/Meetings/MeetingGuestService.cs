@@ -160,6 +160,51 @@ public sealed class MeetingGuestService(SynTraceDbContext db, ICurrentTenant ten
             connection.ServerUrl, connection.ParticipantToken, connection.ExpiresAt);
     }
 
+    public async Task<MeetingConsentResponse> UpdateConsentAsync(UpdateGuestConsentRequest request, CancellationToken ct)
+    {
+        if (request.TranscriptionConsent is not bool consent)
+            throw new RequestFailureException(400, "An explicit transcription choice is required.");
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var (participant, room, invite) = await ResolveGuestSessionAsync(request.GuestSessionToken, ct);
+        if (room.Status != MeetingRoomStatus.Active ||
+            (consent && (invite.RevokedAtUtc is not null || participant.RemovedAtUtc is not null ||
+                         participant.GuestSessionExpiresAtUtc <= DateTime.UtcNow)))
+            throw InvalidInvitation();
+
+        var result = MeetingConsent.Apply(participant, consent);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return result;
+    }
+
+    public async Task LeaveAsync(LeaveMeetingGuestRequest request, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var (participant, room, _) = await ResolveGuestSessionAsync(request.GuestSessionToken, ct);
+        // A guest may leave even when their invitation was revoked. They
+        // cannot use this operation to disconnect anybody else's identity.
+        if (room.Status == MeetingRoomStatus.Active)
+            await media.RemoveParticipantAsync(room.MediaRoomName, participant.MediaIdentity, ct);
+        await tx.CommitAsync(ct);
+    }
+
+    private async Task<(MeetingParticipant Participant, MeetingRoom Room, MeetingInvitation Invite)> ResolveGuestSessionAsync(
+        string secret, CancellationToken ct)
+    {
+        var hash = Hash(secret);
+        var participant = await db.MeetingParticipants.IgnoreQueryFilters().SingleOrDefaultAsync(x =>
+            x.Kind == MeetingParticipantKind.Guest && x.GuestSessionTokenHash == hash, ct)
+            ?? throw InvalidInvitation();
+        var room = await db.MeetingRooms.IgnoreQueryFilters().SingleOrDefaultAsync(x =>
+            x.CompanyId == participant.CompanyId && x.Id == participant.MeetingRoomId, ct)
+            ?? throw InvalidInvitation();
+        var invite = await db.MeetingInvitations.IgnoreQueryFilters().SingleOrDefaultAsync(x =>
+            x.CompanyId == participant.CompanyId && x.MeetingRoomId == room.Id &&
+            x.Id == participant.InvitationId, ct)
+            ?? throw InvalidInvitation();
+        return (participant, room, invite);
+    }
+
     private async Task<MeetingRoom> RequireHostAsync(Guid id, CancellationToken ct)
     {
         var grants = await permissions.GetForEmployeeAsync(tenant.CompanyId, employee.EmployeeId, ct);

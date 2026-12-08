@@ -63,6 +63,31 @@ public sealed class MeetingRoomsController(IMeetingRoomService rooms) : Controll
         [FromServices] IMeetingGuestService guests, CancellationToken ct) =>
         guests.RevokeInvitationAsync(id, invitationId, ct);
 
+    [HttpGet("{id:guid}/capabilities")]
+    public Task<MeetingRoomCapabilities> Capabilities(Guid id,
+        [FromServices] IMeetingParticipantService participants, CancellationToken ct) =>
+        participants.GetCapabilitiesAsync(id, ct);
+
+    [HttpGet("{id:guid}/participants")]
+    public Task<MeetingParticipantPage> Participants(Guid id,
+        [FromServices] IMeetingParticipantService participants, CancellationToken ct,
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50) =>
+        participants.ListAsync(id, page, pageSize, ct);
+
+    [HttpPost("{id:guid}/participants/{participantId:guid}/remove")]
+    public async Task<IActionResult> RemoveParticipant(Guid id, Guid participantId,
+        [FromServices] IMeetingParticipantService participants, CancellationToken ct)
+    {
+        await participants.RemoveAsync(id, participantId, ct);
+        return NoContent();
+    }
+
+    [HttpPut("{id:guid}/consent")]
+    [RequestSizeLimit(4096)]
+    public Task<MeetingConsentResponse> UpdateConsent(Guid id, UpdateMeetingConsentRequest request,
+        [FromServices] IMeetingParticipantService participants, CancellationToken ct) =>
+        participants.UpdateOwnConsentAsync(id, request, ct);
+
     [HttpPost("{id:guid}/cancel")]
     public Task<MeetingRoomResponse> Cancel(Guid id, CancellationToken ct) =>
         rooms.CancelAsync(id, ct);
