@@ -88,9 +88,10 @@ public sealed class JiraApiClient
 
             if (!response.IsSuccessStatusCode)
             {
-                var snippet = text.Length > 500 ? text[..500] : text;
+                // Provider error bodies may contain issue contents or sensitive
+                // values; keep the status without copying them into exceptions.
                 throw new HttpRequestException(
-                    $"Jira API {(int)response.StatusCode} on {method} {pathAndQuery.Split('?')[0]}: {snippet}",
+                    $"Jira API {(int)response.StatusCode} on {method}.",
                     null,
                     response.StatusCode);
             }
@@ -548,16 +549,40 @@ public sealed class JiraApiClient
             ?? throw new InvalidOperationException("Active Jira connection was not found.");
     }
 
+    private async Task<JiraConnection> ReadRefreshConnectionAsync(JiraConnection expected, CancellationToken ct)
+    {
+        var current = await GetConnectionAsync(expected.Id, ct);
+        if (current.CompanyId != expected.CompanyId || current.ConnectedByEmployeeId != expected.ConnectedByEmployeeId ||
+            current.JiraConnectionType != expected.JiraConnectionType || current.CloudId != expected.CloudId ||
+            current.JiraAccountId != expected.JiraAccountId || string.IsNullOrWhiteSpace(current.EncryptedAccessToken) ||
+            !await _db.Companies.AnyAsync(c => c.CompanyId == expected.CompanyId && c.SuspendedAtUtc == null, ct))
+            throw new InvalidOperationException("Jira connection or organization changed.");
+        return current;
+    }
+
+    private string AdoptRefreshedCredentials(JiraConnection original, JiraConnection current)
+    {
+        var token = _protector.Unprotect(current.EncryptedAccessToken);
+        original.EncryptedAccessToken = current.EncryptedAccessToken;
+        original.EncryptedRefreshToken = current.EncryptedRefreshToken;
+        return token;
+    }
+
     private async Task<string> RefreshAccessTokenAsync(JiraConnection connection, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(connection.EncryptedRefreshToken))
+        // Another request may already have refreshed the rejected token.
+        // Re-read the exact active connection before exchanging a rotating token.
+        var current = await ReadRefreshConnectionAsync(connection, ct);
+        if (current.EncryptedAccessToken != connection.EncryptedAccessToken)
+            return AdoptRefreshedCredentials(connection, current);
+        if (string.IsNullOrWhiteSpace(current.EncryptedRefreshToken))
         {
             throw new InvalidOperationException(
                 "Jira access token expired and no refresh token is stored. " +
                 "Add the 'offline_access' scope and reconnect Jira.");
         }
 
-        var refreshToken = _protector.Unprotect(connection.EncryptedRefreshToken);
+        var refreshToken = _protector.Unprotect(current.EncryptedRefreshToken);
         var opts = _options.Value;
 
         var client = _httpClientFactory.CreateClient();
@@ -574,6 +599,9 @@ public sealed class JiraApiClient
 
         if (!response.IsSuccessStatusCode)
         {
+            var latest = await ReadRefreshConnectionAsync(current, ct);
+            if (latest.EncryptedAccessToken != current.EncryptedAccessToken)
+                return AdoptRefreshedCredentials(connection, latest);
             throw new HttpRequestException(
                 $"Jira token refresh failed with status {(int)response.StatusCode}. The user must reconnect Jira.",
                 null,
@@ -588,11 +616,13 @@ public sealed class JiraApiClient
         // Atlassian rotates refresh tokens: the new one MUST be stored or the next refresh fails.
         var encRefresh = string.IsNullOrWhiteSpace(token.RefreshToken) ? null : _protector.Protect(token.RefreshToken);
 
-        await _repository.UpdateConnectionTokensAsync(connection.Id, encAccess, encRefresh);
-
-        connection.EncryptedAccessToken = encAccess;
-        if (encRefresh is not null) connection.EncryptedRefreshToken = encRefresh;
-
-        return token.AccessToken;
+        // Save successful rotation independently of the caller aborting. The
+        // compare-and-swap still rejects revoked or changed connections.
+        using var persistDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var stored = await _repository.TryUpdateConnectionTokensAsync(current, encAccess, encRefresh, persistDeadline.Token);
+        var saved = await ReadRefreshConnectionAsync(current, persistDeadline.Token);
+        if (!stored && saved.EncryptedAccessToken == current.EncryptedAccessToken)
+            throw new InvalidOperationException("Jira credential refresh changed. Reconnect Jira.");
+        return AdoptRefreshedCredentials(connection, saved);
     }
 }
