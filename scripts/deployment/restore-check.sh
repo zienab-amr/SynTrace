@@ -77,7 +77,7 @@ echo "SQL restore and migration count passed."
 # The helper uses stdin so decrypted backup permissions need not be widened.
 for db in system neo4j; do
     docker run --rm -i --network none -v "$graphvol:/data" \
-        --entrypoint /var/lib/neo4j/bin/neo4j-admin "$graphimage" database load "$db" --from-stdin < "$dir/$db.dump"
+        --entrypoint /var/lib/neo4j/bin/neo4j-admin "$graphimage" database load "$db" --from-stdin --overwrite-destination=true < "$dir/$db.dump"
 done
 # No network or published ports. Auth disabled ONLY for this disposable check.
 docker run -d --name "$graph" --network none -e NEO4J_AUTH=none -v "$graphvol:/data" "$graphimage" >/dev/null

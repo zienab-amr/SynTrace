@@ -16,6 +16,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 for tool in docker aws age flock tar sha256sum; do command -v "$tool" >/dev/null; done
 state="$HOME/.syntrace-deployment"
 mkdir -p "$state"
+exec 8>"$state/monitor.lock"
+flock -n 8 || { echo "Release monitor or backup already running."; exit 1; }
 exec 9>"$state/deployment.lock"
 flock -n 9 || { echo "Deployment or backup already running."; exit 1; }
 [[ ! -e "$state/deployment-blocked" ]] || { echo "Resolve deployment block first."; exit 1; }
@@ -149,6 +151,12 @@ aws s3 cp "$archive.sha256" "$prefix/$(basename "$archive").sha256" --sse AES256
 # A completion marker is uploaded only after both objects succeed.
 printf '%s\n' "$stamp" > "$stage/complete"
 aws s3 cp "$stage/complete" "$prefix/COMPLETE" --sse AES256 --only-show-errors
+touch "$archive.uploaded"
 printf '%s\n' "$stamp" > "$root/latest-success.tmp"
 mv "$root/latest-success.tmp" "$root/latest-success"
+# Delete only expired local encrypted archives whose upload completed.
+while IFS= read -r -d '' marker; do
+    old="${marker%.uploaded}"
+    rm -f -- "$old" "$old.sha256" "$marker"
+done < <(find "$root" -maxdepth 1 -type f -name '*.tar.gz.age.uploaded' -mtime +7 -print0)
 echo "Encrypted off-host backup completed: $stamp"

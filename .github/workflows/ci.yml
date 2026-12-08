@@ -50,7 +50,7 @@ jobs:
           scan() {
             local status=0
             rm -f "$RUNNER_TEMP/gitleaks-report.json"
-            "$RUNNER_TEMP/gitleaks" "$@" --redact=100 --no-banner --report-format json --report-path "$RUNNER_TEMP/gitleaks-report.json" || status=$?
+            "$RUNNER_TEMP/gitleaks" "$@" --config "$GITHUB_WORKSPACE/.gitleaks.toml" --redact=100 --no-banner --report-format json --report-path "$RUNNER_TEMP/gitleaks-report.json" || status=$?
             if [[ -f "$RUNNER_TEMP/gitleaks-report.json" ]]; then
               python3 - "$RUNNER_TEMP/gitleaks-report.json" "$snapshot" <<'PY'
           import json, pathlib, sys
