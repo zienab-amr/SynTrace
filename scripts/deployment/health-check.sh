@@ -88,6 +88,24 @@ for CONTAINER in "${CONTAINERS[@]}"; do
 done
 
 if [[ "$MODE" == "final" ]]; then
+    echo "Checking internal API isolation at the public gateway..."
+    for PATH_SUFFIX in \
+        '/api/internal/meetings/active' \
+        '/api/internal/knowledge/companies' \
+        '/api/internal/traceability/contract' \
+        '/api/internal/identities' \
+        '/api/internal/organizations/isolation-probe/lifecycle' \
+        '/API/INTERNAL/meetings/active' \
+        '/api/%69nternal/meetings/active'; do
+        HTTP_STATUS=$(curl --path-as-is -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+            "http://127.0.0.1:8082$PATH_SUFFIX" || true)
+        if [[ "$HTTP_STATUS" != "404" ]]; then
+            echo "FAIL: Public internal API isolation ($PATH_SUFFIX: $HTTP_STATUS)"
+            exit 1
+        fi
+    done
+    echo "PASS: Internal API routes are hidden at the public gateway"
+
     echo "Checking worker stability..."
     for ((i=1; i<=7; i++)); do
         STATE=$(docker inspect syntrace-worker-1 --format '{{.State.Status}}/{{.RestartCount}}/{{.State.OOMKilled}}' 2>/dev/null || true)

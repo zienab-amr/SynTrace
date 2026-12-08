@@ -160,8 +160,17 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 
+// Record the actual TCP peer before forwarded headers can replace it.
+var edgeRequestMarker = new object();
 if (!string.IsNullOrWhiteSpace(trustedProxy))
 {
+    var edgeProxy = IPAddress.Parse(trustedProxy).MapToIPv6();
+    app.Use(async (context, next) =>
+    {
+        if (context.Connection.RemoteIpAddress?.MapToIPv6().Equals(edgeProxy) == true)
+            context.Items[edgeRequestMarker] = true;
+        await next(context);
+    });
     app.UseForwardedHeaders();
 }
 
@@ -190,6 +199,26 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 
 app.UseRouting();
+
+// Defense in depth: deny the configured public edge access to internal
+// routes even if a proxy rule is changed or routing normalizes the path.
+// Do not trust X-Forwarded-For, Host or any caller-supplied bypass header.
+app.Use(async (context, next) =>
+{
+    if (context.Items.ContainsKey(edgeRequestMarker))
+    {
+        var template = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText?.TrimStart('/');
+        if (context.Request.Path.StartsWithSegments("/api/internal", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(template, "api/internal", StringComparison.OrdinalIgnoreCase) ||
+            template?.StartsWith("api/internal/", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            context.Response.Headers.CacheControl = "no-store";
+            return;
+        }
+    }
+    await next(context);
+});
 
 app.UseCors("JiraOAuthTest");
 
