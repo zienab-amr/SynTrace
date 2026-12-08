@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
@@ -43,7 +44,28 @@ class OrganizationOnboarding {
     final currentStep = json['currentStep'];
     final totalSteps = json['totalSteps'];
     final revision = json['revision'];
-    final steps = json['steps'];
+    final rawSteps = json['steps'];
+    final steps = rawSteps is Map ? Map<dynamic, dynamic>.from(rawSteps) : null;
+
+    if (steps != null &&
+        !steps.containsKey('githubConnected') &&
+        steps['gitHubConnected'] is bool) {
+      steps['githubConnected'] = steps['gitHubConnected'];
+    }
+
+    if (kDebugMode) {
+      debugPrint('[Onboarding] Status: $status');
+      debugPrint('[Onboarding] Finished: $finished');
+      debugPrint('[Onboarding] Step: $currentStep / $totalSteps');
+      debugPrint(
+        '[Onboarding] Revision length: '
+        '${revision is String ? revision.length : -1}',
+      );
+
+      for (final key in stepKeys) {
+        debugPrint('[Onboarding] Readiness $key: ${steps?[key].runtimeType}');
+      }
+    }
     final industry = json['industry'];
     final teamSize = json['teamSize'];
     if (companyId is! String ||
@@ -167,6 +189,10 @@ class OnboardingService implements OnboardingGateway {
               cancelToken: cancelToken,
             );
     } on DioException catch (error) {
+      if (kDebugMode) {
+        debugPrint('[Onboarding] Dio type: ${error.type}');
+        debugPrint('[Onboarding] HTTP error: ${error.response?.statusCode}');
+      }
       guard.ensureValid();
       if (!identical(_guard, guard)) {
         throw const OnboardingFailure(
@@ -190,6 +216,28 @@ class OnboardingService implements OnboardingGateway {
     }
     _requireAccess();
     final status = response.statusCode ?? 0;
+
+    if (kDebugMode) {
+      debugPrint('[Onboarding] HTTP $status');
+      debugPrint('[Onboarding] Response type: ${response.data.runtimeType}');
+
+      final body = response.data;
+
+      if (body is Map) {
+        for (final field in [
+          'companyId',
+          'organizationName',
+          'status',
+          'isFinished',
+          'currentStep',
+          'totalSteps',
+          'revision',
+          'steps',
+        ]) {
+          debugPrint('[Onboarding] $field: ${body[field].runtimeType}');
+        }
+      }
+    }
     if (status != 200) {
       final problem = ApiProblemDetails.fromBody(
         response.data,

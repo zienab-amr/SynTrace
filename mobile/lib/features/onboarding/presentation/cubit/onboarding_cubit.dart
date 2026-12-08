@@ -81,6 +81,10 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       } else if (!isClosed && operation == _operation)
         invalidateAccess();
     } catch (error) {
+      assert(() {
+        debugPrint('[Onboarding] Exception: ${error.runtimeType}');
+        return true;
+      }());
       if (!isClosed && operation == _operation) {
         emit(OnboardingError(_message(error)));
       }
@@ -210,6 +214,10 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       );
       if (_current(operation)) _publish(updated, local: local);
     } catch (error) {
+      assert(() {
+        debugPrint('[Onboarding] Exception: ${error.runtimeType}');
+        return true;
+      }());
       if (_current(operation)) {
         await _recover(error, current.copyWith(data: local), operation);
       }
@@ -250,6 +258,10 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       }
       _publish(result, local: current.data.copyWith(teamMembers: const []));
     } catch (error) {
+      assert(() {
+        debugPrint('[Onboarding] Exception: ${error.runtimeType}');
+        return true;
+      }());
       if (_current(operation)) await _recover(error, current, operation);
     } finally {
       if (operation == _operation) {
