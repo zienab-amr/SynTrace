@@ -100,10 +100,19 @@ public sealed class MeetingsController(IMeetingGateway meetings) : ControllerBas
     public async Task<IActionResult> DeleteLive(string sessionId, CancellationToken ct) =>
         ToAction(await meetings.DeleteLiveSessionAsync(sessionId, ct));
 
-    [HttpPost("{id}/drafts/{draftId}/publish")]
-    public async Task<IActionResult> PublishDraft(string id, string draftId,
+    [HttpPost("{id}/drafts/{draftId}/publish/prepare")]
+    [RequestSizeLimit(4096)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> PrepareDraftPublication(string id, string draftId, MeetingPublicationRequest request,
         [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
-        Ok(await publisher.PublishAsync(id, draftId, ct));
+        Ok(await publisher.PrepareAsync(id, draftId, request, ct));
+
+    [HttpPost("{id}/drafts/{draftId}/publish")]
+    [RequestSizeLimit(4096)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> PublishDraft(string id, string draftId, MeetingPublicationRequest request,
+        [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
+        Ok(await publisher.PublishAsync(id, draftId, request, ct));
 
     [HttpGet("permissions")]
     public async Task<IActionResult> GetPermissions([FromServices] IMeetingPermissionService permissionService,
