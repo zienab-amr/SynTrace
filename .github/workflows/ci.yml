@@ -132,6 +132,7 @@ jobs:
             build_args: |
               VITE_API_URL=
               VITE_BASE_PATH=/web/
+              SECURITY_REFRESH=${{ github.sha }}
 
           - service: Flutter
             context: ./mobile
@@ -139,6 +140,7 @@ jobs:
             build_args: |
               API_BASE_URL=/api
               ENABLE_MEETING_CONTRACT=true
+              SECURITY_REFRESH=${{ github.sha }}
 
     steps:
       - name: Checkout
@@ -154,6 +156,7 @@ jobs:
           file: ${{ matrix.dockerfile }}
           target: ${{ matrix.target }}
           build-args: ${{ matrix.build_args }}
+          pull: true
           push: false
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
@@ -230,6 +233,7 @@ jobs:
             build_args: |
               VITE_API_URL=
               VITE_BASE_PATH=/web/
+              SECURITY_REFRESH=${{ github.sha }}
 
           - service: Flutter
             image: syntrace-flutter-web
@@ -238,6 +242,7 @@ jobs:
             build_args: |
               API_BASE_URL=/api
               ENABLE_MEETING_CONTRACT=true
+              SECURITY_REFRESH=${{ github.sha }}
 
     steps:
       - name: Checkout
@@ -264,6 +269,7 @@ jobs:
           target: ${{ matrix.target }}
           build-args: ${{ matrix.build_args }}
           platforms: linux/amd64
+          pull: true
           push: false
           load: true
           tags: ${{ steps.meta.outputs.tags }}

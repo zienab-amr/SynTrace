@@ -25,6 +25,11 @@ RUN if [ -z "${VITE_API_URL}" ]; then unset VITE_API_URL; fi \
 # ==============================
 FROM nginx:stable-alpine AS runtime
 
+# Refresh Alpine security updates on each release; do not reuse a stale
+# package upgrade layer. The release scanner still verifies the final image.
+ARG SECURITY_REFRESH=local
+RUN echo "Refreshing runtime packages for $SECURITY_REFRESH" && apk upgrade --no-cache
+
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 COPY --from=build /app/dist /usr/share/nginx/html
