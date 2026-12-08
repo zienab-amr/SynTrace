@@ -1736,6 +1736,58 @@ namespace SynTrace.Infrastructure.Migrations
                     b.ToTable("JiraWritePreviewRevisions", (string)null);
                 });
 
+            modelBuilder.Entity("SynTrace.Domain.Entities.Jira.MeetingPublication", b =>
+                {
+                    b.Property<Guid>("Id").HasColumnType("uniqueidentifier");
+                    b.Property<string>("LogicalKey").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("RequestKey").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("CompanyId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("EmployeeId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("MeetingId").IsRequired().HasMaxLength(200).HasColumnType("nvarchar(200)");
+                    b.Property<string>("DraftId").IsRequired().HasMaxLength(200).HasColumnType("nvarchar(200)");
+                    b.Property<string>("ItemId").IsRequired().HasMaxLength(200).HasColumnType("nvarchar(200)");
+                    b.Property<string>("MeetingProject").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("JiraProjectId").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("JiraProjectKey").IsRequired().HasMaxLength(100).HasColumnType("nvarchar(100)");
+                    b.Property<string>("ConnectionId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("CloudId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<string>("JiraAccountId").IsRequired().HasMaxLength(450).HasColumnType("nvarchar(450)");
+                    b.Property<int>("ApprovedRevision").HasColumnType("int");
+                    b.Property<Guid>("RequestId").HasColumnType("uniqueidentifier");
+                    b.Property<string>("PayloadFingerprint").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("PayloadJson").IsRequired().HasColumnType("nvarchar(max)");
+                    b.Property<string>("ParentIssueTypeId").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("SubtaskIssueTypeId").HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("State").IsRequired().HasMaxLength(32).HasColumnType("nvarchar(32)");
+                    b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
+                    b.HasKey("Id");
+                    b.HasIndex("LogicalKey").IsUnique();
+                    b.HasIndex("RequestKey").IsUnique();
+                    b.ToTable("MeetingPublications", (string)null);
+                });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.Jira.MeetingPublicationStep", b =>
+                {
+                    b.Property<Guid>("PublicationId").HasColumnType("uniqueidentifier");
+                    b.Property<int>("StepIndex").HasColumnType("int");
+                    b.Property<int?>("ParentStepIndex").HasColumnType("int");
+                    b.Property<string>("Operation").IsRequired().HasMaxLength(32).HasColumnType("nvarchar(32)");
+                    b.Property<string>("PayloadJson").IsRequired().HasColumnType("nvarchar(max)");
+                    b.Property<string>("StepFingerprint").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("CorrelationMarker").IsRequired().HasMaxLength(100).HasColumnType("nvarchar(100)");
+                    b.Property<string>("State").IsRequired().HasMaxLength(32).HasColumnType("nvarchar(32)");
+                    b.Property<Guid?>("AttemptId").HasColumnType("uniqueidentifier");
+                    b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
+                    b.Property<DateTime?>("AttemptStartedAtUtc").HasColumnType("datetime2");
+                    b.Property<DateTime?>("CompletedAtUtc").HasColumnType("datetime2");
+                    b.Property<int?>("HttpStatus").HasColumnType("int");
+                    b.Property<string>("ResultIssueId").HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.Property<string>("ResultIssueKey").HasMaxLength(64).HasColumnType("nvarchar(64)");
+                    b.HasKey("PublicationId", "StepIndex");
+
+                    b.ToTable("MeetingPublicationSteps", (string)null);
+                });
+
             modelBuilder.Entity("SynTrace.Domain.Entities.Knowledge.RequirementDeliveryDecision", b =>
                 {
                     b.Property<Guid>("Id").HasColumnType("uniqueidentifier");
@@ -2595,6 +2647,15 @@ namespace SynTrace.Infrastructure.Migrations
                     b.HasOne("SynTrace.Domain.Entities.Jira.JiraWritePreviewRevision", null)
                         .WithMany()
                         .HasForeignKey("PreviewId", "Revision")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.Jira.MeetingPublicationStep", b =>
+                {
+                    b.HasOne("SynTrace.Domain.Entities.Jira.MeetingPublication", null)
+                        .WithMany()
+                        .HasForeignKey("PublicationId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

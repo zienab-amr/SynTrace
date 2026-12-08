@@ -6,11 +6,13 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SynTrace.Application.DTOs.Responses;
+using SynTrace.Application.Exceptions;
 using SynTrace.Domain.Entities;
 using SynTrace.Domain.Entities.Jira;
 using SynTrace.Domain.Interfaces;
 using SynTrace.Infrastructure.Options;
 using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Infrastructure.Services.Meetings;
 
 namespace SynTrace.Infrastructure.Integrations.Jira;
 
@@ -177,6 +179,20 @@ public sealed class JiraApiClient
         }
         else if (step.ParentStepIndex.HasValue || durableParentIssueId is not null) return new("notSent");
 
+        // All provider preflight reads are finished. Check current local grants
+        // again and reload the connection, since parent GET may refresh its token.
+        try
+        {
+            await permit.RevalidateAsync(ct);
+            connection = await GetConnectionAsync(scope.PersonalConnectionId, ct);
+            if (connection.CompanyId != scope.CompanyId || connection.ConnectedByEmployeeId != scope.EmployeeId ||
+                connection.CloudId != scope.CloudId || connection.JiraAccountId != scope.JiraAccountId ||
+                connection.JiraConnectionType != SynTrace.Domain.Enums.JiraConnectionType.Employee ||
+                string.IsNullOrWhiteSpace(connection.EncryptedAccessToken))
+                return new("notSent");
+        }
+        catch (Exception ex) when (ex is RequestFailureException or InvalidOperationException or OperationCanceledException)
+        { return new("notSent"); }
         string token;
         try { token = _protector.Unprotect(connection.EncryptedAccessToken); }
         catch (System.Security.Cryptography.CryptographicException) { return new("notSent"); }
@@ -233,6 +249,105 @@ public sealed class JiraApiClient
         }
     }
 
+    // Single-attempt company-connection transport. The permit is generated
+    // only after the publication's claimed -> sending fence commits.
+    internal async Task<MutationOutcome> DispatchMeetingCreationOnceAsync(
+        MeetingDraftPublisher.PublicationDispatchPermit permit, CancellationToken ct)
+    {
+        if (!MeetingDraftPublisher.PublicationDispatchReady()) return new("blockedPendingLedger");
+        if (!permit.TryConsume()) return new("unknown");
+        var row = permit.Publication;
+        var step = permit.Step;
+        if (step.PublicationId != row.Id || step.AttemptId is not Guid attempt ||
+            step.Operation is not ("create" or "createSubtask") ||
+            (step.Operation == "createSubtask") != (permit.ParentId is not null))
+            return new("notSent");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var tokenCt = deadline.Token;
+        try
+        {
+            // Resolve the parent only by the persisted successful result.
+            if (permit.ParentId is { } parentId)
+            {
+                if (parentId.Length is < 1 or > 64 || !parentId.All(char.IsAsciiDigit) ||
+                    !await _db.Set<MeetingPublicationStep>().AsNoTracking().AnyAsync(s =>
+                        s.PublicationId == row.Id && s.StepIndex == 0 && s.State == "succeeded" &&
+                        s.ResultIssueId == parentId, tokenCt))
+                    return new("notSent");
+                using var parent = await SendAsync(row.ConnectionId, HttpMethod.Get,
+                    "/rest/api/3/issue/" + parentId + "?fields=project", cancellationToken: tokenCt);
+                if (parent is null || ReadReconcileText(parent.RootElement, "id") != parentId ||
+                    !parent.RootElement.TryGetProperty("fields", out var pf) ||
+                    !pf.TryGetProperty("project", out var pp) ||
+                    ReadReconcileText(pp, "id") != row.JiraProjectId)
+                    return new("notSent");
+            }
+
+            var connection = await GetConnectionAsync(row.ConnectionId, tokenCt);
+            if (connection.CompanyId != row.CompanyId || connection.CloudId != row.CloudId ||
+                connection.JiraAccountId != row.JiraAccountId ||
+                connection.JiraConnectionType != SynTrace.Domain.Enums.JiraConnectionType.Company ||
+                string.IsNullOrWhiteSpace(connection.EncryptedAccessToken) ||
+                !await _db.Companies.AnyAsync(c => c.CompanyId == row.CompanyId && c.SuspendedAtUtc == null, tokenCt))
+                return new("notSent");
+            if (!await _db.Set<MeetingPublication>().AsNoTracking().AnyAsync(p =>
+                p.Id == row.Id && p.CompanyId == row.CompanyId && p.EmployeeId == row.EmployeeId &&
+                p.PayloadFingerprint == row.PayloadFingerprint && p.ConnectionId == row.ConnectionId &&
+                p.CloudId == row.CloudId && p.JiraAccountId == row.JiraAccountId, tokenCt) ||
+                !await _db.Set<MeetingPublicationStep>().AsNoTracking().AnyAsync(s =>
+                    s.PublicationId == row.Id && s.StepIndex == step.StepIndex && s.State == "sending" &&
+                    s.AttemptId == attempt && s.StepFingerprint == step.StepFingerprint &&
+                    s.CorrelationMarker == step.CorrelationMarker, tokenCt))
+                return new("notSent");
+
+            try { await permit.RevalidateAsync(tokenCt); }
+            catch (Exception ex) when (ex is RequestFailureException or InvalidOperationException or OperationCanceledException)
+            { return new("notSent"); }
+            string token;
+            try { token = _protector.Unprotect(connection.EncryptedAccessToken); }
+            catch (System.Security.Cryptography.CryptographicException) { return new("notSent"); }
+
+            // No refresh, rate-limit retry or redirects on a mutation.
+            using var client = _httpClientFactory.CreateClient("SynTrace.JiraMutation");
+            using var request = new HttpRequestMessage(HttpMethod.Post,
+                $"{ApiBase}/ex/jira/{Uri.EscapeDataString(connection.CloudId)}/rest/api/3/issue");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            request.Content = JsonContent.Create(permit.Body);
+            tokenCt.ThrowIfCancellationRequested();
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, tokenCt);
+            int code = (int)response.StatusCode;
+            if (!response.IsSuccessStatusCode)
+                return new(code is 400 or 401 or 403 or 404 or 409 or 422 or 429 ? "rejected" : "unknown", code);
+            if (code != 201 || response.Content.Headers.ContentLength is > 65536)
+                return new("unknown", code);
+            await using var stream = await response.Content.ReadAsStreamAsync(tokenCt);
+            using var buffer = new MemoryStream();
+            var bytes = new byte[4096];
+            int read;
+            while ((read = await stream.ReadAsync(bytes.AsMemory(), tokenCt)) > 0)
+            {
+                if (buffer.Length + read > 65536) return new("unknown", code);
+                buffer.Write(bytes, 0, read);
+            }
+            using var doc = JsonDocument.Parse(buffer.ToArray());
+            var id = ReadReconcileText(doc.RootElement, "id");
+            var key = ReadReconcileText(doc.RootElement, "key");
+            if (id is not { Length: > 0 and <= 64 } || !id.All(char.IsAsciiDigit) ||
+                key is not { Length: > 0 and <= 64 } ||
+                !key.StartsWith(row.JiraProjectKey + "-", StringComparison.Ordinal) ||
+                key.Length <= row.JiraProjectKey.Length + 1 ||
+                !key[(row.JiraProjectKey.Length + 1)..].All(char.IsAsciiDigit))
+                return new("unknown", code);
+            return new("succeeded", code, id, key);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or
+            JsonException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
+        { return new("unknown"); }
+    }
+
     private const string CreationPropertyKey = "syntrace.execution.attempt.v1";
     internal static string CreationMarker(Guid attemptId) => "syntrace-exec-" + attemptId.ToString("N");
 
@@ -256,13 +371,57 @@ public sealed class JiraApiClient
             (step.Operation == "createSubtask") != (parentIssueId is not null))
             return new("manualReviewRequired");
 
-        var marker = CreationMarker(attempt);
-        var jql = "project = " + scope.JiraProjectId + " AND labels = \"" + marker + "\"";
+        return await ObserveMarkedCreationAsync(scope.PersonalConnectionId, scope.JiraProjectId,
+            scope.ProjectKey, scope.JiraAccountId, typeId, step.Operation == "createSubtask",
+            CreationMarker(attempt), CreationPropertyKey, ledger.StepFingerprint, started,
+            parentIssueId, null, null, ct);
+    }
+
+    internal const string MeetingCreationPropertyKey = "syntrace.meeting.execution.v1";
+
+    // Distinct company-connection policy, never masquerade as a personal grant.
+    // This is only a read of an already attempted action.
+    internal async Task<CreationObservation> ObserveMeetingCreationAsync(MeetingPublication publication,
+        MeetingPublicationStep step, string? parentIssueId, string? draftLabel, CancellationToken ct)
+    {
+        if (step.PublicationId != publication.Id ||
+            step.Operation is not ("create" or "createSubtask") ||
+            step.AttemptId is not Guid attempt || step.AttemptStartedAtUtc is not DateTime started ||
+            step.CorrelationMarker != "syntrace-meeting-" + publication.Id.ToString("N") + "-" + step.StepIndex ||
+            (step.Operation == "createSubtask") != (parentIssueId is not null) ||
+            (step.Operation == "create") != (draftLabel is not null))
+            return new("manualReviewRequired");
+        var typeId = step.Operation == "create" ? publication.ParentIssueTypeId : publication.SubtaskIssueTypeId;
+        if (typeId is not { Length: > 0 and <= 64 } || !typeId.All(char.IsAsciiDigit) ||
+            publication.JiraProjectId is not { Length: > 0 and <= 64 } ||
+            !publication.JiraProjectId.All(char.IsAsciiDigit))
+            return new("manualReviewRequired");
+        try
+        {
+            var connection = await GetConnectionAsync(publication.ConnectionId, ct);
+            if (connection.CompanyId != publication.CompanyId || connection.CloudId != publication.CloudId ||
+                connection.JiraAccountId != publication.JiraAccountId ||
+                connection.JiraConnectionType != SynTrace.Domain.Enums.JiraConnectionType.Company)
+                return new("lookupUnavailable");
+        }
+        catch (InvalidOperationException) { return new("lookupUnavailable"); }
+        return await ObserveMarkedCreationAsync(publication.ConnectionId, publication.JiraProjectId,
+            publication.JiraProjectKey, publication.JiraAccountId, typeId, step.Operation == "createSubtask",
+            step.CorrelationMarker, MeetingCreationPropertyKey, step.StepFingerprint, started,
+            parentIssueId, attempt.ToString("D"), draftLabel, ct);
+    }
+
+    private async Task<CreationObservation> ObserveMarkedCreationAsync(string connectionId, string projectId,
+        string projectKey, string accountId, string typeId, bool isSubtask, string marker,
+        string propertyKey, string fingerprint, DateTime started, string? parentIssueId,
+        string? attemptId, string? requiredLabel, CancellationToken ct)
+    {
+        var jql = "project = " + projectId + " AND labels = \"" + marker + "\"";
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(45));
         try
         {
-            using var found = await SendAsync(scope.PersonalConnectionId, HttpMethod.Get,
+            using var found = await SendAsync(connectionId, HttpMethod.Get,
                 "/rest/api/3/search/jql?jql=" + Uri.EscapeDataString(jql) +
                 "&fields=project,creator,issuetype,parent,created,labels&maxResults=2",
                 cancellationToken: deadline.Token);
@@ -280,7 +439,7 @@ public sealed class JiraApiClient
 
             // Fetch the actual issue separately rather than trusting search's
             // eventually consistent field values.
-            using var current = await SendAsync(scope.PersonalConnectionId, HttpMethod.Get,
+            using var current = await SendAsync(connectionId, HttpMethod.Get,
                 "/rest/api/3/issue/" + id + "?fields=project,creator,issuetype,parent,created,labels",
                 cancellationToken: deadline.Token);
             if (current is null) return new("lookupUnavailable");
@@ -288,17 +447,17 @@ public sealed class JiraApiClient
             var key = ReadReconcileText(issue, "key");
             if (ReadReconcileText(issue, "id") != id ||
                 key is not { Length: > 0 and <= 64 } ||
-                !key.StartsWith(scope.ProjectKey + "-", StringComparison.Ordinal) ||
-                key.Length <= scope.ProjectKey.Length + 1 ||
-                !key[(scope.ProjectKey.Length + 1)..].All(char.IsAsciiDigit) ||
+                !key.StartsWith(projectKey + "-", StringComparison.Ordinal) ||
+                key.Length <= projectKey.Length + 1 ||
+                !key[(projectKey.Length + 1)..].All(char.IsAsciiDigit) ||
                 !issue.TryGetProperty("fields", out var fields) ||
                 !fields.TryGetProperty("project", out var project) ||
-                ReadReconcileText(project, "id") != scope.JiraProjectId ||
+                ReadReconcileText(project, "id") != projectId ||
                 !fields.TryGetProperty("creator", out var creator) ||
-                ReadReconcileText(creator, "accountId") != scope.JiraAccountId ||
+                ReadReconcileText(creator, "accountId") != accountId ||
                 !fields.TryGetProperty("issuetype", out var type) || ReadReconcileText(type, "id") != typeId ||
                 !type.TryGetProperty("subtask", out var subtask) ||
-                subtask.ValueKind != (step.Operation == "createSubtask" ? JsonValueKind.True : JsonValueKind.False) ||
+                subtask.ValueKind != (isSubtask ? JsonValueKind.True : JsonValueKind.False) ||
                 !DateTimeOffset.TryParse(ReadReconcileText(fields, "created"),
                     System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal,
                     out var created) ||
@@ -313,14 +472,17 @@ public sealed class JiraApiClient
                 unexpectedParent.ValueKind != JsonValueKind.Null)
                 return new("candidateMismatch");
 
-            using var property = await SendAsync(scope.PersonalConnectionId, HttpMethod.Get,
-                "/rest/api/3/issue/" + id + "/properties/" + CreationPropertyKey, cancellationToken: deadline.Token);
-            if (property is null || ReadReconcileText(property.RootElement, "key") != CreationPropertyKey ||
+            using var property = await SendAsync(connectionId, HttpMethod.Get,
+                "/rest/api/3/issue/" + id + "/properties/" + propertyKey, cancellationToken: deadline.Token);
+            if (property is null || ReadReconcileText(property.RootElement, "key") != propertyKey ||
                 !property.RootElement.TryGetProperty("value", out var value) ||
                 value.ValueKind != JsonValueKind.Object ||
                 !value.TryGetProperty("version", out var version) || !version.TryGetInt32(out var v) || v != 1 ||
                 ReadReconcileText(value, "marker") != marker ||
-                ReadReconcileText(value, "stepFingerprint") != ledger.StepFingerprint)
+                ReadReconcileText(value, "stepFingerprint") != fingerprint ||
+                (attemptId is not null && ReadReconcileText(value, "attemptId") != attemptId) ||
+                (requiredLabel is not null && !labels.EnumerateArray().Any(v =>
+                    v.ValueKind == JsonValueKind.String && v.GetString() == requiredLabel)))
                 return new("candidateMismatch");
             return new("observed", id, key);
         }

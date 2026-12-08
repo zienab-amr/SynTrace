@@ -100,10 +100,54 @@ public sealed class MeetingsController(IMeetingGateway meetings) : ControllerBas
     public async Task<IActionResult> DeleteLive(string sessionId, CancellationToken ct) =>
         ToAction(await meetings.DeleteLiveSessionAsync(sessionId, ct));
 
-    [HttpPost("{id}/drafts/{draftId}/publish")]
-    public async Task<IActionResult> PublishDraft(string id, string draftId,
+    [HttpPost("{id}/drafts/{draftId}/publish/prepare")]
+    [RequestSizeLimit(32768)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> PrepareDraftPublication(string id, string draftId, MeetingPublicationRequest request,
         [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
-        Ok(await publisher.PublishAsync(id, draftId, ct));
+        Ok(await publisher.PrepareAsync(id, draftId, request, ct));
+
+    [HttpPost("{id}/drafts/{draftId}/publish/stage")]
+    [RequestSizeLimit(32768)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> StageDraftPublication(string id, string draftId, MeetingPublicationRequest request,
+        [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
+        Ok(await publisher.StageAsync(id, draftId, request, ct));
+
+    [HttpGet("{id}/drafts/{draftId}/publication")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetDraftPublication(string id, string draftId,
+        [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
+        Ok(await publisher.ReadStatusAsync(id, draftId, ct));
+
+    [HttpPost("{id}/drafts/{draftId}/publication/steps/{stepIndex:int}/recover")]
+    [RequestSizeLimit(4096)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> RecoverDraftPublication(string id, string draftId, int stepIndex,
+        MeetingPublicationRecoveryRequest request, [FromServices] IMeetingDraftPublisher publisher,
+        CancellationToken ct) =>
+        Ok(await publisher.RecoverAsync(id, draftId, stepIndex, request, ct));
+
+    [HttpPost("{id}/drafts/{draftId}/publish")]
+    [RequestSizeLimit(32768)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> PublishDraft(string id, string draftId, MeetingPublicationRequest request,
+        [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
+        Ok(await publisher.PublishAsync(id, draftId, request, ct));
+
+    [HttpPost("{id}/drafts/{draftId}/publication/steps/{stepIndex:int}/execute")]
+    [RequestSizeLimit(32768)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> ExecutePublicationStep(string id, string draftId, int stepIndex,
+        MeetingPublicationRequest request, [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
+        Ok(await publisher.ExecuteStepAsync(id, draftId, stepIndex, request, ct));
+
+    [HttpPost("{id}/drafts/{draftId}/publication/complete")]
+    [RequestSizeLimit(32768)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> CompletePublication(string id, string draftId,
+        MeetingPublicationRequest request, [FromServices] IMeetingDraftPublisher publisher, CancellationToken ct) =>
+        Ok(await publisher.CompleteAsync(id, draftId, request, ct));
 
     [HttpGet("permissions")]
     public async Task<IActionResult> GetPermissions([FromServices] IMeetingPermissionService permissionService,

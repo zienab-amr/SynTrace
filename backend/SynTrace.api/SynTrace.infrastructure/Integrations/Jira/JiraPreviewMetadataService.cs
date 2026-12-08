@@ -248,6 +248,89 @@ public sealed class JiraPreviewMetadataService(JiraApiClient jira)
         catch (JsonException) { throw InvalidMetadata(); }
     }
 
+    // Separate read-only entry point for the existing meeting company-connection
+    // policy. It does not fabricate a personal JiraWriteAuthority or authorize writes.
+    internal sealed record MeetingCreateMetadata(string? ParentId, string? SubtaskId,
+        JiraMetadataChoice[] ParentChoices, JiraMetadataChoice[] SubtaskChoices,
+        JiraMetadataField[] ParentFields, JiraMetadataField[] SubtaskFields, JiraMetadataBlocker[] Blockers);
+
+    internal async Task<MeetingCreateMetadata> ResolveMeetingCreateAsync(string connection, string projectId,
+        string? parentTypeId, string? subtaskTypeId, bool hasSubtasks, CancellationToken ct,
+        bool allChildrenAssigned = false, bool allChildrenHaveTags = false)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(2));
+        var path = "/rest/api/3/issue/createmeta/" + Escape(projectId) + "/issuetypes";
+        try
+        {
+            var types = (await ReadPages(connection, path, "issueTypes", deadline.Token))
+                .Select(x => new IssueType(RequiredText(x, "id"), RequiredText(x, "name"),
+                    RequiredBool(x, "subtask"), Number(x, "hierarchyLevel"))).ToArray();
+            if (types.Select(x => x.Id).Distinct(StringComparer.Ordinal).Count() != types.Length)
+                throw InvalidMetadata();
+            var parents = types.Where(t => !t.Subtask && (!hasSubtasks || t.HierarchyLevel == 0)).ToArray();
+            var children = types.Where(t => t.Subtask).ToArray();
+            var parent = SelectType(parents, parentTypeId, null);
+            var child = hasSubtasks ? SelectType(children, subtaskTypeId, null) : null;
+            var blockers = new List<JiraMetadataBlocker>();
+            if (parent is null) blockers.Add(new("issueTypeSelectionRequired"));
+            if (hasSubtasks && child is null) blockers.Add(new("subtaskTypeSelectionRequired"));
+            if (!hasSubtasks && subtaskTypeId is not null)
+                throw new RequestFailureException(400, "This draft has no subtasks.");
+            async Task<JiraMetadataField[]> Fields(IssueType type)
+            {
+                var rows = await ReadPages(connection, path + "/" + Escape(type.Id), "fields", deadline.Token);
+                var fields = rows.Select(f => Field(f, Text(f, "fieldId") ?? Text(f, "key") ??
+                    throw InvalidMetadata())).OrderBy(f => f.Key, StringComparer.Ordinal).ToList();
+                EnsureUniqueFields(fields);
+                var supplied = new HashSet<string>(type.Subtask
+                    ? new[] { "project", "issuetype", "summary", "labels", "parent" }
+                    : new[] { "project", "issuetype", "summary", "labels", "description" }, StringComparer.Ordinal);
+                if (type.Subtask && allChildrenAssigned) supplied.Add("assignee");
+                if (type.Subtask && allChildrenHaveTags) supplied.Add("description");
+                CheckCreate(fields, supplied, blockers, type.Subtask ? "subtask" : "parent");
+                return fields.ToArray();
+            }
+            var parentFields = parent is null ? [] : await Fields(parent);
+            var childFields = child is null ? [] : await Fields(child);
+            return new(parent?.Id, child?.Id,
+                parents.Select(t => new JiraMetadataChoice(t.Id, t.Name)).OrderBy(t => t.Id, StringComparer.Ordinal).ToArray(),
+                children.Select(t => new JiraMetadataChoice(t.Id, t.Name)).OrderBy(t => t.Id, StringComparer.Ordinal).ToArray(),
+                parentFields, childFields, blockers.ToArray());
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        { throw new RequestFailureException(409, "Reconnect the company Jira account."); }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+        { throw new RequestFailureException(403, "The company Jira account cannot access create metadata."); }
+        catch (HttpRequestException) { throw InvalidMetadata(); }
+        catch (CryptographicException) { throw new RequestFailureException(409, "Reconnect the company Jira account."); }
+        catch (InvalidOperationException) { throw InvalidMetadata(); }
+        catch (JsonException) { throw InvalidMetadata(); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw InvalidMetadata(); }
+    }
+
+    internal async Task<JiraMetadataChoice[]> ReadMeetingAssignableUsersAsync(string connection, string projectId,
+        string? accountId, string? search, int startAt, CancellationToken ct)
+    {
+        var path = "/rest/api/3/user/assignable/search?projectKeyOrId=" + Escape(projectId);
+        path += accountId is not null ? "&accountId=" + Escape(accountId) + "&maxResults=100" :
+            "&query=" + Escape(search ?? "") + "&startAt=" + startAt + "&maxResults=50";
+        try
+        {
+            var data = await Read(connection, path, ct);
+            return Users(data).Where(u => u.Id.Length <= 255 && !u.Id.Any(char.IsControl))
+                .OrderBy(u => u.Name, StringComparer.Ordinal).ThenBy(u => u.Id, StringComparer.Ordinal).ToArray();
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        { throw new RequestFailureException(409, "Reconnect the company Jira account."); }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+        { throw new RequestFailureException(403, "Assignable Jira users are not accessible."); }
+        catch (HttpRequestException) { throw InvalidMetadata(); }
+        catch (CryptographicException) { throw new RequestFailureException(409, "Reconnect the company Jira account."); }
+        catch (InvalidOperationException) { throw InvalidMetadata(); }
+        catch (JsonException) { throw InvalidMetadata(); }
+    }
+
     private static IssueType? SelectType(IReadOnlyList<IssueType> candidates, string? id, string? name)
     {
         var matches = candidates.Where(t => id is not null ? t.Id == id :
