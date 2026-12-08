@@ -1,0 +1,23 @@
+using SynTrace.Domain.Enums;
+
+namespace SynTrace.Domain.Entities;
+
+public sealed class MeetingRoom : ITenantOwned
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string CompanyId { get; set; } = null!;
+    public string ProjectId { get; set; } = null!;
+    public string HostEmployeeId { get; set; } = null!;
+    public string Title { get; set; } = null!;
+    public string MediaRoomName { get; set; } = null!;
+    public string? MediaRoomSid { get; set; }
+    public MeetingRoomStatus Status { get; set; } = MeetingRoomStatus.Created;
+    public MeetingProcessingStatus ProcessingStatus { get; set; } = MeetingProcessingStatus.NotStarted;
+    public string? AiSessionId { get; set; }
+    public string? AnalysisSourceId { get; set; }
+    public long NextTranscriptSequence { get; set; } = 1;
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? StartedAtUtc { get; set; }
+    public DateTime? EndedAtUtc { get; set; }
+    public byte[] RowVersion { get; set; } = [];
+}
