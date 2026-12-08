@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/design_system/app_expansion_tile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -104,7 +105,7 @@ class _WebParityShellState extends State<WebParityShell> {
                         'ACCOUNT',
                       ])
                         if (entries.any((entry) => entry.group == group))
-                          ExpansionTile(
+                          AppExpansionTile(
                             key: ValueKey(group),
                             initiallyExpanded: entries.any(
                               (entry) =>

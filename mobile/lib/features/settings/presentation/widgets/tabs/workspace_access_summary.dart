@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/design_system/app_expansion_tile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/models/user_model.dart';
@@ -73,7 +74,7 @@ class WorkspaceAccessSummary extends StatelessWidget {
             'Project and provider access are independently checked by the server.',
           ),
           for (final module in modules.entries)
-            ExpansionTile(
+            AppExpansionTile(
               tilePadding: EdgeInsets.zero,
               title: Text(module.key),
               subtitle: Text('${module.value.length} granted'),

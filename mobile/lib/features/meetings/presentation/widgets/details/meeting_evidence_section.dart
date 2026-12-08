@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/design_system/app_expansion_tile.dart';
 import 'package:flutter/material.dart';
 import '../../../data/models/knowledge_source_model.dart';
 
@@ -197,7 +198,7 @@ class MeetingEvidenceSection extends StatelessWidget {
 
       clipBehavior: Clip.antiAlias,
 
-      child: ExpansionTile(
+      child: AppExpansionTile(
         key: PageStorageKey<String>('evidence-${item.id}'),
         tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
 
