@@ -23,7 +23,8 @@ public sealed class FcmPushSender(IConfiguration config, IHttpClientFactory clie
         !string.IsNullOrWhiteSpace(config["PushNotifications:ProjectId"]) &&
         !string.IsNullOrWhiteSpace(config["PushNotifications:ServiceAccountPath"]);
 
-    public async Task<Result> SendAsync(string token, CancellationToken ct)
+    public async Task<Result> SendAsync(string token, CancellationToken ct,
+        Func<CancellationToken, Task<bool>>? revalidate = null)
     {
         var access = await GetAccessTokenAsync(ct);
         var project = config["PushNotifications:ProjectId"]!;
@@ -43,6 +44,9 @@ public sealed class FcmPushSender(IConfiguration config, IHttpClientFactory clie
                 ["apns-expiration"] = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
             } }
         } });
+        // No external delivery is attempted if the registration or access
+        // changed during token acquisition. Let the durable worker re-evaluate.
+        if (revalidate is not null && !await revalidate(ct)) return new("retry");
         using var response = await clients.CreateClient(ClientName).SendAsync(request, ct);
         if (response.IsSuccessStatusCode) return new("sent");
         var retry = response.Headers.RetryAfter?.Delta ??
