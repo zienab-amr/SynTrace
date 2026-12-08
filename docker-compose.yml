@@ -124,11 +124,20 @@ services:
       GmailSMTP__Email: ${SYNTRACE_SMTP_EMAIL:?Set SMTP email}
       GmailSMTP__AppPassword: ${SYNTRACE_SMTP_APP_PASSWORD:?Set SMTP app password}
       GmailSMTP__FromName: SynTrace
+      PushNotifications__Enabled: ${SYNTRACE_FCM_ENABLED:-false}
+      PushNotifications__ProjectId: ${SYNTRACE_FCM_PROJECT_ID:-}
+      PushNotifications__ServiceAccountPath: /run/secrets/firebase-service-account.json
       ReverseProxy__KnownProxy: "172.28.250.2"
     volumes:
       # Jira tokens are encrypted with these keys. Without this volume, a new container cannot read them.
       - dataprotection_keys:/root/.aspnet/DataProtection-Keys
       - "${SYNTRACE_GITHUB_PRIVATE_KEY_FILE}:/run/secrets/github-app.pem:ro"
+      - type: bind
+        source: ${SYNTRACE_FCM_SERVICE_ACCOUNT_FILE:-/dev/null}
+        target: /run/secrets/firebase-service-account.json
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       default:
       proxy:

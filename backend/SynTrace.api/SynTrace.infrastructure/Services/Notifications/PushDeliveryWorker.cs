@@ -17,11 +17,20 @@ public sealed class PushDeliveryWorker(IServiceScopeFactory scopes, IConfigurati
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        var warned = false;
         while (await timer.WaitForNextTickAsync(ct))
         {
             try
             {
-                if (!FcmPushSender.IsConfigured(config)) continue;
+                if (!config.GetValue<bool>("PushNotifications:Enabled")) continue;
+                if (!FcmPushSender.HasUsableCredential(config))
+                {
+                    if (!warned)
+                        logger.LogWarning("Push delivery paused: Firebase credential missing, invalid or project mismatch.");
+                    warned = true;
+                    continue;
+                }
+                warned = false;
                 await using var scope = scopes.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<SynTraceDbContext>();
                 var now = DateTime.UtcNow;

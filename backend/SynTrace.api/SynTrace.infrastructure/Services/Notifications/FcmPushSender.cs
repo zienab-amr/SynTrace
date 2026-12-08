@@ -23,6 +23,32 @@ public sealed class FcmPushSender(IConfiguration config, IHttpClientFactory clie
         !string.IsNullOrWhiteSpace(config["PushNotifications:ProjectId"]) &&
         !string.IsNullOrWhiteSpace(config["PushNotifications:ServiceAccountPath"]);
 
+    // Validate credentials before claiming delivery jobs, so a missing or
+    // mismatched deployment secret does not consume every job's retry budget.
+    public static bool HasUsableCredential(IConfiguration config)
+    {
+        if (!IsConfigured(config)) return false;
+        try
+        {
+            var path = config["PushNotifications:ServiceAccountPath"]!;
+            var file = new FileInfo(path);
+            if (!file.Exists || file.Length is < 1 or > 65536) return false;
+            using var account = JsonDocument.Parse(File.ReadAllText(path));
+            var root = account.RootElement;
+            if (root.GetProperty("type").GetString() != "service_account" ||
+                root.GetProperty("project_id").GetString() != config["PushNotifications:ProjectId"] ||
+                string.IsNullOrWhiteSpace(root.GetProperty("client_email").GetString())) return false;
+            using var rsa = RSA.Create();
+            rsa.ImportFromPem(root.GetProperty("private_key").GetString()!);
+            return rsa.KeySize >= 2048;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+            or InvalidOperationException or KeyNotFoundException or ArgumentException or CryptographicException)
+        {
+            return false;
+        }
+    }
+
     public async Task<Result> SendAsync(string token, CancellationToken ct,
         Func<CancellationToken, Task<bool>>? revalidate = null)
     {
@@ -79,6 +105,7 @@ public sealed class FcmPushSender(IConfiguration config, IHttpClientFactory clie
         {
             if (_accessToken is not null && _expires > DateTimeOffset.UtcNow.AddMinutes(2))
                 return _accessToken;
+            if (!HasUsableCredential(config)) throw new InvalidOperationException("Push credential configuration is invalid.");
             using var account = JsonDocument.Parse(await File.ReadAllTextAsync(
                 config["PushNotifications:ServiceAccountPath"]!, ct));
             var email = account.RootElement.GetProperty("client_email").GetString();
