@@ -12,7 +12,8 @@ namespace SynTrace.Api.Realtime;
 
 [Authorize]
 public sealed class ProjectStatusHub(ProjectStatusSubscriptions subscriptions, ProjectIntegrationAccess access,
-    EmployeePermissionReader permissions, SynTraceDbContext db) : Hub
+    EmployeePermissionReader permissions, SynTraceDbContext db, MeetingRoomSubscriptions meetingSubscriptions,
+    SynTrace.Infrastructure.Services.Meetings.LiveRoomCopilotAccess meetingAccess) : Hub
 {
     public const string Path = "/hubs/project-status";
 
@@ -41,11 +42,24 @@ public sealed class ProjectStatusHub(ProjectStatusSubscriptions subscriptions, P
             throw new HubException("Project subscription limit reached.");
     }
 
+    public async Task WatchMeeting(Guid meetingId)
+    {
+        var identity = JwtSessionValidator.ReadIdentity(Context.User);
+        if (identity is null || !subscriptions.IsConnected(Context.ConnectionId, identity) ||
+            !await JwtSessionValidator.IsActiveAsync(db, identity, Context.ConnectionAborted) ||
+            await meetingAccess.ResolveAsync(identity.CompanyId, identity.EmployeeId, meetingId, Context.ConnectionAborted) is null)
+            throw new HubException("Meeting copilot is unavailable.");
+        meetingSubscriptions.WatchMeeting(Context.ConnectionId, identity, meetingId);
+    }
+
+    public void UnwatchMeeting(Guid meetingId) => meetingSubscriptions.Remove(Context.ConnectionId, meetingId);
+
     public void UnwatchProject(string projectId) => subscriptions.Remove(Context.ConnectionId, projectId);
 
     public override Task OnDisconnectedAsync(Exception? exception)
     {
         subscriptions.RemoveConnection(Context.ConnectionId);
+        meetingSubscriptions.RemoveConnection(Context.ConnectionId);
         return base.OnDisconnectedAsync(exception);
     }
 }

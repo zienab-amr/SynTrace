@@ -695,7 +695,7 @@ public sealed class MeetingGateway(
     {
         // Managed room sessions have a private host-only access path. Legacy
         // manual meeting APIs must not bypass it, even within the same project.
-        if (sessionId.StartsWith("room-", StringComparison.OrdinalIgnoreCase))
+        if (sessionId?.StartsWith("room-", StringComparison.OrdinalIgnoreCase) == true)
             throw new RequestFailureException(404, "Meeting session was not found.");
         return "/live-sessions/" + SafeId(sessionId, "live session");
     }

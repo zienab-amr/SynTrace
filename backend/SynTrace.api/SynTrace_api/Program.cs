@@ -68,6 +68,8 @@ builder.Services.AddSingleton<NotificationSubscriptions>();
 builder.Services.AddHostedService<NotificationNotifier>();
 builder.Services.AddHostedService<SynTrace.Infrastructure.Services.Notifications.PushDeliveryWorker>();
 builder.Services.AddSingleton<ProjectStatusSubscriptions>();
+builder.Services.AddSingleton<MeetingRoomSubscriptions>();
+builder.Services.AddHostedService<MeetingRoomNotifier>();
 builder.Services.AddHostedService<ProjectStatusNotifier>();
 builder.Services.AddHostedService<PendingAssistantCleanupHostedService>();
 builder.Services.AddHostedService<AssistantBackgroundNotifier>();

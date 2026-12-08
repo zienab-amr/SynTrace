@@ -94,6 +94,27 @@ public sealed class MeetingRoomsController(IMeetingRoomService rooms) : Controll
         [FromQuery] long after = 0, [FromQuery] int take = 100) =>
         transcript.ReadAsync(id, after, take, ct);
 
+    [HttpGet("{id:guid}/copilot")]
+    public Task<MeetingCopilotState> Copilot(Guid id, [FromServices] IMeetingCopilotService copilot, CancellationToken ct) =>
+        copilot.GetAsync(id, ct);
+
+    [HttpPost("{id:guid}/copilot/ask")]
+    [RequestSizeLimit(4096)]
+    public Task<MeetingCopilotActionResponse> AskCopilot(Guid id, MeetingCopilotQuestion request,
+        [FromServices] IMeetingCopilotService copilot, CancellationToken ct) =>
+        copilot.AskAsync(id, request, ct);
+
+    [HttpPost("{id:guid}/copilot/dismiss")]
+    [RequestSizeLimit(4096)]
+    public Task<MeetingCopilotActionResponse> DismissCopilot(Guid id, MeetingCopilotDismiss request,
+        [FromServices] IMeetingCopilotService copilot, CancellationToken ct) =>
+        copilot.DismissAsync(id, request, ct);
+
+    [HttpPost("{id:guid}/copilot/wrap-up")]
+    public Task<MeetingCopilotActionResponse> WrapUpCopilot(Guid id,
+        [FromServices] IMeetingCopilotService copilot, CancellationToken ct) =>
+        copilot.WrapUpAsync(id, ct);
+
     [HttpPost("{id:guid}/cancel")]
     public Task<MeetingRoomResponse> Cancel(Guid id, CancellationToken ct) =>
         rooms.CancelAsync(id, ct);
