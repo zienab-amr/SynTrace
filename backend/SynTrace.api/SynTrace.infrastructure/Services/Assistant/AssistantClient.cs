@@ -12,6 +12,10 @@ namespace SynTrace.Infrastructure.Services.Assistant;
 public sealed class AssistantClient : IAssistantClient
 {
     public const string HttpClientName = "SynTrace.Assistant";
+    // Limit buffered JSON, including error responses. Keep the existing SSE
+    // line/answer/event limits; enforce the line limit before allocating it.
+    private const int MaxBufferedResponseBytes = 8 * 1024 * 1024;
+    private const int MaxStreamingLineChars = 1_000_000;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly AiServiceOptions _options;
     private readonly ILogger<AssistantClient> _logger;
@@ -122,6 +126,7 @@ public sealed class AssistantClient : IAssistantClient
         {
             var client = _httpClientFactory.CreateClient(HttpClientName);
             client.Timeout = Timeout.InfiniteTimeSpan;   // the linked token above is the only timeout
+            client.MaxResponseContentBufferSize = MaxBufferedResponseBytes;
             using var response = await client.SendAsync(request, onDelta is null
                 ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead, timeout.Token);
 
@@ -157,6 +162,11 @@ public sealed class AssistantClient : IAssistantClient
             _logger.LogWarning("AI service returned an invalid response (correlation {CorrelationId}).", correlationId);
             return new(null, AssistantFailure.Unavailable);
         }
+        catch (IOException)
+        {
+            _logger.LogWarning("AI response stream ended unexpectedly (correlation {CorrelationId}).", correlationId);
+            return new(null, AssistantFailure.Unavailable);
+        }
         catch (HttpRequestException ex)
         {
             _logger.LogWarning("AI service is unreachable: {Error} (correlation {CorrelationId}).",
@@ -176,15 +186,14 @@ public sealed class AssistantClient : IAssistantClient
 
         await using var body = await response.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(body);
+        var lines = new BoundedStreamingLines(reader);
         var collected = new System.Text.StringBuilder();
         var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         string? eventName = null, data = null;
         bool started = false;
         int events = 0;
-        while (await reader.ReadLineAsync(ct) is { } line)
+        while (await lines.ReadAsync(ct) is { } line)
         {
-            if (line.Length > 1_000_000)
-                return new(null, AssistantFailure.Unavailable);
             if (line.StartsWith(':')) continue; // heartbeat
             if (line.StartsWith("event:", StringComparison.Ordinal) && eventName is null)
                 eventName = line[6..].Trim();
@@ -235,6 +244,55 @@ public sealed class AssistantClient : IAssistantClient
         return new(null, AssistantFailure.Unavailable); // truncated stream
     }
 
+    // StreamReader.ReadLineAsync allocates the entire line before a length
+    // check is possible. Read in bounded chunks and reject before appending
+    // beyond the existing protocol limit. Preserve LF, CRLF and CR semantics.
+    private sealed class BoundedStreamingLines(StreamReader reader)
+    {
+        private readonly char[] _buffer = new char[4096];
+        private int _offset;
+        private int _count;
+        private bool _skipLf;
+
+        public async Task<string?> ReadAsync(CancellationToken ct)
+        {
+            var line = new System.Text.StringBuilder();
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (_offset == _count)
+                {
+                    _count = await reader.ReadAsync(_buffer.AsMemory(), ct);
+                    _offset = 0;
+                    if (_count == 0) return line.Length == 0 ? null : line.ToString();
+                }
+                if (_skipLf)
+                {
+                    _skipLf = false;
+                    if (_buffer[_offset] == '\n')
+                    {
+                        _offset++;
+                        continue;
+                    }
+                }
+
+                var start = _offset;
+                while (_offset < _count && _buffer[_offset] is not ('\r' or '\n'))
+                    _offset++;
+                var length = _offset - start;
+                if (length > MaxStreamingLineChars - line.Length)
+                    throw new JsonException("AI streaming line exceeds the supported limit.");
+                line.Append(_buffer, start, length);
+
+                if (_offset < _count)
+                {
+                    _skipLf = _buffer[_offset++] == '\r';
+                    return line.ToString();
+                }
+            }
+        }
+    }
+
     private static async Task<AssistantResult> ReadAnswerAsync(HttpResponseMessage response,
         string correlationId, CancellationToken ct)
     {
@@ -271,6 +329,7 @@ public sealed class AssistantClient : IAssistantClient
         {
             var client = _httpClientFactory.CreateClient(HttpClientName);
             client.Timeout = Timeout.InfiniteTimeSpan;
+            client.MaxResponseContentBufferSize = MaxBufferedResponseBytes;
             using var response = await client.SendAsync(request, timeout.Token);
             if (response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Accepted)
                 return await ReadAnswerAsync(response, correlationId, timeout.Token);
@@ -307,7 +366,8 @@ public sealed class AssistantClient : IAssistantClient
         {
             var client = _httpClientFactory.CreateClient(HttpClientName);
             client.Timeout = Timeout.InfiniteTimeSpan;
-            using var response = await client.SendAsync(request, timeout.Token);
+            // Cancellation needs only the status, never the provider body.
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
                 _logger.LogWarning("AI cancellation rejected for {CorrelationId} with {StatusCode}",
                     correlationId, (int)response.StatusCode);
