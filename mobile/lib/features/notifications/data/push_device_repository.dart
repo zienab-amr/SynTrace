@@ -34,9 +34,15 @@ class PushDeviceRepository {
 
     _verify(generation);
 
-    return response.statusCode == 200 &&
-        response.data is Map &&
-        response.data['enabled'] == true;
+    final data = response.data;
+
+    if (response.statusCode != 200 ||
+        data is! Map ||
+        data['enabled'] is! bool) {
+      throw StateError('Push notification status unavailable.');
+    }
+
+    return data['enabled'] as bool;
   }
 
   Future<String> register({

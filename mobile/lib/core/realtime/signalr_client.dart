@@ -191,7 +191,17 @@ class SignalRClient {
   void on(String event, void Function(List<Object?>? arguments) handler) {
     if (_disposed || _disposing) return;
 
-    _connection.on(event, handler);
+    _connection.on(event, (arguments) {
+      if (_disposed ||
+          _disposing ||
+          _stopping ||
+          _guard?.isValid != true ||
+          !isConnected) {
+        return;
+      }
+
+      handler(arguments);
+    });
   }
 
   void off(String event) {

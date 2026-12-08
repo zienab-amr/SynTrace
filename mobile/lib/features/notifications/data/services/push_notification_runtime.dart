@@ -190,9 +190,13 @@ class PushNotificationRuntime with WidgetsBindingObserver {
 
           if (!_valid(generation)) continue;
 
-          if (settings.authorizationStatus ==
-                  AuthorizationStatus.notDetermined &&
-              !_permissionRequested) {
+          final shouldRequestPermission =
+              settings.authorizationStatus ==
+                  AuthorizationStatus.notDetermined ||
+              (defaultTargetPlatform == TargetPlatform.android &&
+                  settings.authorizationStatus == AuthorizationStatus.denied);
+
+          if (shouldRequestPermission && !_permissionRequested) {
             _permissionRequested = true;
 
             settings = await _messaging.requestPermission(
