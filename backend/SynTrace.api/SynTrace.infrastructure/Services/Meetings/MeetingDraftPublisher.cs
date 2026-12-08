@@ -200,8 +200,26 @@ public sealed class MeetingDraftPublisher(
             if (replay) return Status(row, steps);
         }
         // Claims and dispatch recheck all grants, reservation and the exact
-        // attempt. A losing concurrent request gets a conflict, never a new step.
-        var attempt = await ClaimStepAsync(meetingId, draftId, stepIndex, input, ct);
+        // attempt. A concurrent loser can only read the same recorded step.
+        Guid attempt;
+        try
+        {
+            attempt = await ClaimStepAsync(meetingId, draftId, stepIndex, input, ct);
+        }
+        catch (RequestFailureException ex) when (ex.StatusCode == 409)
+        {
+            await using var replayTx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var row = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
+                ?? throw new RequestFailureException(404, "Meeting publication not found.");
+            await RecheckLedgerScopeAsync(row, ct);
+            MatchRequest(row, input);
+            var steps = await ReadStepsAsync(row.Id, ct);
+            VerifyStoredPlan(row, steps);
+            if (stepIndex >= steps.Length || steps[stepIndex].State == "pending" ||
+                !steps[stepIndex].AttemptId.HasValue) throw;
+            await replayTx.CommitAsync(ct);
+            return Status(row, steps);
+        }
         await DispatchClaimedStepAsync(meetingId, draftId, stepIndex, attempt, input, ct);
         return await ReadStatusAsync(meetingId, draftId, ct);
     }
@@ -451,6 +469,7 @@ public sealed class MeetingDraftPublisher(
             ?? throw new RequestFailureException(404, "Meeting publication not found.");
         await RecheckLedgerScopeAsync(row, ct);
         var steps = await ReadStepsAsync(row.Id, ct);
+        VerifyStoredPlan(row, steps);
         await tx.CommitAsync(ct);
         // No payload, connection IDs, fingerprints of individual steps or
         // provider credentials leave this status endpoint.
@@ -461,6 +480,7 @@ public sealed class MeetingDraftPublisher(
     {
         var parent = steps.SingleOrDefault(s => s.StepIndex == 0);
         var complete = steps.Length != 0 && steps.All(s => s.State == "succeeded");
+        if (complete) CompletedIssues(row, steps);
         var synced = complete && row.State == "completed";
         var state = complete ? (synced ? "completed" : "completionPending") :
             steps.Any(s => s.State == "unknown") ? "outcomeUnknown" :
@@ -473,8 +493,9 @@ public sealed class MeetingDraftPublisher(
                 s.ResultIssueKey != null).Select(s => s.ResultIssueKey!).ToArray(),
             steps.Select(s => new MeetingPublicationStepStatus(s.StepIndex, s.ParentStepIndex, s.Operation,
                 s.State, s.ResultIssueKey, s.HttpStatus, s.AttemptStartedAtUtc, s.CompletedAtUtc,
-                (s.State is "claimed" or "sending") && s.AttemptStartedAtUtc.HasValue &&
-                    s.AttemptStartedAtUtc.Value <= DateTime.UtcNow.Subtract(RecoveryGrace))).ToArray(), synced);
+                s.State == "unknown" || (s.State == "notSent" && PublicationDispatchReady()) ||
+                ((s.State is "claimed" or "sending") && s.AttemptStartedAtUtc.HasValue &&
+                    s.AttemptStartedAtUtc.Value <= DateTime.UtcNow.Subtract(RecoveryGrace)))).ToArray(), synced);
     }
 
     private static Scope LedgerScope(MeetingPublication row) => new(row.CompanyId, row.EmployeeId,
@@ -714,9 +735,22 @@ public sealed class MeetingDraftPublisher(
                 MatchRequest(latest, request);
                 var current = await ReadStepsAsync(latest.Id, ct);
                 VerifyStoredPlan(latest, current);
-                if (latest.Id != row.Id || current[stepIndex].StepFingerprint != target.StepFingerprint ||
+                if (latest.Id != row.Id || latest.PayloadFingerprint != row.PayloadFingerprint ||
+                    latest.PayloadJson != row.PayloadJson || stepIndex >= current.Length ||
+                    current[stepIndex].StepFingerprint != target.StepFingerprint ||
+                    current[stepIndex].AttemptId != target.AttemptId ||
                     (stepIndex > 0 && (current[0].State != "succeeded" || current[0].ResultIssueId != parentId)))
                     throw new RequestFailureException(409, "Publication scope changed. Reload.");
+                // The original response or another recovery may already have
+                // recorded the same success. Never overwrite differing results.
+                if (current[stepIndex].State == "succeeded")
+                {
+                    if (current[stepIndex].ResultIssueId != observed.IssueId ||
+                        current[stepIndex].ResultIssueKey != observed.IssueKey)
+                        throw new RequestFailureException(409, "Publication reconciliation conflicts with recorded success.");
+                    await outcomeTx.CommitAsync(ct);
+                    return new("alreadySucceeded", Status(latest, current));
+                }
                 var now = DateTime.UtcNow;
                 var changed = await db.Set<MeetingPublicationStep>().Where(s => s.PublicationId == row.Id &&
                     s.StepIndex == stepIndex && s.State == "unknown" && s.AttemptId == target.AttemptId &&
@@ -746,8 +780,8 @@ public sealed class MeetingDraftPublisher(
     }
 
     // Both the SQL orchestrator and the provider transport require this gate.
-    // Do not enable before the AI reservation contract, legacy publication
-    // admission policy and real end-to-end validation are in place.
+    // Do not enable before the AI reservation/completion contracts and
+    // real end-to-end validation against the fresh test environment.
     internal static bool PublicationDispatchReady() => false;
 
     internal sealed class PublicationDispatchPermit(MeetingPublication publication,
@@ -923,9 +957,34 @@ public sealed class MeetingDraftPublisher(
         // that may have been revoked after the network request was sent.
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var now = DateTime.UtcNow;
-        var changed = await db.Set<MeetingPublicationStep>().Where(s =>
-            s.PublicationId == row.Id && s.StepIndex == step.StepIndex && s.State == "sending" &&
-            s.AttemptId == attempt && s.StepFingerprint == step.StepFingerprint)
+        var attemptRows = db.Set<MeetingPublicationStep>().Where(s =>
+            s.PublicationId == row.Id && s.StepIndex == step.StepIndex &&
+            s.AttemptId == attempt && s.StepFingerprint == step.StepFingerprint &&
+            db.Set<MeetingPublication>().Any(p => p.Id == row.Id &&
+                p.CompanyId == row.CompanyId && p.EmployeeId == row.EmployeeId &&
+                p.PayloadFingerprint == row.PayloadFingerprint));
+        var recorded = await attemptRows.AsNoTracking().SingleOrDefaultAsync(ct)
+            ?? throw new RequestFailureException(409, "Publication outcome requires reconciliation.");
+        // Only positive evidence can resolve an unknown attempt. A delayed
+        // rejection or notSent outcome must never make an unknown write retryable.
+        if (recorded.State == "succeeded")
+        {
+            if (result.State == "unknown" || (result.State == "succeeded" &&
+                recorded.ResultIssueId == result.IssueId && recorded.ResultIssueKey == result.IssueKey))
+            {
+                await tx.CommitAsync(ct);
+                return;
+            }
+            throw new RequestFailureException(409, "Publication outcome conflicts with recorded success.");
+        }
+        if (recorded.State == "unknown" && result.State == "unknown")
+        {
+            await tx.CommitAsync(ct);
+            return;
+        }
+        if (recorded.State != "sending" && !(recorded.State == "unknown" && result.State == "succeeded"))
+            throw new RequestFailureException(409, "Publication outcome requires reconciliation.");
+        var changed = await attemptRows.Where(s => s.State == recorded.State)
             .ExecuteUpdateAsync(set => set.SetProperty(s => s.State, result.State)
                 .SetProperty(s => s.HttpStatus, result.HttpStatus)
                 .SetProperty(s => s.ResultIssueId, result.IssueId)
@@ -934,7 +993,7 @@ public sealed class MeetingDraftPublisher(
         if (changed != 1)
             throw new RequestFailureException(409, "Publication outcome requires reconciliation.");
         AuthorizationAudit.StageDelta(db, row.CompanyId, row.EmployeeId, "MeetingPublication.RecordOutcome",
-            "MeetingPublication", row.Id.ToString("D"), ["sending"],
+            "MeetingPublication", row.Id.ToString("D"), [recorded.State],
             [result.State, "step:" + step.StepIndex, "attempt:" + attempt.ToString("D"),
                 "revision:" + row.ApprovedRevision]);
         await db.SaveChangesAsync(ct);
