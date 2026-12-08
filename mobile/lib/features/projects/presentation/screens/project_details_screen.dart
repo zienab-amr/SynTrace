@@ -1,3 +1,4 @@
+import 'package:syntrace/features/live_meetings/presentation/screens/project_live_meetings_screen.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:flutter/material.dart';
@@ -136,6 +137,26 @@ class _ProjectDetailsViewState extends State<_ProjectDetailsView>
           showBackButton: true,
           scrollable: false,
           actions: [
+            if (PermissionRuntime.instance.cubit.allows('Projects.Read') &&
+                (PermissionRuntime.instance.cubit.allows(
+                      'Meetings.ReadApproved',
+                    ) ||
+                    PermissionRuntime.instance.cubit.allows(
+                      'Meetings.ReadPending',
+                    ) ||
+                    PermissionRuntime.instance.cubit.allows(
+                      'Meetings.ManageLiveSessions',
+                    )))
+              IconButton(
+                tooltip: 'Live meetings',
+                icon: const Icon(Icons.video_call_outlined),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        ProjectLiveMeetingsScreen(projectId: project.id),
+                  ),
+                ),
+              ),
             if (TraceabilityRepository.canRead(
               PermissionRuntime.instance.cubit.allows,
             ))

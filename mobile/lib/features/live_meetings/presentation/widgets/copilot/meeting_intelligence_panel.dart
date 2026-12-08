@@ -1,0 +1,340 @@
+import 'package:flutter/material.dart';
+
+import '../../cubit/meeting_intelligence_controller.dart';
+
+class MeetingIntelligencePanel extends StatefulWidget {
+  const MeetingIntelligencePanel({super.key, required this.controller});
+
+  final MeetingIntelligenceController controller;
+
+  @override
+  State<MeetingIntelligencePanel> createState() =>
+      _MeetingIntelligencePanelState();
+}
+
+class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
+  final _question = TextEditingController();
+
+  MeetingIntelligenceController get controller => widget.controller;
+
+  @override
+  void dispose() {
+    _question.dispose();
+    super.dispose();
+  }
+
+  String _offset(int milliseconds) {
+    final seconds = milliseconds ~/ 1000;
+
+    return '${(seconds ~/ 60).toString().padLeft(2, '0')}:'
+        '${(seconds % 60).toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+
+        if (!controller.isCurrent) {
+          return const Center(child: Text('Meeting access is unavailable.'));
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Icon(Icons.auto_awesome, color: theme.colorScheme.primary),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Meeting intelligence',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        Text(
+                          controller.connected
+                              ? 'Live updates connected'
+                              : 'Manual refresh available',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Refresh intelligence',
+                    onPressed: controller.refresh,
+                    icon: const Icon(Icons.refresh),
+                  ),
+                ],
+              ),
+            ),
+            if (controller.loading || controller.isBusy || controller.acting)
+              const LinearProgressIndicator(),
+            if (controller.isBusy)
+              const Padding(
+                padding: EdgeInsets.all(10),
+                child: Text(
+                  'Jarvis is analyzing the conversation...',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            if (controller.error != null)
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  controller.error!,
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  if (controller.canUseCopilot) ...[
+                    Row(
+                      children: [
+                        const Icon(Icons.lock_outline, size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Private Jarvis Copilot',
+                            style: theme.textTheme.titleMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    if (controller.suggestions
+                        .where((s) => s['done'] != true)
+                        .isEmpty)
+                      const Text('No pending suggestions.'),
+                    for (final suggestion in controller.suggestions)
+                      if (suggestion['done'] != true)
+                        _SuggestionCard(
+                          suggestion: suggestion,
+                          busy: controller.acting || controller.isBusy,
+                          onDismiss: () =>
+                              controller.dismiss(suggestion['id'] as String),
+                        ),
+                    if (controller.answer case final answer?)
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Jarvis answer',
+                                style: theme.textTheme.titleSmall,
+                              ),
+                              const SizedBox(height: 8),
+                              SelectableText(answer['text'] as String),
+                              if (answer['quote'] is String)
+                                Text(
+                                  answer['quote'] as String,
+                                  style: const TextStyle(
+                                    fontStyle: FontStyle.italic,
+                                  ),
+                                ),
+                              if (answer['lines'] is List)
+                                Text(
+                                  'Evidence lines: '
+                                  '${(answer['lines'] as List).join(', ')}',
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: controller.acting || controller.isBusy
+                          ? null
+                          : controller.wrapUp,
+                      icon: const Icon(Icons.checklist),
+                      label: const Text('Meeting wrap-up'),
+                    ),
+                    const Divider(height: 30),
+                  ],
+                  if (controller.canReadTranscript) ...[
+                    Text('Live transcript', style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 12),
+                    if (controller.transcript.isEmpty)
+                      const Text('Waiting for consented transcript segments.'),
+                    for (final segment in controller.transcript)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              children: [
+                                Text(
+                                  segment['displayName'] as String,
+                                  style: theme.textTheme.titleSmall,
+                                ),
+                                Text(
+                                  _offset(segment['startOffsetMs'] as int),
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            SelectableText(
+                              segment['text'] as String,
+                              textDirection:
+                                  RegExp(
+                                    r'[\u0600-\u06FF]',
+                                  ).hasMatch(segment['text'] as String)
+                                  ? TextDirection.rtl
+                                  : TextDirection.ltr,
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                  if (!controller.loading &&
+                      !controller.canUseCopilot &&
+                      !controller.canReadTranscript)
+                    const Text('Meeting intelligence is restricted.'),
+                ],
+              ),
+            ),
+            if (controller.canUseCopilot)
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _question,
+                        maxLength: 400,
+                        minLines: 1,
+                        maxLines: 3,
+                        decoration: const InputDecoration(
+                          hintText: 'Ask Jarvis...',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      tooltip: 'Ask Jarvis',
+                      onPressed: controller.acting || controller.isBusy
+                          ? null
+                          : () async {
+                              final text = _question.text.trim();
+
+                              if (text.isEmpty) return;
+
+                              await controller.ask(text);
+
+                              if (mounted && controller.error == null) {
+                                _question.clear();
+                              }
+                            },
+                      icon: const Icon(Icons.send_rounded),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _SuggestionCard extends StatelessWidget {
+  const _SuggestionCard({
+    required this.suggestion,
+    required this.busy,
+    required this.onDismiss,
+  });
+
+  final Map<String, dynamic> suggestion;
+  final bool busy;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    final (label, icon, color) = switch (suggestion['kind']) {
+      'missing' => (
+        'Missing requirement',
+        Icons.rule_folder_outlined,
+        Colors.amber.shade700,
+      ),
+      'conflict' => ('Conflict', Icons.compare_arrows, theme.colorScheme.error),
+      'risk' => ('Risk', Icons.warning_amber_rounded, theme.colorScheme.error),
+      'reminder' => ('Reminder', Icons.history, theme.colorScheme.primary),
+      'unverified' => (
+        'Unverified',
+        Icons.help_outline,
+        theme.colorScheme.tertiary,
+      ),
+      'ask_client' => (
+        'Ask the client',
+        Icons.question_answer_outlined,
+        theme.colorScheme.primary,
+      ),
+      _ => ('Suggestion', Icons.auto_awesome, theme.colorScheme.primary),
+    };
+
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(icon, color: color, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(color: color, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Dismiss suggestion',
+                  onPressed: busy ? null : onDismiss,
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            SelectableText(suggestion['text'] as String),
+            if (suggestion['quote'] is String &&
+                (suggestion['quote'] as String).isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                suggestion['quote'] as String,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ],
+            if (suggestion['lines'] is List &&
+                (suggestion['lines'] as List).isNotEmpty)
+              Text(
+                'Evidence lines: '
+                '${(suggestion['lines'] as List).join(', ')}',
+                style: theme.textTheme.labelSmall,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

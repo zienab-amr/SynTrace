@@ -1,0 +1,987 @@
+import '../widgets/participants/meeting_participants_panel.dart';
+import 'meeting_finalization_screen.dart';
+
+import '../widgets/invitations/meeting_invitations_panel.dart';
+import 'package:flutter/foundation.dart';
+import '../cubit/meeting_intelligence_controller.dart';
+import '../widgets/copilot/meeting_intelligence_panel.dart';
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:livekit_client/livekit_client.dart' as lk;
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/services/current_user_service.dart';
+
+import '../../data/models/live_meeting_room.dart';
+import '../../data/models/live_meeting_credentials.dart';
+import '../../data/repositories/live_meeting_repository.dart';
+
+class LiveMeetingCallScreen extends StatefulWidget {
+  const LiveMeetingCallScreen({
+    super.key,
+    required this.credentials,
+    required this.meeting,
+  });
+
+  final LiveMeetingCredentials credentials;
+  final LiveMeetingRoom meeting;
+
+  @override
+  State<LiveMeetingCallScreen> createState() => _LiveMeetingCallScreenState();
+}
+
+class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
+  final lk.Room _room = lk.Room();
+
+  late final lk.EventsListener<lk.RoomEvent> _roomEvents;
+
+  bool _reconciling = false;
+  bool _sdkReconnecting = false;
+  bool _intentionalDisconnect = false;
+  bool _navigatingAway = false;
+
+  late final LiveMeetingRepository _repository;
+
+  late LiveMeetingRoom _meeting;
+  late final MeetingIntelligenceController _intelligence;
+
+  bool _showIntelligence = false;
+  bool _frontCamera = true;
+  bool _sharing = false;
+  bool _consentBusy = false;
+  late bool _consent;
+
+  StreamSubscription<dynamic>? _permissionSubscription;
+
+  bool _connecting = true;
+  bool _connected = false;
+  bool _closing = false;
+  bool _mediaBusy = false;
+  bool _revoked = false;
+  bool _mic = false;
+  bool _camera = false;
+
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _meeting = widget.meeting;
+    _consent = widget.credentials.transcriptionConsent;
+
+    _intelligence = MeetingIntelligenceController(meetingId: _meeting.id);
+
+    unawaited(_intelligence.initialize());
+    _repository = LiveMeetingRepository();
+
+    _room.addListener(_onRoomChanged);
+    _bindRoomEvents();
+
+    CurrentUserService.instance.userNotifier.addListener(_checkAccess);
+
+    _permissionSubscription = PermissionRuntime.instance.cubit.stream.listen(
+      (_) => _checkAccess(),
+    );
+
+    _connect(widget.credentials);
+  }
+
+  void _checkAccess() {
+    if (_revoked || _repository.isCurrent) return;
+
+    _revoked = true;
+
+    _repository.dispose();
+
+    unawaited(_room.disconnect());
+
+    if (mounted) {
+      setState(() {
+        _connected = false;
+        _error = 'Meeting access changed.';
+      });
+    }
+  }
+
+  void _bindRoomEvents() {
+    _roomEvents = _room.createListener();
+
+    _roomEvents.on<lk.RoomReconnectingEvent>((event) {
+      if (!mounted || _closing || _revoked) return;
+
+      setState(() {
+        _connected = false;
+        _sdkReconnecting = true;
+        _error = 'Connection interrupted. Reconnecting...';
+      });
+    });
+
+    _roomEvents.on<lk.RoomReconnectedEvent>((event) {
+      if (!mounted || _closing || _revoked) return;
+
+      setState(() {
+        _sdkReconnecting = false;
+        _connected = true;
+        _error = null;
+      });
+
+      unawaited(_reconcileMeeting());
+    });
+
+    _roomEvents.on<lk.RoomDisconnectedEvent>((event) {
+      if (!mounted || _closing || _revoked || _intentionalDisconnect) {
+        return;
+      }
+
+      setState(() {
+        _connected = false;
+        _sdkReconnecting = false;
+        _mic = false;
+        _camera = false;
+        _sharing = false;
+      });
+
+      unawaited(_reconcileMeeting());
+    });
+  }
+
+  Future<void> _reconcileMeeting() async {
+    if (_reconciling ||
+        _closing ||
+        _revoked ||
+        !_repository.isCurrent ||
+        !mounted) {
+      return;
+    }
+
+    _reconciling = true;
+
+    try {
+      final latest = await _repository.get(_meeting.id);
+
+      if (!mounted || !_repository.isCurrent || _closing || _revoked) {
+        return;
+      }
+
+      if (latest.projectId != _meeting.projectId) {
+        throw const FormatException('Meeting project changed.');
+      }
+
+      setState(() => _meeting = latest);
+
+      if (latest.isTerminal) {
+        _intentionalDisconnect = true;
+        await _room.disconnect();
+
+        if (!mounted || _navigatingAway) return;
+
+        setState(() {
+          _connected = false;
+          _mic = false;
+          _camera = false;
+          _sharing = false;
+          _error = latest.status == LiveMeetingStatus.ended
+              ? 'The meeting has ended.'
+              : 'The meeting is no longer available.';
+        });
+
+        if (ModalRoute.of(context)?.isCurrent == true) {
+          _navigatingAway = true;
+
+          if (latest.status == LiveMeetingStatus.ended) {
+            _openFinishedMeeting();
+          } else {
+            Navigator.pop(context);
+          }
+        }
+
+        return;
+      }
+
+      final caps = await _repository.capabilities(_meeting.id);
+
+      if (!mounted || !_repository.isCurrent || _closing) {
+        return;
+      }
+
+      if (!caps.canJoin) {
+        _intentionalDisconnect = true;
+        await _room.disconnect();
+
+        if (!mounted) return;
+
+        setState(() {
+          _connected = false;
+          _revoked = true;
+          _error = 'Meeting access is no longer available.';
+        });
+
+        _repository.dispose();
+
+        return;
+      }
+
+      await _intelligence.refresh();
+
+      if (mounted && !_connected && !_sdkReconnecting) {
+        setState(() {
+          _error = 'Connection lost. Rejoin when ready.';
+        });
+      }
+    } catch (_) {
+      if (mounted && !_revoked && !_closing) {
+        setState(() {
+          _error =
+              'Unable to verify meeting status. '
+              'Check your connection and retry.';
+        });
+      }
+    } finally {
+      _reconciling = false;
+    }
+  }
+
+  void _onRoomChanged() {
+    if (!mounted || _revoked) return;
+
+    setState(() {
+      _connected = _room.connectionState == lk.ConnectionState.connected;
+    });
+  }
+
+  Future<void> _connect(LiveMeetingCredentials credentials) async {
+    try {
+      if (!_repository.isCurrent || credentials.isExpired) {
+        throw const LiveMeetingException(
+          'Meeting credentials are no longer valid.',
+        );
+      }
+
+      await _room.connect(credentials.serverUrl, credentials.participantToken);
+
+      if (!mounted || !_repository.isCurrent) {
+        await _room.disconnect();
+        return;
+      }
+
+      setState(() => _connected = true);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _error = 'Unable to connect to the meeting.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _connecting = false);
+      }
+    }
+  }
+
+  Future<void> _rejoin() async {
+    if (_connecting ||
+        _closing ||
+        _revoked ||
+        _sdkReconnecting ||
+        _reconciling) {
+      return;
+    }
+
+    setState(() {
+      _connecting = true;
+      _error = null;
+    });
+
+    try {
+      _intentionalDisconnect = true;
+
+      try {
+        await _room.disconnect();
+      } finally {
+        _intentionalDisconnect = false;
+      }
+
+      _mic = false;
+      _camera = false;
+
+      final latest = await _repository.get(_meeting.id);
+      final capabilities = await _repository.capabilities(_meeting.id);
+
+      if (!mounted || !_repository.isCurrent) return;
+
+      setState(() => _meeting = latest);
+
+      if (!latest.isActive || !capabilities.canJoin) {
+        throw const LiveMeetingException('The meeting is no longer available.');
+      }
+
+      final credentials = await _repository.join(
+        latest.id,
+        transcriptionConsent: null,
+      );
+
+      if (!mounted || !_repository.isCurrent) return;
+
+      await _connect(credentials);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = error is LiveMeetingException
+              ? error.message
+              : 'Unable to reconnect.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _connecting = false);
+      }
+    }
+  }
+
+  Future<void> _toggleMedia({required bool camera}) async {
+    if (_mediaBusy || !_connected || !_repository.isCurrent || _closing) {
+      return;
+    }
+
+    final participant = _room.localParticipant;
+
+    if (participant == null) return;
+
+    setState(() => _mediaBusy = true);
+
+    try {
+      if (camera) {
+        final enabled = !_camera;
+
+        await participant.setCameraEnabled(enabled);
+
+        if (mounted && _repository.isCurrent) {
+          setState(() => _camera = enabled);
+        }
+      } else {
+        final enabled = !_mic;
+
+        await participant.setMicrophoneEnabled(enabled);
+
+        if (mounted && _repository.isCurrent) {
+          setState(() => _mic = enabled);
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Media unavailable. Check device permissions.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _mediaBusy = false);
+    }
+  }
+
+  void _mediaError(String message) {
+    if (!mounted || _revoked) return;
+
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _switchCamera() async {
+    if (!_connected ||
+        !_camera ||
+        _mediaBusy ||
+        _closing ||
+        !_repository.isCurrent) {
+      return;
+    }
+
+    setState(() => _mediaBusy = true);
+
+    try {
+      final local = _room.localParticipant;
+
+      if (local == null) return;
+
+      for (final publication in local.videoTrackPublications) {
+        final track = publication.track;
+
+        if (publication.source == lk.TrackSource.camera &&
+            track is lk.LocalVideoTrack) {
+          final next = !_frontCamera;
+
+          await track.setCameraPosition(
+            next ? lk.CameraPosition.front : lk.CameraPosition.back,
+          );
+
+          if (mounted && _repository.isCurrent) {
+            setState(() => _frontCamera = next);
+          }
+
+          break;
+        }
+      }
+    } catch (_) {
+      _mediaError('Camera switching is unavailable on this device.');
+    } finally {
+      if (mounted) setState(() => _mediaBusy = false);
+    }
+  }
+
+  Future<void> _toggleScreenShare() async {
+    if (!kIsWeb ||
+        !_connected ||
+        _mediaBusy ||
+        _closing ||
+        !_repository.isCurrent) {
+      return;
+    }
+
+    final local = _room.localParticipant;
+
+    if (local == null) return;
+
+    setState(() => _mediaBusy = true);
+
+    try {
+      await local.setScreenShareEnabled(!_sharing);
+
+      if (mounted && _repository.isCurrent) {
+        setState(() {
+          _sharing = local.videoTrackPublications.any(
+            (p) =>
+                p.source == lk.TrackSource.screenShareVideo &&
+                !p.muted &&
+                p.track != null,
+          );
+        });
+      }
+    } catch (_) {
+      _mediaError('Screen sharing was cancelled or is unavailable.');
+    } finally {
+      if (mounted) setState(() => _mediaBusy = false);
+    }
+  }
+
+  Future<void> _updateConsent(bool value) async {
+    if (_consentBusy || _closing || !_repository.isCurrent) {
+      return;
+    }
+
+    setState(() => _consentBusy = true);
+
+    try {
+      final result = await _repository.updateConsent(_meeting.id, value);
+
+      if (!mounted || !_repository.isCurrent) return;
+
+      if (result['transcriptionConsent'] is! bool ||
+          result['participantId'] != widget.credentials.participantId) {
+        throw const FormatException('Invalid consent response.');
+      }
+
+      setState(() {
+        _consent = result['transcriptionConsent'] as bool;
+      });
+
+      if (_consent != value) {
+        _mediaError('The consent change was not confirmed.');
+      }
+    } catch (_) {
+      _mediaError(
+        'Consent could not be confirmed. '
+        'Mute your microphone if you wish to stop speaking '
+        'until the setting is verified.',
+      );
+    } finally {
+      if (mounted) setState(() => _consentBusy = false);
+    }
+  }
+
+  void _openInvitations() {
+    if (!_repository.isCurrent ||
+        _intelligence.capabilities?.canManageInvitations != true) {
+      return;
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => FractionallySizedBox(
+        heightFactor: .86,
+        child: ListenableBuilder(
+          listenable: _intelligence,
+          builder: (context, _) {
+            if (!_repository.isCurrent ||
+                _intelligence.capabilities?.canManageInvitations != true) {
+              return const Center(child: Text('Invitation access restricted.'));
+            }
+
+            return MeetingInvitationsPanel(
+              meetingId: _meeting.id,
+              repository: _repository,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openParticipants() {
+    if (!_repository.isCurrent || _revoked || !_connected) {
+      return;
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => FractionallySizedBox(
+        heightFactor: .82,
+        child: MeetingParticipantsPanel(
+          meetingId: _meeting.id,
+          room: _room,
+          repository: _repository,
+          intelligence: _intelligence,
+        ),
+      ),
+    );
+  }
+
+  void _openFinishedMeeting() {
+    if (!mounted) return;
+
+    if (!_repository.isCurrent || _revoked) {
+      Navigator.pop(context);
+      return;
+    }
+
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => MeetingFinalizationScreen(meetingId: _meeting.id),
+      ),
+    );
+  }
+
+  void _openIntelligence() {
+    if (!_repository.isCurrent ||
+        (!_intelligence.canReadTranscript && !_intelligence.canUseCopilot)) {
+      return;
+    }
+
+    if (MediaQuery.sizeOf(context).width >= 1000) {
+      setState(() => _showIntelligence = !_showIntelligence);
+      return;
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => FractionallySizedBox(
+        heightFactor: .86,
+        child: MeetingIntelligencePanel(controller: _intelligence),
+      ),
+    );
+  }
+
+  Future<void> _leave({bool end = false}) async {
+    if (_closing) return;
+
+    setState(() => _closing = true);
+
+    try {
+      if (end) {
+        final latest = await _repository.end(_meeting.id);
+
+        if (mounted) setState(() => _meeting = latest);
+      } else if (_repository.isCurrent) {
+        try {
+          await _repository.leave(_meeting.id);
+        } catch (_) {
+          // Local media must still be disconnected.
+        }
+      }
+
+      await _room.disconnect();
+
+      if (mounted) {
+        if (end && _meeting.status == LiveMeetingStatus.ended) {
+          _openFinishedMeeting();
+        } else {
+          Navigator.pop(context);
+        }
+      }
+    } catch (error) {
+      if (!mounted) return;
+
+      try {
+        final latest = await _repository.get(_meeting.id);
+
+        if (!mounted) return;
+
+        setState(() => _meeting = latest);
+
+        if (latest.isTerminal) {
+          await _room.disconnect();
+
+          if (mounted) {
+            if (latest.status == LiveMeetingStatus.ended) {
+              _openFinishedMeeting();
+            } else {
+              Navigator.pop(context);
+            }
+          }
+
+          return;
+        }
+      } catch (_) {
+        // The outcome remains unconfirmed.
+      }
+
+      if (mounted) {
+        setState(() {
+          _error =
+              'Meeting end was not confirmed. '
+              'Check its status before retrying.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _closing = false);
+    }
+  }
+
+  Future<void> _confirmEnd() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('End meeting for everyone?'),
+        content: const Text('All participants will be disconnected.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep meeting'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('End meeting'),
+          ),
+        ],
+      ),
+    );
+
+    if (mounted && confirmed == true) {
+      await _leave(end: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    CurrentUserService.instance.userNotifier.removeListener(_checkAccess);
+
+    _permissionSubscription?.cancel();
+
+    _repository.dispose();
+    _intentionalDisconnect = true;
+    _room.removeListener(_onRoomChanged);
+    unawaited(_roomEvents.dispose());
+    _intelligence.dispose();
+
+    unawaited(_disposeRoom());
+
+    super.dispose();
+  }
+
+  Future<void> _disposeRoom() async {
+    try {
+      await _room.disconnect();
+    } finally {
+      await _room.dispose();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final participants = <lk.Participant>[
+      if (_room.localParticipant case final local?) local,
+      ..._room.remoteParticipants.values,
+    ];
+
+    return Scaffold(
+      backgroundColor: const Color(0xFF091321),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF091321),
+        foregroundColor: Colors.white,
+        title: Text(
+          _meeting.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Center(child: Text('${participants.length} connected')),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Material(
+              color: const Color(0xFF142438),
+              child: SwitchListTile(
+                dense: true,
+                title: const Text(
+                  'Transcription consent',
+                  style: TextStyle(color: Colors.white),
+                ),
+                value: _consent,
+                onChanged: _consentBusy || _revoked || !_connected
+                    ? null
+                    : _updateConsent,
+              ),
+            ),
+            if (_connecting) const LinearProgressIndicator(),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  _error!,
+                  style: const TextStyle(color: Colors.white),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            if (!_connecting && !_connected && !_revoked)
+              TextButton.icon(
+                onPressed: _rejoin,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Reconnect'),
+              ),
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        if (participants.isEmpty || _revoked) {
+                          return const Center(
+                            child: Text(
+                              'Waiting for connection...',
+                              style: TextStyle(color: Colors.white70),
+                            ),
+                          );
+                        }
+
+                        final columns = constraints.maxWidth >= 1000
+                            ? 3
+                            : constraints.maxWidth >= 600
+                            ? 2
+                            : 1;
+
+                        return GridView.builder(
+                          padding: const EdgeInsets.all(12),
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: columns,
+                                crossAxisSpacing: 12,
+                                mainAxisSpacing: 12,
+                                childAspectRatio: 1.45,
+                              ),
+                          itemCount: participants.length,
+                          itemBuilder: (context, index) => _ParticipantTile(
+                            participant: participants[index],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  if (_showIntelligence &&
+                      !_revoked &&
+                      MediaQuery.sizeOf(context).width >= 1000)
+                    SizedBox(
+                      width: 360,
+                      child: Material(
+                        child: MeetingIntelligencePanel(
+                          controller: _intelligence,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  IconButton.filledTonal(
+                    tooltip: _mic ? 'Mute' : 'Unmute',
+                    onPressed: _connected && !_mediaBusy
+                        ? () => _toggleMedia(camera: false)
+                        : null,
+                    icon: Icon(_mic ? Icons.mic : Icons.mic_off),
+                  ),
+                  IconButton.filledTonal(
+                    tooltip: _camera ? 'Turn camera off' : 'Turn camera on',
+                    onPressed: _connected && !_mediaBusy
+                        ? () => _toggleMedia(camera: true)
+                        : null,
+                    icon: Icon(_camera ? Icons.videocam : Icons.videocam_off),
+                  ),
+                  if (!kIsWeb &&
+                      (defaultTargetPlatform == TargetPlatform.android ||
+                          defaultTargetPlatform == TargetPlatform.iOS))
+                    IconButton.filledTonal(
+                      tooltip: 'Switch camera',
+                      onPressed: _connected && _camera && !_mediaBusy
+                          ? _switchCamera
+                          : null,
+                      icon: const Icon(Icons.cameraswitch_outlined),
+                    ),
+                  if (kIsWeb)
+                    IconButton.filledTonal(
+                      tooltip: _sharing
+                          ? 'Stop screen sharing'
+                          : 'Share screen',
+                      onPressed: _connected && !_mediaBusy
+                          ? _toggleScreenShare
+                          : null,
+                      icon: Icon(
+                        _sharing
+                            ? Icons.stop_screen_share_outlined
+                            : Icons.screen_share_outlined,
+                      ),
+                    ),
+                  ListenableBuilder(
+                    listenable: _intelligence,
+                    builder: (context, _) {
+                      if (_intelligence.capabilities?.canManageInvitations !=
+                              true ||
+                          !_repository.isCurrent) {
+                        return const SizedBox.shrink();
+                      }
+
+                      return IconButton.filledTonal(
+                        tooltip: 'Guest invitations',
+                        onPressed: _openInvitations,
+                        icon: const Icon(Icons.person_add_alt_1),
+                      );
+                    },
+                  ),
+                  ListenableBuilder(
+                    listenable: _intelligence,
+                    builder: (context, _) {
+                      if (!_intelligence.canUseCopilot &&
+                          !_intelligence.canReadTranscript) {
+                        return const SizedBox.shrink();
+                      }
+
+                      return IconButton.filledTonal(
+                        tooltip: 'Meeting intelligence',
+                        onPressed: _openIntelligence,
+                        icon: const Icon(Icons.auto_awesome),
+                      );
+                    },
+                  ),
+                  IconButton.filledTonal(
+                    tooltip: 'Participants',
+                    onPressed: _connected && !_revoked
+                        ? _openParticipants
+                        : null,
+                    icon: const Icon(Icons.people_outline),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _closing ? null : () => _leave(),
+                    icon: const Icon(Icons.call_end),
+                    label: const Text('Leave'),
+                  ),
+                  if (_meeting.isHost && !_revoked)
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.red.shade700,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: _closing ? null : _confirmEnd,
+                      child: const Text('End for everyone'),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ParticipantTile extends StatelessWidget {
+  const _ParticipantTile({required this.participant});
+
+  final lk.Participant participant;
+
+  @override
+  Widget build(BuildContext context) {
+    lk.VideoTrack? track;
+
+    for (final publication in participant.videoTrackPublications) {
+      final candidate = publication.track;
+
+      if (!publication.muted && candidate is lk.VideoTrack) {
+        track = candidate;
+        break;
+      }
+    }
+
+    final name = participant.name.trim().isEmpty
+        ? participant.identity
+        : participant.name;
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: ColoredBox(
+        color: const Color(0xFF16283C),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (track != null)
+              lk.VideoTrackRenderer(track)
+            else
+              Center(
+                child: CircleAvatar(
+                  radius: 36,
+                  child: Text(
+                    name.isEmpty ? '?' : name[0].toUpperCase(),
+                    style: const TextStyle(fontSize: 26),
+                  ),
+                ),
+              ),
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: 12,
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                  shadows: [Shadow(blurRadius: 8, color: Colors.black)],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
