@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 190" width="1200" height="190" role="img" aria-label="SynTrace pipeline: Connect, Collect, Process, Connect Knowledge, Understand and Assist">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#050f1f"/>
+      <stop offset="1" stop-color="#0a3a4a"/>
+    </linearGradient>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#16B8A6"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="190" rx="20" fill="url(#bg)"/>
+
+  <!-- connectors -->
+  <g stroke="#16B8A6" stroke-width="2.5" stroke-dasharray="6 6" marker-end="url(#arr)">
+    <line x1="217" y1="95" x2="263" y2="95"><animate attributeName="stroke-dashoffset" from="0" to="-24" dur="1.2s" repeatCount="indefinite"/></line>
+    <line x1="457" y1="95" x2="503" y2="95"><animate attributeName="stroke-dashoffset" from="0" to="-24" dur="1.2s" repeatCount="indefinite"/></line>
+    <line x1="697" y1="95" x2="743" y2="95"><animate attributeName="stroke-dashoffset" from="0" to="-24" dur="1.2s" repeatCount="indefinite"/></line>
+    <line x1="937" y1="95" x2="983" y2="95"><animate attributeName="stroke-dashoffset" from="0" to="-24" dur="1.2s" repeatCount="indefinite"/></line>
+  </g>
+
+  <!-- stages -->
+  <g font-family="'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">
+    <g>
+      <rect x="25" y="40" width="190" height="110" rx="16" fill="#0b2740" stroke="#1d5568" stroke-width="1.5"/>
+      <rect x="25" y="40" width="190" height="110" rx="16" fill="none" stroke="#16B8A6" stroke-width="3" opacity="0">
+        <animate attributeName="opacity" values="0;1;0;0;0;0" keyTimes="0;0.08;0.2;0.4;0.7;1" dur="10s" repeatCount="indefinite"/>
+      </rect>
+      <text x="120" y="82" font-size="30" font-weight="800" fill="#16B8A6">01</text>
+      <text x="120" y="110" font-size="19" font-weight="700" fill="#ffffff">Connect</text>
+      <text x="120" y="133" font-size="13" fill="#8fc9c2">Jira · GitHub · Docs</text>
+    </g>
+    <g>
+      <rect x="265" y="40" width="190" height="110" rx="16" fill="#0b2740" stroke="#1d5568" stroke-width="1.5"/>
+      <rect x="265" y="40" width="190" height="110" rx="16" fill="none" stroke="#16B8A6" stroke-width="3" opacity="0">
+        <animate attributeName="opacity" values="0;1;0;0;0;0" keyTimes="0;0.08;0.2;0.4;0.7;1" dur="10s" begin="2s" repeatCount="indefinite"/>
+      </rect>
+      <text x="360" y="82" font-size="30" font-weight="800" fill="#16B8A6">02</text>
+      <text x="360" y="110" font-size="19" font-weight="700" fill="#ffffff">Collect</text>
+      <text x="360" y="133" font-size="13" fill="#8fc9c2">APIs · Webhooks</text>
+    </g>
+    <g>
+      <rect x="505" y="40" width="190" height="110" rx="16" fill="#0b2740" stroke="#1d5568" stroke-width="1.5"/>
+      <rect x="505" y="40" width="190" height="110" rx="16" fill="none" stroke="#16B8A6" stroke-width="3" opacity="0">
+        <animate attributeName="opacity" values="0;1;0;0;0;0" keyTimes="0;0.08;0.2;0.4;0.7;1" dur="10s" begin="4s" repeatCount="indefinite"/>
+      </rect>
+      <text x="600" y="82" font-size="30" font-weight="800" fill="#16B8A6">03</text>
+      <text x="600" y="110" font-size="19" font-weight="700" fill="#ffffff">Process</text>
+      <text x="600" y="133" font-size="13" fill="#8fc9c2">RabbitMQ · Workers</text>
+    </g>
+    <g>
+      <rect x="745" y="40" width="190" height="110" rx="16" fill="#0b2740" stroke="#1d5568" stroke-width="1.5"/>
+      <rect x="745" y="40" width="190" height="110" rx="16" fill="none" stroke="#16B8A6" stroke-width="3" opacity="0">
+        <animate attributeName="opacity" values="0;1;0;0;0;0" keyTimes="0;0.08;0.2;0.4;0.7;1" dur="10s" begin="6s" repeatCount="indefinite"/>
+      </rect>
+      <text x="840" y="82" font-size="30" font-weight="800" fill="#16B8A6">04</text>
+      <text x="840" y="110" font-size="17" font-weight="700" fill="#ffffff">Connect Knowledge</text>
+      <text x="840" y="133" font-size="13" fill="#8fc9c2">Neo4j · SQL Server</text>
+    </g>
+    <g>
+      <rect x="985" y="40" width="190" height="110" rx="16" fill="#0b2740" stroke="#1d5568" stroke-width="1.5"/>
+      <rect x="985" y="40" width="190" height="110" rx="16" fill="none" stroke="#16B8A6" stroke-width="3" opacity="0">
+        <animate attributeName="opacity" values="0;1;0;0;0;0" keyTimes="0;0.08;0.2;0.4;0.7;1" dur="10s" begin="8s" repeatCount="indefinite"/>
+      </rect>
+      <text x="1080" y="82" font-size="30" font-weight="800" fill="#16B8A6">05</text>
+      <text x="1080" y="110" font-size="17" font-weight="700" fill="#ffffff">Understand &amp; Assist</text>
+      <text x="1080" y="133" font-size="13" fill="#8fc9c2">Jarvis AI · Insights</text>
+    </g>
+  </g>
+
+  <!-- traveling data packet -->
+  <circle r="6" fill="#ffffff">
+    <animateMotion path="M20,20 L1180,20" dur="8s" repeatCount="indefinite"/>
+    <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.05;0.95;1" dur="8s" repeatCount="indefinite"/>
+  </circle>
+  <line x1="20" y1="20" x2="1180" y2="20" stroke="#16B8A6" stroke-opacity="0.25" stroke-dasharray="2 8"/>
+</svg>
