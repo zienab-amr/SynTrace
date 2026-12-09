@@ -1,375 +1,464 @@
-::: {align="center"}
-`<img src="frontend/web/public/assets/syntrace-mark.webp" alt="SynTrace Logo" width="120" />`{=html}
+<div align="center">
 
-```{=html}
-<h1>
-```
-SynTrace
-```{=html}
-</h1>
-```
-```{=html}
-<p>
-```
-`<strong>`{=html}AI-Powered Software Engineering Intelligence
-Platform`</strong>`{=html}
-```{=html}
-</p>
-```
-```{=html}
-<p>
-```
-Turn your team's engineering activity into connected knowledge,
-actionable insights, and smarter decisions.
-```{=html}
-</p>
-```
-```{=html}
-<p>
-```
-`<a href="https://github.com/zienab-amr/SynTrace">`{=html}Repository`</a>`{=html}
-·
-`<a href="https://github.com/zienab-amr/SynTrace/issues">`{=html}Report
-an Issue`</a>`{=html}
-```{=html}
-</p>
-```
-:::
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:071B33,50:087E8B,100:16B8A6&height=240&section=header&text=SynTrace&fontSize=76&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=AI-Powered%20Software%20Engineering%20Intelligence%20Platform&descAlignY=60&descSize=19" width="100%" alt="SynTrace Header"/>
 
-------------------------------------------------------------------------
+<br/>
 
-## Overview
+### Turn Project Activity Into Project Intelligence.
 
-SynTrace is an intelligent platform designed to connect the information
-distributed across a software team's engineering workflow.
+**Understand your code. Connect your knowledge. Make smarter decisions.**
 
-It brings together project activity, source-code context, requirements,
-and team knowledge to help teams understand what is happening across
-their projects and make better-informed decisions.
+<br/>
 
-Instead of treating every tool as an isolated source of information,
-SynTrace builds a connected view of the software project and makes that
-context available through an AI-powered assistant called **Jarvis**.
+<a href="https://github.com/zienab-amr/SynTrace">
+  <img src="https://img.shields.io/badge/GitHub-Explore%20Repository-181717?style=for-the-badge&logo=github" alt="Explore Repository"/>
+</a>
 
-## Why SynTrace?
+</div>
 
-Software teams often work across multiple tools:
+---
 
--   Project tasks and discussions live in Jira.
--   Code changes and development activity live in GitHub.
--   Requirements and technical knowledge are spread across documents.
--   Important decisions and context can be shared during team
-    discussions.
+# 🧠 What is SynTrace?
 
-This information is valuable, but it is difficult to understand as one
-complete picture.
+**SynTrace is an AI-powered Software Engineering Intelligence Platform that transforms disconnected software development activities into structured, connected, and actionable knowledge.**
 
-SynTrace aims to bridge that gap by connecting these sources, organizing
-their relationships, and making project knowledge easier to explore.
+Modern software teams work across multiple tools:
 
-## Core Capabilities
+- **Jira** for tasks, bugs, and project management.
+- **GitHub** for source code, commits, and pull requests.
+- **Meetings** for decisions and requirements.
+- **Documentation** for technical knowledge and specifications.
 
-### AI Engineering Assistant --- Jarvis
+The real problem is that these tools operate independently. Important decisions get buried in conversations, requirements become disconnected from implementation, and developers spend valuable time searching for context.
 
-Ask questions about your project and get responses grounded in the
-knowledge available to SynTrace.
+**SynTrace bridges that gap.** It connects project activities, understands their relationships, and builds a unified knowledge environment that an AI assistant can use to answer questions, retrieve relevant context, and help teams make informed engineering decisions.
 
-Jarvis is designed to use connected project context rather than treating
-every question as an isolated prompt.
+> **The Vision:** Not another project management tool. An intelligence layer that understands your entire software project.
 
-### Jira Integration
+---
 
-Connect Jira project information with the SynTrace knowledge layer.
+# 🚀 Why SynTrace?
 
-The integration supports bringing project-management context into the
-platform, including relevant work items and their relationships.
+| Traditional Workflow                            | With SynTrace                           |
+| ----------------------------------------------- | --------------------------------------- |
+| Search manually across multiple tools           | Unified project knowledge               |
+| Requirements disconnected from implementation   | Connected requirements and code context |
+| Meeting decisions get lost                      | Structured meeting knowledge            |
+| Developers repeatedly ask teammates for context | Context-aware AI assistance             |
+| Project information scattered everywhere        | Centralized engineering intelligence    |
+| Difficult to understand project relationships   | Knowledge graph-powered exploration     |
 
-### GitHub Integration
+SynTrace focuses on connecting the *why* behind development with the *what* and *how* of implementation, working toward understanding how different engineering artifacts relate to one another.
 
-Connect repository activity and development context to the wider project
-picture.
+---
 
-This helps relate implementation activity to project work and other
-available engineering knowledge.
+# ✨ Core Capabilities
 
-### Connected Knowledge Graph
+<details open>
+<summary><b>🔗 1. Unified Project Integrations</b></summary>
 
-SynTrace uses **Neo4j** to represent relationships between project
-knowledge.
+<br/>
 
-The graph-based approach helps connect information from different
-sources and supports context-aware retrieval.
+- **Jira:** Projects, issues, tasks, bugs, and project metadata.
+- **GitHub:** Repositories, development activity, commits, and related engineering context.
+- **Documentation:** Technical documents, requirements, and project knowledge.
+- **Meeting Knowledge:** Discussions, decisions, and requirements captured from team meetings.
 
-### Multi-Tenant Platform
+The goal is to bring scattered information into one connected environment.
 
-The backend is designed around company-level data isolation and
-employee-aware access.
+</details>
 
-Tenant ownership and authorization rules are applied throughout the
-relevant application flows.
+<details>
+<summary><b>🤖 2. Jarvis — AI Engineering Assistant</b></summary>
 
-### Real-Time Communication
+<br/>
 
-The platform uses **SignalR** for real-time application updates and
-**RabbitMQ** for asynchronous processing workflows.
+Jarvis lets developers and stakeholders interact with their project knowledge through natural language.
 
-### Meeting Intelligence --- In Progress
+- Context-aware project Q&A.
+- Knowledge retrieval from connected project sources.
+- Project and technical information discovery.
+- Conversation history and management.
+- Permission-aware knowledge access.
+- Asynchronous AI processing for long-running requests.
 
-SynTrace is being extended toward meeting-aware project intelligence,
-with a workflow intended to connect meeting discussions and
-transcription context to the team's existing project knowledge.
+</details>
 
-This capability is under development and should not be considered a
-completed production feature.
+<details>
+<summary><b>🕸️ 3. Knowledge Graph</b></summary>
 
-------------------------------------------------------------------------
+<br/>
 
-## Architecture
+SynTrace uses **Neo4j** to represent relationships between engineering entities:
 
-SynTrace follows a modular architecture built around a .NET backend, web
-and mobile clients, and separate AI processing services.
+- Organizations and employees.
+- Projects and their related tasks.
+- Requirements and documentation.
+- Development artifacts and their context.
+- Knowledge sources and their relationships.
 
-``` mermaid
+This lets retrieval rely on relationships, not just isolated documents.
+
+</details>
+
+<details>
+<summary><b>🏢 4. Multi-Tenant Architecture</b></summary>
+
+<br/>
+
+- Organization-level data isolation.
+- Employee-specific identity resolution.
+- Tenant-aware data access.
+- Permission-scoped knowledge retrieval.
+- Role-based authorization and centralized permission management.
+
+Security is enforced across application layers so users only access information they are authorized to see.
+
+</details>
+
+<details>
+<summary><b>⚡ 5. Real-Time & Asynchronous Processing</b></summary>
+
+<br/>
+
+- **RabbitMQ** for message-based communication.
+- **SignalR** for real-time updates.
+- Background workers for asynchronous processing.
+- Webhooks for external system events, with HMAC verification.
+
+Time-consuming operations stay separate from user-facing requests.
+
+</details>
+
+<details>
+<summary><b>🗣️ 6. Meeting Intelligence</b></summary>
+
+<br/>
+
+SynTrace is being extended toward intelligent meeting workflows:
+
+- Meeting rooms and participant management.
+- Real-time audio communication (powered by **LiveKit**).
+- Capturing meeting discussions.
+- Extracting requirements and decisions.
+- Connecting meeting knowledge with existing project context.
+- Flagging ambiguous or conflicting requirements for human review.
+
+</details>
+
+---
+
+# 🏗️ System Architecture
+
+SynTrace follows **Clean Architecture** principles and uses **CQRS with MediatR**. Components communicate through well-defined interfaces and asynchronous messaging.
+
+```mermaid
 flowchart TB
-    Users[Team Members]
-    Web[React Web Application]
-    Mobile[Flutter Mobile Application]
 
-    API[ASP.NET Core API]
-    SQL[(SQL Server)]
-    Redis[(Redis)]
-    Neo[(Neo4j Knowledge Graph)]
-    MQ[(RabbitMQ)]
+    U[Developers & Project Managers]
 
-    AI[AI Service]
-    Consumer[AI Consumer]
-    Worker[Knowledge Worker]
-    LLM[Embedding / LLM Runtime]
+    subgraph Clients
+        W[React Web Application]
+        M[Flutter Application]
+    end
 
-    Jira[Jira]
-    GitHub[GitHub]
+    subgraph Backend["ASP.NET Core Backend"]
+        API[REST API]
+        AUTH[Authentication & Authorization]
+        CQRS[CQRS + MediatR]
+        TENANT[Multi-Tenant Layer]
+        HUB[SignalR Hubs]
+    end
 
-    Users --> Web
-    Users --> Mobile
-    Web --> API
-    Mobile --> API
+    subgraph Integrations
+        J[Jira]
+        G[GitHub]
+        WH[Verified Webhooks]
+    end
 
-    API --> SQL
-    API --> Redis
-    API --> Neo
-    API --> MQ
+    subgraph Infrastructure
+        SQL[(SQL Server)]
+        REDIS[(Redis)]
+        MQ[RabbitMQ]
+        NEO[(Neo4j)]
+    end
 
-    Jira <--> API
-    GitHub <--> API
+    subgraph AI["AI Services"]
+        AIS[Python AI Service]
+        CON[AI Consumer]
+        KW[Knowledge Worker]
+        LLM[Embedding / AI Models]
+    end
 
-    MQ --> Consumer
-    Consumer --> AI
-    Consumer --> Worker
-    Worker --> Neo
-    AI --> LLM
+    U --> W
+    U --> M
+
+    W --> API
+    M --> API
+
+    API --> AUTH
+    API --> CQRS
+    API --> TENANT
+    API --> HUB
+
+    J --> WH
+    G --> WH
+    WH --> API
+
+    CQRS --> SQL
+    CQRS --> REDIS
+    CQRS --> NEO
+    CQRS --> MQ
+
+    MQ --> CON
+    CON --> AIS
+    AIS --> KW
+    KW --> NEO
+    KW --> LLM
+
+    HUB --> W
+    HUB --> M
 ```
 
-### Architectural Approach
+### Architectural Principles
 
-The backend is organized using **Clean Architecture** principles and
-**CQRS** with MediatR.
+- **Separation of Concerns:** Independent application responsibilities.
+- **Clean Architecture:** Domain logic separated from infrastructure.
+- **CQRS:** Separation of commands and queries.
+- **Event-Driven Processing:** Asynchronous communication through RabbitMQ.
+- **Multi-Tenancy:** Organization-aware data isolation.
+- **Secure Integrations:** Verified external events and controlled API access.
+- **Scalable AI Processing:** Dedicated workers for knowledge ingestion and processing.
 
-The system separates application responsibilities and infrastructure
-concerns while supporting integrations, background processing, and
-tenant-aware access.
+---
 
-------------------------------------------------------------------------
+# 🛠️ Technology Stack
 
-## Technology Stack
+<div align="center">
 
-  -----------------------------------------------------------------------
-  Area                                Technologies
-  ----------------------------------- -----------------------------------
-  Backend                             C#, .NET 10, ASP.NET Core Web API
+### Backend
 
-  Application Architecture            Clean Architecture, CQRS, MediatR
+<img src="https://skillicons.dev/icons?i=dotnet,cs" alt="Backend Technologies"/>
 
-  Web Application                     React
+### Frontend & Mobile
 
-  Mobile Application                  Flutter
+<img src="https://skillicons.dev/icons?i=react,ts,js,flutter,dart" alt="Frontend Technologies"/>
 
-  Relational Database                 SQL Server
+### AI & Machine Learning
 
-  Knowledge Graph                     Neo4j
+<img src="https://skillicons.dev/icons?i=python" alt="Python"/>
 
-  Cache                               Redis
+### Databases & Messaging
 
-  Message Broker                      RabbitMQ
+<img src="https://skillicons.dev/icons?i=redis,rabbitmq,neo4j" alt="Infrastructure Technologies"/>
 
-  Real-Time Updates                   SignalR
+SQL Server · Redis · RabbitMQ · Neo4j
 
-  AI Services                         Python
+### DevOps & Infrastructure
 
-  AI / Retrieval Infrastructure       Ollama, embeddings, knowledge
-                                      processing
+<img src="https://skillicons.dev/icons?i=docker,aws,githubactions,nginx,git" alt="DevOps Technologies"/>
 
-  Integrations                        Jira, GitHub
+</div>
 
-  Containers                          Docker
+---
 
-  API Exploration                     Scalar
+# 🔄 How SynTrace Works
 
-  Logging                             Serilog
+1. **Connect** — Link external sources such as Jira and GitHub.
+2. **Collect** — Receive project activity through APIs, webhooks, and background processes.
+3. **Process** — Validate, organize, and process incoming data through backend services and async workers.
+4. **Connect Knowledge** — Store structured information and relationships in the database and knowledge graph.
+5. **Understand & Assist** — Jarvis retrieves relevant project context and assists according to the user's permissions.
 
-  CI/CD                               GitHub Actions
-  -----------------------------------------------------------------------
+```mermaid
+flowchart LR
+    A[Connect Sources] --> B[Collect Events]
+    B --> C[Process Data]
+    C --> D[Build Knowledge]
+    D --> E[Jarvis AI]
+    E --> F[Engineering Insights]
+```
 
-------------------------------------------------------------------------
+---
 
-## Repository Structure
+# 🔐 Security & Reliability
 
-The repository contains the platform's application and service
-components. The structure below is a high-level guide; individual
-folders may evolve as implementation progresses.
+| Area                  | Implementation                         |
+| --------------------- | -------------------------------------- |
+| Authentication        | JWT-based authentication               |
+| Authorization         | Role-based and permission-based access |
+| Tenant Isolation      | Company-scoped data access             |
+| External Webhooks     | HMAC verification                      |
+| API Communication     | Secure REST APIs                       |
+| Knowledge Access      | Permission-scoped retrieval            |
+| Background Processing | RabbitMQ                               |
+| Real-Time Updates     | SignalR                                |
 
-``` text
+Additional considerations include secure configuration management, protected secrets, and controlled access to external integrations.
+
+---
+
+# 📁 Repository Structure
+
+```text
 SynTrace/
-├── backend/              # ASP.NET Core backend
+│
+├── .github/
+│   └── workflows/          # CI/CD workflows
+│
+├── backend/                # ASP.NET Core backend
+│   ├── Domain/
+│   ├── Application/
+│   ├── Infrastructure/
+│   └── API/
+│
+├── ai-service/             # Python AI services
+│   ├── consumer/
+│   └── knowledge-worker/
+│
 ├── frontend/
-│   └── web/              # React web application
-├── mobile/               # Flutter application
-├── ai-service/           # AI service components
-├── ai-consumer/          # Asynchronous AI processing
-├── ai-knowledge-worker/  # Knowledge ingestion and processing
-├── docker-compose.yml
-└── README.md
+│   └── web/                # React web application
+│
+├── mobile/                 # Flutter application
+│
+├── nginx/                  # Reverse proxy configuration
+│
+├── security/               # Security-related resources
+│
+├── docker-compose.yml      # Container orchestration
+├── .env.example            # Environment configuration template
+└── .gitignore
 ```
 
-------------------------------------------------------------------------
+> Folder descriptions represent logical project components. Internal organization may evolve as development continues.
 
-## Getting Started
+---
+
+# 🐳 Running SynTrace
+
+SynTrace uses Docker Compose to orchestrate its services and infrastructure.
 
 ### Prerequisites
 
-Before running the platform locally, make sure you have the required
-tools installed:
+- Git
+- Docker Desktop or Docker Engine
+- Docker Compose
+- Required external integration credentials and AI configuration
 
--   .NET SDK 10
--   Docker and Docker Compose
--   Node.js and npm
--   Flutter SDK (for the mobile application)
--   Python (for AI services)
+### 1. Clone the repository
 
-Some services may also require provider credentials and environment
-configuration.
-
-### Configuration
-
-Configure the environment variables required by the services you intend
-to run.
-
-Do not commit secrets, access tokens, API keys, database passwords, or
-private credentials to the repository.
-
-Typical configuration areas include:
-
--   SQL Server connection settings
--   Redis connection settings
--   Neo4j connection settings
--   RabbitMQ connection settings
--   Jira and GitHub integration credentials
--   AI service configuration
--   LiveKit configuration, when working on the meeting feature
-
-Use the environment example files available in the repository as the
-source of truth for the current configuration.
-
-### Run with Docker
-
-From the repository root, start the services defined in the Compose
-configuration:
-
-``` bash
-docker compose up --build
+```bash
+git clone https://github.com/zienab-amr/SynTrace.git
+cd SynTrace
 ```
 
-To run the services in the background:
+### 2. Configure environment variables
 
-``` bash
-docker compose up --build -d
+```bash
+cp .env.example .env
 ```
 
-To inspect running containers:
+Fill in the required credentials, database settings, and service endpoints.
 
-``` bash
+> ⚠️ **Never commit real credentials, API keys, or production secrets.**
+
+### 3. Start the services
+
+```bash
+docker compose up -d --build
+```
+
+### 4. Check running containers
+
+```bash
 docker compose ps
 ```
 
-To follow service logs:
+### 5. Access the services
 
-``` bash
-docker compose logs -f
-```
+| Service             | Local Port |
+| ------------------- | ---------: |
+| Backend API         |       8081 |
+| RabbitMQ Management |      15672 |
+| Neo4j Browser       |       7474 |
+| Neo4j Bolt          |       7687 |
 
-The exact services and exposed ports depend on the current Compose
-configuration and environment settings.
+Frontend and mobile access depend on their configured development or deployment environments.
 
-------------------------------------------------------------------------
+---
 
-## Development Principles
+# 🎯 Project Goals
 
-SynTrace is developed with an emphasis on:
+- Reduce knowledge fragmentation.
+- Connect requirements with implementation.
+- Improve collaboration between developers and project stakeholders.
+- Make engineering knowledge searchable and understandable.
+- Enable context-aware AI assistance.
+- Maintain secure, organization-specific knowledge boundaries.
 
--   **Separation of concerns:** keeping business logic independent from
-    infrastructure details.
--   **Maintainability:** organizing the backend into clear application
-    boundaries.
--   **Tenant isolation:** ensuring company data is accessed within the
-    correct tenant context.
--   **Asynchronous processing:** using message-driven workflows for
-    background operations.
--   **Integration-driven context:** connecting engineering information
-    across external tools.
--   **Incremental delivery:** implementing and validating capabilities
-    in manageable stages.
+---
 
-## Project Status
+# 👥 The Team
 
-SynTrace is actively under development.
+| Area               | Responsibility                                                          |
+| ------------------ | ----------------------------------------------------------------------- |
+| Backend & DevOps   | Backend architecture, APIs, integrations, infrastructure and deployment |
+| AI Engineering     | AI services, knowledge processing and intelligent retrieval             |
+| Web Development    | React web application and user experience                               |
+| Mobile Development | Flutter application and mobile experience                               |
 
-Core platform areas include the backend, web and mobile applications,
-external integrations, and AI knowledge-processing components.
-Capabilities and implementation status may change as development
-continues.
+---
 
-Meeting intelligence is an evolving part of the platform and is not
-presented here as a completed feature.
+# 🚧 Development Status
 
-------------------------------------------------------------------------
+SynTrace is actively evolving, with ongoing work across:
 
-## Team
+- Backend services and integrations.
+- AI knowledge processing.
+- Web and mobile applications.
+- Multi-tenant authorization.
+- Real-time communication.
+- Meeting intelligence.
 
-SynTrace is developed as a collaborative graduation project, with
-responsibilities across backend and DevOps, frontend and mobile
-development, and AI development.
+Some capabilities are still under development, and implementation details may change.
 
-## Contributing
+---
 
-This repository is maintained by the SynTrace project team.
+# 📌 Project Information
 
-If you are a team collaborator, please follow the project's agreed
-workflow:
+| Item                | Details                                  |
+| ------------------- | ---------------------------------------- |
+| Project             | SynTrace                                 |
+| Category            | AI-Powered Software Engineering Platform |
+| Backend             | ASP.NET Core / .NET 10                   |
+| Web                 | React                                    |
+| Mobile              | Flutter                                  |
+| AI                  | Python                                   |
+| Architecture        | Clean Architecture + CQRS                |
+| Messaging           | RabbitMQ                                 |
+| Graph Database      | Neo4j                                    |
+| Relational Database | SQL Server                               |
+| Cache               | Redis                                    |
+| Deployment          | Docker + AWS                             |
 
-1.  Work on the branch assigned to your task.
-2.  Keep changes focused and related to the task.
-3.  Validate your changes before submitting them.
-4.  Coordinate integration with the team.
+---
 
-For bugs or suggestions, use the repository's issue tracker.
+<div align="center">
 
-## License
+## 💡 Engineering Is More Than Writing Code.
 
-No license is specified in this repository unless a `LICENSE` file is
-added. All rights remain with the respective copyright holders.
+## It's Understanding How Everything Connects.
 
-------------------------------------------------------------------------
+**SynTrace — Bringing Your Software Project's Knowledge Together.**
 
-::: {align="center"}
-`<strong>`{=html}SynTrace --- Connecting engineering activity with
-engineering intelligence.`</strong>`{=html}
-:::
+<br/>
+
+<a href="https://github.com/zienab-amr/SynTrace">
+  <img src="https://img.shields.io/badge/Explore%20SynTrace-181717?style=for-the-badge&logo=github&logoColor=white" alt="Explore SynTrace"/>
+</a>
+
+<br/><br/>
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:071B33,50:087E8B,100:16B8A6&height=120&section=footer" width="100%" alt="Footer"/>
+
+</div>
