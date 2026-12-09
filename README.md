@@ -259,32 +259,26 @@ flowchart TB
 
 # 🛠️ Technology Stack
 
-<p align="center">
-  <img src="https://img.shields.io/badge/ASP.NET%20Core-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt="ASP.NET Core"/>
-  <img src="https://img.shields.io/badge/C%23-239120?style=for-the-badge&logo=csharp&logoColor=white" alt="C#"/>
-  <img src="https://img.shields.io/badge/SignalR-Realtime-512BD4?style=for-the-badge" alt="SignalR"/>
-  <img src="https://img.shields.io/badge/MediatR-CQRS-0B7285?style=for-the-badge" alt="MediatR"/>
-</p>
-<p align="center">
-  <img src="https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" alt="React"/>
-  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript"/>
-  <img src="https://img.shields.io/badge/Flutter-02569B?style=for-the-badge&logo=flutter&logoColor=white" alt="Flutter"/>
-  <img src="https://img.shields.io/badge/Dart-0175C2?style=for-the-badge&logo=dart&logoColor=white" alt="Dart"/>
-</p>
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python"/>
-  <img src="https://img.shields.io/badge/Neo4j-4581C3?style=for-the-badge&logo=neo4j&logoColor=white" alt="Neo4j"/>
-  <img src="https://img.shields.io/badge/SQL%20Server-CC2927?style=for-the-badge&logo=microsoftsqlserver&logoColor=white" alt="SQL Server"/>
-  <img src="https://img.shields.io/badge/Redis-DC382D?style=for-the-badge&logo=redis&logoColor=white" alt="Redis"/>
-  <img src="https://img.shields.io/badge/RabbitMQ-FF6600?style=for-the-badge&logo=rabbitmq&logoColor=white" alt="RabbitMQ"/>
-</p>
-<p align="center">
-  <img src="https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker"/>
-  <img src="https://img.shields.io/badge/AWS-232F3E?style=for-the-badge" alt="AWS"/>
-  <img src="https://img.shields.io/badge/Nginx-009639?style=for-the-badge&logo=nginx&logoColor=white" alt="Nginx"/>
-  <img src="https://img.shields.io/badge/GitHub%20Actions-2088FF?style=for-the-badge&logo=githubactions&logoColor=white" alt="GitHub Actions"/>
-  <img src="https://img.shields.io/badge/LiveKit-Meetings-1F2937?style=for-the-badge" alt="LiveKit"/>
-</p>
+<div align="center">
+
+#### Backend
+<img src="https://skillicons.dev/icons?i=dotnet,cs" alt="Backend Technologies"/>
+
+#### Frontend & Mobile
+<img src="https://skillicons.dev/icons?i=react,ts,js,flutter,dart" alt="Frontend Technologies"/>
+
+#### AI & Machine Learning
+<img src="https://skillicons.dev/icons?i=python" alt="Python"/>
+
+#### Databases & Messaging
+<img src="https://skillicons.dev/icons?i=redis,rabbitmq,neo4j" alt="Infrastructure Technologies"/>
+
+SQL Server · Redis · RabbitMQ · Neo4j
+
+#### DevOps & Infrastructure
+<img src="https://skillicons.dev/icons?i=docker,aws,githubactions,nginx,git" alt="DevOps Technologies"/>
+
+</div>
 
 ---
 
@@ -352,7 +346,7 @@ SynTrace uses Docker Compose to orchestrate its services and infrastructure.
 ### 1. Clone
 
 ```bash
-git clone https://github.com/zienab-amr/SynTrace.git
+git clone [https://github.com/zienab-amr/SynTrace.git](https://github.com/zienab-amr/SynTrace.git)
 cd SynTrace
 ```
 
