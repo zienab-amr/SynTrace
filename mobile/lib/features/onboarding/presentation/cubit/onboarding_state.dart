@@ -18,11 +18,13 @@ class OnboardingInProgress extends OnboardingState {
   final int currentStep;
   final OnboardingData data;
   final bool canGoNext;
+  final Map<String, bool> readiness;
 
   const OnboardingInProgress({
     required this.currentStep,
     required this.data,
     this.canGoNext = false,
+    this.readiness = const {},
   });
 
   static const totalSteps = 5;
@@ -35,16 +37,18 @@ class OnboardingInProgress extends OnboardingState {
     int? currentStep,
     OnboardingData? data,
     bool? canGoNext,
+    Map<String, bool>? readiness,
   }) {
     return OnboardingInProgress(
       currentStep: currentStep ?? this.currentStep,
       data: data ?? this.data,
       canGoNext: canGoNext ?? this.canGoNext,
+      readiness: readiness ?? this.readiness,
     );
   }
 
   @override
-  List<Object?> get props => [currentStep, data, canGoNext];
+  List<Object?> get props => [currentStep, data, canGoNext, readiness];
 }
 
 class OnboardingCompleted extends OnboardingState {

@@ -7,8 +7,9 @@ class EmployeeCreateRoles {
         roleIds.length > 500 ||
         roleIds.any(
           (id) => id.trim().isEmpty || id != id.trim() || id.length > 450,
-        ))
+        )) {
       return null;
+    }
     return roleIds.toList()..sort();
   }
 }

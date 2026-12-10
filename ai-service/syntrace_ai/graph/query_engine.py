@@ -47,6 +47,8 @@ def get_driver():
 
 def run_query(query, **params):
     """المكان الوحيد اللي بيكلّم Neo4j."""
+    from syntrace_ai import lifecycle
+    lifecycle.checkpoint()
     with get_driver().session() as session:
         return list(session.run(query, **params))
 

@@ -1,5 +1,6 @@
 """Offline tests for the HTTP service and the consumer's decisions.
 RabbitMQ round trip (opt-in): RABBITMQ_INTEGRATION=1 with a local broker."""
+from organization_fixture import active_organization as setUpModule
 from feature_auth import AuthClient
 import json
 import os
@@ -313,7 +314,7 @@ class ProcessorTests(unittest.TestCase):
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="OK"))])
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with patch.object(ag, "_get_client", lambda: client), patch.object(ag, "GROQ_MODEL", "main"), \
-                patch.dict(os.environ, {"GROQ_FALLBACK_MODEL": "backup"}):
+                patch.dict(os.environ, {"GROQ_FALLBACK_MODEL": "backup", "GROQ_FALLBACK_API_KEY": ""}):
             self.assertEqual(ag._complete("p"), "OK")
         self.assertEqual(used, ["main", "backup"])
 
@@ -805,7 +806,8 @@ class ProcessorTests(unittest.TestCase):
                 ai_service._record_unanswered("q2", "company", "ok", "c2")
             with open(path, encoding="utf-8") as saved:
                 lines = [json.loads(line) for line in saved]
-            self.assertEqual([line["question"] for line in lines], ["q1"])
+            self.assertEqual([line["questionLength"] for line in lines], [2])
+            self.assertNotIn("question", lines[0])
             self.assertNotIn("company", lines[0]["company"])
         env = {k: v for k, v in os.environ.items() if k != "UNANSWERED_LOG_PATH"}
         with patch.dict(os.environ, env, clear=True):

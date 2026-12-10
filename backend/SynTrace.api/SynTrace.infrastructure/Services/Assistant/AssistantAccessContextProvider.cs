@@ -1,5 +1,7 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Http;
+using SynTrace.Infrastructure.Identity;
 using Microsoft.Extensions.Options;
 using SynTrace.Application.Contracts.Assistant;
 using SynTrace.Application.Contracts.Authorization;
@@ -21,7 +23,8 @@ public sealed class AssistantAccessContextProvider(
     IOptions<AiServiceOptions> options,
     IEffectivePermissionService effectivePermissions,
     IEmployeeIdentityLookupRepository identities,
-    EmployeePermissionReader permissionReader) : IAssistantAccessContextProvider
+    EmployeePermissionReader permissionReader,
+    IHttpContextAccessor httpContextAccessor) : IAssistantAccessContextProvider
 {
     public async Task<AssistantAccessContext> GetForCurrentEmployeeAsync(
         string companyId, string employeeId, CancellationToken ct)
@@ -62,6 +65,14 @@ public sealed class AssistantAccessContextProvider(
         if (caller is null ||
             !string.Equals(caller.CompanyId, companyId, StringComparison.Ordinal) ||
             !string.Equals(caller.EmployeeId, employeeId, StringComparison.Ordinal))
+            return new AssistantAccessContext(new([], []), null, false);
+
+        // HTTP authentication validates the JWT at request start only. An
+        // SSE request can outlive logout, refresh rotation or session revocation.
+        // Keep this check inside the same transaction as the fresh source scope.
+        var identity = JwtSessionValidator.ReadIdentity(httpContextAccessor.HttpContext?.User);
+        if (identity is null || identity.CompanyId != companyId || identity.EmployeeId != employeeId ||
+            !await JwtSessionValidator.IsActiveAsync(db, identity, ct))
             return new AssistantAccessContext(new([], []), null, false);
 
         return await ReadTrustedScopeAsync(companyId, employeeId, ct);
@@ -219,8 +230,18 @@ public sealed class AssistantAccessContextProvider(
 
         var lifecycleRevision = await db.Companies.IgnoreQueryFilters().AsNoTracking()
             .Where(c => c.CompanyId == companyId).Select(c => c.LifecycleRevision).SingleAsync(ct);
+        // Only grant a traceability watermark to actors with the feature's base
+        // permissions. No remote AI call is made while the SQL locks are held.
+        long? traceabilityRevision = null;
+        if (snapshot.Allows(PermissionKeys.KnowledgeGraph.Read) &&
+            sourceScopes.RequirementsProjectIds.Count > 0)
+            traceabilityRevision = await db.Set<TraceabilityChange>().AsNoTracking()
+                .Where(change => change.CompanyId == companyId)
+                .MaxAsync(change => (long?)change.Id, ct) ?? 0L;
+
         return new AssistantAccessContext(scope, jiraAccountId, true)
         {
+            TraceabilityRevision = traceabilityRevision,
             OrganizationLifecycleRevision = lifecycleRevision,
             KnowledgePublicationRevision = publicationRevision,
             HistoryCount = options.Value.EnableMeetingContract

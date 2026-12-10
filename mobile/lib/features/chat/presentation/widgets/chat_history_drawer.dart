@@ -38,7 +38,7 @@ class _ChatHistoryPanelState extends State<ChatHistoryPanel> {
     final colors = Theme.of(context).colorScheme;
     final query = _query.trim().toLowerCase();
     String title(ChatSession s) => widget.preferences?.title(s) ?? s.title;
-    bool pinned(ChatSession s) => widget.preferences?.isPinned(s.id) ?? false;
+    bool pinned(ChatSession s) => s.isPinned;
     final sessions = widget.sessions
         .where(
           (s) =>
@@ -235,14 +235,18 @@ class _ChatHistoryPanelState extends State<ChatHistoryPanel> {
                                       ? PopupMenuButton<String>(
                                           tooltip: 'Conversation actions',
                                           onSelected: (action) {
-                                            if (action == 'pin')
+                                            if (action == 'pin') {
                                               widget.onPin?.call(session);
-                                            if (action == 'rename')
+                                            }
+                                            if (action == 'rename') {
                                               widget.onRename?.call(session);
-                                            if (action == 'export')
+                                            }
+                                            if (action == 'export') {
                                               widget.onExport?.call(session);
-                                            if (action == 'delete')
+                                            }
+                                            if (action == 'delete') {
                                               widget.onDelete?.call(session);
+                                            }
                                           },
                                           itemBuilder: (_) => [
                                             if (widget.onPin != null)
@@ -258,7 +262,7 @@ class _ChatHistoryPanelState extends State<ChatHistoryPanel> {
                                               const PopupMenuItem(
                                                 value: 'rename',
                                                 child: Text(
-                                                  'Rename for this session',
+                                                  'Rename conversation',
                                                 ),
                                               ),
                                             if (widget.onExport != null)

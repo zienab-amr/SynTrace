@@ -25,7 +25,7 @@ class WorkspaceScreen extends StatelessWidget {
       valueListenable: CurrentUserService.instance.userNotifier,
       builder: (context, user, _) {
         final permissions = context.watch<PermissionCubit>().state;
-        final isAdmin = permissions.isCompanyAdmin;
+        final isAdmin = permissions.isCompanyManager;
 
         return AppPageScaffold(
           title: 'More',
@@ -94,7 +94,7 @@ class WorkspaceScreen extends StatelessWidget {
                     ),
                   if (ProjectKnowledgePolicy.canOpenLibrary(
                     permissions.allows,
-                    permissions.isCompanyAdmin,
+                    permissions.isCompanyManager,
                   ))
                     WorkspaceMenuItem(
                       icon: Icons.folder_open_outlined,

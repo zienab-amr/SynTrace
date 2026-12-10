@@ -1,6 +1,7 @@
 using System.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using SynTrace.Application.DTOs.Requests;
 using SynTrace.Application.DTOs.Responses;
 using SynTrace.Application.Exceptions;
@@ -18,7 +19,8 @@ namespace SynTrace.Infrastructure.Services.Platform;
 
 // Called only by the separate platform operator authentication policy.
 // Do not register this service behind a tenant role or permission.
-public sealed class PlatformOrganizationService(SynTraceDbContext db, PendingAssistantTurnStore pendingTurns)
+public sealed class PlatformOrganizationService(SynTraceDbContext db, PendingAssistantTurnStore pendingTurns,
+    ILogger<PlatformOrganizationService> logger)
 {
     private const string InitialRevision = "initial";
     private IQueryable<Company> Companies => db.Companies.IgnoreQueryFilters();
@@ -104,12 +106,30 @@ public sealed class PlatformOrganizationService(SynTraceDbContext db, PendingAss
 
                 if (suspend)
                 {
+                    // Close admission atomically with suspension; the media
+                    // recovery worker will finish provider-side closure.
+                    await db.MeetingRooms.IgnoreQueryFilters().Where(r => r.CompanyId == companyId &&
+                        (r.Status == MeetingRoomStatus.Active || r.Status == MeetingRoomStatus.Starting))
+                        .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, MeetingRoomStatus.Ending)
+                            .SetProperty(r => r.CaptureStopAtUtc, r => r.CaptureStopAtUtc ?? now.UtcDateTime), ct);
+                    await db.MeetingRooms.IgnoreQueryFilters().Where(r => r.CompanyId == companyId &&
+                        r.Status == MeetingRoomStatus.Created)
+                        .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, MeetingRoomStatus.Cancelled)
+                            .SetProperty(r => r.EndedAtUtc, now.UtcDateTime), ct);
+                    await db.MeetingInvitations.IgnoreQueryFilters().Where(i => i.CompanyId == companyId && i.RevokedAtUtc == null)
+                        .ExecuteUpdateAsync(s => s.SetProperty(i => i.RevokedAtUtc, now.UtcDateTime), ct);
                     // Invalidate every employee session permanently. Resuming does
                     // not revive previous JWTs, refresh tokens or device registrations.
                     var employeeIds = db.Employees.IgnoreQueryFilters().Where(e => e.CompanyId == companyId)
                         .Select(e => e.Id);
+                    // Advance Identity's optimistic concurrency stamp as well.
+                    // A UserManager update that loaded an employee before suspension
+                    // must not restore the pre-suspension security stamp afterwards.
+                    var securityStamp = Guid.NewGuid().ToString("N");
+                    var concurrencyStamp = Guid.NewGuid().ToString("N");
                     await db.Employees.IgnoreQueryFilters().Where(e => e.CompanyId == companyId)
-                        .ExecuteUpdateAsync(s => s.SetProperty(e => e.SecurityStamp, Guid.NewGuid().ToString("N")), ct);
+                        .ExecuteUpdateAsync(s => s.SetProperty(e => e.SecurityStamp, securityStamp)
+                            .SetProperty(e => e.ConcurrencyStamp, concurrencyStamp), ct);
                     await db.RefreshTokens.Where(t => employeeIds.Contains(t.EmployeeId) && t.RevokedOn == null)
                         .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedOn, (DateTime?)now.UtcDateTime)
                             .SetProperty(t => t.UpdatedOn, now.UtcDateTime), ct);
@@ -167,8 +187,15 @@ public sealed class PlatformOrganizationService(SynTraceDbContext db, PendingAss
                         if (local.CorrelationId != turn.Correlation) continue;
                         local.Cancelled = true;
                         local.Completed = true;
-                        local.ActiveCancellation.Cancel();
                         pendingTurns.Discard(local);
+                        // The SQL suspension already committed. A failing local
+                        // cancellation callback cannot turn success into an API failure.
+                        try { local.ActiveCancellation.Cancel(); }
+                        catch (Exception ex)
+                        {
+                            logger.LogWarning("Local assistant interruption failed after organization suspension ({ErrorType}).",
+                                ex.GetType().Name);
+                        }
                     }
                     finally { local.Gate.Release(); }
                 }

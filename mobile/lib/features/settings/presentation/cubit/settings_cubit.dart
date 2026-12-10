@@ -1,3 +1,4 @@
+import 'package:syntrace/features/notifications/data/services/push_notification_runtime.dart';
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -40,6 +41,9 @@ class SettingsCubit extends Cubit<SettingsState> {
     final generation = CacheSession.instance.generation;
     final storage = SecureStorageService.instance;
     // Invalidate immediately, before any network call.
+    final deviceId = PushNotificationRuntime.instance.deviceIdForSession(
+      generation,
+    );
     final tokenFuture = storage.getRefreshToken();
     final accessFuture = storage.getToken();
     final clearing = current.clearUser(expectedGeneration: generation);
@@ -63,6 +67,16 @@ class SettingsCubit extends Cubit<SettingsState> {
         ),
       );
       try {
+        if (deviceId != null && access != null) {
+          try {
+            await dio.delete(
+              '/notifications/devices/${Uri.encodeComponent(deviceId)}',
+            );
+          } catch (_) {
+            // Push cleanup must never prevent session revocation.
+          }
+        }
+
         await dio.post(ApiEndpoints.logout, data: {'refreshToken': refresh});
       } finally {
         dio.close();

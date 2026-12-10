@@ -10,6 +10,7 @@ Embeddings run in their own thread, so a long run never delays Jira events. That
 work from the graph, so it resumes by itself after a restart or an Ollama failure.
 """
 import json
+from syntrace_ai import lifecycle
 from syntrace_ai.assistant import cache_version
 import logging
 import os
@@ -97,7 +98,7 @@ class CatalogStore:
     def save(self, tenant, site, fields):
         meta = field_catalog.meta_from_api(fields)
         with self.session_factory() as session:
-            session.execute_write(lambda tx: tx.run(
+            lifecycle.execute_write(session, lambda tx: tx.run(
                 "MERGE (c:FieldCatalog {uid: $uid}) SET c.tenant_id = $t, c.jira_site_id = $s, "
                 "c.meta_json = $meta, c.updated_at = $now", uid=self._uid(tenant, site), t=tenant, s=site,
                 meta=json.dumps(meta, ensure_ascii=False), now=datetime.now(timezone.utc).isoformat()))
@@ -123,7 +124,7 @@ class CatalogStore:
         meta = field_catalog.meta_from_api(fields)
         uid = self._run_uid(tenant, site, run_id)
         with self.session_factory() as session:
-            session.execute_write(lambda tx: tx.run(
+            lifecycle.execute_write(session, lambda tx: tx.run(
                 "MERGE (c:ImportFieldCatalog {uid: $uid}) "
                 "SET c.tenant_id = $t, c.jira_site_id = $s, c.correlation_id = $run, c.meta_json = $meta",
                 uid=uid, t=tenant, s=site, run=run_id, meta=json.dumps(meta, ensure_ascii=False)).consume())
@@ -141,7 +142,7 @@ class CatalogStore:
 
     def mark_completed(self, tenant, site, run_id):
         with self.session_factory() as session:
-            session.execute_write(lambda tx: tx.run(
+            lifecycle.execute_write(session, lambda tx: tx.run(
                 "MERGE (r:ImportRun {uid: $uid}) SET r.tenant_id = $t, r.jira_site_id = $s, "
                 "r.correlation_id = $run, r.completion_received = true",
                 uid=self._run_uid(tenant, site, run_id), t=tenant, s=site, run=run_id).consume())
@@ -204,10 +205,12 @@ class EmbeddingWorker:
             if self._stop.is_set():
                 return
             try:
-                self.embed(tenant)
-                _bump_after_embed(tenant)
+                with lifecycle.operation(tenant):
+                    self.embed(tenant)
+                    lifecycle.checkpoint()
+                    _bump_after_embed(tenant)
             except Exception as exc:
-                log.warning("embedding run failed, will try again: %s: %s", type(exc).__name__, exc)
+                log.warning("embedding run failed, will try again: %s", type(exc).__name__)
 
     def _loop(self):
         while not self._stop.is_set():
@@ -245,7 +248,21 @@ class EventProcessor:
                 body = json.dumps(event).encode()
             except (ValueError, TypeError):
                 return Decision("dead", "invalid json")
-        decision = self._process(body)
+        try:
+            envelope = json.loads(body)
+        except (ValueError, TypeError):
+            return Decision("dead", "invalid json")
+        if not isinstance(envelope, dict):
+            return Decision("dead", "invalid json")
+        tenant = envelope.get("companyId")
+        if tenant and envelope.get("eventType") not in COMPANY_EVENTS:
+            try:
+                with lifecycle.operation(tenant, envelope.get("lifecycleRevision")):
+                    decision = self._process(body)
+            except lifecycle.Unavailable:
+                return Decision("retry", "organization lifecycle unavailable")
+        else:
+            decision = self._process(body)
         if decision.action == "ack":
             try:
                 event = json.loads(body)
@@ -270,7 +287,7 @@ class EventProcessor:
         if kind == "CompanyDisconnected":
             return self._guard(lambda: self._disconnect(tenant))
         if kind == "CompanyDeleted":
-            return self._guard(lambda: self._delete_company(tenant))
+            return self._guard(lambda: self._delete_if_missing(tenant))
         if kind == "CompaniesSnapshot":
             return self._companies_snapshot(event)
         if not site:
@@ -305,7 +322,7 @@ class EventProcessor:
             rel.run_with_retry(work, max_attempts=3, transient=_is_retryable)
             return Decision("ack")
         except Exception as exc:
-            return Decision("retry" if _is_retryable(exc) else "dead", f"{type(exc).__name__}: {exc}")
+            return Decision("retry" if isinstance(exc, lifecycle.Unavailable) or _is_retryable(exc) else "dead", f"{type(exc).__name__}: {exc}")
 
     def _snapshot(self, event, tenant, site):
         issue = event.get("payload")
@@ -314,7 +331,7 @@ class EventProcessor:
         meta = (self.catalog.get_run(tenant, site, event["correlationId"]) if self.historical
                 else self.catalog.get(tenant, site))
         with self.session_factory() as session:
-            return session.execute_write(lambda tx: ingest.upsert_issue_detailed(
+            return lifecycle.execute_write(session, lambda tx: ingest.upsert_issue_detailed(
                 tx, issue, tenant, payload_mode="full", site_id=site, authoritative=True,
                 field_meta=meta, browse_base=event.get("siteUrl")))
 
@@ -325,7 +342,7 @@ class EventProcessor:
         try:
             meta = self.catalog.get(tenant, site)
         except Exception as exc:
-            return Decision("retry" if _is_retryable(exc) else "dead", f"{type(exc).__name__}: {exc}")
+            return Decision("retry" if isinstance(exc, lifecycle.Unavailable) or _is_retryable(exc) else "dead", f"{type(exc).__name__}: {exc}")
         result = self.handle(raw, tenant, site_id=site, delivery_id=event.get("eventId"), max_attempts=3,
                              session_factory=self.session_factory, field_meta=meta,
                              browse_base=event.get("siteUrl"))
@@ -338,16 +355,24 @@ class EventProcessor:
     def _save_priorities(self, tenant, site, names):
         """Jira's priorities in its own order, highest first, so "highest priority" needs no fixed names."""
         with self.session_factory() as session:
-            session.execute_write(lambda tx: tx.run(
+            lifecycle.execute_write(session, lambda tx: tx.run(
                 "MERGE (c:PriorityCatalog {uid: $uid}) SET c.tenant_id = $t, c.jira_site_id = $s, "
                 "c.names = $names, c.updated_at = $now", uid=f"{tenant}:site:{site}:priority-catalog",
                 t=tenant, s=site, names=names[:100], now=datetime.now(timezone.utc).isoformat()))
+
+    def _delete_if_missing(self, tenant):
+        try:
+            lifecycle.revision(tenant)
+        except lifecycle.Missing:
+            self._delete_company(tenant)
+        except lifecycle.Inactive:
+            return  # A suspended or restricted company keeps its snapshot.
 
     def _delete_company(self, tenant):
         """The company was deleted in SynTrace: all of its graph goes, meetings, knowledge and GitHub included."""
         while True:
             with self.session_factory() as session:
-                if not session.execute_write(lambda tx: ingest.delete_tenant(tx, tenant)):
+                if not lifecycle.execute_write(session, lambda tx: ingest.delete_tenant(tx, tenant)):
                     break
         self.catalog.forget(tenant)
 
@@ -379,13 +404,13 @@ class EventProcessor:
                     log.warning("company %s changed after the snapshot: kept", tenant)
                     continue
                 log.warning("company %s is not in the backend any more: deleting its graph", tenant)
-                self._delete_company(tenant)
+                self._delete_if_missing(tenant)
         return self._guard(sweep)
 
     def _disconnect(self, tenant):
         while True:
             with self.session_factory() as session:
-                if not session.execute_write(lambda tx: ingest.delete_tenant(tx, tenant, keep_labels=ingest.MEETING_LABELS)):
+                if not lifecycle.execute_write(session, lambda tx: ingest.delete_tenant(tx, tenant, keep_labels=ingest.MEETING_LABELS)):
                     break
         self.catalog.forget(tenant)
 
@@ -467,7 +492,7 @@ class Consumer:
     def _finish(self, channel, method, properties, body, decision):
         exchange, routing_key, headers = route(decision, retry_count(properties), self.settings.max_retries)
         if exchange:
-            log.warning("event %s -> %s: %s", properties.message_id, routing_key, decision.reason)
+            log.warning("event %s -> %s", properties.message_id, routing_key)
             channel.basic_publish(
                 getattr(self.settings, exchange), routing_key, body,
                 properties=pika.BasicProperties(

@@ -26,6 +26,7 @@ import 'package:syntrace/features/meetings/presentation/cubit/meeting_notes_cubi
 import 'package:syntrace/features/meetings/presentation/screens/meeting_notes_screen.dart';
 import 'package:syntrace/features/notifications/presentation/cubit/jira_events_cubit.dart';
 import 'package:syntrace/features/notifications/presentation/screens/jira_activity_screen.dart';
+import 'package:syntrace/features/notifications/presentation/screens/notification_center_screen.dart';
 import 'package:syntrace/features/profile/presentation/screens/employee_profile_screen.dart';
 import 'package:syntrace/features/projects/presentation/cubit/projects_cubit.dart';
 import 'package:syntrace/features/projects/presentation/screens/create_project_screen.dart';
@@ -178,6 +179,13 @@ final appRouter = GoRouter(
             ),
           ),
         ),
+        GoRoute(
+          path: AppRoutes.notifications,
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (context) => const NotificationCenterScreen(),
+          ),
+        ),
         // Chat
         GoRoute(
           path: AppRoutes.chat,
@@ -185,7 +193,9 @@ final appRouter = GoRouter(
             path: state.uri.path,
             builder: (context) => BlocProvider(
               create: (context) => ChatCubit(),
-              child: const ChatScreen(),
+              child: ChatScreen(
+                openHistory: state.uri.queryParameters['history'] == '1',
+              ),
             ),
           ),
         ),

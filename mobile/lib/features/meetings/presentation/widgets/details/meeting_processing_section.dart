@@ -103,7 +103,7 @@ class MeetingProcessingSection extends StatelessWidget {
                               .instance
                               .cubit
                               .state
-                              .isCompanyAdmin,
+                              .isCompanyManager,
                         )
                     ? onRetry
                     : null,

@@ -1,5 +1,6 @@
 """Offline tests for meeting notes: masking, evidence checks, extraction, the HTTP contract and the
 assistant's meeting tool. The Cypher is checked by test_meeting_neo4j.py against a real Neo4j."""
+from organization_fixture import active_organization as setUpModule
 import base64
 import json
 import re
@@ -43,7 +44,8 @@ class FreshLLM(unittest.TestCase):
         llm_client._USED.clear()
         llm_client._USED_UP_KEYS.clear()
         # one reading per meeting here: these tests count the model calls (reading twice: test_merge.py)
-        with patch.dict(os.environ, {"MEETING_READS": os.environ.get("MEETING_READS_IN_TESTS", "1")}):
+        with patch.dict(os.environ, {"MEETING_READS": os.environ.get("MEETING_READS_IN_TESTS", "1"),
+                                     "GROQ_FALLBACK_API_KEY": ""}):
             return super().run(result)
 
 class MaskingTests(FreshLLM):

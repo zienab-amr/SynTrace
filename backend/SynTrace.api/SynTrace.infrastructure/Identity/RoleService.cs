@@ -20,8 +20,7 @@ public sealed class RoleService(RoleManager<Role> roles, ICurrentTenant tenant, 
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         await access.RequirePermissionAsync(tenant.CompanyId, actor.EmployeeId, PermissionKeys.Roles.Create, CancellationToken.None);
-        if (string.Equals(name.Trim(), "Manager", StringComparison.OrdinalIgnoreCase))
-            throw new RequestFailureException(409, "The company manager role is reserved.");
+        RequireCustomRoleName(name);
         if (await GetRoleByNameAsync(name) is not null)
             throw new RequestFailureException(409, "A role with this name already exists.");
 
@@ -58,8 +57,7 @@ public sealed class RoleService(RoleManager<Role> roles, ICurrentTenant tenant, 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         await access.RequirePermissionAsync(tenant.CompanyId, actor.EmployeeId, PermissionKeys.Roles.Update, CancellationToken.None);
         var role = await GetModifiableRoleAsync(roleId, legacyName);
-        if (string.Equals(newName.Trim(), "Manager", StringComparison.OrdinalIgnoreCase))
-            throw new RequestFailureException(409, "The company manager role is reserved.");
+        RequireCustomRoleName(newName);
         var existing = await GetRoleByNameAsync(newName);
         if (existing is not null && existing.Id != role.Id)
             throw new RequestFailureException(409, "A role with this name already exists.");
@@ -85,6 +83,15 @@ public sealed class RoleService(RoleManager<Role> roles, ICurrentTenant tenant, 
             throw new RequestFailureException(409, "The company manager role is reserved.");
 
         return role;
+    }
+
+    private void RequireCustomRoleName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 256)
+            throw new RequestFailureException(400, "A valid role name is required.");
+        var normalized = roles.NormalizeKey(name.Trim());
+        if (normalized == "MANAGER" || TenantRoleValidator.IsPlatformReserved(normalized))
+            throw new RequestFailureException(409, "This role name is reserved.");
     }
 
     private static void EnsureSuccess(IdentityResult result)

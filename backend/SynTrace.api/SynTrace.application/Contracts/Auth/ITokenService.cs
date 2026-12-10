@@ -9,8 +9,6 @@ namespace SynTrace.Domain.Interfaces
     public interface ITokenService
     {
 
-        public Task<TokenResultDTO> GenerateAccessToken(Employee request);
-
         public Task<RefreshToken> GenerateRefreshToken();
 
         public Task<TokenResultDTO> RefreshTokens(string refreshToken);

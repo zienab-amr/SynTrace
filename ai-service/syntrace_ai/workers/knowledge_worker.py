@@ -31,6 +31,7 @@ import time
 from datetime import datetime, timezone
 
 import requests
+from syntrace_ai import lifecycle
 
 log = logging.getLogger("syntrace.knowledge")
 
@@ -90,6 +91,13 @@ class Backend:
         if response.status_code in (404, 409):
             return response            # superseded or gone: the caller decides
         raise BackendError(f"{method} {path.split('?')[0]} -> {response.status_code}")
+
+    def pending(self, company, take=5):
+        """Read pending metadata for diagnostics. Only claim() authorizes extraction."""
+        response = self._call("GET", "/pending", company, params={"take": max(1, min(25, take))})
+        if response.status_code != 200:
+            raise BackendError("pending knowledge unavailable")
+        return response.json()
 
     def claim(self, company):
         for _ in range(3):
@@ -266,6 +274,7 @@ def process_pending(backend, company, llm=None):
     from syntrace_ai.assistant import llm_client
     done = 0
     for _ in range(MAX_CLAIMS_PER_PASS):
+        lifecycle.checkpoint()
         job = backend.claim(company)
         if job is None:
             break
@@ -289,6 +298,7 @@ def process_pending(backend, company, llm=None):
             if not lease_valid(job):
                 continue
             body["attemptId"] = job["attemptId"]
+            lifecycle.checkpoint()
             status = backend.submit(company, job["id"], job["version"], body)
             log.info("knowledge extraction submitted status=%s items=%d failure=%s", status,
                      len(body.get("items") or []), body.get("failureCode"))
@@ -310,22 +320,38 @@ def _cursor(tenant):
     return rows[0]["after"] if rows else 0
 
 
-def _save_cursor(tenant, after):
-    from syntrace_ai.graph.query_engine import run_query
-    run_query("MERGE (c:KnowledgeCursor {tenant_id: $t}) SET c.after = $after", t=tenant, after=after)
-
-
 def source_uid(tenant, source_id):
     return f"{tenant}:knowledge:{source_id}"
 
 
-def remove_source(tenant, source_id):
+def _advance(tx, tenant, previous, cursor):
+    # Take the cursor's write lock before checking it, so two replicas cannot
+    # replay an older removal or publication after a newer one.
+    if cursor is None:
+        return True
+    row = tx.run("MERGE (c:KnowledgeCursor {tenant_id:$t}) SET c.after=coalesce(c.after,0) "
+                 "WITH c WHERE c.after=$previous SET c.after=$cursor RETURN c.after AS v",
+                 t=tenant, previous=previous, cursor=cursor).single()
+    return row is not None
+
+
+def remove_source(tenant, source_id, previous=None, cursor=None):
+    if cursor is not None:
+        from syntrace_ai.graph.query_engine import get_driver
+        def remove(tx):
+            if _advance(tx, tenant, previous, cursor):
+                tx.run("MATCH (s:KnowledgeSource {uid:$uid, tenant_id:$t}) OPTIONAL MATCH (s)-[:HAS_EVIDENCE]->(e) "
+                       "DETACH DELETE e,s", uid=source_uid(tenant, source_id), t=tenant)
+        with get_driver().session() as session:
+            lifecycle.execute_write(session, remove)
+        return
+    lifecycle.checkpoint()
     from syntrace_ai.graph.query_engine import run_query
     run_query("MATCH (s:KnowledgeSource {uid: $uid, tenant_id: $t}) OPTIONAL MATCH (s)-[:HAS_EVIDENCE]->(e) "
               "DETACH DELETE e, s", uid=source_uid(tenant, source_id), t=tenant)
 
 
-def index_published(tenant, project_id, view, embed=None):
+def index_published(tenant, project_id, view, embed=None, previous=None, cursor=None):
     """Replace a source's evidence with the approved evidence of this published version."""
     from syntrace_ai.graph.embeddings import embed_texts
     from syntrace_ai.graph.query_engine import get_driver
@@ -342,20 +368,26 @@ def index_published(tenant, project_id, view, embed=None):
     from syntrace_ai.meetings import meeting_notes as mn
     source_text = view.get("sourceText") or ""
     rows = [{"uid": f"{uid}:evidence:{e['id']}", "evidence_id": e["id"], "kind": str(e["kind"]), "text": e["text"],
+             "requirement_id": e.get("requirementId"),
              "quote": e["quote"], "quote_offset": e.get("quoteOffset"),
              "page": mn.page_of(source_text, e.get("quoteOffset")), "embedding": list(v),
              "tenant_id": tenant, "syntrace_project_id": project_id, "version": props["version"]}
             for e, v in zip(evidence, vectors)]
 
     def work(tx):
-        tx.run("MATCH (s:KnowledgeSource {uid: $uid}) OPTIONAL MATCH (s)-[:HAS_EVIDENCE]->(e) DETACH DELETE e, s", uid=uid)
-        if not rows:
+        if not _advance(tx, tenant, previous, cursor):
             return
+        tx.run("MATCH (s:KnowledgeSource {uid: $uid}) OPTIONAL MATCH (s)-[:HAS_EVIDENCE]->(e) DETACH DELETE e, s", uid=uid)
         tx.run("CREATE (s:KnowledgeSource) SET s = $props", props=props)
         tx.run("MATCH (s:KnowledgeSource {uid: $uid}) UNWIND $rows AS r CREATE (e:KnowledgeEvidence) SET e = r "
-               "CREATE (s)-[:HAS_EVIDENCE]->(e)", uid=uid, rows=rows)
+               "CREATE (s)-[:HAS_EVIDENCE]->(e) "
+               "WITH s,e WHERE e.kind='Requirement' AND e.requirement_id IS NOT NULL AND trim(e.requirement_id) <> '' "
+               "AND s.version IS NOT NULL "
+               "SET e:TraceRequirementVersion, e.source_id=s.source_id, e.source_version=s.version "
+               "MERGE (r:TraceRequirement {tenant_id:e.tenant_id, requirement_id:e.requirement_id}) "
+               "MERGE (r)-[:HAS_VERSION]->(e)", uid=uid, rows=rows)
     with get_driver().session() as session:
-        session.execute_write(work)
+        lifecycle.execute_write(session, work)
     return len(rows)
 
 
@@ -368,14 +400,16 @@ def apply_changes(backend, tenant, embed=None):
         if not changes:
             return applied
         for change in changes:
+            cursor = change["cursor"]
             if change.get("removed"):
-                remove_source(tenant, change["sourceId"])
+                remove_source(tenant, change["sourceId"], after, cursor)
             else:
                 view = backend.published(tenant, change["projectId"], change["sourceId"], change["version"])
-                if view is not None:          # 404: a later change superseded it
-                    index_published(tenant, change["projectId"], view, embed=embed)
-            after = change["cursor"]
-            _save_cursor(tenant, after)
+                if view is not None:
+                    index_published(tenant, change["projectId"], view, embed=embed, previous=after, cursor=cursor)
+                else:
+                    remove_source(tenant, change["sourceId"], after, cursor)
+            after = cursor
             applied += 1
         if len(changes) < CHANGES_TAKE:
             return applied
@@ -398,7 +432,7 @@ def search_knowledge(question, ctx, k=5, min_score=SEARCH_MIN_SCORE, embed=None)
             OR (s.kind = 'Requirements' AND s.syntrace_project_id IN $reqs)
             OR (s.kind = 'MeetingNotes' AND s.syntrace_project_id IN $meetings))
           AND e.embedding IS NOT NULL
-        RETURN s.title AS title, s.kind AS source_kind, s.meeting_at AS meeting_at, s.version AS version,
+        RETURN s.syntrace_project_id AS project_id, s.title AS title, s.kind AS source_kind, s.meeting_at AS meeting_at, s.version AS version,
                s.indexed_at AS indexed_at, s.source_id AS source_id, e.evidence_id AS evidence_id,
                s.meeting_mode AS meeting_mode, s.meeting_source_type AS meeting_source_type, s.media_type AS media_type,
                e.kind AS kind, e.text AS text, e.quote AS quote, e.page AS page, e.embedding AS emb
@@ -417,7 +451,38 @@ def search_knowledge(question, ctx, k=5, min_score=SEARCH_MIN_SCORE, embed=None)
     scored.sort(key=lambda p: p[0], reverse=True)
     # The closest k, then newest first: when two sources disagree, the newer one is the client's current word.
     top = [dict(hit, score=round(s, 3), date=_source_date(hit)) for s, hit in scored[:k]]
+    if lifecycle.current_revision() and top:
+        # A withdrawal may already be committed in SQL while the worker is catching up.
+        backend = Backend()
+        checked = {}
+        for hit in top:
+            key = (hit["project_id"], hit["source_id"], hit["version"])
+            if key not in checked:
+                view = backend.published(ctx.tenant_id, *key)
+                checked[key] = {str(e["id"]) for e in (view or {}).get("evidence", [])
+                                if str(e.get("decision")) in ("Approved", "1")}
+        top = [h for h in top if str(h["evidence_id"]) in checked[h["project_id"], h["source_id"], h["version"]]]
     return sorted(top, key=lambda h: h["date"] or "", reverse=True)
+
+
+def citation(hit):
+    from uuid import UUID
+    from urllib.parse import urlsplit
+    base = os.getenv("KNOWLEDGE_PUBLIC_URL", "").rstrip("/")
+    parts = urlsplit(base)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
+        return None
+    kinds = {"Documentation": "documentation", "Requirements": "requirement", "MeetingNotes": "meeting"}
+    try:
+        source = str(UUID(str(hit["source_id"])))
+        version = int(hit["version"])
+        kind = kinds[hit["source_kind"]]
+    except (TypeError, ValueError, KeyError):
+        return None
+    if version < 1:
+        return None
+    return {"key": source, "url": f"{base}/api/knowledge/sources/{source}?version={version}",
+            "sourceType": kind, "title": hit.get("title")}
 
 
 def _source_date(hit):
@@ -475,15 +540,16 @@ def sync_identities(backend, company, session_factory=None):
         from syntrace_ai.graph.query_engine import get_driver
         session_factory = lambda: get_driver().session()
     with session_factory() as session:
-        return session.execute_write(lambda tx: github_graph.link_identities(tx, company, rows))
+        return lifecycle.execute_write(session, lambda tx: github_graph.link_identities(tx, company, rows))
 
 
 def run_once(backend, llm=None, embed=None):
     for company in companies(backend):
         try:
-            process_pending(backend, company, llm=llm)
-            apply_changes(backend, company, embed=embed)
-            sync_identities(backend, company)
+            with lifecycle.operation(company):
+                process_pending(backend, company, llm=llm)
+                apply_changes(backend, company, embed=embed)
+                sync_identities(backend, company)
         except Exception as exc:   # one company's failure never stops the others
             log.warning("knowledge sync failed for a company: %s", type(exc).__name__)
 

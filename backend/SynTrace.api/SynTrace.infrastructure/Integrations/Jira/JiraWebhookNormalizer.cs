@@ -24,9 +24,17 @@ public sealed class JiraWebhookNormalizer
         var sourceName = root.Str("webhookEvent");
         if (!JiraWebhookEventMapper.TryMapEventTypeJira(sourceName, root, out var type)) return null;
 
-        DateTimeOffset? occurred = root.Long("timestamp") is { } ms
-            ? DateTimeOffset.FromUnixTimeMilliseconds(ms)
-            : null;
+        DateTimeOffset? occurred = null;
+        if (root.TryGetProperty("timestamp", out _))
+        {
+            if (root.Long("timestamp") is not long ms ||
+                ms < DateTimeOffset.MinValue.ToUnixTimeMilliseconds() ||
+                ms > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+                return null;
+            occurred = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+            if (occurred.Value > receivedAtUtc.AddMinutes(5))
+                return null;
+        }
 
         object payload;
         string entityId;

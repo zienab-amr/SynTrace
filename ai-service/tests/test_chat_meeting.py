@@ -1,5 +1,6 @@
 """The chat as a way into live meeting help (meetings/chat_meeting.py), with a fake store and live helper."""
-from feature_auth import AuthClient
+from organization_fixture import active_organization as setUpModule
+from feature_auth import ALL_GRANTS, AuthClient, full_access
 import unittest
 
 from syntrace_ai.meetings import chat_meeting as cm
@@ -127,8 +128,8 @@ class AskApiTests(unittest.TestCase):
                        patch.object(meeting_notes, "meeting_ctx", side_effect=lambda ctx: ctx)):
             target.start()
             self.addCleanup(target.stop)
-        self.body = {"companyId": "acme", "employeeId": "u1", "allowedProjects": ["DEL", "HR"],
-                     "conversationId": "conv", "permissions": {"canUseMeetingAgent": True}}
+        self.body = full_access({"companyId": "acme", "employeeId": "u1", "allowedProjects": ["DEL", "HR"],
+                     "conversationId": "conv", "permissions": {"canUseMeetingAgent": True}}, grants=[*ALL_GRANTS, "Meetings.UseAgent"])
 
     def test_a_pasted_part_gets_live_help(self):
         r = self.client.post("/ask", headers=self.headers,

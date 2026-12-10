@@ -4,6 +4,8 @@ import 'package:go_router/go_router.dart';
 
 import 'package:syntrace/core/models/user_model.dart';
 import 'package:syntrace/core/permissions/permission_cubit.dart';
+import 'package:syntrace/core/permissions/permission_route_gate.dart';
+import 'package:syntrace/features/notifications/presentation/screens/notification_preferences_view.dart';
 import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/theme/app_icons.dart';
@@ -107,7 +109,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: IntegrationsTab(),
             );
           }
-          final tabs = _tabs(access.isCompanyAdmin);
+          final tabs = _tabs(access.isCompanyManager);
 
           final selected = tabs.any((tab) => tab.section == _selectedSection)
               ? _selectedSection
@@ -153,7 +155,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return const IntegrationsTab();
 
       case _SettingsSection.notifications:
-        return const _ComingSoon(title: 'Notifications');
+        return PermissionRouteGate(
+          path: AppRoutes.notifications,
+          builder: (context) => const NotificationPreferencesView(),
+        );
 
       case _SettingsSection.security:
         return const _ComingSoon(title: 'Security');

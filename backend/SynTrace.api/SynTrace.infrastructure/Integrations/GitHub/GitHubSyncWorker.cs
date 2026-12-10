@@ -221,17 +221,16 @@ internal sealed class GitHubDataOutboxWorker(IServiceScopeFactory scopes, IOptio
                 {
                     try
                     {
-                        if (!await store.CompanyActiveAsync(row.CompanyId, stoppingToken))
+                        // Revocation owns deletion of superseded rows. A temporary
+                        // loss of admission must never silently consume an outbox event.
+                        if (!await store.MayPublishAsync(row, stoppingToken))
                             continue;
-                        if (await store.MayPublishAsync(row, stoppingToken))
-                        {
-                            using var payload = JsonDocument.Parse(row.PayloadJson);
-                            using var limit = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                            limit.CancelAfter(TimeSpan.FromSeconds(12));
-                            await publisher.PublishAsync(new GitHubAiEvent($"{row.BindingId}:{row.SourceVersion}", row.EventType,
-                                row.CompanyId, row.ProjectId, row.BindingId, row.InstallationId, row.RepositoryId, row.EntityId,
-                                row.SourceVersion, row.OccurredAtUtc, payload.RootElement.Clone()), limit.Token);
-                        }
+                        using var payload = JsonDocument.Parse(row.PayloadJson);
+                        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                        limit.CancelAfter(TimeSpan.FromSeconds(12));
+                        await publisher.PublishAsync(new GitHubAiEvent($"{row.BindingId}:{row.SourceVersion}", row.EventType,
+                            row.CompanyId, row.ProjectId, row.BindingId, row.InstallationId, row.RepositoryId, row.EntityId,
+                            row.SourceVersion, row.OccurredAtUtc, payload.RootElement.Clone()), limit.Token);
                         await store.AckAsync(row, stoppingToken);
                         progressed = true;
                     }

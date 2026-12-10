@@ -72,7 +72,8 @@ Return only the rewritten question."""
 
 
 def _key(company, user, chat):
-    return (company, user, chat or "")
+    from syntrace_ai import lifecycle
+    return (company, user, chat or "", lifecycle.current_revision())
 
 
 def recent(company, user, chat=None):
@@ -395,6 +396,11 @@ def field_followup(question):
 
 def standalone(question, turns, complete=None):
     """The question to answer: the follow-up rewritten with what it refers to, or the question itself."""
+    if turns and re.fullmatch(r"[\w-]+", question.strip()):
+        from syntrace_ai.assistant.cross_source import meeting_intent, project_prompt
+        previous, prompt = turns[-1][1:3]
+        if prompt == project_prompt(previous) and meeting_intent(previous) in (("actions", None), ("implementation", None)):
+            return f"For project {question.strip()}, {previous}"
     suggested = accepted_suggestion(question, turns)
     if suggested:
         return suggested

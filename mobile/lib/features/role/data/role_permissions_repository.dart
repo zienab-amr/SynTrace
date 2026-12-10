@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:syntrace/core/network/models/api_problem_details.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/network/api_client.dart';
@@ -7,16 +8,20 @@ import 'models/role_permissions.dart';
 
 class RolePermissionsFailure implements Exception {
   final int? status;
-  const RolePermissionsFailure(this.status);
-  String get message => switch (status) {
-    400 => 'The server rejected these permissions. Reload the role.',
-    401 => 'Session expired. Sign in again.',
-    403 => 'You no longer have permission to manage role grants.',
-    404 => 'Role not found. Refresh the role list.',
-    409 =>
-      'Another administrator changed this role. Latest grants must be reviewed before saving again.',
-    _ => 'The request could not be confirmed. Reload before making changes.',
-  };
+  final String? serverMessage;
+  const RolePermissionsFailure(this.status, [this.serverMessage]);
+  String get message =>
+      serverMessage ??
+      (switch (status) {
+        400 => 'The server rejected these permissions. Reload the role.',
+        401 => 'Session expired. Sign in again.',
+        403 => 'You no longer have permission to manage role grants.',
+        404 => 'Role not found. Refresh the role list.',
+        409 =>
+          'Another administrator changed this role. Latest grants must be reviewed before saving again.',
+        _ =>
+          'The request could not be confirmed. Reload before making changes.',
+      });
 }
 
 class RolePermissionsRepository {
@@ -54,12 +59,26 @@ class RolePermissionsRepository {
       final response = await call();
       _guard.ensureValid();
       if (response.statusCode != 200) {
-        throw RolePermissionsFailure(response.statusCode);
+        throw RolePermissionsFailure(
+          response.statusCode,
+          ApiProblemDetails.fromBody(
+            response.data,
+            status: response.statusCode ?? 0,
+          ).message,
+        );
       }
       _ensureAllowed();
       return parse(response.data);
     } on DioException catch (error) {
-      throw RolePermissionsFailure(error.response?.statusCode);
+      throw RolePermissionsFailure(
+        error.response?.statusCode,
+        error.response == null
+            ? null
+            : ApiProblemDetails.fromBody(
+                error.response?.data,
+                status: error.response?.statusCode ?? 0,
+              ).message,
+      );
     }
   }
 

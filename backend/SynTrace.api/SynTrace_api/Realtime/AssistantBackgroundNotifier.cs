@@ -2,11 +2,13 @@ using Microsoft.AspNetCore.SignalR;
 using SynTrace.Application.Contracts.Assistant;
 using SynTrace.Infrastructure.Services.Assistant;
 using SynTrace.Infrastructure.Services.Authorization;
+using SynTrace.Infrastructure.Identity;
+using SynTrace.Infrastructure.Persistence.Context;
 
 namespace SynTrace.Api.Realtime;
 
 public sealed class AssistantBackgroundNotifier(IServiceScopeFactory scopes,
-    IHubContext<ProjectStatusHub> hub, ILogger<AssistantBackgroundNotifier> logger) : BackgroundService
+    ProjectStatusSubscriptions subscriptions, IHubContext<ProjectStatusHub> hub, ILogger<AssistantBackgroundNotifier> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -38,25 +40,51 @@ public sealed class AssistantBackgroundNotifier(IServiceScopeFactory scopes,
         await using var scope = scopes.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<AssistantBackgroundJobStore>();
         var client = scope.ServiceProvider.GetRequiredService<IAssistantClient>();
-        var result = DateTime.UtcNow >= job.Background.DeadlineUtc
-            ? new AssistantResult(null, AssistantFailure.Unavailable)
-            : await client.PollAsync(job.CorrelationId, job.CompanyId, job.EmployeeId, ct);
+        var admission = await store.CheckPollAdmissionAsync(job, ct);
+        if (admission == AssistantBackgroundJobStore.PollAdmission.NotCurrent) return;
 
-        if (DateTime.UtcNow < job.Background.DeadlineUtc &&
-            (result.IsWorking || result.Failure == AssistantFailure.Retryable))
-            return;
+        AssistantBackgroundJobStore.Completion? completion;
+        if (admission != AssistantBackgroundJobStore.PollAdmission.Ready)
+        {
+            // Fence the exact pending SQL turn first. Cancel only its own
+            // correlation after committing terminal failure; a newer turn or
+            // cancellation that won the race must not be overwritten.
+            completion = await store.CompleteAsync(job, null, ct);
+            if (completion is null) return;
+            await client.CancelAsync(job.CorrelationId, CancellationToken.None);
+        }
+        else
+        {
+            var result = await client.PollAsync(job.CorrelationId, job.CompanyId, job.EmployeeId, ct);
+            if (DateTime.UtcNow < job.Background.DeadlineUtc &&
+                (result.IsWorking || result.Failure == AssistantFailure.Retryable))
+                return;
 
-        var completion = await store.CompleteAsync(job,
-            result.Failure == AssistantFailure.None ? result.Answer : null, ct);
-        if (completion is null) return;
+            completion = await store.CompleteAsync(job,
+                result.Failure == AssistantFailure.None ? result.Answer : null, ct);
+            if (completion is null) return;
+            if (completion.Status == "failed" &&
+                (result.IsWorking || result.Failure == AssistantFailure.Retryable))
+                await client.CancelAsync(job.CorrelationId, CancellationToken.None);
+        }
         // IDs only, never the answer. Clients must retrieve the protected history
         // endpoint; re-check the current history grant before even sending the hint.
         var permissions = scope.ServiceProvider.GetRequiredService<EmployeePermissionReader>();
         if (!await permissions.CanReadAssistantHistoryAsync(job.CompanyId, job.EmployeeId, ct)) return;
-        await hub.Clients.Group(ProjectStatusHub.AssistantGroup(job.CompanyId, job.EmployeeId))
-            .SendAsync("assistantAnswerReady", new
+        var db = scope.ServiceProvider.GetRequiredService<SynTraceDbContext>();
+        foreach (var connection in subscriptions.Connections(job.CompanyId, job.EmployeeId))
+        {
+            if (!await JwtSessionValidator.IsActiveAsync(db, connection.Identity, ct))
+            {
+                subscriptions.RemoveConnection(connection.Connection);
+                continue;
+            }
+            if (!await permissions.CanReadAssistantHistoryAsync(job.CompanyId, job.EmployeeId, ct)) return;
+            if (!subscriptions.IsConnected(connection.Connection, connection.Identity)) continue;
+            await hub.Clients.Client(connection.Connection).SendAsync("assistantAnswerReady", new
             {
                 conversationId = job.ConversationId, messageId = job.MessageId, status = completion.Status
             }, ct);
+        }
     }
 }

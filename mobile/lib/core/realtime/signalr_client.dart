@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:syntrace/core/cache/cache_session.dart';
+import 'package:syntrace/core/network/services/token_refresh_service.dart';
 
 import 'package:signalr_netcore/signalr_client.dart';
 import 'package:signalr_netcore/ihub_protocol.dart';
@@ -25,10 +27,37 @@ class SignalRClient {
         .build();
 
     _registerCallbacks();
+    _rotationSubscription = TokenRefreshService.instance.rotations.listen((
+      generation,
+    ) {
+      if (_guard?.generation == generation &&
+          _guard?.isValid == true &&
+          !_disposing &&
+          !_disposed &&
+          !_stopping &&
+          _connection.state != HubConnectionState.Disconnected) {
+        unawaited(_reconnectAfterRotation(generation));
+      }
+    });
     CurrentUserService.instance.userNotifier.addListener(_onSessionChanged);
   }
 
   late final HubConnection _connection;
+  late final StreamSubscription<int> _rotationSubscription;
+
+  Future<void> _reconnectAfterRotation(int generation) async {
+    try {
+      await disconnect();
+      if (CacheSession.instance.generation == generation &&
+          _guard?.isValid == true &&
+          !_disposing &&
+          !_disposed) {
+        await connect();
+      }
+    } catch (_) {
+      // Connection state reports failure without exposing credentials.
+    }
+  }
 
   final _stateController = StreamController<SignalRConnectionState>.broadcast();
 
@@ -162,7 +191,17 @@ class SignalRClient {
   void on(String event, void Function(List<Object?>? arguments) handler) {
     if (_disposed || _disposing) return;
 
-    _connection.on(event, handler);
+    _connection.on(event, (arguments) {
+      if (_disposed ||
+          _disposing ||
+          _stopping ||
+          _guard?.isValid != true ||
+          !isConnected) {
+        return;
+      }
+
+      handler(arguments);
+    });
   }
 
   void off(String event) {
@@ -250,6 +289,7 @@ class SignalRClient {
     if (_disposed) return;
 
     _disposing = true;
+    await _rotationSubscription.cancel();
     CurrentUserService.instance.userNotifier.removeListener(_onSessionChanged);
 
     try {

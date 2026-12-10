@@ -1,3 +1,10 @@
+import 'package:syntrace/core/cache/cache_scope.dart';
+import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+
+import '../models/meeting_draft_review_policy.dart';
+import '../models/meeting_draft_review_request.dart';
+
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -59,6 +66,68 @@ class MeetingContractRepository {
       data: {'approve': approve, 'delete': delete, 'links': links},
     ),
   );
+
+  Future<Map<String, dynamic>> reviewDraft(
+    String meetingId,
+    String draftId, {
+    required String projectKey,
+    required MeetingDraftReviewRequest request,
+    CancelToken? cancelToken,
+  }) async {
+    final permissions = PermissionRuntime.instance.cubit;
+    final access = permissions.state;
+    final scope = CacheScope.fromCurrentUser();
+
+    if (scope == null ||
+        meetingId.trim().isEmpty ||
+        draftId.trim().isEmpty ||
+        projectKey.trim().isEmpty ||
+        !MeetingDraftReviewPolicy.allowsRequest(request, access.allows)) {
+      throw StateError('Meeting draft review access restricted.');
+    }
+
+    final guard = CacheSessionGuard.capture(scope);
+
+    void verifyAccess() {
+      guard.ensureValid();
+
+      if (!identical(access, permissions.state) ||
+          cancelToken?.isCancelled == true ||
+          !MeetingDraftReviewPolicy.allowsRequest(
+            request,
+            permissions.allows,
+          )) {
+        throw StateError('Meeting draft review access changed.');
+      }
+    }
+
+    verifyAccess();
+
+    final response = await _api.post(
+      '${_meetingPath(meetingId)}/drafts/${Uri.encodeComponent(draftId)}/review',
+      data: request.toJson(),
+      cancelToken: cancelToken,
+      options: _requestOptions.copyWith(
+        extra: {'auth_generation': guard.generation, 'allow_retry': false},
+      ),
+    );
+
+    verifyAccess();
+
+    final result = _body(response);
+
+    MeetingDraftReviewPolicy.validateResponse(
+      result,
+      meetingId: meetingId,
+      projectKey: projectKey,
+      draftId: draftId,
+      request: request,
+    );
+
+    verifyAccess();
+
+    return result;
+  }
 
   Future<Map<String, dynamic>> document(String id) async => _body(
     await _api.get('${_meetingPath(id)}/document', options: _requestOptions),
@@ -237,16 +306,16 @@ class MeetingContractRepository {
     await _api.delete(_livePath(sessionId), options: _requestOptions),
   );
 
-  /// Creates the Jira ticket of an approved draft: {jiraKey, url, subtaskKeys, failedSubtasks}.
+  /// The legacy publish route now executes step zero. Direct publication
+  /// is deliberately unavailable until the guarded release is approved.
   Future<Map<String, dynamic>> publishDraft(
     String meetingId,
     String draftId,
-  ) async => _body(
-    await _api.post(
-      '${_meetingPath(meetingId)}/drafts/${Uri.encodeComponent(draftId)}/publish',
-      options: _requestOptions,
-    ),
-  );
+  ) async {
+    throw UnsupportedError(
+      'Use the reviewed publication plan. Direct Jira execution is disabled.',
+    );
+  }
 
   List<Map<String, dynamic>> _list(Map<String, dynamic> body, String field) => [
     for (final row in body[field] as List? ?? const [])

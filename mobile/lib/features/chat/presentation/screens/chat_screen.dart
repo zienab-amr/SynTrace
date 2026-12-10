@@ -1,3 +1,7 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/features/projects/presentation/cubit/projects_cubit.dart';
+import '../../data/jira_write/jira_write_request.dart';
+import '../jira_write/jira_write_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:syntrace/core/permissions/assistant_permission_policy.dart';
@@ -20,7 +24,8 @@ import 'package:syntrace/features/chat/presentation/widgets/typing_indicator.dar
 import 'package:syntrace/features/meetings/data/repositories/meeting_contract_repository.dart';
 
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key});
+  const ChatScreen({super.key, this.openHistory = false});
+  final bool openHistory;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -42,9 +47,12 @@ class _ChatScreenState extends State<ChatScreen> {
         state.sessions.any((item) => item.id == session.id);
   }
 
-  void _togglePin(ChatSession session) {
+  Future<void> _togglePin(ChatSession session) async {
     if (!_canUseHistoryAction(session)) return;
-    setState(() => _historyPreferences.togglePin(session.id));
+    await context.read<ChatCubit>().setConversationPinned(
+      session.id,
+      !session.isPinned,
+    );
   }
 
   Future<void> _renameHistory(ChatSession session) async {
@@ -53,7 +61,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final value = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Rename for this session'),
+        title: const Text('Rename conversation'),
         content: TextFormField(
           initialValue: draft,
           onChanged: (value) => draft = value,
@@ -73,7 +81,7 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
     );
     if (!mounted || value == null || !_canUseHistoryAction(session)) return;
-    setState(() => _historyPreferences.rename(session.id, value));
+    await context.read<ChatCubit>().renameConversation(session.id, value);
   }
 
   Future<void> _exportHistory(ChatSession session) async {
@@ -103,6 +111,13 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     context.read<ChatCubit>().loadChat();
+    if (widget.openHistory) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && context.read<ChatCubit>().canReadHistory) {
+          _scaffoldKey.currentState?.openDrawer();
+        }
+      });
+    }
   }
 
   @override
@@ -341,6 +356,39 @@ class _ChatScreenState extends State<ChatScreen> {
     return Column(
       children: [
         _buildChatHeader(context, state, isMobile, showSidebarToggle),
+        StreamBuilder(
+          stream: PermissionRuntime.instance.cubit.stream,
+          builder: (context, _) {
+            final allowed = JiraWritePolicy.canOpen(
+              PermissionRuntime.instance.cubit.allows,
+            );
+
+            if (!allowed) return const SizedBox.shrink();
+
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.edit_note),
+                  label: const Text('Jira Write Mode'),
+                  onPressed: state.isBusy
+                      ? null
+                      : () {
+                          Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => BlocProvider(
+                                create: (_) => ProjectsCubit(),
+                                child: const JiraWriteScreen(),
+                              ),
+                            ),
+                          );
+                        },
+                ),
+              ),
+            );
+          },
+        ),
         if (state.hasError)
           ChatErrorBanner(
             error: state.error!,
@@ -413,14 +461,14 @@ class _ChatScreenState extends State<ChatScreen> {
                   quotedExcerpts: quotes,
                 ),
                 enabled: context.read<ChatCubit>().canSend,
-                onStopTyping: state.isStreaming
-                    ? context.read<ChatCubit>().stopTyping
-                    : context.read<ChatCubit>().canCancelForeground
+                onStopTyping: context.read<ChatCubit>().canCancelForeground
                     ? () => _cancelGeneration(context)
+                    : state.isStreaming
+                    ? context.read<ChatCubit>().stopTyping
                     : null,
-                stopTooltip: state.isStreaming
-                    ? 'Stop typing animation'
-                    : 'Stop generation',
+                stopTooltip: context.read<ChatCubit>().canCancelForeground
+                    ? 'Stop generation'
+                    : 'Stop typing animation',
               ),
             ),
           ),

@@ -72,6 +72,8 @@ HISTORY_FETCH = 100
 HISTORY_SHOWN = 20
 LISTED_TICKETS = 25
 
+from syntrace_ai.graph.traceability import EVIDENCE_RULES
+
 SYSTEM = """You answer questions about Jira tickets, approved meeting notes and the team's GitHub repositories from a
 knowledge graph, using the tools.
 Rules:
@@ -192,6 +194,8 @@ KEY_ONLY = {"type": "object", "required": ["key"], "properties": {"key": {"type"
 # Nullable: the model sends "project": null for "all projects", and Groq refused the whole call (400
 # tool_use_failed) because null is not a string, twice, until the question ran out of time (lab, SYNT-1240).
 TEXT = {"type": ["string", "null"]}
+SYSTEM += "\n" + EVIDENCE_RULES
+
 TOOLS = [
     {"type": "function", "function": {
         "name": "ask_user", "description": "Ask the user one short question back when the question is unclear and "
@@ -370,6 +374,8 @@ class Walk:
         self.ctx = ctx
         self.question = question or ""
         self.urls = {}
+        self.knowledge_links = {}
+        self.github_links = {}
         self.empty_searches = 0
         self.searches = {}   # search text -> whether it found anything
         self.meetings = set()   # titles of meeting sources the model read
@@ -569,10 +575,11 @@ class Walk:
         from syntrace_ai.meetings import meeting_notes
         query = str(arguments.get("query") or "")[:300]
         hits, knowledge, failed = [], [], 0
-        meetings = getattr(self.ctx, "can_read_meetings", True)
+        meetings = getattr(self.ctx, "can_read_meetings", False)
         from syntrace_ai.graph.query_engine import knowledge_scopes
         # knowledge needs a project where the asker may read at least one kind (documents, requirements, notes)
-        tried = meetings + any(knowledge_scopes(self.ctx).values())
+        knowledge_allowed = any(knowledge_scopes(self.ctx).values())
+        tried = int(meetings) + int(knowledge_allowed)
         if not tried:
             return NO_MEETINGS
         try:
@@ -580,7 +587,7 @@ class Walk:
         except Exception as error:
             log.warning("meeting search failed: %s", type(error).__name__)
             failed += 1
-        if tried == 2:
+        if knowledge_allowed:
             try:
                 knowledge = knowledge_worker.search_knowledge(query, self.ctx)
             except Exception as error:
@@ -594,6 +601,9 @@ class Walk:
                 for link in (item or {}).get("links", []):
                     self._saw(link["key"], link.get("url"))
         for hit in knowledge:
+            link = knowledge_worker.citation(hit)
+            if link:
+                self.knowledge_links[link["url"]] = link
             self.meetings.add(hit["title"] or "untitled")
         parts = ([meeting_notes.meetings_context(hits)] if hits else []) + \
             ([knowledge_worker.knowledge_context(knowledge)] if knowledge else [])
@@ -770,7 +780,7 @@ class Walk:
         return "\n".join(lines)
 
     def open_questions(self, arguments):
-        if not getattr(self.ctx, "can_read_meetings", True):
+        if not getattr(self.ctx, "can_read_meetings", False):
             return NO_MEETINGS
         from syntrace_ai.meetings import meeting_notes
         project = (arguments.get("project") or "").upper() or None
@@ -887,7 +897,7 @@ class Walk:
 
     def _task_meeting(self, arguments):
         """What the client said about this ticket in approved meetings (items that name or were matched to it)."""
-        if not getattr(self.ctx, "can_read_meetings", True):
+        if not getattr(self.ctx, "can_read_meetings", False):
             return NO_MEETINGS
         from syntrace_ai.graph.query_engine import run_query as _rq
         from syntrace_ai.meetings import meeting_notes
@@ -907,7 +917,7 @@ class Walk:
             or "No approved meeting names this ticket."
 
     def requirement_history(self, arguments):
-        if not getattr(self.ctx, "can_read_meetings", True):
+        if not getattr(self.ctx, "can_read_meetings", False):
             return NO_MEETINGS
         from syntrace_ai.meetings import meeting_notes
         from syntrace_ai.meetings import memory as requirement_memory
@@ -924,7 +934,7 @@ class Walk:
         return requirement_memory.history_context(found)
 
     def uncovered_requirements(self, arguments):
-        if not getattr(self.ctx, "can_read_meetings", True):
+        if not getattr(self.ctx, "can_read_meetings", False):
             return NO_MEETINGS
         from syntrace_ai.assistant import insights
         from syntrace_ai.meetings import meeting_notes
@@ -955,9 +965,10 @@ class Walk:
                 arguments = dict(arguments, repository=named[0])
         mine = arguments.get("mine") is True
         own_id = github_graph.github_identity_id(getattr(self.ctx, "github_user_id", None)) if mine else None
-        if mine and own_id is None:
+        own_login = getattr(self.ctx, "github_login", None) if mine and own_id is None else None
+        if mine and own_id is None and not own_login:
             return "No GitHub account is linked to this user. Link it in SynTrace first."
-        identity_filter = {"author_id": own_id} if mine else {}
+        identity_filter = {"author_id": own_id} if own_id is not None else ({"own_login": own_login} if own_login else {})
         result = github_graph.activity(
             self.ctx, run_query, key=_key(arguments) if key else None,
             author=None if mine else arguments.get("author"), **identity_filter,
@@ -966,7 +977,10 @@ class Walk:
             sha=arguments.get("sha"), repository=arguments.get("repository"),
             idle_days=arguments.get("idle_days") if isinstance(arguments.get("idle_days"), int) and arguments["idle_days"] > 0 else None,
             from_date=arguments.get("from_date"), to_date=arguments.get("to_date"))
+        for item in result["commits"]:
+            self._github_link(item, "github_commit")
         for p in result["pull_requests"]:
+            self._github_link(p, "github_pull_request")
             self.prs_by.setdefault(str(p.get("author") or ""), set()).add(p["number"])
         if not result["pull_requests"] and not result["commits"]:
             what = f" mention {_key(arguments)}" if key else " match"
@@ -1033,7 +1047,25 @@ class Walk:
         if not hits:
             return "No code, pull request or commit matches."
         self.github = True
+        for hit in hits:
+            kind = {"code": "github_file", "pull_request": "github_pull_request", "commit": "github_commit"}.get(hit["kind"])
+            if kind:
+                self._github_link(hit, kind)
         return github_graph.code_context(hits)
+
+    def _github_link(self, item, kind):
+        from urllib.parse import urlsplit
+        url = item.get("url") or ""
+        parts = urlsplit(url)
+        path = parts.path.strip("/").split("/")
+        if parts.scheme != "https" or parts.netloc.lower() != "github.com" or len(path) < 4:
+            return
+        title = item.get("path") or item.get("title") or path[-1]
+        self.github_links[url] = {"key": str(item.get("number") or item.get("sha") or title),
+                                  "url": url, "sourceType": kind, "title": title, "repository": "/".join(path[:2]),
+                                  "commitSha": path[3] if path[2] in ("commit", "blob") else None,
+                                  "filePath": item.get("path"), "startLine": item.get("start_line"),
+                                  "endLine": item.get("end_line")}
 
     def _select(self, result):
         """The lines of a long result that the question needs, picked by the helper model; the first line
@@ -1145,6 +1177,14 @@ def _ask(messages, last_step):
     tool_use_failed and changes the cached prefix; a tool call then counts as no answer."""
     from syntrace_ai.assistant import cancel
     from syntrace_ai.assistant import timing
+    from syntrace_ai.assistant.streaming import sink
+    stream_plan = sink.get() is not None
+    tools = TOOLS
+    if stream_plan:
+        tools = [*TOOLS, {"type": "function", "function": {"name": "finish_answer",
+                 "description": "Finish gathering evidence. Write the final answer in the next step.",
+                 "parameters": {"type": "object", "properties": {}}}}]
+        messages = messages + [{"role": "user", "content": "Choose a tool. Call finish_answer when ready to answer."}]
     models = ag.routes()
     retried = False
     waits = 0
@@ -1160,10 +1200,10 @@ def _ask(messages, last_step):
         cancel.check()   # a cancelled or timed-out question must not spend more tokens
         try:
             client, model = ag.client_for(models[0])
-            with timing.stage("agent", llm=True):
+            with timing.groq_call("agent", model):
                 completion = client.chat.completions.create(
-                    model=model, messages=messages, temperature=0, tools=TOOLS,
-                    tool_choice="auto", timeout=ag.call_timeout())
+                    model=model, messages=messages, temperature=0, tools=tools,
+                    tool_choice="auto", timeout=ag.call_timeout(len(models) > 1))
             ag.count_tokens(completion, "agent")
             message = completion.choices[0].message
             if last_step and message.tool_calls:
@@ -1198,14 +1238,12 @@ def _ask(messages, last_step):
                 models.pop(0)
                 if models:
                     log.warning("rate limited: moving to the fallback %s", models[0])
+            elif type(error).__name__ in ("APITimeoutError", "APIConnectionError"):
+                models.pop(0)
             elif retried:
                 return None
             else:
                 retried = True
-                if "tool_use_failed" in label and os.getenv("DEBUG_TOOL_CALLS") == "1":   # lab only: model text
-                    body = getattr(error, "body", None) or {}
-                    inner = body.get("error", body) if isinstance(body, dict) else {}
-                    log.warning("failed generation: %s", str(inner.get("failed_generation"))[:400])
                 if "tool_use_failed" in label:
                     # The same prompt at temperature 0 gives the same broken call, so say what went wrong.
                     messages = messages + [{"role": "user", "content": REPAIR_NUDGE}]
@@ -1230,7 +1268,30 @@ def answer(question, ctx):
         for step in range(MAX_STEPS):
             # Little time left after a tool answered: answer now from what it returned, not one more tool.
             short = step > 0 and _seconds_left() < FINAL_SECONDS
-            message = _ask(messages, step == MAX_STEPS - 1 or short)
+            from syntrace_ai.assistant import streaming
+            terminal = step == MAX_STEPS - 1 or short
+            live = streaming.sink.get() is not None
+            message = None if live and terminal else _ask(messages, terminal)
+            ready = message and (not message.tool_calls or any(c.function.name == "finish_answer" for c in message.tool_calls))
+            if live and (terminal or ready) and (walk.urls or walk.github or walk.meetings or walk.read or walk.searches):
+                def validate(text):
+                    if not set(ag.KEY_RE.findall(text.upper())) <= set(walk.urls):
+                        raise ValueError("unverified issue reference")
+                    if "</think>" in text or "<think>" in text:
+                        raise ValueError("private reasoning in final answer")
+                    candidate = {"answer": text, "links": [], "status": "ok"}
+                    if ag._github_checked(candidate, question, ctx) is not candidate:
+                        raise ValueError("unverified GitHub reference")
+                    if not walk.github and GITHUB_CLAIM.search(text):
+                        raise ValueError("unverified GitHub activity")
+                text = streaming.generate(messages + [{"role": "user", "content": FINAL_NUDGE}], validate)
+                result = _checked(text, walk)
+                if result:
+                    result["answer"] = text
+                    return result
+                return None
+            if live and ready:
+                return _not_found(question)
             if message is None:
                 return None
             if not message.tool_calls:
@@ -1268,7 +1329,7 @@ def answer(question, ctx):
         raise
     except Exception as error:   # the normal path still answers if the graph or a tool fails
         # The Neo4j or tool error text (no question text, no secrets), so a broken query can be found.
-        log.warning("graph agent failed: %s: %s", type(error).__name__, str(error)[:300])
+        log.warning("graph agent failed: %s", type(error).__name__)
     return None
 
 
@@ -1318,7 +1379,16 @@ def _github_first_step(question, walk):
     keys = ag.KEY_RE.findall(question.upper())
     pr = re.search(r"(?:pull request|PR)\s*#?\s*(\d+)", question, re.I)
     sha = re.search(r"\bcommit\s+([0-9a-f]{7,40})\b", question, re.I)
-    if pr or sha:   # the question starts from GitHub and may lead to a ticket
+    # Strip the source hint so "(Meetings + GitHub)" alone cannot select a tool.
+    asked = ag._SOURCE_HINT.sub("", question).strip()
+    meeting_dependency = re.search(
+        r"\b(?:agreed|requested|decided|proposed|discussed)\b[^?!.]{0,80}"
+        r"\b(?:in|at|during|from)\s+(?:the\s+)?(?:last\s+|latest\s+)?meeting\b",
+        asked, re.I,
+    )
+    if meeting_dependency and not (pr or sha or keys):
+        name, arguments = "search_meetings", {"query": asked}
+    elif pr or sha:   # the question starts from GitHub and may lead to a ticket
         name = "github_activity"
         arguments = {"number": int(pr.group(1))} if pr else {"sha": sha.group(1).lower()}
         repo = re.search(r"\b(?:in|of|from)\s+(?:the\s+)?([\w.-]+/[\w.-]+|[\w.-]*-[\w.-]+)\s+(?:repo|repository)", question, re.I)
@@ -1391,11 +1461,11 @@ def _checked(text, walk):
     if answer_text and walk.meetings and named <= set(walk.urls):
         # An answer from meeting notes may name no ticket; any key it names must still be one it read.
         return {"status": "ok", "answer": answer_text, "source": "meeting",
-                "links": [{"key": key, "url": url} for key, url in walk.urls.items() if key in named and url]}
+                "links": list(walk.knowledge_links.values()) + list(walk.github_links.values()) + [{"key": key, "url": url} for key, url in walk.urls.items() if key in named and url]}
     if answer_text and walk.github and named <= set(walk.urls):
         # From pull requests, commits or code: any ticket key it names came from a tool.
         return {"status": "ok", "answer": answer_text, "source": "github",
-                "links": [{"key": key, "url": url} for key, url in walk.urls.items() if key in named and url]}
+                "links": list(walk.github_links.values()) + [{"key": key, "url": url} for key, url in walk.urls.items() if key in named and url]}
     if answer_text and not named and walk.searches:
         # It searched and says it found nothing that fits. Naming no ticket, it can't name a wrong one.
         return {"status": "no_results", "answer": answer_text, "source": "agent", "links": []}

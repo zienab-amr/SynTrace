@@ -8,6 +8,8 @@ import 'package:syntrace/core/network/api_client.dart';
 import 'package:syntrace/core/network/api_endpoints.dart';
 import 'package:syntrace/core/network/api_response.dart';
 import 'models/role_model.dart';
+import 'models/reserved_role_name.dart';
+import 'package:syntrace/core/network/models/api_problem_details.dart';
 
 class RolesRepository {
   final ApiClient _apiClient = ApiClient.instance;
@@ -73,6 +75,9 @@ class RolesRepository {
       _statusMessage(error.response?.statusCode, error.response?.data);
 
   String _statusMessage(int? status, [Object? body]) {
+    if (body != null && (status == 400 || status == 409)) {
+      return ApiProblemDetails.fromBody(body, status: status!).message;
+    }
     switch (status) {
       case 400:
         return 'Invalid role information.';
@@ -115,7 +120,7 @@ class RolesRepository {
     final scope = CacheScope.fromCurrentUser();
     if (scope == null ||
         !PermissionRuntime.instance.cubit.allows('Roles.ManagePermissions')) {
-      throw const FormatException('Company administrator access required.');
+      throw const FormatException('Role management permission required.');
     }
     final guard = CacheSessionGuard.capture(scope);
     final response = await _apiClient.get(
@@ -149,6 +154,12 @@ class RolesRepository {
     String name,
     String description,
   ) async {
+    if (isReservedRoleName(name)) {
+      return ApiResponse.failure(
+        message: 'This role name is reserved.',
+        statusCode: 409,
+      );
+    }
     if (!_validName(name)) {
       return ApiResponse.failure(
         message: 'Enter a role name (1–256 characters).',
@@ -169,6 +180,12 @@ class RolesRepository {
     String name,
     String description,
   ) async {
+    if (isReservedRoleName(name)) {
+      return ApiResponse.failure(
+        message: 'This role name is reserved.',
+        statusCode: 409,
+      );
+    }
     if (!_validId(id) || !_validName(name)) {
       return ApiResponse.failure(message: 'Invalid role information.');
     }

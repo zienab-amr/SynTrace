@@ -26,6 +26,8 @@ import math
 import os
 import re
 import threading
+import contextvars
+from syntrace_ai import lifecycle
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -642,13 +644,13 @@ def submit_source(ctx, source_id, project, source_type, title, meeting_date=None
     job = uuid.uuid4().hex
     props = {"tenant_id": ctx.tenant_id, "project_key": project, "source_id": source_id,
              "source_type": source_type, "title": (title or "").strip()[:300] or None, "meeting_date": day,
-             "text": mask_sensitive(raw), "status": PROCESSING, "job_id": job, "error": None,
+             "text": mask_sensitive(raw), "status": PROCESSING, "job_id": job, "lifecycle_revision": lifecycle.current_revision(), "error": None,
              "scope_projects": sorted(ctx.allowed_projects), "created_at": _now(), "created_by": created_by,
              "linked_source_id": linked_source_id, "unresolved_keys": [], "rejected_items": 0,
              "removed_evidence": [],
              "glossary": [g for g in (_clean(t, 60) for t in (glossary or [])[:MAX_GLOSSARY] if isinstance(t, str)) if g]}
     with get_driver().session() as session:
-        session.execute_write(lambda tx: _write_submitted(tx, uid, props, ctx))
+        lifecycle.execute_write(session, lambda tx: _write_submitted(tx, uid, props, ctx))
     if inline:
         process_job(uid, job, llm=llm)
     else:
@@ -669,9 +671,10 @@ def retry_source(ctx, source_id):
         if found["status"] != FAILED:
             raise MeetingError("only a failed source can be retried", 409)
         tx.run("MATCH (s:Source {uid: $uid, status: $failed}) SET s.status = $processing, s.job_id = $job, "
-               "s.error = null", uid=uid, failed=FAILED, processing=PROCESSING, job=job)
+               "s.lifecycle_revision = $rev, s.error = null", uid=uid, failed=FAILED, processing=PROCESSING,
+               job=job, rev=lifecycle.current_revision())
     with get_driver().session() as session:
-        session.execute_write(work)
+        lifecycle.execute_write(session, work)
     _enqueue(uid, job)
     return get_source(ctx, source_id)
 
@@ -773,9 +776,9 @@ def draft_accepted(ctx, uid, item_uids, llm=None):
         return 0
     rows = run_query(
         "MATCH (s:Source {uid: $uid, tenant_id: $tenant})-[:HAS_ITEM]->(i:MeetingItem) "
-        "WHERE i.uid IN $uids AND NOT (i)-[:HAS_DRAFT]->(:DraftTask) "
-        "RETURN s.project AS project, i {.uid, .type, .text, .relation, .relation_note, .user_story, "
-        ".clarity, .acceptance_said} AS item", uid=uid, tenant=ctx.tenant_id, uids=list(item_uids))
+        "WHERE s.project_key IN $allowed AND i.status = 'approved' AND i.uid IN $uids AND NOT (i)-[:HAS_DRAFT]->(:DraftTask) "
+        "RETURN s.project_key AS project, i {.uid, .type, .text, .relation, .relation_note, .user_story, "
+        ".clarity, .acceptance_said} AS item", uid=uid, tenant=ctx.tenant_id, allowed=list(ctx.allowed_projects), uids=list(item_uids))
     items = [dict(r["item"], id=r["item"]["uid"], acceptance_said=_json_list(r["item"].get("acceptance_said")))
              for r in rows]
     from syntrace_ai.meetings import meeting_agent
@@ -789,7 +792,7 @@ def draft_accepted(ctx, uid, item_uids, llm=None):
         log.warning("drafts for accepted proposals unavailable: %s", type(exc).__name__)
         return 0
     with get_driver().session() as session:
-        session.execute_write(lambda tx: _write_drafts(tx, uid, ctx.tenant_id, rows[0]["project"], made))
+        lifecycle.execute_write(session, lambda tx: _write_drafts(tx, uid, ctx.tenant_id, rows[0]["project"], made))
     return len(made)
 
 
@@ -872,7 +875,7 @@ def process_job(uid, job, llm=None):
         if write_error and not analysis_error:
             analysis_error = write_error
         with get_driver().session() as session:
-            session.execute_write(lambda tx: _write_items(tx, uid, job, items, unresolved, rejected, ctx.tenant_id,
+            lifecycle.execute_write(session, lambda tx: _write_items(tx, uid, job, items, unresolved, rejected, ctx.tenant_id,
                                                           analysis, analysis_error))
     except MeetingError as exc:
         log.warning("meeting processing failed: %s", exc)
@@ -894,7 +897,7 @@ def _submit(work, *args):
     with _executor_lock:
         if _executor is None:
             _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="meetings")
-    _executor.submit(work, *args)
+    _executor.submit(contextvars.copy_context().run, work, *args)
 
 
 def _enqueue(uid, job):
@@ -910,10 +913,15 @@ def _run_safely(uid, job):
 
 def resume_processing():
     """Sources left `processing` by a restart go back on the queue. -> how many."""
-    rows = run_query("MATCH (s:Source {status: $processing}) RETURN s.uid AS uid, s.job_id AS job",
+    rows = run_query("MATCH (s:Source {status: $processing}) RETURN s.uid AS uid, s.job_id AS job, "
+                     "s.tenant_id AS tenant, s.lifecycle_revision AS revision",
                      processing=PROCESSING)
     for row in rows:
-        _enqueue(row["uid"], row["job"])
+        try:
+            with lifecycle.operation(row["tenant"], row["revision"] or "initial"):
+                _enqueue(row["uid"], row["job"])
+        except lifecycle.Unavailable:
+            continue
     return len(rows)
 
 
@@ -937,7 +945,7 @@ def get_source(ctx, source_id):
                               {uid: e.uid, type: e.type, text: e.text, date: es.meeting_date, title: es.title}],
                     drafts: [(x)-[:HAS_DRAFT]->(d:DraftTask) | d {.uid, .title, .description, .acceptance, .subtasks,
                              .story_points, .estimate_hours, .estimate_based_on, .status, .stale, .jira_label,
-                             .jira_key}],
+                             .jira_key, revision: coalesce(d.revision, 0)}],
                     links: [(x)-[:MENTIONS]->(w:WorkItem) WHERE w.project_key IN $allowed | {key: w.key, url: w.url}],
                     suggested: [(x)-[g:SUGGESTS]->(w:WorkItem) WHERE w.project_key IN $allowed |
                                 {key: w.key, url: w.url, score: g.score}]}] AS items
@@ -969,12 +977,30 @@ _NOT_REVIEWABLE = {APPROVED: "this source is already approved",
                    FAILED: "processing failed; send the source again"}
 
 
+def _check_draft_changes(tx, uid, approve, delete):
+    if set(approve).intersection(delete):
+        raise MeetingError("an entry cannot be approved and deleted together", 409)
+    drafts = tx.run("""
+        MATCH (:Source {uid:$uid})-[:HAS_ITEM]->(i:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask)
+        WHERE d.uid IN $approve OR d.uid IN $delete OR i.uid IN $delete
+        SET d.revision = coalesce(d.revision, 0) + 1
+        RETURN d.uid AS uid, i.uid AS parent, d.status AS status, d.stale AS stale,
+               d.jira_key AS jira_key
+        """, uid=uid, approve=approve, delete=delete)
+    for draft in drafts:
+        if draft["jira_key"] or draft["status"] == "published":
+            raise MeetingError("a published draft cannot be changed", 409)
+        if draft["uid"] in approve and (draft["stale"] or draft["parent"] in delete):
+            raise MeetingError("this draft is not available for approval", 409)
+
+
 def _write_review(tx, uid, ctx, approve, delete, reviewer, links, accepted=None):
     source = _load_source(tx, uid, ctx)
     if not source:
         raise MeetingError("source not found", 404)
     if source["status"] != PENDING:
         raise MeetingError(_NOT_REVIEWABLE.get(source["status"], "this source cannot be reviewed"), 409)
+    _check_draft_changes(tx, uid, approve, delete)
     tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(i:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask) "
            "WHERE i.uid IN $delete OR d.uid IN $delete DETACH DELETE d", uid=uid, delete=delete)
     tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask) WHERE d.uid IN $approve "
@@ -1082,6 +1108,7 @@ def _remove_items(tx, uid, delete):
     """Delete items (and their drafts) and keep their evidence out of what is searched later."""
     if not delete:
         return
+    _check_draft_changes(tx, uid, (), delete)
     tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(i:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask) "
            "WHERE i.uid IN $delete DETACH DELETE d", uid=uid, delete=delete)
     removed = tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(i:MeetingItem) WHERE i.uid IN $delete "
@@ -1119,7 +1146,7 @@ def edit_document(ctx, source_id, text, editor=None):
             tx.run("MATCH (:Source {uid: $uid})-[:HAS_ITEM]->(i:MeetingItem {uid: $item}) "
                    "SET i += $fields, i.edited_by = $by, i.edited_at = $at "
                    "WITH i OPTIONAL MATCH (i)-[:HAS_DRAFT]->(d:DraftTask) SET d.stale = CASE WHEN d IS NULL "
-                   "THEN null ELSE $stale END",
+                   "THEN null ELSE coalesce(d.stale, false) OR $stale END",
                    uid=uid, item=c["uid"], by=editor, at=_now(), stale="text" in c,
                    fields={k: v if isinstance(v, bool) else clean_text(v, 500) for k, v in c.items() if k != "uid"})
         tx.run("MATCH (s:Source {uid: $uid}) UNWIND $rows AS row CREATE (i:MeetingItem) SET i = row "
@@ -1129,7 +1156,7 @@ def edit_document(ctx, source_id, text, editor=None):
                "s.summary = coalesce($summary, s.summary)", uid=uid, text=text[:MAX_NOTES_CHARS], by=editor,
                at=_now(), summary=plan["summary"])
     with get_driver().session() as session:
-        session.execute_write(work)
+        lifecycle.execute_write(session, work)
     # a proposal moved under its type's heading was accepted: it gets the draft it had none of
     draft_accepted(ctx, uid, [c["uid"] for c in plan["changed"] if c.get("needs_review") is False])
     return dict(get_source(ctx, source_id), changes={"changed": len(plan["changed"]), "added": len(added),
@@ -1189,7 +1216,7 @@ def review_source(ctx, source_id, approve=(), delete=(), reviewer=None, links=No
     uid = source_uid(ctx.tenant_id, source_id)
     proposals = []   # filled by _write_review: the proposals this review accepts
     with get_driver().session() as session:
-        approved = session.execute_write(
+        approved = lifecycle.execute_write(session,
             lambda tx: _write_review(tx, uid, ctx, list(approve), list(delete), reviewer, dict(links or {}),
                                      proposals))
     draft_accepted(ctx, uid, proposals)   # accepted proposals get the drafts they had none of
@@ -1201,6 +1228,42 @@ def review_source(ctx, source_id, approve=(), delete=(), reviewer=None, links=No
     result = get_source(ctx, source_id)
     result["indexed"] = indexed
     return result
+
+
+def review_draft(ctx, source_id, draft_id, revision, fields, approve, reviewer):
+    """Review a pending draft after its meeting was approved, without reopening the meeting."""
+    changes = dict(fields)
+    if "subtasks" in changes:
+        changes["subtasks"] = json.dumps(changes["subtasks"], ensure_ascii=False)
+
+    def write(tx):
+        # The property-dependent update obtains a write lock before checking revision.
+        # A rejected transaction rolls the lock increment back.
+        row = tx.run("""
+            MATCH (s:Source {uid:$uid, tenant_id:$tenant})-[:HAS_ITEM]->(i:MeetingItem)
+                  -[:HAS_DRAFT]->(d:DraftTask {uid:$draft})
+            WHERE s.project_key IN $allowed AND d.tenant_id=$tenant
+            SET d.revision = coalesce(d.revision, 0) + 1
+            RETURN s.status AS meeting, i.status AS item, i.needs_review AS needsReview,
+                   d.status AS status, d.jira_key AS published, d.stale AS stale, d.revision AS revision
+            """, uid=source_uid(ctx.tenant_id, source_id), tenant=ctx.tenant_id,
+            allowed=list(ctx.allowed_projects), draft=draft_id).single()
+        if not row:
+            raise MeetingError("draft not found", 404)
+        if (row["meeting"] != APPROVED or row["item"] != "approved" or row["needsReview"]
+                or row["status"] != "pending" or row["published"] or row["stale"]):
+            raise MeetingError("this draft is not available for review", 409)
+        if row["revision"] != revision + 1:
+            raise MeetingError("the draft changed; reload it before reviewing", 409)
+        tx.run("MATCH (s:Source {uid:$uid, tenant_id:$tenant})-[:HAS_ITEM]->(:MeetingItem)"
+               "-[:HAS_DRAFT]->(d:DraftTask {uid:$draft}) WHERE s.project_key IN $allowed "
+               "SET d += $changes, d.status=$status, d.reviewed_by=$by, d.reviewed_at=$at",
+               uid=source_uid(ctx.tenant_id, source_id), tenant=ctx.tenant_id, allowed=list(ctx.allowed_projects),
+               draft=draft_id, changes=changes, status="approved" if approve else "pending", by=reviewer, at=_now())
+
+    with get_driver().session() as session:
+        lifecycle.execute_write(session, write)
+    return get_source(ctx, source_id)
 
 
 def delete_source(ctx, source_id):
@@ -1217,7 +1280,7 @@ def delete_source(ctx, source_id):
         tx.run("MATCH (s:Source {uid: $uid}) OPTIONAL MATCH (s)-[:HAS_ITEM|HAS_CHUNK]->(n) DETACH DELETE n, s",
                uid=uid)
     with get_driver().session() as session:
-        session.execute_write(work)
+        lifecycle.execute_write(session, work)
 
 def edit_requirement(ctx, requirement_uid, text, by):
     """A team member rewords a requirement; its history keeps an "edited" change with who."""
@@ -1225,7 +1288,7 @@ def edit_requirement(ctx, requirement_uid, text, by):
     if not text:
         raise MeetingError("text is required")
     with get_driver().session() as session:
-        done = session.execute_write(lambda tx: requirement_memory.edit(tx, ctx, requirement_uid, text, by, _now()))
+        done = lifecycle.execute_write(session, lambda tx: requirement_memory.edit(tx, ctx, requirement_uid, text, by, _now()))
     if not done:
         raise MeetingError("requirement not found", 404)
     return requirement_history(ctx, requirement_uid=requirement_uid)

@@ -23,7 +23,34 @@ public sealed class FcmPushSender(IConfiguration config, IHttpClientFactory clie
         !string.IsNullOrWhiteSpace(config["PushNotifications:ProjectId"]) &&
         !string.IsNullOrWhiteSpace(config["PushNotifications:ServiceAccountPath"]);
 
-    public async Task<Result> SendAsync(string token, CancellationToken ct)
+    // Validate credentials before claiming delivery jobs, so a missing or
+    // mismatched deployment secret does not consume every job's retry budget.
+    public static bool HasUsableCredential(IConfiguration config)
+    {
+        if (!IsConfigured(config)) return false;
+        try
+        {
+            var path = config["PushNotifications:ServiceAccountPath"]!;
+            var file = new FileInfo(path);
+            if (!file.Exists || file.Length is < 1 or > 65536) return false;
+            using var account = JsonDocument.Parse(File.ReadAllText(path));
+            var root = account.RootElement;
+            if (root.GetProperty("type").GetString() != "service_account" ||
+                root.GetProperty("project_id").GetString() != config["PushNotifications:ProjectId"] ||
+                string.IsNullOrWhiteSpace(root.GetProperty("client_email").GetString())) return false;
+            using var rsa = RSA.Create();
+            rsa.ImportFromPem(root.GetProperty("private_key").GetString()!);
+            return rsa.KeySize >= 2048;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+            or InvalidOperationException or KeyNotFoundException or ArgumentException or CryptographicException)
+        {
+            return false;
+        }
+    }
+
+    public async Task<Result> SendAsync(string token, CancellationToken ct,
+        Func<CancellationToken, Task<bool>>? revalidate = null)
     {
         var access = await GetAccessTokenAsync(ct);
         var project = config["PushNotifications:ProjectId"]!;
@@ -43,6 +70,9 @@ public sealed class FcmPushSender(IConfiguration config, IHttpClientFactory clie
                 ["apns-expiration"] = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
             } }
         } });
+        // No external delivery is attempted if the registration or access
+        // changed during token acquisition. Let the durable worker re-evaluate.
+        if (revalidate is not null && !await revalidate(ct)) return new("retry");
         using var response = await clients.CreateClient(ClientName).SendAsync(request, ct);
         if (response.IsSuccessStatusCode) return new("sent");
         var retry = response.Headers.RetryAfter?.Delta ??
@@ -75,6 +105,7 @@ public sealed class FcmPushSender(IConfiguration config, IHttpClientFactory clie
         {
             if (_accessToken is not null && _expires > DateTimeOffset.UtcNow.AddMinutes(2))
                 return _accessToken;
+            if (!HasUsableCredential(config)) throw new InvalidOperationException("Push credential configuration is invalid.");
             using var account = JsonDocument.Parse(await File.ReadAllTextAsync(
                 config["PushNotifications:ServiceAccountPath"]!, ct));
             var email = account.RootElement.GetProperty("client_email").GetString();

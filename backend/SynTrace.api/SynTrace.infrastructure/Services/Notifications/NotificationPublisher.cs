@@ -56,8 +56,14 @@ public sealed class NotificationPublisher(SynTraceDbContext db, EmployeePermissi
         if (db.Database.CurrentTransaction is null) throw new InvalidOperationException("Notification requires source transaction.");
         // Prefer assigned project members. Also notify employees with explicitly
         // delegated all-project access; no role-name or account-ID assumptions.
+        // Exclude opted-out recipients in SQL before resolving per-recipient
+        // grants. Preserve default-enabled behavior for absent preferences.
+        var preferences = db.Set<NotificationPreference>().AsNoTracking();
+        var disabled = preferences.Where(p => p.CompanyId == company &&
+            (source == "jira" ? !p.JiraEnabled : !p.GitHubEnabled));
         var actors = await db.Employees.IgnoreQueryFilters().AsNoTracking()
-            .Where(e => e.CompanyId == company).Select(e => e.Id).ToArrayAsync(ct);
+            .Where(e => e.CompanyId == company && !disabled.Any(p => p.EmployeeId == e.Id))
+            .Select(e => e.Id).ToArrayAsync(ct);
         var members = (await db.EmployeeProjects.IgnoreQueryFilters().AsNoTracking()
             .Where(m => m.CompanyId == company && m.ProjectId == project)
             .Select(m => m.EmployeeId).ToArrayAsync(ct)).ToHashSet(StringComparer.Ordinal);
@@ -69,9 +75,6 @@ public sealed class NotificationPublisher(SynTraceDbContext db, EmployeePermissi
                 (!members.Contains(actor) && !snapshot.Allows(PermissionKeys.Projects.AccessAll)) ||
                 !snapshot.Allows(source == "jira" ? PermissionKeys.Jira.Read : PermissionKeys.GitHub.ReadActivity))
                 continue;
-            var pref = await db.Set<NotificationPreference>().AsNoTracking()
-                .SingleOrDefaultAsync(p => p.CompanyId == company && p.EmployeeId == actor, ct);
-            if (source == "jira" ? pref?.JiraEnabled == false : pref?.GitHubEnabled == false) continue;
             await StageAsync(company, actor, source, eventId, type, title, description,
                 project, resource, connection, jiraProject, binding, ct);
         }

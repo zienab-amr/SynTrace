@@ -3,36 +3,36 @@ import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/services/session_navigation_service.dart';
 
 void main() {
-  test('first-time organization manager enters onboarding', () {
+  test('first-time user with onboarding grant enters setup', () {
     expect(
       SessionNavigationService.destinationFor(
-        isOrganizationManager: true,
+        canManageOnboarding: true,
         onboardingCompleted: null,
       ),
       AppRoutes.onboarding,
     );
     expect(
       SessionNavigationService.destinationFor(
-        isOrganizationManager: true,
+        canManageOnboarding: true,
         onboardingCompleted: false,
       ),
       AppRoutes.onboarding,
     );
   });
-  test('completed manager skips onboarding', () {
+  test('finished organization skips onboarding', () {
     expect(
       SessionNavigationService.destinationFor(
-        isOrganizationManager: true,
+        canManageOnboarding: true,
         onboardingCompleted: true,
       ),
       AppRoutes.dashboard,
     );
   });
-  test('employees never enter workspace setup', () {
+  test('users without onboarding grant never enter setup', () {
     for (final completed in <bool?>[null, false, true]) {
       expect(
         SessionNavigationService.destinationFor(
-          isOrganizationManager: false,
+          canManageOnboarding: false,
           onboardingCompleted: completed,
         ),
         AppRoutes.dashboard,

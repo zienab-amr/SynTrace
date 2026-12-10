@@ -5,7 +5,8 @@ import 'package:syntrace/features/onboarding/data/onboarding_data.dart';
 class FinishStep extends StatelessWidget {
   final OnboardingData data;
 
-  const FinishStep({super.key, required this.data});
+  final Map<String, bool> readiness;
+  const FinishStep({super.key, required this.data, this.readiness = const {}});
 
   @override
   Widget build(BuildContext context) {
@@ -51,11 +52,24 @@ class FinishStep extends StatelessWidget {
                 ? 'Unavailable'
                 : data.organizationName,
           ),
-          _SummaryItem(
-            icon: Icons.group_add_outlined,
-            label: 'Pending members',
-            value: '${data.teamMembers.length}',
-          ),
+          for (final entry in const {
+            'organizationRegistered': 'Organization registered',
+            'teamCreated': 'Team created',
+            'projectCreated': 'Project created',
+            'jiraConnected': 'Jira connected',
+            'githubConnected': 'GitHub connected',
+          }.entries)
+            _SummaryItem(
+              icon: readiness[entry.key] == true
+                  ? Icons.check_circle_outline
+                  : Icons.info_outline,
+              label: entry.value,
+              value: switch (readiness[entry.key]) {
+                true => 'Ready',
+                false => 'Not set up',
+                null => 'Unavailable',
+              },
+            ),
           ValueListenableBuilder<ThemeMode>(
             valueListenable: ThemeController.themeMode,
             builder: (context, mode, _) {
@@ -74,10 +88,7 @@ class FinishStep extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            data.teamMembers.isEmpty
-                ? 'Continue to open your workspace.'
-                : 'Pending member accounts will be created '
-                      'when you complete setup.',
+            'Completing the wizard records your choice. Optional resources can be configured later.',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,

@@ -40,6 +40,29 @@ public sealed class AssistantBackgroundJobStore(
             .ToArray();
     }
 
+    public enum PollAdmission { NotCurrent, Restricted, Expired, Ready }
+
+    // A durable background turn belongs to the employee rather than a browser
+    // session. Revalidate its exact pending correlation and authorized context
+    // before polling the remote job. Never hold database locks over HTTP.
+    public async Task<PollAdmission> CheckPollAdmissionAsync(Job job, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        if (!await Owned(job).AsNoTracking().AnyAsync(ct))
+            return PollAdmission.NotCurrent;
+
+        if (DateTime.UtcNow >= job.Background.DeadlineUtc)
+            return PollAdmission.Expired;
+
+        var current = await access.ReadTrustedScopeAsync(job.CompanyId, job.EmployeeId, ct);
+        var admitted = string.Equals(AssistantHistoryAuthorization.Fingerprint(current),
+            job.Background.AuthorizationFingerprint, StringComparison.Ordinal);
+        var result = !admitted ? PollAdmission.Restricted :
+            DateTime.UtcNow >= job.Background.DeadlineUtc ? PollAdmission.Expired : PollAdmission.Ready;
+        await tx.CommitAsync(ct);
+        return result;
+    }
+
     public async Task<Completion?> CompleteAsync(Job job, AssistantAnswer? answer, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);

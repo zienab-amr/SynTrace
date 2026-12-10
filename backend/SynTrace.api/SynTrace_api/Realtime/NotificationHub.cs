@@ -3,20 +3,22 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using SynTrace.Infrastructure.Services.Notifications;
+using SynTrace.Infrastructure.Identity;
+using SynTrace.Infrastructure.Persistence.Context;
 
 namespace SynTrace.Api.Realtime;
 
 [Authorize]
-public sealed class NotificationHub(NotificationSubscriptions subscriptions, NotificationService notifications) : Hub
+public sealed class NotificationHub(NotificationSubscriptions subscriptions, NotificationService notifications,
+    SynTraceDbContext db) : Hub
 {
     public const string Path = "/hubs/notifications";
     public override async Task OnConnectedAsync()
     {
-        var company = Context.User?.FindFirstValue("CompanyId");
-        var employee = Context.User?.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (company is null || employee is null ||
-            await notifications.ReadHintAsync(company, employee, Context.ConnectionAborted) is not { } hint ||
-            !subscriptions.TryAdd(Context.ConnectionId, company, employee, hint))
+        var identity = JwtSessionValidator.ReadIdentity(Context.User);
+        if (identity is null || !await JwtSessionValidator.IsActiveAsync(db, identity, Context.ConnectionAborted) ||
+            await notifications.ReadHintAsync(identity.CompanyId, identity.EmployeeId, Context.ConnectionAborted) is not { } hint ||
+            !subscriptions.TryAdd(Context.ConnectionId, identity, hint))
         {
             Context.Abort();
             return;
@@ -32,16 +34,20 @@ public sealed class NotificationHub(NotificationSubscriptions subscriptions, Not
 
 public sealed class NotificationSubscriptions
 {
-    public sealed record Watch(string Connection, string Company, string Employee, string Hint);
+    public sealed record Watch(string Connection, JwtSessionValidator.SessionIdentity Identity, string Hint)
+    {
+        public string Company => Identity.CompanyId;
+        public string Employee => Identity.EmployeeId;
+    }
     private readonly ConcurrentDictionary<string, Watch> _watches = new(StringComparer.Ordinal);
     private readonly object _gate = new();
-    public bool TryAdd(string connection, string company, string employee, string hint)
+    public bool TryAdd(string connection, JwtSessionValidator.SessionIdentity identity, string hint)
     {
         lock (_gate)
         {
             if (_watches.Count >= 500 || _watches.Values.Count(w =>
-                w.Company == company && w.Employee == employee) >= 5) return false;
-            return _watches.TryAdd(connection, new(connection, company, employee, hint));
+                w.Company == identity.CompanyId && w.Employee == identity.EmployeeId) >= 5) return false;
+            return _watches.TryAdd(connection, new(connection, identity, hint));
         }
     }
     public Watch[] Snapshot() => _watches.Values.ToArray();
@@ -64,10 +70,15 @@ public sealed class NotificationNotifier(NotificationSubscriptions subscriptions
                 {
                     await using var scope = scopes.CreateAsyncScope();
                     var service = scope.ServiceProvider.GetRequiredService<NotificationService>();
+                    var db = scope.ServiceProvider.GetRequiredService<SynTraceDbContext>();
                     var hint = await service.ReadHintAsync(group.Key.Company, group.Key.Employee, ct);
                     foreach (var watch in group)
                     {
-                        if (hint is null) { subscriptions.Remove(watch.Connection); continue; }
+                        if (hint is null || !await JwtSessionValidator.IsActiveAsync(db, watch.Identity, ct))
+                        {
+                            subscriptions.Remove(watch.Connection);
+                            continue;
+                        }
                         if (hint == watch.Hint) continue;
                         // This is only an invalidation signal. The client must use
                         // the permission-checked API to fetch all actual content.

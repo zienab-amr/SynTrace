@@ -31,7 +31,7 @@ def api_get(path):
         }
     )
 
-    with urlopen(request, timeout=10) as response:
+    with urlopen(request, timeout=60) as response:
         return json.load(response)
 
 def run(*args):
@@ -82,7 +82,8 @@ def main():
 
     required = {
         "Backend and EF Validation",
-        "Docker Compose Validation"
+        "Docker Compose Validation",
+        "Release Secret Scanning"
     }
 
     for service in [

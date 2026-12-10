@@ -1,9 +1,30 @@
 import 'package:dio/dio.dart';
+import '../models/api_problem_details.dart';
 import 'package:syntrace/core/network/api_exceptions.dart';
 
 class ErrorInterceptor extends Interceptor {
+  static const problemKey = 'api_problem_details';
+
+  void _attach(Response<dynamic>? response) {
+    final status = response?.statusCode;
+    if (response == null || status == null || status < 400) return;
+    response.extra[problemKey] = ApiProblemDetails.fromBody(
+      response.data,
+      status: status,
+      traceHeader: response.headers.value('X-SynTrace-Trace-Id'),
+      retryAfterHeader: response.headers.value('Retry-After'),
+    );
+  }
+
+  @override
+  void onResponse(Response response, ResponseInterceptorHandler handler) {
+    _attach(response);
+    handler.next(response);
+  }
+
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
+    _attach(err.response);
     final apiException = _mapDioException(err);
 
     handler.reject(
@@ -44,7 +65,9 @@ class ErrorInterceptor extends Interceptor {
   ApiException _handleBadResponse(DioException err) {
     final statusCode = err.response?.statusCode ?? 0;
     final data = err.response?.data;
-    final serverMessage = _extractMessage(data);
+    final serverMessage =
+        (err.response?.extra[problemKey] as ApiProblemDetails?)?.message ??
+        _extractMessage(data);
 
     switch (statusCode) {
       case 400:

@@ -15,7 +15,32 @@ class ChatSourceModel extends Equatable {
 
   final String? title;
 
-  const ChatSourceModel({required this.key, required this.url, this.title});
+  final String? sourceType;
+  final String? metadataRepository;
+  final String? metadataCommitSha;
+  final String? metadataFilePath;
+  final int? metadataStartLine;
+  final int? metadataEndLine;
+  final DateTime? sourceUpdatedAt;
+
+  const ChatSourceModel({
+    required this.key,
+    required this.url,
+    this.title,
+    this.sourceType,
+    this.metadataRepository,
+    this.metadataCommitSha,
+    this.metadataFilePath,
+    this.metadataStartLine,
+    this.metadataEndLine,
+    this.sourceUpdatedAt,
+  });
+
+  static int? _positiveLine(dynamic value) =>
+      value is int && value > 0 ? value : null;
+
+  static DateTime? _readDate(dynamic value) =>
+      value is String ? DateTime.tryParse(value)?.toUtc() : null;
 
   static String? _readTitle(dynamic value) =>
       value is String && value.trim().isNotEmpty ? value.trim() : null;
@@ -31,6 +56,13 @@ class ChatSourceModel extends Equatable {
       key: json['key'] is String ? (json['key'] as String).trim() : '',
       url: json['url'] is String ? (json['url'] as String).trim() : '',
       title: _readTitle(json['title']) ?? _readTitle(json['summary']),
+      sourceType: _readTitle(json['sourceType']),
+      metadataRepository: _readTitle(json['repository']),
+      metadataCommitSha: _readTitle(json['commitSha']),
+      metadataFilePath: _readTitle(json['filePath']),
+      metadataStartLine: _positiveLine(json['startLine']),
+      metadataEndLine: _positiveLine(json['endLine']),
+      sourceUpdatedAt: _readDate(json['sourceUpdatedAt']),
     );
   }
 
@@ -38,6 +70,14 @@ class ChatSourceModel extends Equatable {
     'key': key,
     'url': url,
     if (title != null) 'title': title,
+    if (sourceType != null) 'sourceType': sourceType,
+    if (metadataRepository != null) 'repository': metadataRepository,
+    if (metadataCommitSha != null) 'commitSha': metadataCommitSha,
+    if (metadataFilePath != null) 'filePath': metadataFilePath,
+    if (metadataStartLine != null) 'startLine': metadataStartLine,
+    if (metadataEndLine != null) 'endLine': metadataEndLine,
+    if (sourceUpdatedAt != null)
+      'sourceUpdatedAt': sourceUpdatedAt!.toIso8601String(),
   };
 
   static List<ChatSourceModel> parseList(dynamic raw) {
@@ -53,6 +93,13 @@ class ChatSourceModel extends Equatable {
         'url': item['url'],
         'title': item['title'],
         'summary': item['summary'],
+        'sourceType': item['sourceType'],
+        'repository': item['repository'],
+        'commitSha': item['commitSha'],
+        'filePath': item['filePath'],
+        'startLine': item['startLine'],
+        'endLine': item['endLine'],
+        'sourceUpdatedAt': item['sourceUpdatedAt'],
       });
 
       if (source.key.isEmpty && source.url.isEmpty) {
@@ -224,7 +271,17 @@ class ChatSourceModel extends Equatable {
 
   bool get hasLineRange => startLine != null && endLine != null;
 
+  // Metadata must not promote a mutable or conflicting URL to exact evidence.
+  bool get metadataMatchesUrl =>
+      (metadataRepository == null || metadataRepository == repository) &&
+      (metadataCommitSha == null ||
+          metadataCommitSha!.toLowerCase() == commitSha?.toLowerCase()) &&
+      (metadataFilePath == null || metadataFilePath == filePath) &&
+      (metadataStartLine == null || metadataStartLine == startLine) &&
+      (metadataEndLine == null || metadataEndLine == endLine);
+
   bool get isPreciseCodeReference =>
+      metadataMatchesUrl &&
       type == ChatSourceType.githubFile &&
       commitSha?.length == 40 &&
       filePath != null &&
@@ -281,5 +338,16 @@ class ChatSourceModel extends Equatable {
   }
 
   @override
-  List<Object?> get props => [key, url, title];
+  List<Object?> get props => [
+    key,
+    url,
+    title,
+    sourceType,
+    metadataRepository,
+    metadataCommitSha,
+    metadataFilePath,
+    metadataStartLine,
+    metadataEndLine,
+    sourceUpdatedAt,
+  ];
 }

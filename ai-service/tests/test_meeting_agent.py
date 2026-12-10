@@ -1,5 +1,6 @@
 """Offline tests for the meeting agent: speakers, comparison with the project, scope and drafts.
 The model is faked; what is checked is that only references the code gave are kept."""
+from organization_fixture import active_organization as setUpModule
 import json
 import os
 import unittest

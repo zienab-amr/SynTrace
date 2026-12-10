@@ -96,7 +96,7 @@ class _OrganizationCard extends StatelessWidget {
           const SizedBox(height: 14),
           _DetailRow(
             label: 'Workspace role',
-            value: context.watch<PermissionCubit>().state.isCompanyAdmin
+            value: context.watch<PermissionCubit>().state.isCompanyManager
                 ? 'Organization Manager'
                 : (context
                           .watch<PermissionCubit>()

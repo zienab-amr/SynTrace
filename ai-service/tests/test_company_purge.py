@@ -3,6 +3,7 @@
 The unit tests need nothing. The Neo4j tests run with NEO4J_INTEGRATION=1 and NEO4J_*; they write inside
 one transaction that is rolled back, and only look at their own test companies.
 """
+from organization_fixture import active_organization as setUpModule
 import json
 import os
 import unittest
@@ -100,7 +101,8 @@ class UnitTests(unittest.TestCase):
         for p in self.patches:
             p.stop()
 
-    def test_company_deleted_removes_all_its_nodes_meetings_and_github_included(self):
+    @patch("syntrace_ai.lifecycle.revision", side_effect=ac.lifecycle.Missing("deleted"))
+    def test_company_deleted_removes_all_its_nodes_meetings_and_github_included(self, _revision):
         self.assertEqual(self.p.process(event("CompanyDeleted", "A")).action, "ack")
         self.assertEqual(self.graph.nodes, [("B", "WorkItem"), ("B", "MeetingItem")])
         self.assertEqual(self.catalog.forgot, ["A"])
@@ -112,14 +114,16 @@ class UnitTests(unittest.TestCase):
         self.assertIn(("A", "Commit"), self.graph.nodes)
         self.assertNotIn(("A", "WorkItem"), self.graph.nodes)
 
-    def test_snapshot_deletes_companies_the_backend_no_longer_has(self):
+    @patch("syntrace_ai.lifecycle.revision", side_effect=ac.lifecycle.Missing("deleted"))
+    def test_snapshot_deletes_companies_the_backend_no_longer_has(self, _revision):
         decision = self.p.process(event("CompaniesSnapshot", "*", companyIds=["B"], complete=True,
                                         generatedAtUtc=now()))
         self.assertEqual(decision.action, "ack")
         self.assertEqual({t for t, _ in self.graph.nodes}, {"B"})
         self.assertNotIn("*", self.graph.bumped)
 
-    def test_an_empty_complete_snapshot_after_a_database_reset_deletes_every_company(self):
+    @patch("syntrace_ai.lifecycle.revision", side_effect=ac.lifecycle.Missing("deleted"))
+    def test_an_empty_complete_snapshot_after_a_database_reset_deletes_every_company(self, _revision):
         self.p.process(event("CompaniesSnapshot", "*", companyIds=[], complete=True, generatedAtUtc=now()))
         self.assertEqual(self.graph.nodes, [])
 
@@ -178,11 +182,13 @@ class Neo4jTests(unittest.TestCase):
                            a=self.a, b=self.b)
         return sorted((r["t"], r["l"]) for r in rows)
 
-    def test_company_deleted(self):
+    @patch("syntrace_ai.lifecycle.revision", side_effect=ac.lifecycle.Missing("deleted"))
+    def test_company_deleted(self, _revision):
         self.assertEqual(self.p.process(event("CompanyDeleted", self.a)).action, "ack")
         self.assertEqual({t for t, _ in self.left()}, {self.b})
 
-    def test_snapshot_sweep_only_sees_the_test_companies(self):
+    @patch("syntrace_ai.lifecycle.revision", side_effect=ac.lifecycle.Missing("deleted"))
+    def test_snapshot_sweep_only_sees_the_test_companies(self, _revision):
         # the lab graph holds other companies: the sweep is limited to the two made here
         everyone = ingest.tenants_in_graph   # the real one: the patched name below would call itself
         mine = lambda tx: [t for t in everyone(tx) if t in (self.a, self.b)]

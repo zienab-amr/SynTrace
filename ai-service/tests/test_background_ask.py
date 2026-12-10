@@ -3,6 +3,7 @@ time gets 202 and goes on; GET /ask/{correlationId} returns it when it is ready.
 chatting meanwhile: a newer message in the same chat does not stop it, DELETE does.
 No model and no Neo4j: the answer is a fake that waits for the test to release it.
 """
+from organization_fixture import active_organization as setUpModule
 import os
 import threading
 import time
@@ -15,7 +16,7 @@ from syntrace_ai.assistant import cancel
 
 KEY = {"X-Internal-Api-Key": "k"}
 BODY = {"question": "which tickets in APIKIT need attention?", "companyId": "acme", "employeeId": "e1",
-        "conversationId": "chat-1", "allowedProjects": ["APIKIT"]}
+        "conversationId": "chat-1", "history": [], "allowedProjects": ["APIKIT"]}
 
 
 class Slow:
@@ -114,6 +115,11 @@ class BackgroundTests(unittest.TestCase):
         self.ask("slow one", "c-retry")
         self.assertEqual(self.ask("slow one", "c-retry").status_code, 202)
         self.assertEqual(len([q for q, _, _ in self.slow.seen if q == "slow one"]), 1)
+
+    def test_retry_with_changed_scope_is_refused(self):
+        self.assertEqual(self.ask("slow one", "retry-scope").status_code, 202)
+        self.assertEqual(self.ask("slow one", "retry-scope", allowedProjects=[]).status_code, 409)
+        self.assertEqual(len(self.slow.seen), 1)
 
     def test_at_most_two_at_once_per_person(self):
         self.ask("slow one", "c-a")

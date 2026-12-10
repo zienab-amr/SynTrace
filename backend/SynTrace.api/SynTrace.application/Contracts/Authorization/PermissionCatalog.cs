@@ -71,6 +71,13 @@ public static class PermissionKeys
         public const string Sync = "Jira.Sync";
         public const string ManageWebhooks = "Jira.ManageWebhooks";
         public const string ManageProjectMapping = "Jira.ManageProjectMapping";
+        public const string CreateIssues = "Jira.CreateIssues";
+        public const string EditIssues = "Jira.EditIssues";
+        public const string AssignIssues = "Jira.AssignIssues";
+        public const string AddComments = "Jira.AddComments";
+        public const string TransitionIssues = "Jira.TransitionIssues";
+        public const string DeleteIssues = "Jira.DeleteIssues";
+        public const string BulkOperations = "Jira.BulkOperations";
     }
 
     public static class Tasks
@@ -220,6 +227,21 @@ public static class PermissionCatalog
             "Configure and inspect the company Jira administrator webhook integration."),
         new(PermissionKeys.Jira.ManageProjectMapping, "Jira", "Manage project Jira mapping", ClaimType,
             "List available Jira projects and map or unmap them to projects within your company."),
+
+        new(PermissionKeys.Jira.CreateIssues, "Jira", "Create Jira issues", ClaimType,
+            "Propose and confirm creation of Jira issues and subtasks in an authorized mapped project. Actual Jira actor permissions, required fields and explicit confirmation are independently checked."),
+        new(PermissionKeys.Jira.EditIssues, "Jira", "Edit Jira issues", ClaimType,
+            "Propose and confirm supported field changes on authorized Jira issues. Does not grant assignment, transition, comments or deletion."),
+        new(PermissionKeys.Jira.AssignIssues, "Jira", "Assign Jira issues", ClaimType,
+            "Propose and confirm assignment of authorized Jira issues to accounts that Jira reports as assignable. Ambiguous names require user selection."),
+        new(PermissionKeys.Jira.AddComments, "Jira", "Add Jira comments", ClaimType,
+            "Propose and confirm adding comments to authorized Jira issues. Does not grant issue editing or deletion."),
+        new(PermissionKeys.Jira.TransitionIssues, "Jira", "Transition Jira issues", ClaimType,
+            "Propose and confirm a transition available to the actual Jira actor on an authorized issue. Does not bypass workflow restrictions."),
+        new(PermissionKeys.Jira.DeleteIssues, "Jira", "Delete Jira issues", ClaimType,
+            "Propose deletion of authorized Jira issues. Execution requires explicit destructive confirmation of the exact targets and actual Jira delete authority."),
+        new(PermissionKeys.Jira.BulkOperations, "Jira", "Perform bulk Jira changes", ClaimType,
+            "Allows a preview containing multiple top-level Jira actions. Each action still requires its own operation permission and target authorization; execution requires explicit bulk confirmation."),
 
         new(PermissionKeys.Tasks.Read, "Tasks", "Read project tasks and bugs", ClaimType,
             "List and inspect synchronized Jira issues, including bugs, within authorized project scope. Also requires Projects.Read and Jira.Read."),

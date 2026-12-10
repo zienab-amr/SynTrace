@@ -3,6 +3,7 @@
 No Neo4j and no model: the context the /ask request builds is checked directly, and each source's reader
 is called with a fake run_query that records what it was asked for.
 """
+from organization_fixture import active_organization as setUpModule
 import os
 import unittest
 from dataclasses import replace
@@ -60,6 +61,24 @@ class ContractTests(unittest.TestCase):
             r = TestClient(ai_service.app).post("/ask", headers={"X-Internal-Api-Key": "k"},
                                                 json={"question": "q", "companyId": "acme", "employeeId": "e1"})
         self.assertEqual(r.status_code, 403)
+
+    def test_last_meeting_implementation_clarifies_before_model_or_retrieval(self):
+        for question in ("Has code been written for the requirements agreed in the last meeting? (Meetings + Jira + GitHub)",
+                         "المتطلبات اللي اتفقنا عليها في آخر اجتماع، اتكتب لها كود ولا لسه؟"):
+            body = request(question=question, history=[]).model_dump(by_alias=True, exclude_unset=True)
+            with mock.patch.dict(os.environ, {"AI_API_KEY": "k"}), \
+                    mock.patch.object(ai_service, "_cached_answer", side_effect=AssertionError("model or retrieval")), \
+                    mock.patch.object(ai_service, "_chat_meeting", side_effect=AssertionError("meeting query")):
+                response = TestClient(ai_service.app).post("/ask", headers={"X-Internal-Api-Key": "k"}, json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["source"], "clarification")
+
+    def test_project_clarification_preserves_explicit_projects_and_source_permissions(self):
+        from syntrace_ai.assistant.general import meeting_project_clarification
+        question = "Have we implemented the requirements agreed at the last meeting"
+        self.assertIsNone(meeting_project_clarification(question + " for project SYNT?", ctx_for()))
+        self.assertIsNone(meeting_project_clarification(question, ctx_for(without("Meetings.ReadApproved"))))
+        self.assertIsNone(meeting_project_clarification(question, ctx_for(scopes=dict(SCOPES, meetingProjectIds=["A"]))))
 
     def test_full_grants_give_each_source_only_its_own_scope(self):
         ctx = ctx_for()
@@ -156,7 +175,7 @@ class CacheTests(unittest.TestCase):
         def answer(question, ctx):
             made.append(ctx.authorization_revision)
             return {"status": "ok", "answer": "a", "links": []}
-        ctx = replace(ctx_for(without("GitHub.ReadActivity", "GitHub.ReadCode")), require_fresh=False)
+        ctx = replace(ctx_for(["Assistant.Use", "Jira.Read"]), require_fresh=False)
         ai_service._answers.clear()
         with mock.patch.object(ai_service, "CACHE_SECONDS", 60), \
                 mock.patch.object(ai_service, "generate_answer_result", answer), \
@@ -164,8 +183,24 @@ class CacheTests(unittest.TestCase):
             ai_service._cached_answer("q", ctx)
             ai_service._cached_answer("q", ctx)                                         # cached
             ai_service._cached_answer("q", replace(ctx, authorization_revision="rev-2"))  # grants changed
-            ai_service._cached_answer("q", replace(ctx, documentation_projects=()))      # scope changed
+            ai_service._cached_answer("q", replace(ctx, allowed_projects=()))      # scope changed
         self.assertEqual(made, ["rev-1", "rev-2", "rev-1"])
+
+    def test_meeting_scope_reduction_with_same_revision_invalidates_cached_answer(self):
+        ctx = replace(ctx_for(["Assistant.Use", "Meetings.ReadApproved"]), require_fresh=False,
+                      syntrace_projects=(), allowed_github_binding_ids=(), meeting_projects=("IS",))
+        def answer(question, context):
+            return {"status": "ok", "answer": ", ".join(context.meeting_projects), "links": []}
+
+        with mock.patch.object(ai_service, "_answers", {}), mock.patch.object(ai_service, "CACHE_SECONDS", 60), \
+                mock.patch.object(ai_service.cache_version, "token", return_value="v1"), \
+                mock.patch.object(ai_service, "generate_answer_result", side_effect=answer) as generate:
+            self.assertEqual(ai_service._cached_answer("meeting", ctx)["answer"], "IS")
+            self.assertEqual(ai_service._cached_answer("meeting", ctx)["answer"], "IS")
+            restricted = replace(ctx, meeting_projects=())
+            self.assertEqual(ai_service._cached_answer("meeting", restricted)["answer"], "")
+            self.assertEqual(generate.call_count, 2)
+
 
 
 if __name__ == "__main__":

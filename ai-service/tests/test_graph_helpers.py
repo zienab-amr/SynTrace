@@ -1,4 +1,5 @@
 """Risks as grounded facts (SYNT-909) and the helper model that picks tool result lines (SYNT-910)."""
+from organization_fixture import active_organization as setUpModule
 from feature_auth import AuthClient
 import os
 import json

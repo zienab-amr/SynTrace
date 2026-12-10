@@ -2,6 +2,12 @@
 
 set -Eeuo pipefail
 
+MODE="${1:-final}"
+if [[ "$MODE" != "final" && "$MODE" != "--pre-deploy" ]]; then
+    echo "ERROR: Unknown health-check mode." >&2
+    exit 2
+fi
+
 check_http() {
     local NAME="$1"
     local URL="$2"
@@ -74,7 +80,53 @@ CONTAINERS=(
 )
 
 for CONTAINER in "${CONTAINERS[@]}"; do
+    if [[ "$MODE" == "--pre-deploy" && "$CONTAINER" == "syntrace-worker-1" ]]; then
+        echo "INFO: Existing worker health does not block a corrective release; final checks still require a stable worker."
+        continue
+    fi
     check_container "$CONTAINER"
 done
+
+if [[ "$MODE" == "final" ]]; then
+    if ! curl -fsS --max-time 5 "http://127.0.0.1:8081/health/push" >/dev/null 2>&1; then
+        echo "WARN: Push configuration is unavailable; core deployment checks continue."
+    else
+        echo "PASS: Push configuration (disabled or valid local credentials)"
+    fi
+
+    echo "Checking internal API isolation at the public gateway..."
+    for PATH_SUFFIX in \
+        '/api/internal/meetings/active' \
+        '/api/internal/knowledge/companies' \
+        '/api/internal/traceability/contract' \
+        '/api/internal/identities' \
+        '/api/internal/organizations/isolation-probe/lifecycle' \
+        '/API/INTERNAL/meetings/active' \
+        '/api/%69nternal/meetings/active'; do
+        HTTP_STATUS=$(curl --path-as-is -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+            "http://127.0.0.1:8082$PATH_SUFFIX" || true)
+        if [[ "$HTTP_STATUS" != "404" ]]; then
+            echo "FAIL: Public internal API isolation ($PATH_SUFFIX: $HTTP_STATUS)"
+            exit 1
+        fi
+    done
+    echo "PASS: Internal API routes are hidden at the public gateway"
+    for PATH_SUFFIX in /scalar /scalar/v1 /openapi/v1.json /swagger /health/rbac /health/push; do
+        HTTP_STATUS=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8082$PATH_SUFFIX" || true)
+        [[ "$HTTP_STATUS" == "404" ]] || { echo "FAIL: public diagnostic exposure ($PATH_SUFFIX: $HTTP_STATUS)"; exit 1; }
+    done
+    echo "PASS: Sensitive diagnostics hidden at the gateway"
+
+    echo "Checking worker stability..."
+    for ((i=1; i<=7; i++)); do
+        STATE=$(docker inspect syntrace-worker-1 --format '{{.State.Status}}/{{.RestartCount}}/{{.State.OOMKilled}}' 2>/dev/null || true)
+        if [[ "$STATE" != "running/0/false" ]]; then
+            echo "FAIL: Worker is not stable ($STATE)"
+            exit 1
+        fi
+        if (( i < 7 )); then sleep 5; fi
+    done
+    echo "PASS: Worker remained running without restart"
+fi
 
 echo "===== All Health Checks PASSED ====="

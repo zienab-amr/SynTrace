@@ -1,6 +1,7 @@
 """Offline tests for knowledge_worker.py: a fake backend with the same API, a fake model and a fake graph.
   python -m unittest test_knowledge_worker -v
 """
+from organization_fixture import active_organization as setUpModule
 import json
 import unittest
 from unittest import mock
@@ -170,13 +171,22 @@ class ChangesTests(unittest.TestCase):
         self.indexed, self.removed = [], []
         patches = [
             mock.patch.object(kw, "_cursor", lambda t: self.cursor.get(t, 0)),
-            mock.patch.object(kw, "_save_cursor", lambda t, a: self.cursor.__setitem__(t, a)),
-            mock.patch.object(kw, "index_published", lambda t, p, v, embed=None: self.indexed.append((t, p, v["source"]["id"]))),
-            mock.patch.object(kw, "remove_source", lambda t, s: self.removed.append((t, s))),
+            mock.patch.object(kw, "index_published", self.index),
+            mock.patch.object(kw, "remove_source", self.remove),
         ]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+
+    def index(self, tenant, project, view, embed, previous, cursor):
+        self.assertEqual(previous, self.cursor.get(tenant, 0))
+        self.indexed.append((tenant, project, view["source"]["id"]))
+        self.cursor[tenant] = cursor
+
+    def remove(self, tenant, source, previous, cursor):
+        self.assertEqual(previous, self.cursor.get(tenant, 0))
+        self.removed.append((tenant, source))
+        self.cursor[tenant] = cursor
 
     def test_applies_in_order_and_moves_the_cursor(self):
         view = {"source": {"id": "s1"}, "evidence": []}
@@ -187,7 +197,7 @@ class ChangesTests(unittest.TestCase):
             views={("s1", 1): view})
         self.assertEqual(kw.apply_changes(backend, "c1"), 3)
         self.assertEqual(self.indexed, [("c1", "p1", "s1")])
-        self.assertEqual(self.removed, [("c1", "s2")])
+        self.assertEqual(self.removed, [("c1", "s9"), ("c1", "s2")])
         self.assertEqual(self.cursor["c1"], 3)
         self.assertEqual(kw.apply_changes(backend, "c1"), 0)    # replay after a restart does nothing
 
@@ -244,7 +254,7 @@ class IndexTests(unittest.TestCase):
                                                        "decision": "Rejected"}]}
         with mock.patch("syntrace_ai.graph.query_engine.get_driver", return_value=driver):
             self.assertEqual(kw.index_published("c1", "p1", view, embed=lambda t: self.fail("embedded")), 0)
-        self.assertEqual(len(runs), 1)
+        self.assertTrue(any("CREATE (s:KnowledgeSource)" in query for query in runs))
         self.assertIn("DETACH DELETE", runs[0])
 
 

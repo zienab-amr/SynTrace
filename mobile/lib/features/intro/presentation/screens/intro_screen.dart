@@ -1,9 +1,9 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
-import 'package:syntrace/core/theme/app_colors.dart';
-import 'package:syntrace/core/theme/app_theme_extension.dart';
 import 'package:syntrace/shared/widgets/logo_mark.dart';
+import '../widgets/intro_cinematic_scene.dart';
 
 class IntroScreen extends StatefulWidget {
   const IntroScreen({super.key});
@@ -16,24 +16,28 @@ class _IntroScreenState extends State<IntroScreen> {
   int _index = 0;
   static const _stories = [
     (
-      'PROJECT INTELLIGENCE, RECONNECTED',
-      'Your work.\nConnected. Understood.',
-      'Connect the pieces. See the bigger picture. Trace every decision.',
-      Icons.hub_outlined,
+      '01 / CONNECT',
+      'Your entire workspace.',
+      'One clear picture.',
+      'Bring Jira, GitHub and knowledge sources into a connected engineering workspace.',
+      'Connect  •  Discover  •  Understand',
     ),
     (
-      'KNOWLEDGE SOURCES',
-      'Every decision,\nremembered.',
-      'Keep original meeting notes, documents and requirements connected to your work.',
-      Icons.description_outlined,
+      '02 / UNDERSTAND',
+      'Never lose',
+      'the reason why.',
+      'Turn meeting context into reviewable requirements and actionable Jira drafts.',
+      'Capture  •  Review  •  Approve',
     ),
     (
-      'KNOWLEDGE GRAPH',
-      'Every link,\nexplained.',
-      'Explore connections across your workspace.',
-      Icons.account_tree_outlined,
+      '03 / TRACE',
+      'Follow every decision',
+      'all the way to delivery.',
+      'Explore the links between requirements, code evidence, testing and delivery.',
+      'Explore  •  Verify  •  Deliver',
     ),
   ];
+
   @override
   void dispose() {
     _pages.dispose();
@@ -41,267 +45,328 @@ class _IntroScreenState extends State<IntroScreen> {
   }
 
   void _enter() => context.push(AppRoutes.login);
-  void _next() {
-    if (_index == _stories.length - 1) {
-      _enter();
-      return;
-    }
+  void _go(int index) {
+    if (!_pages.hasClients) return;
     if (MediaQuery.disableAnimationsOf(context)) {
-      _pages.jumpToPage(_index + 1);
+      _pages.jumpToPage(index);
     } else {
-      _pages.nextPage(
-        duration: const Duration(milliseconds: 300),
-        curve: const Cubic(.22, 1, .36, 1),
+      _pages.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutCubic,
       );
     }
   }
 
+  void _next() {
+    if (_index == 2) {
+      _enter();
+    } else {
+      _go(_index + 1);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final reduced = MediaQuery.disableAnimationsOf(context);
     return Scaffold(
-      backgroundColor: colors.canvas,
+      backgroundColor: scheme.surface,
       body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 980),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      const LogoMark(size: 30),
-                      const SizedBox(width: 8),
-                      Text('SynTrace', style: context.appText.titleMedium),
-                      const Spacer(),
-                      TextButton(onPressed: _enter, child: const Text('Skip')),
-                    ],
-                  ),
-                  Expanded(
-                    child: PageView.builder(
-                      controller: _pages,
-                      itemCount: _stories.length,
-                      onPageChanged: (index) => setState(() => _index = index),
-                      itemBuilder: (context, index) {
-                        final story = _stories[index];
-                        return LayoutBuilder(
-                          builder: (context, constraints) {
-                            final wide = constraints.maxWidth >= 680;
-                            final art = _IntroArt(icon: story.$4);
-                            final copy = Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: wide
-                                  ? CrossAxisAlignment.start
-                                  : CrossAxisAlignment.center,
-                              children: [
-                                Text(
-                                  story.$1,
-                                  textAlign: wide
-                                      ? TextAlign.start
-                                      : TextAlign.center,
-                                  style: context.appText.labelSmall?.copyWith(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primary,
-                                    letterSpacing: 1,
+        child: LayoutBuilder(
+          builder: (context, viewport) {
+            final wide = viewport.maxWidth >= 860;
+            final short = viewport.maxHeight < 610;
+            final padding = wide ? 32.0 : 16.0;
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1280),
+                child: SingleChildScrollView(
+                  child: SizedBox(
+                    height: math.max(viewport.maxHeight, 560.0),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(padding, 8, padding, 10),
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              const LogoMark(size: 34),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'SynTrace',
+                                  style: theme.textTheme.titleLarge?.copyWith(
+                                    fontWeight: FontWeight.w800,
                                   ),
-                                ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  story.$2,
-                                  textAlign: wide
-                                      ? TextAlign.start
-                                      : TextAlign.center,
-                                  style: context.appText.headlineLarge
-                                      ?.copyWith(
-                                        fontSize: wide ? 38 : 28,
-                                        height: 1.15,
-                                      ),
-                                ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  story.$3,
-                                  textAlign: wide
-                                      ? TextAlign.start
-                                      : TextAlign.center,
-                                  style: context.appText.bodyMedium?.copyWith(
-                                    color: colors.textSecondary,
-                                  ),
-                                ),
-                              ],
-                            );
-                            return SingleChildScrollView(
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  minHeight: constraints.maxHeight,
-                                ),
-                                child: Center(
-                                  child: wide
-                                      ? Row(
-                                          children: [
-                                            Expanded(child: copy),
-                                            const SizedBox(width: 24),
-                                            Expanded(child: art),
-                                          ],
-                                        )
-                                      : Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            art,
-                                            const SizedBox(height: 20),
-                                            copy,
-                                          ],
-                                        ),
                                 ),
                               ),
-                            );
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      for (var i = 0; i < _stories.length; i++)
-                        Padding(
-                          padding: const EdgeInsets.all(3),
-                          child: Container(
-                            width: i == _index ? 20 : 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: i == _index
-                                  ? Theme.of(context).colorScheme.primary
-                                  : colors.borderStrong,
-                              borderRadius: BorderRadius.circular(8),
+                              TextButton(
+                                onPressed: _enter,
+                                child: const Text('Skip'),
+                              ),
+                            ],
+                          ),
+                          SizedBox(height: short ? 6 : 16),
+                          Expanded(
+                            child: PageView.builder(
+                              controller: _pages,
+                              itemCount: 3,
+                              onPageChanged: (i) => setState(() => _index = i),
+                              itemBuilder: (context, index) => LayoutBuilder(
+                                builder: (context, space) {
+                                  final story = _stories[index];
+                                  final art = IntroScene(
+                                    index: index,
+                                    active: index == _index,
+                                  );
+                                  final copy = TweenAnimationBuilder<double>(
+                                    key: ValueKey((
+                                      index,
+                                      index == _index,
+                                      reduced,
+                                    )),
+                                    tween: Tween(
+                                      begin: reduced || index != _index
+                                          ? 1.0
+                                          : 0.0,
+                                      end: 1.0,
+                                    ),
+                                    duration: reduced
+                                        ? Duration.zero
+                                        : const Duration(milliseconds: 650),
+                                    curve: Curves.easeOutCubic,
+                                    builder: (context, t, child) => Opacity(
+                                      opacity: t,
+                                      child: Transform.translate(
+                                        offset: Offset(0, 14 * (1 - t)),
+                                        child: child,
+                                      ),
+                                    ),
+                                    child: _StoryCopy(story: story, wide: wide),
+                                  );
+                                  if (wide) {
+                                    return SingleChildScrollView(
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          minHeight: space.maxHeight,
+                                        ),
+                                        child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.center,
+                                          children: [
+                                            Expanded(
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 20,
+                                                      vertical: 24,
+                                                    ),
+                                                child: copy,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 30),
+                                            Expanded(
+                                              flex: 1,
+                                              child: SizedBox(
+                                                height: math.min(
+                                                  560.0,
+                                                  math.max(
+                                                    300.0,
+                                                    space.maxHeight - 12,
+                                                  ),
+                                                ),
+                                                child: art,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                  final artHeight = math.min(
+                                    420.0,
+                                    math.max(200.0, space.maxHeight * .56),
+                                  );
+                                  return SingleChildScrollView(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Center(
+                                          child: ConstrainedBox(
+                                            constraints: const BoxConstraints(
+                                              maxWidth: 520,
+                                            ),
+                                            child: SizedBox(
+                                              width: double.infinity,
+                                              height: artHeight,
+                                              child: art,
+                                            ),
+                                          ),
+                                        ),
+                                        SizedBox(height: short ? 18 : 28),
+                                        copy,
+                                        const SizedBox(height: 12),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 420),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            colors: [AppColors.brandBlue, AppColors.brandMint],
-                          ),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: FilledButton(
-                          onPressed: _next,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: Colors.transparent,
-                            foregroundColor: AppColors.onBrandAccent,
-                            minimumSize: const Size(0, 48),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
+                          const SizedBox(height: 8),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 480),
+                            child: Column(
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    for (var i = 0; i < 3; i++)
+                                      Semantics(
+                                        button: true,
+                                        selected: i == _index,
+                                        label: 'Page ${i + 1} of 3',
+                                        child: InkWell(
+                                          onTap: () => _go(i),
+                                          borderRadius: BorderRadius.circular(
+                                            16,
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 5,
+                                              vertical: 12,
+                                            ),
+                                            child: AnimatedContainer(
+                                              duration: reduced
+                                                  ? Duration.zero
+                                                  : const Duration(
+                                                      milliseconds: 220,
+                                                    ),
+                                              width: i == _index ? 30 : 9,
+                                              height: 6,
+                                              decoration: BoxDecoration(
+                                                color: i == _index
+                                                    ? scheme.primary
+                                                    : scheme.outlineVariant,
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: FilledButton(
+                                    onPressed: _next,
+                                    style: FilledButton.styleFrom(
+                                      minimumSize: const Size(0, 54),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(18),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            _index == 2
+                                                ? 'Get started'
+                                                : 'Continue',
+                                            textAlign: TextAlign.center,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 12),
+                                        const Icon(
+                                          Icons.arrow_forward_rounded,
+                                          size: 19,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: _enter,
+                                  child: const Text('Sign in'),
+                                ),
+                              ],
                             ),
                           ),
-                          child: Text(
-                            _index == _stories.length - 1
-                                ? 'Enter SynTrace →'
-                                : 'Continue →',
-                          ),
-                        ),
+                        ],
                       ),
                     ),
                   ),
-                  TextButton(onPressed: _enter, child: const Text('Sign in')),
-                ],
+                ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );
   }
 }
 
-/// Static illustration avoids continuous canvas repaint on mobile.
-class _IntroArt extends StatelessWidget {
-  const _IntroArt({required this.icon});
-  final IconData icon;
+class _StoryCopy extends StatelessWidget {
+  const _StoryCopy({required this.story, required this.wide});
+  final (String, String, String, String, String) story;
+  final bool wide;
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 290),
-      child: AspectRatio(
-        aspectRatio: 1.65,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: colors.surface,
-            border: Border.all(color: colors.borderStrong),
-            borderRadius: BorderRadius.circular(20),
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          story.$1,
+          style: theme.textTheme.labelMedium?.copyWith(
+            letterSpacing: 2,
+            color: scheme.primary,
+            fontWeight: FontWeight.w800,
           ),
-          child: Stack(
-            alignment: Alignment.center,
+        ),
+        const SizedBox(height: 12),
+        Text.rich(
+          TextSpan(
+            text: '${story.$2}\n',
             children: [
-              Positioned.fill(
-                child: CustomPaint(
-                  painter: _ConnectionLines(color: colors.borderStrong),
-                ),
-              ),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: colors.surfaceElevated,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: AppColors.brandBlue),
-                ),
-                child: const Padding(
-                  padding: EdgeInsets.all(14),
-                  child: LogoMark(size: 48),
-                ),
-              ),
-              Positioned(left: 12, top: 12, child: _Node(icon: icon)),
-              const Positioned(
-                right: 12,
-                bottom: 12,
-                child: _Node(icon: Icons.code),
+              TextSpan(
+                text: story.$3,
+                style: TextStyle(color: scheme.primary),
               ),
             ],
           ),
+          style: theme.textTheme.headlineLarge?.copyWith(
+            fontSize: wide ? 45 : 32,
+            height: 1.10,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -1.2,
+            color: scheme.onSurface,
+          ),
         ),
-      ),
+        const SizedBox(height: 14),
+        Text(
+          story.$4,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            height: 1.5,
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 16),
+        Text(
+          story.$5,
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: scheme.onSurfaceVariant,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
     );
   }
-}
-
-class _Node extends StatelessWidget {
-  const _Node({required this.icon});
-  final IconData icon;
-  @override
-  Widget build(BuildContext context) => Container(
-    width: 38,
-    height: 38,
-    decoration: BoxDecoration(
-      color: context.appColors.surfaceElevated,
-      border: Border.all(color: context.appColors.borderStrong),
-      borderRadius: BorderRadius.circular(9),
-    ),
-    child: Icon(icon, color: Theme.of(context).colorScheme.primary, size: 18),
-  );
-}
-
-class _ConnectionLines extends CustomPainter {
-  const _ConnectionLines({required this.color});
-  final Color color;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1.5;
-    final center = size.center(Offset.zero);
-    canvas.drawLine(const Offset(31, 31), center, paint);
-    canvas.drawLine(center, Offset(size.width - 31, size.height - 31), paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _ConnectionLines oldDelegate) =>
-      color != oldDelegate.color;
 }

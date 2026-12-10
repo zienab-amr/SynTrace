@@ -469,7 +469,7 @@ def _number(value):
 
 
 def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=None, since_days=None, limit=10,
-             number=None, sha=None, repository=None, idle_days=None, from_date=None, to_date=None, author_id=None):
+             number=None, sha=None, repository=None, idle_days=None, from_date=None, to_date=None, author_id=None, own_login=None):
     """Pull requests and commits, newest first, in the asker's allowed SynTrace projects.
     -> {"pull_requests": [...], "commits": [...], "pr_total", "commit_total", "repos": [...]}"""
     projects = _projects(ctx)
@@ -495,6 +495,7 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
               "sha": (sha or "").strip().lower() or None, "repo": (repository or "").strip().lower() or None,
               "idle_before": _since(idle_days), "from": _day(from_date), "to": _day(to_date, end=True)}
     params["author_id"] = author_id
+    params["own_login"] = own_login.casefold() if own_login else None
     if (from_date and not params["from"]) or (to_date and not params["to"]):
         return empty                              # a date it can't read: nothing rather than everything
     params["bindings"] = _bindings(ctx)
@@ -520,6 +521,8 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
             return empty
         kind = "commit"
     common = ("n.tenant_id = $t AND n.syntrace_project_id IN $projects "
+              "AND r.tenant_id=$t AND r.binding_id=n.binding_id AND r.syntrace_project_id=n.syntrace_project_id "
+              "AND ($own_login IS NULL OR toLower(n.author_login)=$own_login) "
               "AND ($key IS NULL OR any(k IN $keys WHERE k IN n.jira_keys)) "
               "AND ($repo IS NULL OR toLower(coalesce(r.full_name, '')) CONTAINS $repo) "
               "AND n.binding_id IN $bindings ")
@@ -986,12 +989,15 @@ def unverified_urls(urls, ctx, run_query):
     if not requested:
         return []
 
-    if not _projects(ctx) or not _bindings(ctx):
+    if not _projects(ctx):
         return sorted(requested)
 
     verified = set()
 
     for label in ("Commit", "PullRequest", "CodeChunk", "CodeFile"):
+        bindings = _bindings(ctx, "code" if label in ("CodeChunk", "CodeFile") else "activity")
+        if not bindings:
+            continue
         rows = run_query(
             f"MATCH (n:{label}) WHERE n.tenant_id = $t "
             "AND n.syntrace_project_id IN $projects "
@@ -1001,7 +1007,7 @@ def unverified_urls(urls, ctx, run_query):
             "RETURN DISTINCT n.url AS url",
             t=ctx.tenant_id,
             projects=_projects(ctx),
-            bindings=_bindings(ctx),
+            bindings=bindings,
             urls=sorted(requested),
         )
         verified.update(row["url"] for row in rows)

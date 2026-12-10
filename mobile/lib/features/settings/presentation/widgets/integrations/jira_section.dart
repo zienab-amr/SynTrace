@@ -56,9 +56,58 @@ class JiraSection extends StatelessWidget {
                 integration.status == IntegrationStatus.connected &&
                 !integration.isFromCache)
               _JiraSyncDetails(snapshot: cubit.companySyncSnapshot),
+            if (!cubit.usesCompanyConnection &&
+                integration.status == IntegrationStatus.connected &&
+                !integration.isFromCache)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Card(
+                  elevation: 0,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.verified_user_outlined,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Personal Jira authorization',
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Existing Jira connections may require renewed '
+                          'authorization for future write operations.',
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'If reauthorization is required, disconnect '
+                          'and reconnect only your personal Jira account. '
+                          'Your company connection is separate.',
+                        ),
+                        const SizedBox(height: 8),
+                        TextButton.icon(
+                          onPressed: cubit.isBusy ? null : cubit.refresh,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Refresh connection status'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             if (!cubit.usesCompanyConnection && cubit.jiraIdentityAmbiguous)
               Text(
-                'Your Jira identity could not be verified. Contact your administrator.',
+                'Your Jira identity could not be verified. Contact your organization manager.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             if (cubit.usesCompanyConnection ||

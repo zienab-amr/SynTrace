@@ -18,10 +18,11 @@ public sealed class PermissionRefreshMiddleware(RequestDelegate next)
             {
                 var http = (HttpContext)state;
                 var status = http.Response.StatusCode;
+                http.Response.Headers[SynTrace.Api.Errors.ApiProblems.TraceHeader] = http.TraceIdentifier;
                 var snapshot = http.Request.Path.StartsWithSegments(
                     "/api/permissions/me", StringComparison.OrdinalIgnoreCase);
 
-                if (snapshot || status is StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden)
+                if (snapshot || status >= 400)
                 {
                     http.Response.Headers.CacheControl = "no-store";
                     http.Response.Headers.Pragma = "no-cache";

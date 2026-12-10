@@ -24,6 +24,8 @@ class WorkspaceGraphScreen extends StatelessWidget {
         final scope = CacheScope.fromCurrentUser();
         if (access == null ||
             scope == null ||
+            !access.allows('Projects.Read') ||
+            !access.allows('KnowledgeGraph.Read') ||
             !access.belongsTo(
               companyId: scope.tenantId,
               employeeId: scope.userId,
@@ -65,6 +67,7 @@ class _GraphBodyState extends State<_GraphBody> {
   WorkspaceRecordKind? _kind;
   String? _selected;
   String _query = '';
+  String? _root;
   Size? _viewport;
   bool _needsFit = true;
   @override
@@ -73,11 +76,12 @@ class _GraphBodyState extends State<_GraphBody> {
     _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({String? root}) async {
     _token?.cancel();
     final token = CancelToken();
     _token = token;
     setState(() {
+      _root = root;
       _loading = true;
       _error = false;
       _data = null;
@@ -90,10 +94,13 @@ class _GraphBodyState extends State<_GraphBody> {
         widget.access,
         guard,
         token,
+        search: _query,
+        nodeId: root,
       );
       if (!mounted || token.isCancelled || !guard.isValid) return;
       setState(() {
         _data = data;
+        _selected = root;
         _loading = false;
         _needsFit = true;
       });
@@ -156,7 +163,7 @@ class _GraphBodyState extends State<_GraphBody> {
   }
 
   String _label(WorkspaceRecordKind kind) => switch (kind) {
-    WorkspaceRecordKind.client => 'Clients',
+    WorkspaceRecordKind.client => 'GitHub',
     WorkspaceRecordKind.project => 'Work',
     WorkspaceRecordKind.knowledge => 'Knowledge',
   };
@@ -171,11 +178,7 @@ class _GraphBodyState extends State<_GraphBody> {
     final records = data?.records ?? const <WorkspaceGraphRecord>[];
     final byId = {for (final r in records) r.id: r};
     final visible = records
-        .where(
-          (r) =>
-              (_kind == null || r.kind == _kind) &&
-              '${r.title} ${r.subtitle}'.toLowerCase().contains(_query),
-        )
+        .where((r) => _kind == null || r.kind == _kind)
         .toList();
     final ids = visible.map((r) => r.id).toSet();
     final links = (data?.links ?? const <WorkspaceGraphLink>[])
@@ -184,11 +187,11 @@ class _GraphBodyState extends State<_GraphBody> {
     final selected = ids.contains(_selected) ? byId[_selected] : null;
     return AppPageScaffold(
       title: 'Knowledge Graph',
-      subtitle: 'API-derived workspace relationships',
+      subtitle: 'AI knowledge graph',
       actions: [
         IconButton(
           tooltip: 'Reload graph',
-          onPressed: _loading ? null : _load,
+          onPressed: _loading ? null : () => _load(root: _root),
           icon: const Icon(Icons.refresh_rounded),
         ),
       ],
@@ -201,7 +204,7 @@ class _GraphBodyState extends State<_GraphBody> {
             Expanded(
               child: Center(
                 child: TextButton(
-                  onPressed: _load,
+                  onPressed: () => _load(root: _root),
                   child: const Text('Graph unavailable · Try again'),
                 ),
               ),
@@ -209,13 +212,15 @@ class _GraphBodyState extends State<_GraphBody> {
           else ...[
             TextField(
               controller: _search,
-              onChanged: (value) => setState(() {
-                _query = value.trim().toLowerCase();
-                _selected = null;
-              }),
+              maxLength: 200,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (value) {
+                _query = value.trim();
+                _load();
+              },
               decoration: const InputDecoration(
                 isDense: true,
-                hintText: 'Search projects, clients and sources',
+                hintText: 'Search graph · press Enter',
                 prefixIcon: Icon(Icons.search, size: 18),
                 contentPadding: EdgeInsets.symmetric(
                   vertical: 9,
@@ -223,6 +228,11 @@ class _GraphBodyState extends State<_GraphBody> {
                 ),
               ),
             ),
+            if (_root != null)
+              TextButton(
+                onPressed: () => _load(),
+                child: const Text('Back to graph'),
+              ),
             const SizedBox(height: 4),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -252,7 +262,7 @@ class _GraphBodyState extends State<_GraphBody> {
               ),
             ),
             Text(
-              '${visible.length} of ${records.length} records · ${links.length} visible links${data.limited ? ' · Limited snapshot' : ''}',
+              '${visible.length} of ${records.length} records · ${links.length} visible links${data.limited ? ' · Limited snapshot' : ''}${data.partial ? ' · Partial data' : ''}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 6),
@@ -293,7 +303,7 @@ class _GraphBodyState extends State<_GraphBody> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Projects / Clients / Knowledge APIs · Not a direct Neo4j query',
+              'Authorized AI graph · Only returned relationships are shown',
               style: Theme.of(context).textTheme.labelSmall,
             ),
           ],
@@ -330,7 +340,7 @@ class _GraphBodyState extends State<_GraphBody> {
                 if (mounted && _viewport == size) _fit(size);
               });
             }
-            if (records.isEmpty)
+            if (records.isEmpty) {
               return const Center(
                 child: Padding(
                   padding: EdgeInsets.all(12),
@@ -340,6 +350,7 @@ class _GraphBodyState extends State<_GraphBody> {
                   ),
                 ),
               );
+            }
             return Stack(
               children: [
                 Positioned.fill(
@@ -453,7 +464,7 @@ class _GraphBodyState extends State<_GraphBody> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Text(
-                  _label(record.kind),
+                  record.nodeType?.replaceAll('_', ' ') ?? _label(record.kind),
                   textScaler: scale,
                   style: TextStyle(
                     color: tone,
@@ -510,6 +521,17 @@ class _GraphBodyState extends State<_GraphBody> {
               selected.subtitle,
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            if (selected.connections != null)
+              Text('${selected.connections} connections in returned graph'),
+            TextButton(
+              onPressed: () {
+                _search.clear();
+                _query = '';
+                _kind = null;
+                _load(root: selected.id);
+              },
+              child: const Text('Explore neighbors'),
+            ),
             const SizedBox(height: 6),
             for (final link in links.where(
               (l) => l.from == selected.id || l.to == selected.id,
@@ -523,9 +545,7 @@ class _GraphBodyState extends State<_GraphBody> {
                   subtitle: Text(link.label),
                   trailing: const Icon(Icons.chevron_right, size: 16),
                   onTap: () {
-                    _search.clear();
                     setState(() {
-                      _query = '';
                       _kind = null;
                     });
                     _select(other, focus: true);

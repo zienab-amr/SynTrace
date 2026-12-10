@@ -15,12 +15,14 @@ class RoleDelegationPolicy {
     RolePermissionSnapshot role,
     bool Function(String) allows,
   ) {
-    if (!permission.assignable || !allows('Roles.ManagePermissions'))
+    if (!permission.assignable || !allows('Roles.ManagePermissions')) {
       return false;
+    }
     if (role.roleName?.trim().toLowerCase() == 'admin' &&
         recoveryKeys.contains(permission.key) &&
-        role.permissions.contains(permission.key))
+        role.permissions.contains(permission.key)) {
       return false;
+    }
     return allows('Roles.DelegateAll') || allows(permission.key);
   }
 

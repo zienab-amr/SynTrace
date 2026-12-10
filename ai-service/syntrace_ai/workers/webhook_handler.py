@@ -11,6 +11,7 @@ webhook_handler.py
   process_webhook_event(...) بترجّع status string (زي قبل) وبترفع EventProcessingError لو فشل؛
   handle_event(...) بترجّع EventResult فيه outcome/retryable بدون exceptions.
 """
+from syntrace_ai import lifecycle
 import glob
 import json
 import os
@@ -335,7 +336,7 @@ def _resolve_ambiguity(env, ctx, reader, session_factory, retry_kw):
 
     def apply():
         with session_factory() as session:
-            return session.execute_write(
+            return lifecycle.execute_write(session,
                 lambda tx: ingest.upsert_issue_detailed(
                     tx, fetched.issue, env.tenant_id, payload_mode="full",
                     site_id=env.site_id, authoritative=True))
@@ -391,8 +392,8 @@ def handle_event(payload, tenant_id=ingest.DEFAULT_TENANT, *, site_id=None, deli
         ctx["field_meta"], ctx["browse_base"] = field_meta, browse_base
         with session_factory() as session:
             if env.format == "internal_deletion":
-                return session.execute_write(handler, env, ctx)
-            return session.execute_write(handler, payload, env.action, tenant_id, ctx)
+                return lifecycle.execute_write(session, handler, env, ctx)
+            return lifecycle.execute_write(session, handler, payload, env.action, tenant_id, ctx)
 
     try:
         status, attempts = rel.run_with_retry(attempt, **retry_kw)

@@ -53,7 +53,8 @@ builder.Services.AddApplicationDI();
 builder.Services.AddInfrastructureDI(builder.Configuration);
 builder.Services.AddKnowledgeSources();
 builder.Services.AddControllers();
-builder.Services.AddProblemDetails();
+builder.Services.AddProblemDetails(options =>
+    options.CustomizeProblemDetails = context => ApiProblems.Enrich(context.HttpContext, context.ProblemDetails));
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
 builder.Services.AddScoped<AssistantProjectAccess>();
 builder.Services.AddHttpClient(AssistantClient.HttpClientName)
@@ -61,16 +62,23 @@ builder.Services.AddHttpClient(AssistantClient.HttpClientName)
 builder.Services.AddHealthChecks()
     .AddCheck<SqlServerHealthCheck>("sql", tags: ["ready"], timeout: TimeSpan.FromSeconds(4))
     .AddCheck<RbacReadinessCheck>("rbac", tags: ["ready", "rbac"], timeout: TimeSpan.FromSeconds(8))
-    .AddCheck<RabbitMqHealthCheck>("rabbitmq", tags: ["ready"], timeout: TimeSpan.FromSeconds(4));
+    .AddCheck<RabbitMqHealthCheck>("rabbitmq", tags: ["ready"], timeout: TimeSpan.FromSeconds(4))
+    .AddCheck<PushConfigurationHealthCheck>("push-configuration", tags: ["push"], timeout: TimeSpan.FromSeconds(4));
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<NotificationSubscriptions>();
 builder.Services.AddHostedService<NotificationNotifier>();
 builder.Services.AddHostedService<SynTrace.Infrastructure.Services.Notifications.PushDeliveryWorker>();
 builder.Services.AddSingleton<ProjectStatusSubscriptions>();
+builder.Services.AddSingleton<MeetingRoomSubscriptions>();
+builder.Services.AddHostedService<MeetingRoomNotifier>();
 builder.Services.AddHostedService<ProjectStatusNotifier>();
 builder.Services.AddHostedService<PendingAssistantCleanupHostedService>();
 builder.Services.AddHostedService<AssistantBackgroundNotifier>();
 builder.Services.AddHostedService<CompaniesSnapshotHostedService>();
+builder.Services.AddHostedService<SynTrace.Api.Health.LiveRoomAnalysisHostedService>();
+builder.Services.AddHostedService<SynTrace.Api.Health.MeetingOperationRecoveryHostedService>();
+builder.Services.AddHostedService<SynTrace.Api.Health.LiveRoomFinalizationHostedService>();
+builder.Services.AddHostedService<SynTrace.Api.Health.LiveRoomMediaRecoveryHostedService>();
 builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
 builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
 builder.Services.AddScoped<SynTrace.Infrastructure.Services.Platform.PlatformOrganizationService>();
@@ -92,7 +100,7 @@ builder.Services.AddCors(options =>
         policy.AllowAnyOrigin()
               .AllowAnyMethod()
               .AllowAnyHeader()
-              .WithExposedHeaders(PermissionRefreshMiddleware.RefreshHeader);
+              .WithExposedHeaders(PermissionRefreshMiddleware.RefreshHeader, "Retry-After", ApiProblems.TraceHeader);
     });
     options.AddPolicy("ProjectStatusFrontend", policy =>
     {
@@ -120,6 +128,15 @@ builder.Services.AddOpenApi(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, ct) =>
+    {
+        var response = context.HttpContext.Response;
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+            response.Headers["Retry-After"] = Math.Max(1, (long)Math.Ceiling(retryAfter.TotalSeconds))
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (context.HttpContext.Request.Path.StartsWithSegments("/api") && !ct.IsCancellationRequested)
+            await ApiProblems.WriteAsync(context.HttpContext, 429, ct);
+    };
     options.AddPolicy("platform-login", context =>
         RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -128,6 +145,10 @@ builder.Services.AddRateLimiter(options =>
         RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
             _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) }));
+    options.AddPolicy("meeting-guest", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) }));
     options.AddPolicy("auth-sensitive", context =>
         RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -141,8 +162,17 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 
+// Record the actual TCP peer before forwarded headers can replace it.
+var edgeRequestMarker = new object();
 if (!string.IsNullOrWhiteSpace(trustedProxy))
 {
+    var edgeProxy = IPAddress.Parse(trustedProxy).MapToIPv6();
+    app.Use(async (context, next) =>
+    {
+        if (context.Connection.RemoteIpAddress?.MapToIPv6().Equals(edgeProxy) == true)
+            context.Items[edgeRequestMarker] = true;
+        await next(context);
+    });
     app.UseForwardedHeaders();
 }
 
@@ -150,9 +180,19 @@ if (!string.IsNullOrWhiteSpace(trustedProxy))
 // receive the same refresh and cache-control headers as middleware-generated responses.
 app.UseMiddleware<PermissionRefreshMiddleware>();
 app.UseExceptionHandler();
+// Fill only empty API error responses. Existing JSON contracts, redirects,
+// webhook acknowledgements, streaming responses and successful 204s stay intact.
+app.UseStatusCodePages(async status =>
+{
+    var http = status.HttpContext;
+    if (http.Request.Path.StartsWithSegments("/api") &&
+        !http.Request.Path.StartsWithSegments("/api/internal") &&
+        !http.RequestAborted.IsCancellationRequested)
+        await ApiProblems.WriteAsync(http, http.Response.StatusCode, http.RequestAborted);
+});
 
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
+if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Diagnostics:EnableLocalApiDocs"))
 {
     app.MapOpenApi();
     app.MapScalarApiReference();
@@ -161,6 +201,26 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 
 app.UseRouting();
+
+// Defense in depth: deny the configured public edge access to internal
+// routes even if a proxy rule is changed or routing normalizes the path.
+// Do not trust X-Forwarded-For, Host or any caller-supplied bypass header.
+app.Use(async (context, next) =>
+{
+    if (context.Items.ContainsKey(edgeRequestMarker))
+    {
+        var template = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText?.TrimStart('/');
+        if (context.Request.Path.StartsWithSegments("/api/internal", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(template, "api/internal", StringComparison.OrdinalIgnoreCase) ||
+            template?.StartsWith("api/internal/", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            context.Response.Headers.CacheControl = "no-store";
+            return;
+        }
+    }
+    await next(context);
+});
 
 app.UseCors("JiraOAuthTest");
 
@@ -177,5 +237,6 @@ app.MapHub<ProjectStatusHub>(ProjectStatusHub.Path, options => options.CloseOnAu
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") }).AllowAnonymous();
 app.MapHealthChecks("/health/rbac", new HealthCheckOptions { Predicate = check => check.Tags.Contains("rbac") }).AllowAnonymous();
+app.MapHealthChecks("/health/push", new HealthCheckOptions { Predicate = check => check.Tags.Contains("push") }).AllowAnonymous();
 
 app.Run();

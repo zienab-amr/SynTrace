@@ -33,5 +33,6 @@ class PermissionState {
       : null;
 
   bool allows(String key) => snapshot?.allows(key) ?? false;
-  bool get isCompanyAdmin => snapshot?.isCompanyAdmin ?? false;
+  bool get isCompanyManager => snapshot?.isCompanyManager ?? false;
+  bool get isCompanyAdmin => isCompanyManager;
 }

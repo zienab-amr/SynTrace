@@ -262,7 +262,7 @@ class _RolesScreenState extends State<RolesScreen> {
         itemBuilder: (context, index) {
           final theme = Theme.of(context);
           final colors = theme.colorScheme;
-          if (index == 0)
+          if (index == 0) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -285,6 +285,7 @@ class _RolesScreenState extends State<RolesScreen> {
                 ),
               ],
             );
+          }
           final role = state.roles[index - 1];
           final reserved = _reserved(role);
           final canEdit = cubit.canEditPermissions;

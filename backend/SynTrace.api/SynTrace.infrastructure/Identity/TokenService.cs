@@ -18,7 +18,7 @@ namespace SynTrace.Infrastructure.Identity;
 
 public sealed class TokenService(IConfiguration config, SynTraceDbContext db) : ITokenService
 {
-    public async Task<TokenResultDTO> GenerateAccessToken(Employee employee)
+    private async Task<TokenResultDTO> GenerateAccessToken(Employee employee, RefreshToken session)
     {
         if (string.IsNullOrEmpty(employee.SecurityStamp) ||
             !await db.Companies.AnyAsync(c => c.CompanyId == employee.CompanyId && c.SuspendedAtUtc == null))
@@ -31,13 +31,15 @@ public sealed class TokenService(IConfiguration config, SynTraceDbContext db) : 
         {
             new(ClaimTypes.NameIdentifier, employee.Id),
             new("CompanyId", employee.CompanyId),
+            new(JwtSessionValidator.SessionIdClaim, session.Id),
             new(JwtSessionValidator.VersionClaim, JwtSessionValidator.Version(employee.SecurityStamp))
         };
         claims.AddRange(roleNames.Select(role => new Claim(ClaimTypes.Role, role)));
 
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(
             config["jwt:key"] ?? throw new InvalidOperationException("JWT signing is not configured.")));
-        var expires = DateTime.UtcNow.AddDays(Convert.ToDouble(config["jwt:DurationInDays"], CultureInfo.InvariantCulture));
+        var configuredExpiry = DateTime.UtcNow.AddDays(Convert.ToDouble(config["jwt:DurationInDays"], CultureInfo.InvariantCulture));
+        var expires = configuredExpiry < session.ExpiredDate ? configuredExpiry : session.ExpiredDate;
         var jwt = new JwtSecurityToken(
             config["jwt:issuer"], config["jwt:audience"], claims, expires: expires,
             signingCredentials: new SigningCredentials(key, SecurityAlgorithms.HmacSha256));
@@ -96,20 +98,26 @@ public sealed class TokenService(IConfiguration config, SynTraceDbContext db) : 
 
     public async Task LogoutAsync(string refreshToken)
     {
+
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         var token = await FindRefreshTokenAsync(refreshToken);
         if (token is null)
             return;
 
         var now = DateTime.UtcNow;
-        await db.RefreshTokens.Where(x => x.Id == token.Id && x.RevokedOn == null)
+        await db.RefreshTokens.Where(x => x.Id == token.Id && x.EmployeeId == token.EmployeeId && x.RevokedOn == null)
             .ExecuteUpdateAsync(update => update.SetProperty(x => x.RevokedOn, now).SetProperty(x => x.UpdatedOn, now));
+        await db.Set<PushDevice>().Where(d => d.RefreshTokenId == token.Id && d.EmployeeId == token.EmployeeId)
+            .ExecuteUpdateAsync(update => update.SetProperty(d => d.Enabled, false)
+                .SetProperty(d => d.ProtectedToken, string.Empty));
+        await transaction.CommitAsync();
     }
 
     private async Task<TokenResultDTO> IssueAsync(Employee employee, string? previousSessionId = null)
     {
-        var access = await GenerateAccessToken(employee);
         var refresh = await GenerateRefreshToken();
         refresh.EmployeeId = employee.Id;
+        var access = await GenerateAccessToken(employee, refresh);
         var clientToken = refresh.Token;
         refresh.Token = Digest(clientToken);
         await db.RefreshTokens.AddAsync(refresh);
@@ -136,7 +144,9 @@ public sealed class TokenService(IConfiguration config, SynTraceDbContext db) : 
         var matches = await db.RefreshTokens.AsNoTracking()
             .Where(x => x.Token == hash || x.Token == candidate).Take(2).ToListAsync();
         // Existing sessions can rotate their old stored tokens into digests.
-        return matches.FirstOrDefault(x => x.Token == hash || x.Token == candidate);
+        var exact = matches.Where(x => string.Equals(x.Token, hash, StringComparison.Ordinal) ||
+            string.Equals(x.Token, candidate, StringComparison.Ordinal)).ToArray();
+        return exact.Length == 1 ? exact[0] : null;
     }
 
     private static string Digest(string candidate) =>

@@ -76,8 +76,16 @@ def chat_result(question, arabic, thanks=False):
                   "meeting information. Do not invent workspace facts or claim to have taken actions. "
                   "Avoid a canned introduction or ending every reply with an offer of help.\nMessage:\n" + question)
         prompt += "\nAnswer in Egyptian Arabic." if arabic else "\nMatch the language of the message. For English input answer entirely in English."
-        answer = (ag._complete(prompt) or "").rsplit("</think>", 1)[-1].strip()
-    if asks_about_assistant(question) and not re.search(r"Jira|GitHub|تذكر|تذاكر|ticket|meeting notes|قرارات الاجتماع", answer, re.I):
+        from syntrace_ai.assistant import streaming
+        if streaming.sink.get() is not None:
+            def validate(part):
+                if KEY_RE.search(part.upper()) or "<think>" in part or len(part) > MAX_ANSWER_CHARS:
+                    raise ValueError("unexpected workspace reference")
+            answer = streaming.generate([{"role": "user", "content": prompt}], validate)
+        else:
+            answer = (ag._complete(prompt) or "").rsplit("</think>", 1)[-1].strip()
+    from syntrace_ai.assistant.streaming import sink
+    if not sink.get() and asks_about_assistant(question) and not re.search(r"Jira|GitHub|تذكر|تذاكر|ticket|meeting notes|قرارات الاجتماع", answer, re.I):
         answer = ("أقدر أشرح التذاكر وأربطها بالكود، أو أساعدك تراجعي اللي اتفقتوا عليه في اجتماع."
                   if arabic else "I can help you explore tickets, trace related code changes, or review meeting decisions.")
     if not answer:
@@ -129,7 +137,15 @@ def write_from_message(question):
               "preserve ticket keys, dates and durations exactly, and leave unknown names as placeholders. "
               "Do not invent causes, owners, commitments or claim to have sent anything. For requested "
               "acceptance criteria, propose up to six short, testable criteria unless the user requests more. Message:\n" + question)
-    text = (ag._complete(prompt) or "").rsplit("</think>", 1)[-1].strip()
+    from syntrace_ai.assistant import streaming
+    if streaming.sink.get() is not None:
+        allowed = set(KEY_RE.findall(question.upper()))
+        def validate(part):
+            if not set(KEY_RE.findall(part.upper())) <= allowed or "<think>" in part:
+                raise ValueError("unverified draft text")
+        text = streaming.generate([{"role": "user", "content": prompt}], validate)
+    else:
+        text = (ag._complete(prompt) or "").rsplit("</think>", 1)[-1].strip()
     keys = set(KEY_RE.findall(question.upper()))
     if not text or set(KEY_RE.findall(text.upper())) != keys:
         return None
@@ -182,6 +198,17 @@ def concept_definition(question):
         "story points": "Story points express how much effort, complexity and uncertainty a team expects relative to other work.",
         "acceptance criteria": "Acceptance criteria describe what must be true for a piece of work to count as complete.",
     }[match.group(1)]
+
+
+def meeting_project_clarification(question, ctx):
+    """Clarify an unqualified implementation question across multiple meeting scopes."""
+    if not ctx.can_read_meetings or len(set(ctx.meeting_projects or ())) < 2:
+        return None
+    from syntrace_ai.assistant.cross_source import meeting_intent, project_prompt
+    matches, project = meeting_intent(question)
+    if matches and project is None:
+        return project_prompt(question)
+    return None
 
 
 def personal_ticket_scope(question, ctx):

@@ -72,7 +72,9 @@ public static class AssistantHistoryAuthorization
             Version = 1,
             access.Scope,
             access.JiraAccountId,
-            access.KnowledgePublicationRevision
+            access.KnowledgePublicationRevision,
+            access.OrganizationLifecycleRevision,
+            access.TraceabilityRevision
         })));
     }
 

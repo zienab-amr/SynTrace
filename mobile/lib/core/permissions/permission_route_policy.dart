@@ -8,16 +8,8 @@ class PermissionRoutePolicy {
   PermissionRoutePolicy._();
 
   static List<String> requiredAny(String path) {
-    if (path == AppRoutes.graph)
-      return const [
-        'Projects.Read',
-        'Meetings.ReadPending',
-        'Meetings.ReadApproved',
-        'Documentation.ReadPending',
-        'Documentation.ReadApproved',
-        'Requirements.ReadPending',
-        'Requirements.ReadApproved',
-      ];
+    if (path == AppRoutes.graph) return const ['KnowledgeGraph.Read'];
+    if (path == AppRoutes.notifications) return const ['Notifications.Read'];
     if (path == AppRoutes.audit) return const ['Audit.Read'];
     if (path == AppRoutes.createProject) return const ['Projects.Create'];
     if (path == '/projects/clients') return const ['Clients.Read'];
@@ -49,6 +41,9 @@ class PermissionRoutePolicy {
   }
 
   static bool canOpen(String path, bool Function(String) allows) {
+    if (path == AppRoutes.graph) {
+      return allows('Projects.Read') && allows('KnowledgeGraph.Read');
+    }
     if (path == AppRoutes.knowledgeLibrary) {
       return allows('Clients.Read') &&
           (allows('Documentation.ReadPending') ||
@@ -61,6 +56,11 @@ class PermissionRoutePolicy {
     }
     if (path == AppRoutes.createProject) {
       return ProjectPermissionPolicy.canCreateProject(allows);
+    }
+    if (path == AppRoutes.tasks) {
+      return allows('Projects.Read') &&
+          allows('Jira.Read') &&
+          (allows('Tasks.Read') || allows('Tasks.ReadOwn'));
     }
     final required = requiredAny(path);
     return required.isEmpty || required.any(allows);

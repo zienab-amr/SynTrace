@@ -8,6 +8,7 @@ The backend declares the exchange and syntrace.ai.github; this declares the same
 adds syntrace.ai.github.retry and syntrace.ai.github.dead-letter.
 """
 import json
+from syntrace_ai import lifecycle
 import logging
 import os
 from dataclasses import dataclass, field
@@ -64,7 +65,10 @@ class GitHubProcessor:
         except (ValueError, github_graph.BadEvent) as exc:
             return Decision("dead", f"invalid GitHub event: {exc}")
         try:
-            outcome, _attempts = rel.run_with_retry(self._apply(event), max_attempts=3, transient=rel.is_transient)
+            with lifecycle.operation(event["companyId"], event.get("lifecycleRevision")):
+                outcome, _attempts = rel.run_with_retry(self._apply(event), max_attempts=3, transient=rel.is_transient)
+        except lifecycle.Unavailable:
+            return Decision("retry", "organization lifecycle unavailable")
         except github_graph.BadEvent as exc:
             return Decision("dead", str(exc))
         except Exception as exc:
@@ -83,9 +87,11 @@ class GitHubProcessor:
                     github_graph.ensure_binding_schema(session)
                     self._binding_schema_ready = True
 
-                return session.execute_write(
-                    lambda tx: github_graph.apply_event(tx, event)
-                )
+                def apply(tx):
+                    result = github_graph.apply_event(tx, event)
+                    lifecycle.checkpoint()
+                    return result
+                return session.execute_write(apply)
         return work
 
 

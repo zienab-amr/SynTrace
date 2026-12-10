@@ -101,7 +101,7 @@ class _DashboardSupplementaryPanelsState
                 KnowledgePermissionPolicy.canReadSource(
                   row,
                   access.allows,
-                  isCompanyAdmin: access.isCompanyAdmin,
+                  isCompanyAdmin: access.isCompanyManager,
                 ),
           )
           .toList(growable: false);

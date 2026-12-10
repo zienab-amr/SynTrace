@@ -1,0 +1,393 @@
+import 'meeting_finalization_screen.dart';
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/services/current_user_service.dart';
+
+import '../../data/models/live_meeting_room.dart';
+import '../../data/models/live_meeting_capabilities.dart';
+import '../../data/repositories/live_meeting_repository.dart';
+import 'live_meeting_call_screen.dart';
+
+class MeetingLobbyScreen extends StatefulWidget {
+  const MeetingLobbyScreen({
+    super.key,
+    required this.meetingId,
+    required this.projectId,
+  });
+
+  final String meetingId;
+  final String projectId;
+
+  @override
+  State<MeetingLobbyScreen> createState() => _MeetingLobbyScreenState();
+}
+
+class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
+  late final LiveMeetingRepository _repository;
+
+  StreamSubscription<dynamic>? _permissionSubscription;
+
+  LiveMeetingRoom? _room;
+  LiveMeetingCapabilities? _capabilities;
+
+  bool? _consent;
+  bool _busy = false;
+  bool _revoked = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _repository = LiveMeetingRepository();
+
+    CurrentUserService.instance.userNotifier.addListener(_checkAccess);
+
+    _permissionSubscription = PermissionRuntime.instance.cubit.stream.listen(
+      (_) => _checkAccess(),
+    );
+
+    _refresh();
+  }
+
+  void _checkAccess() {
+    if (!mounted || _revoked) return;
+
+    if (!_repository.isCurrent) {
+      _repository.dispose();
+
+      setState(() {
+        _revoked = true;
+        _room = null;
+        _capabilities = null;
+        _error = 'Meeting access changed. Reopen this screen.';
+      });
+    }
+  }
+
+  Future<void> _readState() async {
+    final room = await _repository.get(widget.meetingId);
+
+    if (room.projectId != widget.projectId) {
+      throw const FormatException('Meeting project mismatch.');
+    }
+
+    final capabilities = await _repository.capabilities(widget.meetingId);
+
+    if (capabilities.isHost != room.isHost) {
+      throw const FormatException('Meeting authority changed.');
+    }
+
+    if (!mounted || !_repository.isCurrent) return;
+
+    setState(() {
+      _room = room;
+      _capabilities = capabilities;
+    });
+  }
+
+  Future<void> _refresh() async {
+    if (_busy || _revoked) return;
+
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+
+    try {
+      await _readState();
+    } catch (error) {
+      _showError(error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _showError(Object error) {
+    if (!mounted) return;
+
+    setState(() {
+      _error = error is LiveMeetingException
+          ? error.message
+          : 'Meeting state could not be confirmed.';
+    });
+  }
+
+  Future<void> _enter() async {
+    if (_busy || _revoked || _consent == null || !_repository.isCurrent) {
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+
+    try {
+      await _readState();
+
+      if (!mounted || !_repository.isCurrent) return;
+
+      final room = _room;
+
+      if (room == null) return;
+
+      if (room.canStart && _capabilities?.isHost == true) {
+        await _repository.start(room.id);
+        await _readState();
+      }
+
+      if (!mounted || !_repository.isCurrent) return;
+
+      if (_room?.isActive != true || _capabilities?.canJoin != true) {
+        throw const LiveMeetingException(
+          'The meeting is not available for joining.',
+        );
+      }
+
+      final credentials = await _repository.join(
+        room.id,
+        transcriptionConsent: _consent,
+      );
+
+      if (!mounted || !_repository.isCurrent) return;
+
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) =>
+              LiveMeetingCallScreen(credentials: credentials, meeting: _room!),
+        ),
+      );
+
+      if (mounted && _repository.isCurrent) {
+        await _readState();
+      }
+    } catch (error) {
+      _showError(error);
+
+      if (_repository.isCurrent) {
+        try {
+          await _readState();
+        } catch (_) {
+          // Keep the original action failure visible.
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _cancel() async {
+    if (_busy ||
+        _revoked ||
+        _room?.canCancel != true ||
+        _capabilities?.isHost != true) {
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Cancel meeting?'),
+        content: const Text('Participants will no longer be able to join.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep meeting'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Cancel meeting'),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted || confirmed != true || !_repository.isCurrent) {
+      return;
+    }
+
+    setState(() => _busy = true);
+
+    try {
+      await _repository.cancel(widget.meetingId);
+      await _readState();
+    } catch (error) {
+      _showError(error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    CurrentUserService.instance.userNotifier.removeListener(_checkAccess);
+
+    _permissionSubscription?.cancel();
+    _repository.dispose();
+
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final room = _room;
+    final capabilities = _capabilities;
+    final theme = Theme.of(context);
+
+    final canEnter =
+        !_busy &&
+        !_revoked &&
+        _consent != null &&
+        room != null &&
+        ((room.canStart && capabilities?.isHost == true) ||
+            (room.isActive && capabilities?.canJoin == true));
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Meeting lobby'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh meeting',
+            onPressed: _busy || _revoked ? null : _refresh,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(24),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surfaceContainer,
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                    child: Column(
+                      children: [
+                        Icon(
+                          Icons.video_camera_front_outlined,
+                          size: 72,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          room?.title ?? 'Preparing meeting',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.headlineSmall,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(room?.status.name ?? 'Loading'),
+                        const SizedBox(height: 16),
+                        const Wrap(
+                          spacing: 12,
+                          runSpacing: 8,
+                          children: [
+                            Chip(
+                              avatar: Icon(Icons.mic_off),
+                              label: Text('Microphone off'),
+                            ),
+                            Chip(
+                              avatar: Icon(Icons.videocam_off),
+                              label: Text('Camera off'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  if (!_revoked && room != null) ...[
+                    Text(
+                      'Transcription consent',
+                      style: theme.textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Allow your spoken audio to be converted '
+                      'to text and analyzed by Jarvis. You can '
+                      'join without granting consent.',
+                    ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('I agree'),
+                          selected: _consent == true,
+                          onSelected: _busy
+                              ? null
+                              : (_) => setState(() => _consent = true),
+                        ),
+                        ChoiceChip(
+                          label: const Text('Join without consent'),
+                          selected: _consent == false,
+                          onSelected: _busy
+                              ? null
+                              : (_) => setState(() => _consent = false),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 24),
+                    FilledButton.icon(
+                      onPressed: canEnter ? _enter : null,
+                      icon: const Icon(Icons.video_call),
+                      label: Text(
+                        room.canStart
+                            ? 'Start and join meeting'
+                            : 'Join meeting',
+                      ),
+                    ),
+                    if (room.canCancel && capabilities?.isHost == true)
+                      TextButton(
+                        onPressed: _busy ? null : _cancel,
+                        child: const Text('Cancel meeting'),
+                      ),
+                  ],
+                  if (!_revoked &&
+                      _repository.isCurrent &&
+                      room?.status == LiveMeetingStatus.ended)
+                    FilledButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => MeetingFinalizationScreen(
+                                  meetingId: widget.meetingId,
+                                ),
+                              ),
+                            ),
+                      icon: const Icon(Icons.fact_check_outlined),
+                      label: const Text('View meeting analysis'),
+                    ),
+                  if (_busy)
+                    const Padding(
+                      padding: EdgeInsets.all(12),
+                      child: LinearProgressIndicator(),
+                    ),
+                  if (_error != null)
+                    Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Text(
+                        _error!,
+                        style: TextStyle(color: theme.colorScheme.error),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

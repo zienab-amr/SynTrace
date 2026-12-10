@@ -340,7 +340,7 @@ public sealed class JiraBackfillService : IJiraBackfillService
             // Bounded JQL is required by the enhanced search endpoint.
             var jql = Uri.EscapeDataString($"project = \"{projectKey}\" ORDER BY created ASC");
             var selectedFields = string.Join(",", new[] { "summary", "status", "assignee", "project",
-                "updated", "comment", "description", "issuetype", "priority", "duedate" }.Concat(sprintFields));
+                "updated", "comment", "description", "issuetype", "priority", "duedate", "parent" }.Concat(sprintFields));
             var path = $"/rest/api/3/search/jql?jql={jql}&maxResults=100&fields={Uri.EscapeDataString(selectedFields)}";
             if (nextToken is not null) path += $"&nextPageToken={Uri.EscapeDataString(nextToken)}";
 

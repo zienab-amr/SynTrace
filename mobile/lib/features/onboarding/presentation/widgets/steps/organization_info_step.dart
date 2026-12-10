@@ -88,6 +88,20 @@ class OrganizationInfoStep extends StatelessWidget {
             ],
           ),
         ),
+        const SizedBox(height: 16),
+        TextFormField(
+          initialValue: industry,
+          maxLength: 120,
+          decoration: const InputDecoration(labelText: 'Industry (optional)'),
+          onChanged: onIndustryChanged,
+        ),
+        const SizedBox(height: 8),
+        TextFormField(
+          initialValue: teamSize,
+          maxLength: 32,
+          decoration: const InputDecoration(labelText: 'Team size (optional)'),
+          onChanged: onTeamSizeChanged,
+        ),
         const SizedBox(height: 8),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,

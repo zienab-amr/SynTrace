@@ -8,6 +8,8 @@ public sealed record AssistantAccessContext(
     public int HistoryCount { get; init; } = 3;
     // Company publication cursor also invalidates previously authorized knowledge answers.
     public long? KnowledgePublicationRevision { get; init; }
+    // Conservative fence for live SQL traceability answers and history.
+    public long? TraceabilityRevision { get; init; }
 }
 
 public interface IAssistantAccessContextProvider

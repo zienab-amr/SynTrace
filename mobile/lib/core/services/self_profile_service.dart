@@ -90,7 +90,7 @@ class SelfProfileService {
     });
     final tail = operation.then<void>(
       (_) {},
-      onError: (Object _, StackTrace __) {},
+      onError: (Object _, StackTrace _) {},
     );
     _queues[guard.generation] = tail;
     return operation.whenComplete(() {
