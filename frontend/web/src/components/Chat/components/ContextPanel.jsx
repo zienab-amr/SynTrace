@@ -44,10 +44,10 @@ export default function ContextPanel({ sources = [], activeSourceId, onSelectSou
         <section className="st-chat-record-detail" key={activeSource.id}>
           <div className="st-chat-context-section__title"><span>RECORD DETAILS</span><span>{activeSource.date}</span></div>
           <div className={`st-chat-record-detail__type st-chat-record-detail__type--${activeSource.tone}`}><ChatIcon name={iconFor(activeSource.type)} size={14}/>{activeSource.type}</div>
-          <h3>{activeSource.label}</h3>
-          <div className="st-chat-record-detail__meta"><span>{activeSource.record}</span><i/>{activeSource.project}</div>
-          <p>{activeSource.snippet}</p>
-          {activeSource.url && <a className="st-chat-source-open" href={activeSource.url} target="_blank" rel="noreferrer"><ChatIcon name="external" size={14}/> Open original source</a>}
+          <h3 dir="auto">{activeSource.label}</h3>
+          <div className="st-chat-record-detail__meta"><span dir="ltr">{activeSource.record}</span>{activeSource.lines && <><i/><span dir="ltr" className="st-chat-coderef">{activeSource.lines}</span></>}<i/>{activeSource.project}</div>
+          <p dir="auto">{activeSource.snippet}</p>
+          {activeSource.url && <a className="st-chat-source-open" href={activeSource.url} target="_blank" rel="noopener noreferrer"><ChatIcon name="external" size={14}/> Open original source</a>}
           <div className="st-chat-record-detail__provenance"><ChatIcon name="shield" size={14}/><span><small>SOURCE</small><strong>{activeSource.provenance}</strong></span></div>
         </section>
       )}

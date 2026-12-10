@@ -1,6 +1,4 @@
-import { API_BASE_URL } from '../config/api.js';
-import { request, refreshSession } from './apiClient.js';
-import { tokenStore } from './tokenStore.js';
+import { request, downloadBlob } from './apiClient.js';
 
 const BASE = '/api/meetings';
 const own = (value, key) => value != null && Object.prototype.hasOwnProperty.call(value, key);
@@ -268,38 +266,10 @@ export async function deleteLiveMeeting(sessionId) {
   return jsonRequest(livePath(sessionId), { method: 'DELETE', timeoutMs: 60000 });
 }
 
-export async function publishMeetingDraft(sourceId, draftId) {
-  if (!draftId) throw new Error('A Jira draft ID is required for publishing.');
-  return jsonRequest(`${idPath(sourceId)}/drafts/${encodeURIComponent(String(draftId))}/publish`, {
-    method: 'POST', timeoutMs: 120000,
-  });
-}
 
 export async function downloadAIMeetingPdf(sourceId) {
-  const path = `${idPath(sourceId)}/requirements.pdf`;
-  const send = async () => {
-    const token = tokenStore.get();
-    return fetch(`${API_BASE_URL}${path}`, {
-      headers: { Accept: 'application/pdf', 'ngrok-skip-browser-warning': 'true', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      credentials: 'omit', cache: 'no-store', redirect: 'error',
-    });
-  };
-  let response = await send();
-  if (response.status === 401) {
-    await refreshSession();
-    response = await send();
-  }
-  if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    let message = body || `PDF export failed (${response.status}).`;
-    try {
-      const parsed = JSON.parse(body);
-      message = parsed.detail || parsed.message || parsed.title || message;
-    } catch { /* A plain-text error is already useful. */ }
-    throw new Error(message);
-  }
-  const blob = await response.blob();
-  if (!blob.size) throw new Error('The PDF endpoint returned an empty file.');
+  // Authenticated, session-scoped download (refreshes the token once, drops the file if the session changed).
+  const blob = await downloadBlob(`${idPath(sourceId)}/requirements.pdf`, { accept: 'application/pdf' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;

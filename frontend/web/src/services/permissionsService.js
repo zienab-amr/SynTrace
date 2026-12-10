@@ -19,9 +19,12 @@ export async function getMyPermissions() {
   return {
     companyId: pick(data, 'companyId', 'CompanyId') ?? '',
     employeeId: pick(data, 'employeeId', 'EmployeeId') ?? '',
-    isCompanyAdmin: Boolean(pick(data, 'isCompanyAdmin', 'IsCompanyAdmin')),
+    // Informational only (display / "you are the organization manager" hints). Never used for access decisions.
+    isOrganizationManager: Boolean(pick(data, 'isCompanyAdmin', 'IsCompanyAdmin', 'isOrganizationManager', 'IsOrganizationManager')),
     roles: roles.map((role) => ({ id: String(pick(role, 'id', 'Id') ?? ''), name: pick(role, 'name', 'Name') ?? '' })),
     permissions: (pick(data, 'permissions', 'Permissions') || []).map(keyOf).filter(Boolean),
+    // Permissions this caller may delegate to a role (server-computed). Empty when the backend does not send it.
+    delegatable: (pick(data, 'delegatablePermissions', 'DelegatablePermissions', 'delegatable', 'Delegatable') || []).map(keyOf).filter(Boolean),
     revision: String(pick(data, 'revision', 'Revision') ?? ''),
   };
 }
@@ -37,11 +40,13 @@ export async function getPermissionCatalog() {
     if (!key) return;
     const name = moduleName || String(key).split('.')[0];
     if (!modules.has(name)) modules.set(name, []);
-    const assignable = pick(permission, 'assignable', 'Assignable');
+    // `delegatable` (current contract) supersedes the older `assignable`. When neither is sent the permission is
+    // treated as NOT delegatable: an unknown permission must never become grantable by default.
+    const delegatable = pick(permission, 'delegatable', 'Delegatable', 'assignable', 'Assignable');
     modules.get(name).push({
       key,
       label: (typeof permission === 'object' && pick(permission, 'label', 'Label', 'displayName', 'DisplayName', 'description', 'Description')) || key,
-      assignable: assignable === undefined ? true : Boolean(assignable),
+      assignable: delegatable === undefined ? false : Boolean(delegatable),
     });
   };
   list.forEach((entry) => {

@@ -3,7 +3,7 @@ import ChatIcon from './ChatIcons.jsx';
 
 const MAX_LENGTH = 2000;
 
-export default function ChatComposer({ onSend, disabled = false, scope = 'your workspace', sending = false, focusKey = 0, replyTargets = [], onRemoveReply, onClearReplies }) {
+export default function ChatComposer({ onSend, disabled = false, scope = 'your workspace', sending = false, generating = false, onStop, stopping = false, focusKey = 0, replyTargets = [], onRemoveReply, onClearReplies }) {
   const [value, setValue] = useState('');
   const textareaRef = useRef(null);
 
@@ -53,6 +53,7 @@ export default function ChatComposer({ onSend, disabled = false, scope = 'your w
           aria-label="Message Jarvis"
           maxLength={MAX_LENGTH}
           disabled={disabled}
+          dir="auto"
         />
         <div className="st-chat-composer__toolbar">
           <span className="st-chat-context-badge" title="Project access is determined by backend authorization">
@@ -60,6 +61,9 @@ export default function ChatComposer({ onSend, disabled = false, scope = 'your w
           </span>
           <span className="st-chat-composer__hint">Jarvis 5.1</span>
           {value.length >= 1200 && <span className={`st-chat-composer__count ${value.length >= MAX_LENGTH ? 'is-limit' : ''}`}>{value.length.toLocaleString()} / {MAX_LENGTH.toLocaleString()}</span>}
+          {generating && onStop && <button type="button" className="st-chat-stop" onClick={onStop} disabled={stopping} aria-label={stopping ? 'Stopping generation' : 'Stop generation'} title="Stop generation (cancels the request on the server)">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>
+          </button>}
           <button type="button" className={`st-chat-send ${sending ? 'is-sending' : ''}`} onClick={submit} disabled={!value.trim() || disabled} aria-label={sending ? 'Sending message' : 'Send message'} title={sending ? 'Sending message…' : 'Send message'}>
             {sending ? <span className="st-chat-send-spinner"/> : <ChatIcon name="arrowUp" size={18} strokeWidth={2.1}/>}
           </button>

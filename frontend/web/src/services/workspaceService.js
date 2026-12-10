@@ -98,7 +98,7 @@ export async function getWorkspaceSnapshot() {
     jiraStatus = { connected: false, syncStatus: 'NotConnected' };
     jiraState = 'Not connected';
   } else if (jiraResult.reason?.status === 403) {
-    jiraStatus = { connected: null, error: 'Jira connection status is restricted to company Admins.' };
+    jiraStatus = { connected: null, error: 'Jira connection status is restricted by your organization’s permissions.' };
     jiraState = 'Restricted';
   } else {
     jiraStatus = { connected: null, error: errorOf(jiraResult) || 'Jira status unavailable' };
@@ -115,7 +115,7 @@ export async function getWorkspaceSnapshot() {
     githubStatus = { connected: false, suspended: false };
     githubState = 'Not connected';
   } else if (githubResult.reason?.status === 403) {
-    githubStatus = { connected: null, error: 'GitHub connection status is restricted to company Admins.' };
+    githubStatus = { connected: null, error: 'GitHub connection status is restricted by your organization’s permissions.' };
     githubState = 'Restricted';
   } else {
     githubStatus = { connected: null, error: errorOf(githubResult) || 'GitHub status unavailable' };
@@ -312,3 +312,7 @@ export function renameRole(roleId, newRoleName) {
 export function deleteRole(roleId) {
   return request('/api/Role/delete-role', { method: 'DELETE', body: { roleId } });
 }
+
+// Jira Write needs the write OAuth scope. Re-authorizing re-runs the personal Jira connect flow asking for it
+// (query parameter `scope=write` is ASSUMED: confirm with the backend, see docs/API-INTEGRATION-CHECKLIST.md).
+export async function reauthorizeJiraWriteScope() { return unwrapPayload(await request(`${ENDPOINTS.jiraEmployeeConnect}&scope=write`)); }

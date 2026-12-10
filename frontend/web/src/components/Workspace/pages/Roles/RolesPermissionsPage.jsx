@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../../context/PermissionsContext.jsx';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRole, deleteRole, getCompanyRoles, renameRole } from '../../../../services/workspaceService.js';
 import { getPermissionCatalog, getRolePermissionDefaults, getRolePermissions, saveRolePermissions } from '../../../../services/permissionsService.js';
@@ -10,6 +11,9 @@ const errorText = (error, fallback) => error?.data?.detail || error?.data?.messa
 // and the optional GET /api/roles/{id}/permission-defaults suggestions. The server decides what is assignable; the UI only
 // disables what the catalog marks assignable = false.
 export default function RolesPermissionsPage({ canManage = false, canCreate = false, canUpdate = false, canDelete = false, onChanged, onRolesChanged, onAddEmployee }) {
+  const { canDelegate, delegatable } = usePermissions();
+  // When the backend reports the caller's delegatable set, a permission outside it can never be granted from here.
+  const notDelegableByMe = (key) => delegatable.size > 0 && !canDelegate(key);
   const [roles, setRoles] = useState({ loading: true, error: '', items: [] });
   const [catalog, setCatalog] = useState({ loading: true, error: '', modules: [] });
   const [selectedId, setSelectedId] = useState('');
@@ -203,7 +207,7 @@ export default function RolesPermissionsPage({ canManage = false, canCreate = fa
                 </header>
                 <ul>
                   {module.permissions.map((permission) => {
-                    const locked = !permission.assignable;
+                    const locked = !permission.assignable || notDelegableByMe(permission.key);
                     const checked = locked ? granted.has(permission.key.toLowerCase()) : selected.has(permission.key);
                     return <li key={permission.key}>
                       <label className={locked || !canManage ? 'is-disabled' : ''}>

@@ -1,57 +1,99 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './AuthContext.jsx';
 import { getMyPermissions } from '../services/permissionsService.js';
-import { COMPANY_ADMIN_ONLY, PK } from '../config/permissionKeys.js';
+import { sessionScope } from '../lib/sessionScope.js';
+import { isSilentError } from '../lib/errors.js';
+
+// Authorization model (contract: GET /api/permissions/me):
+//   * The UI decides what to show ONLY from the effective permission keys the backend returns.
+//   * Role names ("Admin", "Manager", ...) are display text and are never used for an access decision.
+//   * There is no client-side fallback and no administrator bypass. If the permissions cannot be verified the
+//     UI FAILS CLOSED: every `can()` is false until a verified snapshot is available.
+//   * The backend remains the authority: it still answers 401/403/404/409 for every request.
 
 const PermissionsContext = createContext(null);
 
-// Until the backend serves GET /api/permissions/me (older builds answer 404/405/501), keep the previous behaviour:
-// administrative keys follow the Admin role name and everything else is left to the API, which answers 403/404.
-const LEGACY_ADMIN_KEYS = new Set([
-  PK.Clients.Create, PK.Clients.Update, PK.Projects.Create, PK.Projects.Update, PK.Projects.ManageMembers,
-  PK.Employees.Create, PK.Employees.Update, PK.Employees.Delete, PK.Employees.AssignRoles,
-  PK.Roles.Read, PK.Roles.Create, PK.Roles.Update, PK.Roles.Delete, PK.Roles.ManagePermissions, PK.Audit.Read,
-  PK.Jira.ManageProjectMapping, PK.GitHub.ManageBindings,
-].map((key) => key.toLowerCase()));
+const EMPTY = Object.freeze({
+  status: 'idle', // idle | loading | ready | error
+  keys: new Set(),
+  delegatable: new Set(),
+  roles: [],
+  revision: '',
+  employeeId: '',
+  companyId: '',
+  isOrganizationManager: false, // informational only; never used to grant access
+  version: 0,
+  error: null,
+});
 
-const EMPTY = { status: 'idle', legacy: false, keys: new Set(), isCompanyAdmin: false, roles: [], revision: '', employeeId: '', version: 0 };
+const RETRY_DELAYS_MS = [2000, 5000, 15000, 30000];
 
 export function PermissionsProvider({ children }) {
-  const { status: authStatus, user } = useAuth();
+  const { status: authStatus } = useAuth();
   const [state, setState] = useState(EMPTY);
-  const lastRevision = useRef(null);
+  const lastSnapshot = useRef(null); // { revision, employeeId, companyId }
   const inflight = useRef(null);
   const lastStaleRefresh = useRef(0);
+  const retryTimer = useRef(null);
+  const retryCount = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const clearRetry = () => { if (retryTimer.current) { window.clearTimeout(retryTimer.current); retryTimer.current = null; } };
+
+  const refresh = useCallback(() => {
     if (inflight.current) return inflight.current;
+    const epoch = sessionScope.epoch();
+    setState((current) => (current.status === 'idle' ? { ...current, status: 'loading' } : current));
     inflight.current = (async () => {
       try {
         const me = await getMyPermissions();
-        const changed = lastRevision.current !== null && lastRevision.current !== me.revision;
-        lastRevision.current = me.revision;
+        if (!sessionScope.isCurrent(epoch)) return;
+        clearRetry();
+        retryCount.current = 0;
+
+        const previous = lastSnapshot.current;
+        const identityChanged = previous && (previous.employeeId !== me.employeeId || previous.companyId !== me.companyId);
+        const revisionChanged = previous && previous.revision !== me.revision;
+        lastSnapshot.current = { revision: me.revision, employeeId: me.employeeId, companyId: me.companyId };
+
+        if (identityChanged) sessionScope.reset('account-switched');
+        else if (revisionChanged) sessionScope.invalidate('permissions-changed'); // drops cached protected data
+
         setState((current) => ({
-          status: 'ready', legacy: false, keys: new Set(me.permissions.map((key) => key.toLowerCase())), isCompanyAdmin: me.isCompanyAdmin,
-          roles: me.roles, revision: me.revision, employeeId: me.employeeId, version: current.version + (changed ? 1 : 0),
+          status: 'ready',
+          keys: new Set(me.permissions.map((key) => key.toLowerCase())),
+          delegatable: new Set(me.delegatable.map((key) => key.toLowerCase())),
+          roles: me.roles, revision: me.revision, employeeId: me.employeeId, companyId: me.companyId,
+          isOrganizationManager: me.isOrganizationManager,
+          version: current.version + (revisionChanged || identityChanged ? 1 : 0),
+          error: null,
         }));
-        // Cached answers, histories and drafts must not outlive the permissions that produced them.
-        if (changed) window.dispatchEvent(new CustomEvent('st:permissions-changed', { detail: { revision: me.revision } }));
+        if (revisionChanged || identityChanged) window.dispatchEvent(new CustomEvent('st:permissions-changed', { detail: { revision: me.revision } }));
       } catch (error) {
-        if (error?.status === 401) return;
-        if ([404, 405, 501].includes(error?.status)) setState((current) => ({ ...current, status: 'ready', legacy: true }));
-        // Any other failure keeps the last known snapshot; the API still enforces every request.
-        else setState((current) => (current.status === 'idle' ? { ...current, status: 'error', legacy: true } : current));
+        if (isSilentError(error) || error?.status === 401) return; // 401 is handled by the auth layer
+        // FAIL CLOSED: an unverifiable permission set grants nothing. Keep retrying with backoff.
+        if (lastSnapshot.current) sessionScope.invalidate('permissions-unverifiable');
+        setState({ ...EMPTY, status: 'error', error: { status: error?.status ?? null } });
+        const delay = RETRY_DELAYS_MS[Math.min(retryCount.current, RETRY_DELAYS_MS.length - 1)];
+        retryCount.current += 1;
+        clearRetry();
+        retryTimer.current = window.setTimeout(() => { retryTimer.current = null; refresh(); }, delay);
       } finally { inflight.current = null; }
     })();
     return inflight.current;
   }, []);
 
   useEffect(() => {
-    if (authStatus === 'authenticated') refresh();
-    else { lastRevision.current = null; setState(EMPTY); }
+    if (authStatus === 'authenticated') { refresh(); return undefined; }
+    clearRetry();
+    lastSnapshot.current = null;
+    retryCount.current = 0;
+    setState(EMPTY);
+    return undefined;
   }, [authStatus, refresh]);
 
-  // apiClient raises this on any 403: the account may have lost a permission since the last snapshot.
+  useEffect(() => () => clearRetry(), []);
+
+  // Any 403 means the permissions may have moved since the last snapshot.
   useEffect(() => {
     const onStale = () => {
       const now = Date.now();
@@ -59,29 +101,31 @@ export function PermissionsProvider({ children }) {
       lastStaleRefresh.current = now;
       refresh();
     };
+    // SignalR / notification authorization events (role assigned, permission revoked, ...).
+    const onAuthorizationEvent = () => refresh();
     window.addEventListener('st:permissions-stale', onStale);
-    return () => window.removeEventListener('st:permissions-stale', onStale);
+    window.addEventListener('st:authorization-event', onAuthorizationEvent);
+    return () => {
+      window.removeEventListener('st:permissions-stale', onStale);
+      window.removeEventListener('st:authorization-event', onAuthorizationEvent);
+    };
   }, [refresh]);
 
   const value = useMemo(() => {
-    const legacyAdmin = (user?.roles || (user?.role ? [user.role] : [])).some((role) => String(role).toLowerCase() === 'admin');
-    const can = (key) => {
-      const normalized = String(key || '').toLowerCase();
-      if (!normalized) return false;
-      if (state.status === 'idle') return false;
-      if (state.legacy) return LEGACY_ADMIN_KEYS.has(normalized) ? legacyAdmin : true;
-      if (state.keys.has(normalized)) return true;
-      return COMPANY_ADMIN_ONLY.has(normalized) && state.isCompanyAdmin;
-    };
+    const ready = state.status === 'ready';
+    const can = (key) => ready && Boolean(key) && state.keys.has(String(key).toLowerCase());
     return {
       ...state,
-      loading: state.status === 'idle' || (state.status === 'loading'),
+      ready,
+      loading: state.status === 'idle' || state.status === 'loading',
+      failed: state.status === 'error',
       can,
-      canAll: (...keys) => keys.flat().every(can),
-      canAny: (...keys) => keys.flat().some(can),
+      canAll: (...keys) => ready && keys.flat().length > 0 && keys.flat().every(can),
+      canAny: (...keys) => ready && keys.flat().some(can),
+      canDelegate: (key) => ready && state.delegatable.has(String(key || '').toLowerCase()),
       refresh,
     };
-  }, [state, user, refresh]);
+  }, [state, refresh]);
 
   return <PermissionsContext.Provider value={value}>{children}</PermissionsContext.Provider>;
 }

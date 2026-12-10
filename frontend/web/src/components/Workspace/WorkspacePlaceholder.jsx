@@ -14,8 +14,15 @@ import './workspace-dashboard.css';
 import './pages/workspace-pages.css';
 import './workspace-motion.css';
 import WorkspaceIcon from './common/WorkspaceIcon.jsx';
-import buildGraphData from './pages/KnowledgeGraph/buildGraphData.js';
-import KnowledgeGraphPage from './pages/KnowledgeGraph/KnowledgeGraphPage.jsx';
+import KnowledgeGraphGatewayPage from './pages/KnowledgeGraph/KnowledgeGraphGatewayPage.jsx';
+import NotificationBell from '../../features/notifications/NotificationBell.jsx';
+import NotificationCenterPage from '../../features/notifications/NotificationCenterPage.jsx';
+import { vetAuthorizationUrl } from '../../lib/oauth.js';
+import { ForbiddenState } from '../common/StateViews.jsx';
+import TraceabilityPage from '../../features/traceability/TraceabilityPage.jsx';
+import JiraWritePage from '../../features/jirawrite/JiraWritePage.jsx';
+import TasksPage from '../../features/tasks/TasksPage.jsx';
+import useDashboardStatistics from '../../features/tasks/useDashboardStatistics.js';
 import DashboardPage from './pages/Dashboard/DashboardPage.jsx';
 import ProjectsPage from './pages/Projects/ProjectsPage.jsx';
 import EmployeeManageDialog from './EmployeeManageDialog.jsx';
@@ -59,14 +66,13 @@ const unwrapProject = (payload) => payload?.data ?? payload?.result ?? payload ?
 
 export default function WorkspacePlaceholder() {
   const { user, logout } = useAuth();
+  const dashboardStats = useDashboardStatistics();
+  const permissions0 = usePermissions();
+  const permissions = permissions0;
   const [activeView, setActiveView] = useState('overview');
   const [activeNav, setActiveNav] = useState('overview');
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [query, setQuery] = useState('');
-  const [graphQuery, setGraphQuery] = useState('');
-  const [graphCategory, setGraphCategory] = useState('All');
-  const [selectedNodeId, setSelectedNodeId] = useState('');
-  const [graphZoom, setGraphZoom] = useState(1);
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileMounted, setProfileMounted] = useState(false);
   const [profileClosing, setProfileClosing] = useState(false);
@@ -134,7 +140,6 @@ export default function WorkspacePlaceholder() {
   const resourceErrors = snapshot.resourceErrors || {};
   const projectById = useMemo(() => new Map(projects.map((project) => [projectIdOf(project), project])), [projects]);
   const clientById = useMemo(() => new Map(clients.map((client) => [clientIdOf(client), client])), [clients]);
-  const graph = useMemo(() => buildGraphData(projects, clients, knowledgeSources), [projects, clients, knowledgeSources]);
   const meetingNotes = useMemo(() => knowledgeSources.filter((source) => sourceKind(source).replace(/[_\s-]/g, '').toLowerCase() === 'meetingnotes'), [knowledgeSources]);
   const projectSourceCounts = useMemo(() => {
     const map = new Map();
@@ -147,15 +152,16 @@ export default function WorkspacePlaceholder() {
 
   const displayName = user?.name || user?.email?.split('@')[0] || 'Workspace member';
   const initials = initialsFor(user);
-  const roleNames = user?.roles || (user?.role ? [user.role] : []);
+  // Display only: access decisions never use role names.
+  const roleNames = permissions0.roles?.length ? permissions0.roles.map((role) => role.name) : (user?.roles || []);
   // Visibility follows effective permission keys (GET /api/permissions/me), never role names. The API still answers 403/404.
-  const permissions = usePermissions();
   const { can, canAny } = permissions;
   const meetingCaps = sourceCapabilities(can, 'MeetingNotes');
   const canReviewMeetingNotes = meetingCaps.canApprove;
   const canReadAnyKnowledge = ['Meetings', 'Documentation', 'Requirements'].some((module) => can(`${module}.ReadApproved`) || can(`${module}.ReadPending`));
   const canManageEmployees = canAny(PK.Employees.Update, PK.Employees.Delete, PK.Employees.AssignRoles);
-  const isAdmin = canAny(PK.Jira.ManageCompanyConnection, PK.GitHub.ManageCompanyConnection, PK.GitHub.ManageBindings, PK.Jira.ManageProjectMapping);
+  const orgIntegrationControls = { jiraCompany: can(PK.Jira.ManageCompanyConnection), githubCompany: can(PK.GitHub.ManageCompanyConnection), githubBindings: can(PK.GitHub.ManageBindings) };
+  const showOrgIntegrations = orgIntegrationControls.jiraCompany || orgIntegrationControls.githubCompany || orgIntegrationControls.githubBindings;
 
   // A permission change (or a refused request) can make the open page unavailable: fall back to the dashboard.
   useEffect(() => {
@@ -223,6 +229,19 @@ export default function WorkspacePlaceholder() {
     return () => { alive = false; window.clearInterval(timer); };
   }, [knowledgePageSources, knowledgeFilters]);
 
+  // Notification deep links: only allow-listed views the account can currently open.
+  const deepLinkTarget = useRef({ items: [], open: () => {}, toast: () => {} });
+  useEffect(() => { deepLinkTarget.current = { items: allNavItems, open: openNav, toast: setToast }; });
+  useEffect(() => {
+    const onOpenView = (event) => {
+      const { items, open, toast } = deepLinkTarget.current;
+      const target = items.find((item) => item.id === event.detail?.view);
+      if (target?.visible) open(target); else toast('You no longer have access to that item.');
+    };
+    window.addEventListener('st:open-view', onOpenView);
+    return () => window.removeEventListener('st:open-view', onOpenView);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -248,9 +267,6 @@ export default function WorkspacePlaceholder() {
     return () => observer.disconnect();
   }, [activeView, loading, projects.length, knowledgeSources.length]);
 
-  useEffect(() => {
-    if (graph.nodes.length && !graph.nodes.some((node) => node.id === selectedNodeId)) setSelectedNodeId(graph.nodes[0].id);
-  }, [graph, selectedNodeId]);
 
 
   const handleSignOut = async () => { try { await logout(); } catch { /* Local credentials are cleared even when the API cannot confirm revocation. */ } finally { navigate('/login', { replace: true }); } };
@@ -262,6 +278,10 @@ export default function WorkspacePlaceholder() {
     { id: 'knowledge', icon: 'book', label: 'Knowledge sources', group: 'WORKSPACE', visible: canReadAnyKnowledge },
     { id: 'meeting-notes', icon: 'calendar', label: 'Meeting notes', group: 'WORKSPACE', visible: can(PK.Meetings.ReadApproved) || can(PK.Meetings.ReadPending) },
     { id: 'graph', icon: 'graph', label: 'Knowledge Graph', group: 'WORKSPACE', visible: canReadAnyKnowledge },
+    { id: 'notifications', icon: 'bell', label: 'Notifications', group: 'WORKSPACE', visible: true },
+    { id: 'tasks', icon: 'check', label: 'Tasks & bugs', group: 'WORKSPACE', visible: can(PK.Jira.Read) || can(PK.Projects.Read) },
+    { id: 'traceability', icon: 'link', label: 'Traceability', group: 'WORKSPACE', visible: can(PK.Projects.Read) },
+    { id: 'jira-write', icon: 'plug', label: 'Jira Write', group: 'AI TOOLS', visible: can(PK.Assistant.Use) && can(PK.Jira.Read) },
     { id: 'meetings', icon: 'calendar', label: 'Meeting AI', group: 'AI TOOLS', visible: can(PK.Meetings.ManageLiveSessions) || can(PK.Meetings.UseAgent) || can(PK.Meetings.ReadApproved) },
     { id: 'assistant', icon: 'chat', label: 'AI Assistant', group: 'AI TOOLS', visible: can(PK.Assistant.Use) && can(PK.Projects.Read) },
     { id: 'integrations', icon: 'plug', label: 'Integrations', group: 'MANAGE', visible: true },
@@ -271,36 +291,12 @@ export default function WorkspacePlaceholder() {
   const navItems = allNavItems.filter((item) => item.visible || permissions.loading);
   const openNav = (item) => {
     setActiveNav(item.id); setActiveView(item.id); setProfileOpen(false); setCreateOpen(false);
-    setGraphZoom(1);
     setQuery('');
     if (item.id === 'overview') workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
   const openOAuthUrl = (response, provider) => {
-    const findUrl = (value, depth = 0) => {
-      if (depth > 5 || value == null) return '';
-      if (typeof value === 'string') {
-        const candidate = value.trim();
-        return /^https:\/\//i.test(candidate) ? candidate : '';
-      }
-      if (Array.isArray(value) || typeof value !== 'object') return '';
-      const urlKeys = [
-        'url', 'Url', 'authorizationUrl', 'AuthorizationUrl',
-        'authorizeUrl', 'AuthorizeUrl', 'authUrl', 'AuthUrl',
-        'authorization_url', 'authorize_url', 'redirectUrl', 'RedirectUrl',
-      ];
-      for (const key of urlKeys) {
-        const found = findUrl(value[key], depth + 1);
-        if (found) return found;
-      }
-      for (const key of ['data', 'Data', 'result', 'Result', 'payload', 'Payload', 'value', 'Value']) {
-        const found = findUrl(value[key], depth + 1);
-        if (found) return found;
-      }
-      return '';
-    };
-    const url = findUrl(response);
-    if (!url) throw new Error(`The backend did not return a valid ${provider} authorization URL.`);
-    window.location.assign(url);
+    // Throws unless the URL is HTTPS on the provider's own host (see lib/oauth.js).
+    window.location.assign(vetAuthorizationUrl(response, provider));
   };
 
   const handlePersonalConnect = async (provider) => {
@@ -655,6 +651,11 @@ export default function WorkspacePlaceholder() {
     catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Knowledge sources could not be filtered.'); }
   };
 
+  // Dashboard numbers are the backend's permission-scoped statistics: never recomputed from locally loaded lists.
+  const serverMetrics = dashboardStats.status === 'ready' && dashboardStats.data.metrics.length
+    ? dashboardStats.data.metrics.slice(0, 4).map((metric, index) => ({ id: metric.id, label: String(metric.label || metric.id).toUpperCase(), value: metric.value, caption: metric.caption || (dashboardStats.data.partial ? 'Partial: scoped to your access' : 'Permission-scoped'), icon: ['folder', 'link', 'users', 'database'][index % 4], tone: ['blue', 'mint', 'navy', 'teal'][index % 4] }))
+    : [{ id: 'statistics', label: 'WORKSPACE STATISTICS', value: '—', caption: dashboardStats.status === 'loading' ? 'Loading…' : dashboardStats.status === 'forbidden' ? 'Restricted for your account' : dashboardStats.status === 'ready' ? 'No statistics returned' : 'Statistics unavailable', icon: 'database', tone: 'blue' }];
+
   const jiraConnectionLabel = jiraStatus.connected === true ? 'Connected' : jiraStatus.connected === false ? 'Not connected' : (jiraStatus.error?.includes('restricted') ? 'Restricted' : 'Unavailable');
   const jiraSite = jiraStatus.site || jiraStatus.siteUrl || jiraStatus.jiraSiteUrl;
   const jiraLastSync = jiraStatus.lastSyncedAt ? `Last sync ${formatDate(jiraStatus.lastSyncedAt)}` : 'No successful sync timestamp returned';
@@ -689,6 +690,7 @@ export default function WorkspacePlaceholder() {
           </div>
           <label className="st-search"><Icon name="search" size={17}/><input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => { const target = ['knowledge', 'clients', 'team', 'meeting-notes'].includes(activeView) ? activeView : 'projects'; if (activeView !== target) openNav({ id: target }); }} placeholder={activeView === 'knowledge' ? 'Search knowledge…' : activeView === 'clients' ? 'Search clients…' : activeView === 'team' ? 'Search team…' : activeView === 'meeting-notes' ? 'Search meeting notes…' : 'Search projects…'} aria-label={activeView === 'knowledge' ? 'Search knowledge sources' : activeView === 'clients' ? 'Search clients' : activeView === 'team' ? 'Search team members' : activeView === 'meeting-notes' ? 'Search meeting notes' : 'Search accessible projects'}/><kbd>⌘ K</kbd></label>
           <div className="st-topbar__tools">
+            <NotificationBell onOpenInbox={() => openNav({ id: 'notifications' })} onToast={setToast}/>
             <ThemeToggle className="st-theme-toggle"/>
             <div className="st-dropdown-anchor"><button type="button" className="st-profile-button" onClick={() => setProfileOpen((open) => !open)} aria-label="Open profile menu" aria-expanded={profileOpen}><span>{initials}</span></button>
               {profileMounted && <div className={`st-popover st-profile-popover ${profileClosing ? 'is-closing' : ''}`} aria-hidden={profileClosing} inert={profileClosing}><strong>{displayName}</strong><small>{user?.email}</small><span className="st-profile-role">{roleNames.join(', ') || 'Workspace member'}</span><button type="button" onClick={handleSignOut}><Icon name="logout" size={15}/>Sign out</button></div>}
@@ -709,7 +711,8 @@ export default function WorkspacePlaceholder() {
 
           <section className="st-workspace" aria-label="SynTrace workspace">
             <div className="st-workspace__scroll" ref={workspaceScrollRef} key={activeView}>
-              {activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'meeting-notes' ? (
+              {permissions.failed && <div className="st-forbidden-banner"><ForbiddenState title="Permissions could not be verified" message="Access is disabled until your permissions are verified. Retrying automatically." onRetry={permissions.refresh}/></div>}
+              {activeView === 'notifications' ? <NotificationCenterPage onToast={setToast}/> : activeView === 'tasks' ? <TasksPage projects={projects}/> : activeView === 'traceability' ? <TraceabilityPage permissions={{ canEdit: can(PK.Projects.Update), canDecide: can(PK.Meetings.Approve) }}/> : activeView === 'jira-write' ? <JiraWritePage/> : activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'meeting-notes' ? (
                 <MeetingNotesPage sources={meetingNoteSources} projects={projects} clients={clients} loading={meetingNotesLoading} error={meetingNotesError} query={query} canCreate={meetingCaps.canCreate} onCreate={() => { setEditingRecord(null); setCreateMode('meeting'); }} onRefresh={loadAllMeetingNotes} onOpenSource={handleOpenMeetingNote}/>
               ) : activeView === 'clients' ? (
                 <ClientsPage clients={clients} projects={projects} loading={loading} error={resourceErrors.clients} query={query} canCreate={can(PK.Clients.Create)} canUpdate={can(PK.Clients.Update)} onCreate={() => { setEditingRecord(null); setCreateMode('client'); }} onEdit={(client) => { setEditingRecord(client); setCreateMode('clientEdit'); }} onRefresh={reloadWorkspace}/>
@@ -721,7 +724,8 @@ export default function WorkspacePlaceholder() {
                   jiraStatus={jiraStatus}
                   githubBusy={githubBusy}
                   jiraBusy={jiraSyncing}
-                  isAdmin={isAdmin}
+                  orgControls={orgIntegrationControls}
+                  showOrganization={showOrgIntegrations}
                   canConnectGitHub={can(PK.GitHub.ConnectPersonal)}
                   canConnectJira={can(PK.Jira.ConnectPersonal)}
                   meetingCount={meetingNotes.length}
@@ -739,7 +743,7 @@ export default function WorkspacePlaceholder() {
                   onDisconnectPersonal={handlePersonalDisconnect}
                 />
               ) : activeView === 'graph' ? (
-                <KnowledgeGraphPage nodes={graph.nodes} edges={graph.edges} graphHeight={graph.graphHeight} totals={graph.totals} query={graphQuery} setQuery={setGraphQuery} searchRef={graphSearchRef} selectedId={selectedNodeId} setSelectedId={setSelectedNodeId} category={graphCategory} setCategory={setGraphCategory} zoom={graphZoom} setZoom={setGraphZoom}/>
+                <KnowledgeGraphGatewayPage searchRef={graphSearchRef}/>
               ) : activeView === 'team' ? (
                 <TeamPage employees={employees} loading={loading} error={resourceErrors.employees} query={query} canCreate={can(PK.Employees.Create)} canManage={canManageEmployees} onManageEmployee={async (employee) => { try { if (!companyRoles.length) setCompanyRoles(await getCompanyRoles()); setManagedEmployee(employee); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } }} onAddEmployee={async () => { try { const roles = await getCompanyRoles(); setCompanyRoles(roles); if (!roles.length) { setToast('No company roles were returned. Check Admin access and create a role before adding an employee.'); return; } setEditingRecord(null); setCreateMode('employee'); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } }}/>
               ) : activeView === 'projects' ? (
@@ -757,12 +761,7 @@ export default function WorkspacePlaceholder() {
                   failures={snapshot.failures}
                   onNavigate={(id) => openNav({ id })}
                   onRefresh={reloadWorkspace}
-                  metrics={[
-                    { id: 'projects', label: 'ACCESSIBLE PROJECTS', value: loading || resourceStates.projects !== 'Available' ? '—' : projects.length, caption: 'Projects you can access', icon: 'folder', tone: 'blue' },
-                    { id: 'clients', label: 'CLIENTS', value: loading || resourceStates.clients !== 'Available' ? '—' : clients.length, caption: (() => { const active = clients.filter((client) => [0, '0', 'active'].includes(typeof (client.status ?? client.Status) === 'string' ? String(client.status ?? client.Status).toLowerCase() : (client.status ?? client.Status))).length; return `${active} active`; })(), icon: 'link', tone: 'mint' },
-                    { id: 'team', label: 'TEAM MEMBERS', value: loading || resourceStates.employees !== 'Available' ? '—' : employees.length, caption: 'Workspace members', icon: 'users', tone: 'navy' },
-                    { id: 'knowledge', label: 'KNOWLEDGE SOURCES', value: loading || resourceStates.knowledge !== 'Available' ? '—' : (knowledgeSources.length >= KNOWLEDGE_SNAPSHOT_CAP ? `${KNOWLEDGE_SNAPSHOT_CAP}+` : knowledgeSources.length), caption: 'Available knowledge records', icon: 'database', tone: 'teal' },
-                  ]}
+                  metrics={serverMetrics}
                 />
               )}
             </div>

@@ -11,21 +11,24 @@ RUN npm ci
 
 COPY . .
 
-ARG VITE_API_URL
-ARG VITE_BASE_PATH
+# VITE_API_URL: API origin baked into the bundle (https only). Empty = same-origin gateway.
+ARG VITE_API_URL=
+ARG VITE_BASE_PATH=/web/
 
-# Docker Compose may pass an empty VITE_API_URL. Unset empty build args so Vite can load
-# the checked-in .env.production fallback; explicit non-empty build args still take priority.
-RUN if [ -z "${VITE_API_URL}" ]; then unset VITE_API_URL; fi \
-    && if [ -z "${VITE_BASE_PATH}" ]; then unset VITE_BASE_PATH; fi \
-    && npm run build
+RUN npm run build
 
 # ==============================
 # Stage 2: Serve production files
 # ==============================
 FROM nginx:stable-alpine AS runtime
 
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+# nginx renders templates with envsubst at start-up (only variables that are defined are substituted).
+ENV API_CONNECT_SRC=""
+COPY nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY docker/security-headers.conf /etc/nginx/snippets/security-headers.conf.template
+RUN mkdir -p /etc/nginx/snippets
+COPY docker/render-snippets.sh /docker-entrypoint.d/40-render-snippets.sh
+RUN chmod +x /docker-entrypoint.d/40-render-snippets.sh
 
 COPY --from=build /app/dist /usr/share/nginx/html
 

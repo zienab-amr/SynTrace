@@ -1553,3 +1553,15 @@
   min-height: 0 !important;
   max-height: 100% !important;
 }
+
+/* --- Parity additions: stop button, compact sources, code references, RTL-aware text ---------------------- */
+.st-chat-stop { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid var(--st-border-strong, rgba(177,201,232,.36)); border-radius: 10px; background: transparent; color: var(--st-danger, #ff8a8a); cursor: pointer; }
+.st-chat-stop:hover:not(:disabled) { background: var(--st-danger-bg, rgba(255,107,107,.1)); }
+.st-chat-stop:disabled { opacity: .55; cursor: progress; }
+.st-chat-stop:focus-visible { outline: 2px solid var(--st-accent, #31b9ff); outline-offset: 2px; }
+.st-chat-citations { flex-wrap: wrap; }
+.st-chat-citations__toggle { border-style: dashed; color: var(--st-accent-text, #31b9ff); }
+.st-chat-coderef { font-family: var(--st-font-mono, ui-monospace, monospace); unicode-bidi: isolate; }
+.st-chat-markdown-code, .st-chat-markdown code { unicode-bidi: isolate; }
+.st-chat-markdown [dir='auto'], .st-chat-user-bubble[dir='auto'] { unicode-bidi: plaintext; }
+.st-chat-markdown-table-wrap { max-width: 100%; overflow-x: auto; }

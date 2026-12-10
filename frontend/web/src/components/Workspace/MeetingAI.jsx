@@ -1,9 +1,10 @@
+import MeetingPublicationPanel from '../../features/publication/MeetingPublicationPanel.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   assistLiveMeeting, createAIMeeting, deleteAIMeeting, deleteLiveMeeting,
   downloadAIMeetingPdf, editProjectRequirement, endLiveMeeting, getAIMeeting,
   getAIMeetingDocument, getMeetingPermissions, getProjectOpenQuestions,
-  getProjectRequirementHistory, listAIMeetings, publishMeetingDraft,
+  getProjectRequirementHistory, listAIMeetings, 
   retryAIMeeting, reviewAIMeeting, rewriteAIMeetingDocument, saveAIMeetingDocument,
   startLiveMeeting, wrapUpLiveMeeting,
 } from '../../services/meetingAIService.js';
@@ -94,6 +95,7 @@ export default function MeetingAI({ projects = [], onBack }) {
   const [rewritePart, setRewritePart] = useState('');
   const [rewriteWarnings, setRewriteWarnings] = useState([]);
   const [busy, setBusy] = useState('');
+  const [publishingDraft, setPublishingDraft] = useState(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [decisions, setDecisions] = useState({});
@@ -443,22 +445,14 @@ export default function MeetingAI({ projects = [], onBack }) {
     finally { setBusy(''); }
   };
 
-  const handlePublishDraft = async (draft) => {
+  // Publication is a durable, step-by-step workflow (see features/publication). The old one-shot publish is gone.
+  const handlePublishDraft = (draft) => {
     if (!meeting?.sourceId || !canPublish) return;
     const owningItem = items.find((item) => (item.drafts || []).some((entry) => entry.id === draft.id));
     if (draft.stale || owningItem?.needsReview || draft.status !== 'approved' || meeting.status !== 'approved') {
       return setError('This Jira draft is not safe to publish. The meeting, requirement and draft must all be approved, and the draft must be current.');
     }
-    if (!window.confirm(`Create the Jira issue “${draft.title}” from this approved draft?`)) return;
-    setBusy(`publish:${draft.id}`); setError('');
-    try {
-      const result = await publishMeetingDraft(meeting.sourceId, draft.id);
-      const made = result.subtaskKeys?.length || 0;
-      const failed = result.failedSubtasks?.length || 0;
-      setNotice(`Jira issue ${result.jiraKey} was created${made ? ` with ${made} subtasks` : ''}${failed ? `; ${failed} subtasks could not be created` : ''}.`);
-      await refreshMeeting(meeting.sourceId);
-    } catch (err) { setError(messageOf(err, 'The Jira draft could not be published.')); }
-    finally { setBusy(''); }
+    setError(''); setPublishingDraft(draft);
   };
 
   const dismissLiveSuggestion = (id) => {
@@ -475,6 +469,7 @@ export default function MeetingAI({ projects = [], onBack }) {
 
   return (
     <main className="mai-page st-view-enter">
+      {publishingDraft && meeting?.sourceId && <MeetingPublicationPanel meetingId={meeting.sourceId} draft={publishingDraft} onClose={() => setPublishingDraft(null)} onChanged={() => refreshMeeting(meeting.sourceId)}/>}
       <header className="mai-heading">
         <div>
           <div className="mai-breadcrumb"><button type="button" onClick={onBack}>Workspace</button><span>/</span><strong>Meeting AI</strong></div>
@@ -587,7 +582,7 @@ export default function MeetingAI({ projects = [], onBack }) {
                     <div className="mai-draft-meta">{draft.storyPoints != null && <small>{draft.storyPoints} story points</small>}{draft.estimateHours != null && <small>{draft.estimateHours} hours</small>}{draft.jiraLabel && <small>Link label: {draft.jiraLabel}</small>}{draft.stale && <small>Draft needs refresh after document edits</small>}</div>
                     {meeting.status === 'pending_review' && canApprove && draft.status !== 'approved' && <div className="mai-draft-review-controls"><label className="mai-draft-approve"><input type="checkbox" checked={Boolean(draftApprovals[draft.id])} disabled={Boolean(draftRemovals[draft.id])} onChange={(event) => setDraftApprovals((current) => ({ ...current, [draft.id]: event.target.checked }))}/> Approve this Jira draft separately</label><label className="mai-draft-decline"><input type="checkbox" checked={Boolean(draftRemovals[draft.id])} disabled={Boolean(draftApprovals[draft.id])} onChange={(event) => setDraftRemovals((current) => ({ ...current, [draft.id]: event.target.checked }))}/> Decline this draft (keep the requirement)</label></div>}
                     {draft.jiraKey && <p className="mai-published">Published as {draft.jiraKey}</p>}
-                    {!draft.jiraKey && meeting.status === 'approved' && draft.status === 'approved' && !draft.stale && !item.needsReview && canPublish && <button type="button" className="mai-secondary mai-publish" onClick={() => handlePublishDraft(draft)} disabled={busy === `publish:${draft.id}`}>{busy === `publish:${draft.id}` ? 'Publishing…' : 'Publish approved draft to Jira'}</button>}
+                    {!draft.jiraKey && meeting.status === 'approved' && draft.status === 'approved' && !draft.stale && !item.needsReview && canPublish && <button type="button" className="mai-secondary mai-publish" onClick={() => handlePublishDraft(draft)} disabled={busy === `publish:${draft.id}`}>Open Jira publication</button>}
                     {!draft.jiraKey && draft.stale && <small className="mai-draft-wait">This draft is stale after a document edit and cannot be published safely. Regenerate or review it in the backend before publishing.</small>}
                     {!draft.jiraKey && !draft.stale && (draft.status !== 'approved' || item.needsReview) && <small className="mai-draft-wait">Publish is unavailable until this item and draft are approved.</small>}
                   </section>)}</div>}

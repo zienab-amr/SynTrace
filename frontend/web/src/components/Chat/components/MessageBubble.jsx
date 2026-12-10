@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+
+const COMPACT_SOURCE_COUNT = 3;
 import ChatIcon, { SynTraceMark } from './ChatIcons.jsx';
 import MessageContent from './MessageContent.jsx';
 
@@ -46,6 +48,7 @@ function ReplyAction({ onReply, selected = false }) {
 
 function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetry, onReply, retrying = false, style, animateIn = false, replySelected = false }) {
   const [copyStatus, copyAnswer] = useCopyStatus();
+  const [showAllSources, setShowAllSources] = useState(false);
   const citedSources = (message.sourceIds || []).map((id) => sourceMap[id]).filter(Boolean);
   const plainText = message.text || [message.intro, message.summary, ...(message.findings || []).map((item) => `${item.title}. ${item.body}`), ...(message.nextSteps || [])].filter(Boolean).join('\n\n');
 
@@ -56,6 +59,18 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
         <div className="st-chat-message__body">
           <div className="st-chat-message__byline"><strong>Jarvis</strong><span className="st-chat-message__mode">Working</span></div>
           <div className="st-chat-thinking"><span className="st-chat-thinking__dots" aria-hidden="true"><i/><i/><i/></span><span>{message.text || 'Searching your workspace…'}</span></div>
+        </div>
+      </article>
+    );
+  }
+
+  if (message.kind === 'restricted') {
+    return (
+      <article className={`st-chat-message st-chat-message--assistant ${animateIn ? 'st-chat-message--arrive' : ''}`} style={style}>
+        <div className="st-chat-message__avatar"><SynTraceMark size={23}/></div>
+        <div className="st-chat-message__body">
+          <div className="st-chat-message__byline"><strong>Jarvis</strong><span className="st-chat-message__mode">Restricted</span></div>
+          <div className="st-chat-local-notice" role="note"><ChatIcon name="shield" size={16}/><p>This answer is no longer available to your account because the records it used are outside your current permissions.</p></div>
         </div>
       </article>
     );
@@ -83,30 +98,35 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
       <div className="st-chat-message__body">
         <div className="st-chat-message__byline">
           <strong>Jarvis</strong>
-          <span className="st-chat-message__mode">Workspace answer</span>
+          <span className="st-chat-message__mode">{message.kind === 'streaming' ? 'Generating…' : 'Workspace answer'}</span>
         </div>
         <div className="st-chat-answer">
           <MessageContent content={plainText}/>
-          {citedSources.length > 0 && (
+          {citedSources.length > 0 && message.kind !== 'streaming' && (
             <div className="st-chat-citations">
               <span className="st-chat-citations__label">Sources</span>
-              {citedSources.map((source) => (
-                <button type="button" key={source.id} onClick={() => onSourceSelect?.(source.id)} title={`Open ${source.label}`}>
-                  <ChatIcon name="file" size={13}/>{source.record}
+              {(showAllSources ? citedSources : citedSources.slice(0, COMPACT_SOURCE_COUNT)).map((source) => (
+                <button type="button" key={source.id} onClick={() => onSourceSelect?.(source.id)} title={`Open ${source.label}${source.lines ? ` · ${source.lines}` : ''}`}>
+                  <ChatIcon name="file" size={13}/><span dir="ltr">{source.record}{source.lines ? `:${source.lines}` : ''}</span>
                 </button>
               ))}
+              {citedSources.length > COMPACT_SOURCE_COUNT && (
+                <button type="button" className="st-chat-citations__toggle" aria-expanded={showAllSources} onClick={() => setShowAllSources((value) => !value)}>
+                  {showAllSources ? 'View less' : `View more (+${citedSources.length - COMPACT_SOURCE_COUNT})`}
+                </button>
+              )}
             </div>
           )}
           {message.meeting && <div className="st-chat-meeting-meta"><ChatIcon name="calendar" size={13}/><span>{message.meeting.ended ? 'Meeting wrapped up' : 'Live meeting context'}{message.meeting.project ? ` · ${message.meeting.project}` : ''}{message.meeting.sourceId ? ` · Sent to review (${message.meeting.sourceId})` : ''}</span></div>}
           {message.choices?.length > 0 && onChoice && <div className="st-chat-choices"><strong>Choose a project or answer</strong>{message.choices.map((choice) => <button type="button" key={choice} onClick={() => onChoice(String(choice))}>{choice}</button>)}</div>}
           <div className="st-chat-answer__footnote"><ChatIcon name="shield" size={13}/> Retrieved using your authenticated workspace access</div>
         </div>
-        <div className="st-chat-message-actions" aria-label="Assistant message actions">
+        {message.kind !== 'streaming' && <div className="st-chat-message-actions" aria-label="Assistant message actions">
           <button type="button" className="st-chat-message-action" onClick={() => copyAnswer(plainText)} title={copyStatus === 'failed' ? 'Clipboard access was denied' : 'Copy answer'}>
             <ChatIcon name={copyStatus === 'copied' ? 'check' : copyStatus === 'failed' ? 'info' : 'copy'} size={14}/><span>{copyStatus === 'copied' ? 'Copied' : copyStatus === 'failed' ? 'Unavailable' : 'Copy'}</span>
           </button>
           <ReplyAction selected={replySelected} onReply={onReply ? () => onReply(message) : undefined}/>
-        </div>
+        </div>}
       </div>
     </article>
   );
@@ -134,14 +154,14 @@ export default function MessageBubble({ message, sourceMap, onSourceSelect, onCh
         {Array.isArray(message.replyTo) && message.replyTo.length > 0 && <div className="st-chat-reply-quote-list">{message.replyTo.map((reply, index) => <div className="st-chat-reply-quote" key={`${message.id}-reply-${index}`}><span>Replying to {reply.label || (reply.role === 'user' ? 'your message' : 'Jarvis')}</span><p>{reply.text}</p></div>)}</div>}
         {editing ? (
           <form className="st-chat-message-edit" onSubmit={submitEdit}>
-            <textarea autoFocus rows={Math.min(7, Math.max(2, editDraft.split('\n').length))} maxLength={2000} value={editDraft} onChange={(event) => setEditDraft(event.target.value)} aria-label="Edit your message" disabled={retrying}/>
+            <textarea autoFocus dir="auto" rows={Math.min(7, Math.max(2, editDraft.split('\n').length))} maxLength={2000} value={editDraft} onChange={(event) => setEditDraft(event.target.value)} aria-label="Edit your message" disabled={retrying}/>
             <p>Sending this revision adds a new turn. The original saved message stays in conversation history.</p>
             <div className="st-chat-message-edit__actions">
               <button type="button" onClick={() => { setEditDraft(message.text || ''); setEditing(false); }} disabled={retrying}>Cancel</button>
               <button type="submit" className="is-primary" disabled={retrying || !editDraft.trim() || editDraft.trim() === message.text}>{retrying ? 'Sending…' : 'Send revision'}</button>
             </div>
           </form>
-        ) : <div className="st-chat-user-bubble">{message.text}</div>}
+        ) : <div className="st-chat-user-bubble" dir="auto">{message.text}</div>}
         {!editing && <div className="st-chat-message-actions st-chat-message-actions--user">
           <button type="button" className="st-chat-message-action" onClick={() => copyText(message.text || '')} title={copyStatus === 'failed' ? 'Clipboard access was denied' : 'Copy message'}>
             <ChatIcon name={copyStatus === 'copied' ? 'check' : copyStatus === 'failed' ? 'info' : 'copy'} size={13}/><span>{copyStatus === 'copied' ? 'Copied' : copyStatus === 'failed' ? 'Unavailable' : 'Copy'}</span>
