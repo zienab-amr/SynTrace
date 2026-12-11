@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
+import '../../../data/models/meeting_guest_link.dart';
 
 import '../../../data/repositories/live_meeting_repository.dart';
 
@@ -40,20 +42,7 @@ class _MeetingInvitationsPanelState extends State<MeetingInvitationsPanel> {
     _load();
   }
 
-  Uri? get _guestBase {
-    final uri = Uri.tryParse(_publicUrl);
-
-    if (uri == null ||
-        uri.scheme != 'https' ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty ||
-        uri.hasQuery ||
-        uri.hasFragment) {
-      return null;
-    }
-
-    return uri;
-  }
+  Uri? get _guestBase => MeetingGuestLink.parseOrigin(_publicUrl);
 
   Future<void> _authorize() async {
     final caps = await _api.capabilities(widget.meetingId);
@@ -135,10 +124,8 @@ class _MeetingInvitationsPanelState extends State<MeetingInvitationsPanel> {
         throw const FormatException('Invalid invitation token.');
       }
 
-      final root = base.toString().replaceFirst(RegExp(r'/+$'), '');
-
       setState(() {
-        _link = '$root/meeting/join#token=$token';
+        _link = MeetingGuestLink.build(base, token);
       });
     } catch (error) {
       if (mounted) {
@@ -237,6 +224,33 @@ class _MeetingInvitationsPanelState extends State<MeetingInvitationsPanel> {
     }
   }
 
+  Future<void> _share() async {
+    final link = _link;
+    if (link == null || !_api.isCurrent || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await _authorize();
+      if (!mounted || !_api.isCurrent || _link != link) return;
+      final render = context.findRenderObject();
+      final origin = render is RenderBox && render.hasSize
+          ? render.localToGlobal(Offset.zero) & render.size
+          : null;
+      await SharePlus.instance.share(
+        ShareParams(text: link, sharePositionOrigin: origin),
+      );
+    } catch (_) {
+      if (mounted) {
+        // Do not log the exception: a sharing provider could include the URL.
+        setState(
+          () => _error =
+              'Sharing unavailable. Use Copy guest link after verifying access.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_api.isCurrent) {
@@ -295,6 +309,11 @@ class _MeetingInvitationsPanelState extends State<MeetingInvitationsPanel> {
                     onPressed: _busy ? null : _copy,
                     icon: const Icon(Icons.copy),
                     label: const Text('Copy guest link'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _share,
+                    icon: const Icon(Icons.share_outlined),
+                    label: const Text('Share guest link'),
                   ),
                 ],
               ),

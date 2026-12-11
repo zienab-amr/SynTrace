@@ -203,7 +203,10 @@ class LiveMeetingRepository {
         await _request(
           'POST',
           '${_roomPath(id)}/join',
-          body: {'transcriptionConsent': transcriptionConsent},
+          body: {
+            if (transcriptionConsent != null)
+              'transcriptionConsent': transcriptionConsent,
+          },
         ),
       ),
     );
@@ -323,6 +326,28 @@ class LiveMeetingRepository {
 
   Future<Map> finalization(String id) async =>
       _object(await _request('GET', '${_roomPath(id)}/finalization'));
+
+  Future<Map> recoveredAnswer(String meetingId, String operationId) async {
+    final result = _object(
+      await _request(
+        'GET',
+        '${_roomPath(meetingId)}/copilot/recovered-answer/'
+            '${Uri.encodeComponent(operationId)}',
+      ),
+    );
+
+    if (result['operationId'] != operationId) {
+      throw const FormatException('Recovered operation identity mismatch.');
+    }
+
+    final answer = result['answer'];
+
+    if (answer != null && (answer is! Map || answer['text'] is! String)) {
+      throw const FormatException('Invalid recovered Jarvis answer.');
+    }
+
+    return result;
+  }
 
   void dispose() {
     _disposed = true;

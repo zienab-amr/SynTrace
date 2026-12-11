@@ -1,3 +1,5 @@
+import '../widgets/call/live_participant_tile.dart';
+import '../widgets/call/meeting_duration.dart';
 import '../widgets/participants/meeting_participants_panel.dart';
 import 'meeting_finalization_screen.dart';
 
@@ -21,10 +23,14 @@ class LiveMeetingCallScreen extends StatefulWidget {
     super.key,
     required this.credentials,
     required this.meeting,
+    this.initialCamera = false,
+    this.initialMicrophone = false,
   });
 
   final LiveMeetingCredentials credentials;
   final LiveMeetingRoom meeting;
+  final bool initialCamera;
+  final bool initialMicrophone;
 
   @override
   State<LiveMeetingCallScreen> createState() => _LiveMeetingCallScreenState();
@@ -35,6 +41,8 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
 
   late final lk.EventsListener<lk.RoomEvent> _roomEvents;
 
+  Timer? _statusTimer;
+  bool _initialMediaApplied = false;
   bool _reconciling = false;
   bool _sdkReconnecting = false;
   bool _intentionalDisconnect = false;
@@ -84,6 +92,10 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
       (_) => _checkAccess(),
     );
 
+    _statusTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!_connecting && !_closing && !_revoked)
+        unawaited(_reconcileMeeting());
+    });
     _connect(widget.credentials);
   }
 
@@ -91,7 +103,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
     if (_revoked || _repository.isCurrent) return;
 
     _revoked = true;
-
+    _intelligence.revoke();
     _repository.dispose();
 
     unawaited(_room.disconnect());
@@ -205,7 +217,8 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
         return;
       }
 
-      if (!caps.canJoin) {
+      if (latest.isActive && !caps.canJoin) {
+        _intelligence.revoke();
         _intentionalDisconnect = true;
         await _room.disconnect();
 
@@ -229,7 +242,21 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
           _error = 'Connection lost. Rejoin when ready.';
         });
       }
-    } catch (_) {
+    } catch (failure) {
+      if (failure is LiveMeetingException &&
+          [401, 403, 404].contains(failure.status)) {
+        _intelligence.revoke();
+        _repository.dispose();
+        _intentionalDisconnect = true;
+        if (mounted)
+          setState(() {
+            _revoked = true;
+            _connected = false;
+            _error = 'Meeting access revoked.';
+          });
+        await _room.disconnect();
+        return;
+      }
       if (mounted && !_revoked && !_closing) {
         setState(() {
           _error =
@@ -247,6 +274,17 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
 
     setState(() {
       _connected = _room.connectionState == lk.ConnectionState.connected;
+      final local = _room.localParticipant;
+      _mic = local?.isMicrophoneEnabled() ?? false;
+      _camera = local?.isCameraEnabled() ?? false;
+      _sharing =
+          local?.videoTrackPublications.any(
+            (p) =>
+                p.source == lk.TrackSource.screenShareVideo &&
+                !p.muted &&
+                p.track != null,
+          ) ??
+          false;
     });
   }
 
@@ -266,6 +304,15 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
       }
 
       setState(() => _connected = true);
+      if (!_initialMediaApplied) {
+        _initialMediaApplied = true;
+        if (widget.initialMicrophone && mounted && _repository.isCurrent) {
+          await _toggleMedia(camera: false);
+        }
+        if (widget.initialCamera && mounted && _repository.isCurrent) {
+          await _toggleMedia(camera: true);
+        }
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -311,6 +358,33 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
       if (!mounted || !_repository.isCurrent) return;
 
       setState(() => _meeting = latest);
+
+      if (latest.isActive && !capabilities.canJoin) {
+        _intelligence.revoke();
+        _intentionalDisconnect = true;
+
+        if (mounted) {
+          setState(() {
+            _revoked = true;
+            _connected = false;
+            _mic = false;
+            _camera = false;
+            _sharing = false;
+            _error = 'Meeting access revoked or participant removed.';
+          });
+        }
+
+        _repository.dispose();
+        await _room.disconnect();
+        return;
+      }
+
+      if (latest.isTerminal) {
+        if (mounted && latest.status == LiveMeetingStatus.ended) {
+          _openFinishedMeeting();
+        }
+        return;
+      }
 
       if (!latest.isActive || !capabilities.canJoin) {
         throw const LiveMeetingException('The meeting is no longer available.');
@@ -685,6 +759,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
   void dispose() {
     CurrentUserService.instance.userNotifier.removeListener(_checkAccess);
 
+    _statusTimer?.cancel();
     _permissionSubscription?.cancel();
 
     _repository.dispose();
@@ -726,7 +801,12 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
         actions: [
           Padding(
             padding: const EdgeInsets.all(12),
-            child: Center(child: Text('${participants.length} connected')),
+            child: Center(
+              child: MeetingDuration(
+                startedAt: _meeting.startedAtUtc,
+                endedAt: _meeting.endedAtUtc,
+              ),
+            ),
           ),
         ],
       ),
@@ -795,7 +875,8 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
                                 childAspectRatio: 1.45,
                               ),
                           itemCount: participants.length,
-                          itemBuilder: (context, index) => _ParticipantTile(
+                          itemBuilder: (context, index) => LiveParticipantTile(
+                            key: ValueKey(participants[index].identity),
                             participant: participants[index],
                           ),
                         );
@@ -914,69 +995,6 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
                       child: const Text('End for everyone'),
                     ),
                 ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ParticipantTile extends StatelessWidget {
-  const _ParticipantTile({required this.participant});
-
-  final lk.Participant participant;
-
-  @override
-  Widget build(BuildContext context) {
-    lk.VideoTrack? track;
-
-    for (final publication in participant.videoTrackPublications) {
-      final candidate = publication.track;
-
-      if (!publication.muted && candidate is lk.VideoTrack) {
-        track = candidate;
-        break;
-      }
-    }
-
-    final name = participant.name.trim().isEmpty
-        ? participant.identity
-        : participant.name;
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(18),
-      child: ColoredBox(
-        color: const Color(0xFF16283C),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (track != null)
-              lk.VideoTrackRenderer(track)
-            else
-              Center(
-                child: CircleAvatar(
-                  radius: 36,
-                  child: Text(
-                    name.isEmpty ? '?' : name[0].toUpperCase(),
-                    style: const TextStyle(fontSize: 26),
-                  ),
-                ),
-              ),
-            Positioned(
-              left: 12,
-              right: 12,
-              bottom: 12,
-              child: Text(
-                name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                  shadows: [Shadow(blurRadius: 8, color: Colors.black)],
-                ),
               ),
             ),
           ],

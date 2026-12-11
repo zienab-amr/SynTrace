@@ -36,6 +36,8 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
   int _after = 0;
 
+  final Set<String> _recoveredOperations = {};
+
   Timer? _accessTimer;
 
   bool _disposed = false;
@@ -56,7 +58,9 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
   bool get canUseCopilot => isCurrent && capabilities?.canUseCopilot == true;
 
-  bool get acting => _acting;
+  bool get acting => _acting || _refreshing;
+  int transcriptSequence = 0;
+  int analyzedSequence = 0;
 
   List<Map<String, dynamic>> get transcript {
     if (!canReadTranscript) return [];
@@ -72,11 +76,27 @@ class MeetingIntelligenceController extends ChangeNotifier {
   }
 
   void _clearProtectedData() {
+    _recoveredOperations.clear();
     _segments.clear();
     _after = 0;
+    transcriptSequence = 0;
+    analyzedSequence = 0;
     suggestions = [];
     answer = null;
     isBusy = false;
+  }
+
+  void revoke() {
+    if (_disposed) return;
+    _accessTimer?.cancel();
+    capabilities = null;
+    connected = false;
+    loading = false;
+    _clearProtectedData();
+    _repository.dispose();
+    unawaited(_stopRealtime());
+    error = 'Meeting access revoked.';
+    _emit();
   }
 
   void _checkAccess() {
@@ -186,6 +206,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
     try {
       while (_pending && isCurrent && !_acting) {
         _pending = false;
+        error = null;
 
         final access = await _repository.capabilities(meetingId);
 
@@ -212,10 +233,6 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
         if (access.canUseCopilot && isCurrent) {
           await _loadCopilot();
-        }
-
-        if (isCurrent) {
-          error = null;
         }
       }
     } catch (failure) {
@@ -323,7 +340,47 @@ class MeetingIntelligenceController extends ChangeNotifier {
       throw const FormatException('Invalid copilot state.');
     }
 
+    final received = data['transcriptSequence'];
+    final analyzed = data['analyzedSequence'];
+    if (received is! int ||
+        analyzed is! int ||
+        received < 0 ||
+        analyzed < 0 ||
+        analyzed > received) {
+      throw const FormatException('Invalid analysis progress.');
+    }
+    transcriptSequence = received;
+    analyzedSequence = analyzed;
     suggestions = _parseSuggestions(data['suggestions']);
+
+    final operationId = data['recoveredAnswerOperationId'];
+
+    if (operationId != null) {
+      if (operationId is! String ||
+          !RegExp(
+            r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-'
+            r'[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-'
+            r'[a-fA-F0-9]{12}$',
+          ).hasMatch(operationId)) {
+        throw const FormatException('Invalid recovered operation identity.');
+      }
+
+      if (!_recoveredOperations.contains(operationId)) {
+        final recovered = await _repository.recoveredAnswer(
+          meetingId,
+          operationId,
+        );
+
+        if (!canUseCopilot) return;
+
+        final rawAnswer = recovered['answer'];
+
+        if (rawAnswer is Map && rawAnswer['text'] is String) {
+          answer = Map<String, dynamic>.from(rawAnswer);
+          _recoveredOperations.add(operationId);
+        }
+      }
+    }
     isBusy = data['isBusy'] as bool;
 
     if (data['error'] != null) {

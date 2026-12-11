@@ -35,6 +35,7 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
 
   bool get _canCreate =>
       PermissionRuntime.instance.cubit.allows('Meetings.Create') &&
+      PermissionRuntime.instance.cubit.allows('Meetings.ReadPending') &&
       PermissionRuntime.instance.cubit.allows('Meetings.ManageLiveSessions');
 
   @override

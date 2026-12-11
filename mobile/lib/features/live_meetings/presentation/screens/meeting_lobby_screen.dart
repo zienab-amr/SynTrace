@@ -1,3 +1,4 @@
+import '../widgets/lobby/lobby_media_preview.dart';
 import 'meeting_finalization_screen.dart';
 import 'dart:async';
 
@@ -32,6 +33,7 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
   LiveMeetingRoom? _room;
   LiveMeetingCapabilities? _capabilities;
 
+  final _preview = LobbyMediaPreviewController();
   bool? _consent;
   bool _busy = false;
   bool _revoked = false;
@@ -42,6 +44,7 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
     super.initState();
 
     _repository = LiveMeetingRepository();
+    _preview.addListener(_previewChanged);
 
     CurrentUserService.instance.userNotifier.addListener(_checkAccess);
 
@@ -52,11 +55,16 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
     _refresh();
   }
 
+  void _previewChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _checkAccess() {
     if (!mounted || _revoked) return;
 
     if (!_repository.isCurrent) {
       _repository.dispose();
+      unawaited(_preview.release());
 
       setState(() {
         _revoked = true;
@@ -154,10 +162,19 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
 
       if (!mounted || !_repository.isCurrent) return;
 
+      final camera = _preview.cameraEnabled;
+      final microphone = _preview.microphoneEnabled;
+      await _preview.release();
+      if (!mounted || !_repository.isCurrent) return;
+
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) =>
-              LiveMeetingCallScreen(credentials: credentials, meeting: _room!),
+          builder: (_) => LiveMeetingCallScreen(
+            credentials: credentials,
+            meeting: _room!,
+            initialCamera: camera,
+            initialMicrophone: microphone,
+          ),
         ),
       );
 
@@ -226,6 +243,8 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
     CurrentUserService.instance.userNotifier.removeListener(_checkAccess);
 
     _permissionSubscription?.cancel();
+    _preview.removeListener(_previewChanged);
+    _preview.dispose();
     _repository.dispose();
 
     super.dispose();
@@ -239,6 +258,7 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
 
     final canEnter =
         !_busy &&
+        !_preview.busy &&
         !_revoked &&
         _consent != null &&
         room != null &&
@@ -287,20 +307,11 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
                         const SizedBox(height: 8),
                         Text(room?.status.name ?? 'Loading'),
                         const SizedBox(height: 16),
-                        const Wrap(
-                          spacing: 12,
-                          runSpacing: 8,
-                          children: [
-                            Chip(
-                              avatar: Icon(Icons.mic_off),
-                              label: Text('Microphone off'),
-                            ),
-                            Chip(
-                              avatar: Icon(Icons.videocam_off),
-                              label: Text('Camera off'),
-                            ),
-                          ],
-                        ),
+                        if (!_revoked && room != null && !room.isTerminal)
+                          LobbyMediaPreview(
+                            controller: _preview,
+                            enabled: !_busy,
+                          ),
                       ],
                     ),
                   ),

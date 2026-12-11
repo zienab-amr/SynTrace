@@ -77,6 +77,16 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
             ),
             if (controller.loading || controller.isBusy || controller.acting)
               const LinearProgressIndicator(),
+            if (controller.canUseCopilot)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 6,
+                ),
+                child: Text(
+                  'Analyzed ${controller.analyzedSequence} / ${controller.transcriptSequence} transcript segments',
+                ),
+              ),
             if (controller.isBusy)
               const Padding(
                 padding: EdgeInsets.all(10),
