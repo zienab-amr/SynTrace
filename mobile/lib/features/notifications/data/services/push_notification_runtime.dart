@@ -1,3 +1,6 @@
+import 'package:syntrace/core/router/app_router.dart';
+import 'package:syntrace/core/router/routes.dart';
+
 import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -22,6 +25,11 @@ class PushNotificationRuntime with WidgetsBindingObserver {
   final _repository = PushDeviceRepository();
 
   bool _initialized = false;
+
+  int? _pendingTapGeneration;
+  Timer? _tapRetry;
+  bool _openingInbox = false;
+  int _tapAttempts = 0;
   bool _running = false;
   bool _pending = false;
   bool _permissionRequested = false;
@@ -82,6 +90,9 @@ class PushNotificationRuntime with WidgetsBindingObserver {
       });
 
       _messaging.onTokenRefresh.listen((_) {
+        if (kDebugMode) {
+          debugPrint('[FCM-QA] Firebase token refreshed');
+        }
         _tokenRevision++;
         _registeredToken = null;
         _schedule();
@@ -89,14 +100,14 @@ class PushNotificationRuntime with WidgetsBindingObserver {
 
       FirebaseMessaging.onMessage.listen(_handleMessage);
 
-      FirebaseMessaging.onMessageOpenedApp.listen(_handleMessage);
+      FirebaseMessaging.onMessageOpenedApp.listen(_handleNotificationTap);
 
       WidgetsBinding.instance.addObserver(this);
 
       final initial = await _messaging.getInitialMessage();
 
       if (initial != null) {
-        _handleMessage(initial);
+        _handleNotificationTap(initial);
       }
 
       _schedule();
@@ -106,6 +117,9 @@ class PushNotificationRuntime with WidgetsBindingObserver {
   }
 
   void _handleMessage(RemoteMessage message) {
+    if (kDebugMode && message.data['type'] == 'notificationsChanged') {
+      debugPrint('[FCM-QA] Foreground push received');
+    }
     if (!_allowed) return;
 
     if (message.data['type'] == 'notificationsChanged') {
@@ -113,7 +127,91 @@ class PushNotificationRuntime with WidgetsBindingObserver {
     }
   }
 
+  void _handleNotificationTap(RemoteMessage message) {
+    if (message.data['type'] != 'notificationsChanged' || !_authenticated) {
+      return;
+    }
+
+    _pendingTapGeneration = CacheSession.instance.generation;
+    _tapAttempts = 0;
+
+    if (kDebugMode) {
+      debugPrint('[FCM-QA] Notification opened');
+    }
+
+    unawaited(_openPendingInbox());
+  }
+
+  Future<void> _openPendingInbox() async {
+    final generation = _pendingTapGeneration;
+
+    if (generation == null || _openingInbox) return;
+
+    if (!_authenticated || CacheSession.instance.generation != generation) {
+      _pendingTapGeneration = null;
+      _tapRetry?.cancel();
+      return;
+    }
+
+    final location = appRouter.routerDelegate.currentConfiguration.uri.path;
+
+    final waitingForStartup =
+        location == AppRoutes.splash || location == AppRoutes.onboarding;
+
+    final authRoute =
+        location == AppRoutes.login ||
+        location == AppRoutes.signup ||
+        location == AppRoutes.intro ||
+        location == AppRoutes.verifyOtp ||
+        location == AppRoutes.forgotPassword;
+
+    if (authRoute) {
+      _pendingTapGeneration = null;
+      _tapRetry?.cancel();
+      return;
+    }
+
+    if (waitingForStartup ||
+        PermissionRuntime.instance.cubit.state.snapshot == null) {
+      if (_tapAttempts++ >= 60) {
+        _pendingTapGeneration = null;
+        return;
+      }
+
+      _tapRetry?.cancel();
+      _tapRetry = Timer(
+        const Duration(milliseconds: 500),
+        () => unawaited(_openPendingInbox()),
+      );
+      return;
+    }
+
+    _pendingTapGeneration = null;
+    _tapRetry?.cancel();
+
+    if (!_valid(generation)) return;
+
+    _openingInbox = true;
+
+    try {
+      NotificationRuntime.instance.refreshFromPush();
+
+      if (location != AppRoutes.notifications) {
+        appRouter.go(AppRoutes.notifications);
+      }
+
+      if (kDebugMode) {
+        debugPrint('[FCM-QA] Notification inbox requested');
+      }
+    } finally {
+      _openingInbox = false;
+    }
+  }
+
   void _schedule() {
+    if (_pendingTapGeneration != null) {
+      unawaited(_openPendingInbox());
+    }
     if (!_initialized) return;
 
     _pending = true;
@@ -253,6 +351,10 @@ class PushNotificationRuntime with WidgetsBindingObserver {
           final previousId = _deviceId;
 
           _deviceId = id;
+
+          if (kDebugMode) {
+            debugPrint('[FCM-QA] Device registration confirmed');
+          }
           _registeredToken = tokenRevision == _tokenRevision ? token : null;
 
           if (tokenRevision != _tokenRevision) {
