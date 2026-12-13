@@ -39,8 +39,8 @@ public sealed class ApiExceptionHandler(ILogger<ApiExceptionHandler> logger) : I
             _ => new ProblemDetails { Status = 500, Title = "An unexpected error occurred" }
         };
         if (problem.Status == 500)
-            logger.LogError("Unhandled API failure {ExceptionType} ({TraceId})",
-                exception.GetType().Name, context.TraceIdentifier);
+            logger.LogError(exception, "Unhandled API failure ({TraceId})",
+                context.TraceIdentifier);
         ApiProblems.Enrich(context, problem);
         context.Response.StatusCode = problem.Status ?? 500;
         await context.Response.WriteAsJsonAsync(problem, options: null,
