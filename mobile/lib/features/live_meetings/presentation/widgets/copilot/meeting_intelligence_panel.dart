@@ -1,3 +1,4 @@
+import 'meeting_evidence_reference.dart';
 import 'package:flutter/material.dart';
 
 import '../../cubit/meeting_intelligence_controller.dart';
@@ -325,6 +326,7 @@ class _SuggestionCard extends StatelessWidget {
               ],
             ),
             SelectableText(suggestion['text'] as String),
+            MeetingEvidenceReference(reference: suggestion['ref']),
             if (suggestion['quote'] is String &&
                 (suggestion['quote'] as String).isNotEmpty) ...[
               const SizedBox(height: 8),
