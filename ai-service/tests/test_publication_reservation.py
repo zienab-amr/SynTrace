@@ -310,3 +310,124 @@ def test_copied_draft_label_from_another_tenant_is_ignored(reserved):
         assert linked(reserved) == ["approved", "reserved", None, None, []]
     finally:
         cleanup(foreign)
+
+
+PARENT = {"stepIndex": 0, "issueId": "101", "issueKey": "SYNT-1"}
+CHILD = {"stepIndex": 1, "issueId": "102", "issueKey": "SYNT-2"}
+
+
+def finish(data, suffix="1", correlation="completion", **changes):
+    t = data["companyId"]
+    uri = f"/meetings/source-{suffix}/drafts/{t}:draft-{suffix}/publication-completion"
+    payload = {k: v for k, v in data.items() if k not in ("expectedDraft", "parentIssueId", "parentIssueKey")}
+    return TestClient(app).put(uri, headers={**HEADERS, "X-Correlation-Id": correlation},
+                               json={**payload, "issues": [PARENT, CHILD], **changes})
+
+
+def proof_count(data):
+    with get_driver().session() as session:
+        return session.run("MATCH (p:MeetingPublicationProof {tenant_id:$t}) RETURN count(p)",
+                           t=data["companyId"]).single()[0]
+
+
+@pytest.fixture
+def ready(reserved):
+    assert put(reserved, parentIssueId="101", parentIssueKey="SYNT-1").status_code == 200
+    return reserved
+
+
+def test_finish_requires_prior_reservation_and_parent(data):
+    assert finish(data).status_code == 409
+    assert put(data).status_code == 200
+    assert finish(data).status_code == 409
+    assert proof_count(data) == 0
+
+
+def test_completion_after_webhook_and_concurrent_replay(ready):
+    webhook(ready["companyId"], ready["publicationId"])
+    assert race(*[lambda: finish(ready)] * 3) == [200, 200, 200]
+    result = finish(ready, correlation="retry").json()
+    assert result["state"] == "completed" and result["correlationId"] == "retry"
+    assert result["issues"] == [PARENT, CHILD]
+    assert linked(ready) == ["published", "completed", "101", "SYNT-1", ["101"]]
+    assert put(ready, parentIssueId="101", parentIssueKey="SYNT-1").status_code == 409
+    assert proof_count(ready) == 6
+
+
+def test_completion_then_late_webhook(ready):
+    assert finish(ready).status_code == 200
+    webhook(ready["companyId"], ready["publicationId"])
+    assert linked(ready) == ["published", "completed", "101", "SYNT-1", ["101"]]
+    assert finish(ready).status_code == 200
+
+
+@pytest.mark.parametrize("change,status", [
+    (dict(companyId="other"), 404), (dict(allowedProjects=[]), 422),
+    (dict(allowedProjects=["another"]), 403), (dict(reviewerId="other"), 409),
+    (dict(itemId="other"), 404), (dict(cloudId="other"), 409),
+    (dict(jiraProjectId="999"), 409), (dict(approvedRevision=4), 409),
+    (dict(payloadFingerprint="B"*64), 409), (dict(publicationId=str(uuid4())), 409),
+    (dict(issues=[PARENT]), 409), (dict(issues=[CHILD, PARENT]), 422),
+    (dict(issues=[PARENT, dict(CHILD, issueKey="SYNT-1")]), 422),
+    (dict(issues=[dict(PARENT, issueId="201"), CHILD]), 409),
+    (dict(issues=[PARENT, CHILD, dict(stepIndex=2, issueId="103", issueKey="SYNT-3")]), 409),
+])
+def test_conflict_leaves_reservation_intact(ready, change, status):
+    assert finish(ready, **change).status_code == status
+    assert linked(ready)[1] == "reserved"
+    assert proof_count(ready) == 0
+
+
+def test_conflicting_final_results(ready):
+    alternative = [PARENT, dict(CHILD, issueId="103", issueKey="SYNT-3")]
+    assert race(lambda: finish(ready), lambda: finish(ready, issues=alternative)) == [200, 409]
+    assert sorted([finish(ready).status_code, finish(ready, issues=alternative).status_code]) == [200, 409]
+    assert proof_count(ready) == 6
+
+
+def test_parent_only_without_webhook(reserved):
+    # The first reservation pins the content, even if Neo4j data later changes.
+    t = reserved["companyId"]
+    with get_driver().session() as session:
+        session.run("MATCH (d:DraftTask {tenant_id:$t}) SET d.subtasks='[]'", t=t).consume()
+    assert finish(reserved, issues=[PARENT]).status_code == 409
+    seed(t, "2")
+    second = dict(reserved, itemId=t+":item-2", publicationId=str(uuid4()),
+                  expectedDraft=dict(reserved["expectedDraft"], jiraLabel=t+":draft-2", subtasks=[]))
+    with get_driver().session() as session:
+        session.run("MATCH (d:DraftTask {uid:$id}) SET d.subtasks='[]'", id=t+":draft-2").consume()
+    assert put(second, "2").status_code == 200
+    assert finish(second, "2", issues=[PARENT]).status_code == 200
+
+
+def test_claims_survive_meeting_deletion(ready):
+    t = ready["companyId"]
+    assert finish(ready).status_code == 200
+    meeting_notes.delete_source(AccessContext(t, ("PROJECT-1",)), "source-1")
+    assert proof_count(ready) == 6
+    seed(t)
+    prepare_label(t)
+    assert put(ready, publicationId=str(uuid4())).status_code == 409
+
+
+def test_duplicate_jira_identity_cannot_complete_another_plan(ready):
+    t = ready["companyId"]
+    assert finish(ready).status_code == 200
+    seed(t, "2")
+    second = dict(ready, itemId=t+":item-2", publicationId=str(uuid4()),
+                  expectedDraft=dict(ready["expectedDraft"], jiraLabel=t+":draft-2"))
+    assert put(second, "2").status_code == 200
+    assert put(second, "2", parentIssueId="110", parentIssueKey="SYNT-10").status_code == 200
+    parent = dict(PARENT, issueId="110", issueKey="SYNT-10")
+    assert finish(second, "2", issues=[parent, CHILD]).status_code == 409
+    assert proof_count(ready) == 6
+    child = dict(CHILD, issueId="111", issueKey="SYNT-11")
+    assert finish(second, "2", issues=[parent, child]).status_code == 200
+
+
+def test_finalization_rollback_on_revocation(ready, monkeypatch):
+    generations = iter(["1", "1", "2"])
+    monkeypatch.setattr(lifecycle, "revision", lambda _: next(generations))
+    assert finish(ready).status_code == 403
+    assert linked(ready)[1] == "reserved"
+    assert proof_count(ready) == 0

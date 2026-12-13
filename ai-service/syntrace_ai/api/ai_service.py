@@ -855,7 +855,16 @@ def _reserve_publication(source, draft, request):
         source, draft, identity, expected), request.publication_id)
 
 
-app.include_router(publication_router(_authorize, _reserve_publication))
+def _complete_publication(source, draft, request):
+    from syntrace_ai.meetings import publication
+
+    identity = request.model_dump(by_alias=True, exclude={"allowed_projects", "issues"})
+    issues = [issue.model_dump(by_alias=True) for issue in request.issues]
+    return _meeting_call(request.company_id, lambda _: publication.complete(
+        source, draft, identity, issues), request.publication_id)
+
+
+app.include_router(publication_router(_authorize, _reserve_publication, _complete_publication))
 
 
 def _meeting_response(result, correlation):

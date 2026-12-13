@@ -20,6 +20,11 @@ UID_LABELS = ["WorkItem", "Person", "Project", "Sprint", "Comment", "Worklog",
               "GitHubRepository", "Commit", "PullRequest", "CodeFile", "CodeChunk", "GitHubRevoked",
               "GitHubUser", "Requirement", "Change", "LiveSession", "ChatMeeting"]
 
+PUBLICATION_PROOF_CONSTRAINT = (
+    "CREATE CONSTRAINT publication_proof_unique IF NOT EXISTS "
+    "FOR (p:MeetingPublicationProof) REQUIRE p.uid IS UNIQUE"
+)
+
 PUBLICATION_CONSTRAINT = (
     "CREATE CONSTRAINT draft_publication_unique IF NOT EXISTS "
     "FOR (d:DraftTask) REQUIRE (d.tenant_id, d.publication_id) IS UNIQUE"
@@ -90,6 +95,7 @@ def main():
                 session.run(q)
                 print(f"✓ {q}")
             session.run(PUBLICATION_CONSTRAINT).consume()
+            session.run(PUBLICATION_PROOF_CONSTRAINT).consume()
             session.run(WORKITEM_IDENTITY_CONSTRAINT)
             print(f"✓ {WORKITEM_IDENTITY_CONSTRAINT}")
             for q in (*schema_statements(), *INDEXES):
