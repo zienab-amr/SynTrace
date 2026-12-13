@@ -1,3 +1,4 @@
+import 'microphone_level_meter.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
@@ -6,6 +7,76 @@ import 'package:livekit_client/livekit_client.dart' as lk;
 class LobbyMediaPreviewController extends ChangeNotifier {
   lk.LocalVideoTrack? video;
   lk.LocalAudioTrack? _audio;
+
+  final levels = ValueNotifier<List<double>>(const []);
+  lk.AudioVisualizer? _visualizer;
+  lk.EventsListener<lk.AudioVisualizerEvent>? _visualizerListener;
+  Future<void>? _visualizerStarting;
+
+  Future<void> _startMeter(lk.LocalAudioTrack track, int generation) async {
+    try {
+      final visualizer = lk.createVisualizer(
+        track,
+        options: const lk.AudioVisualizerOptions(
+          barCount: 15,
+          centeredBands: true,
+          smoothTransition: true,
+        ),
+      );
+
+      _visualizer = visualizer;
+      final listener = visualizer.createListener();
+      _visualizerListener = listener;
+
+      listener.on<lk.AudioVisualizerEvent>((event) {
+        if (_disposed || generation != _generation || _audio != track) {
+          return;
+        }
+
+        final next = event.event
+            .whereType<num>()
+            .where((value) => value.isFinite)
+            .map((value) => value.clamp(0.0, 1.0).toDouble())
+            .take(15)
+            .toList(growable: false);
+
+        levels.value = next;
+      });
+
+      await visualizer.start();
+    } catch (_) {
+      // Capture may work even when visualization is unavailable.
+      if (!_disposed && generation == _generation) {
+        levels.value = const [];
+      }
+    }
+  }
+
+  Future<void> _stopMeter() async {
+    await _visualizerStarting;
+    _visualizerStarting = null;
+
+    final listener = _visualizerListener;
+    final visualizer = _visualizer;
+
+    _visualizerListener = null;
+    _visualizer = null;
+
+    if (!_disposed) {
+      levels.value = const [];
+    }
+
+    try {
+      await listener?.dispose();
+    } finally {
+      try {
+        await visualizer?.stop();
+      } finally {
+        await visualizer?.dispose();
+      }
+    }
+  }
+
   bool busy = false;
   bool _disposed = false;
   int _generation = 0;
@@ -54,13 +125,20 @@ class LobbyMediaPreviewController extends ChangeNotifier {
       final previous = _audio;
       if (previous != null) {
         _audio = null;
-        await previous.dispose();
+        try {
+          await _stopMeter();
+        } finally {
+          await previous.dispose();
+        }
       } else {
         final track = await lk.LocalAudioTrack.create();
         if (_disposed || generation != _generation) {
           await track.dispose();
         } else {
           _audio = track;
+          final starting = _startMeter(track, generation);
+          _visualizerStarting = starting;
+          await starting;
         }
       }
     } catch (_) {
@@ -81,14 +159,23 @@ class LobbyMediaPreviewController extends ChangeNotifier {
     try {
       await v?.dispose();
     } finally {
-      await a?.dispose();
+      try {
+        await _stopMeter();
+      } finally {
+        await a?.dispose();
+      }
     }
   }
 
   @override
   void dispose() {
     _disposed = true;
-    unawaited(release());
+    unawaited(
+      release().catchError((Object _) {
+        debugPrint('Lobby media cleanup unavailable.');
+      }),
+    );
+    levels.dispose();
     super.dispose();
   }
 }
@@ -147,6 +234,12 @@ class LobbyMediaPreview extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 16),
+          MicrophoneLevelMeter(
+            levels: controller.levels,
+            active: controller.microphoneEnabled,
+          ),
+          const SizedBox(height: 8),
           const Text(
             'Preview is local only. Audio and video are not sent until you join.',
           ),

@@ -25,7 +25,8 @@ class MeetingLobbyScreen extends StatefulWidget {
   State<MeetingLobbyScreen> createState() => _MeetingLobbyScreenState();
 }
 
-class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
+class _MeetingLobbyScreenState extends State<MeetingLobbyScreen>
+    with WidgetsBindingObserver {
   late final LiveMeetingRepository _repository;
 
   StreamSubscription<dynamic>? _permissionSubscription;
@@ -42,6 +43,7 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
 
     _repository = LiveMeetingRepository();
     _preview.addListener(_previewChanged);
@@ -55,6 +57,31 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
     _refresh();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted || _revoked) return;
+
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      _releasePreview();
+    } else if (state == AppLifecycleState.resumed) {
+      _checkAccess();
+
+      if (!_revoked && ModalRoute.of(context)?.isCurrent == true) {
+        unawaited(_refresh());
+      }
+    }
+  }
+
+  void _releasePreview() {
+    unawaited(
+      _preview.release().catchError((Object _) {
+        debugPrint('Lobby preview cleanup unavailable.');
+      }),
+    );
+  }
+
   void _previewChanged() {
     if (mounted) setState(() {});
   }
@@ -64,7 +91,7 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
 
     if (!_repository.isCurrent) {
       _repository.dispose();
-      unawaited(_preview.release());
+      _releasePreview();
 
       setState(() {
         _revoked = true;
@@ -124,7 +151,11 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
   }
 
   Future<void> _enter() async {
-    if (_busy || _revoked || _consent == null || !_repository.isCurrent) {
+    if (_busy ||
+        _preview.busy ||
+        _revoked ||
+        _consent == null ||
+        !_repository.isCurrent) {
       return;
     }
 
@@ -240,6 +271,7 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     CurrentUserService.instance.userNotifier.removeListener(_checkAccess);
 
     _permissionSubscription?.cancel();
