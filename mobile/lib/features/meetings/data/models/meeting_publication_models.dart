@@ -622,3 +622,7 @@ String publicationRecoveryMessage(String observation) => switch (observation) {
   _ =>
     'Recovery observation could not be interpreted. Review the updated ledger.',
 };
+
+/// A parent webhook may arrive before the subtasks are finished.
+bool canInspectPublication(Map<String, dynamic> draft) =>
+    draft['status'] == 'approved' || draft['status'] == 'published';

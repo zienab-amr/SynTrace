@@ -174,3 +174,139 @@ def test_real_review_then_reserve(data):
     with pytest.raises(MeetingError):
         meeting_notes.review_draft(ctx, "source-1", draft_id, 3, {"title": "Changed"}, False, "reviewer")
     assert put(data).status_code == 200
+
+
+def prepare_label(tenant):
+    label = meeting_notes.jira_label(tenant + ":draft-1")
+    with get_driver().session() as session:
+        session.run("MATCH (d:DraftTask {tenant_id:$t}) SET d.jira_label=$label",
+                    t=tenant, label=label).consume()
+    return label
+
+
+def webhook(tenant, publication_id, *, issue_id="101", key="SYNT-1", step=0,
+            site="cloud", project_id="10001", subtask=False, extra=None, label=None):
+    from syntrace_ai.graph import ingest
+    labels = ["from-meeting", label or meeting_notes.jira_label(tenant + ":draft-1")]
+    if step is not None:
+        labels.append("syntrace-meeting-" + publication_id.replace("-", "") + "-" + str(step))
+    if extra:
+        labels.append(extra)
+    issue = {"id": issue_id, "key": key, "fields": {
+        "summary": "Payment", "labels": labels, "project": {"key": "SYNT", "id": project_id},
+        "status": {"name": "To Do", "statusCategory": {"key": "new"}},
+        "issuetype": {"name": "Task", "subtask": subtask}, "updated": "2026-12-01T10:00:00.000+0000"}}
+    with get_driver().session() as session:
+        session.execute_write(lambda tx: ingest.upsert_issue_detailed(
+            tx, issue, tenant, payload_mode="full", site_id=site, authoritative=True,
+            browse_base="https://example.invalid"))
+
+
+def linked(data):
+    with get_driver().session() as session:
+        return session.run("""
+            MATCH (d:DraftTask {tenant_id:$t}) OPTIONAL MATCH (d)-[:PUBLISHED_AS]->(w)
+            RETURN d.status, d.publication_state, d.publication_parent_id, d.jira_key, collect(w.jira_id)
+            """, t=data["companyId"]).single(strict=True).values()
+
+
+@pytest.fixture
+def reserved(data):
+    data["expectedDraft"]["jiraLabel"] = prepare_label(data["companyId"])
+    assert put(data).status_code == 200
+    return data
+
+
+def test_webhook_before_continuation_and_duplicate_delivery(reserved):
+    t, pid = reserved["companyId"], reserved["publicationId"]
+    saved = read(reserved)
+    webhook(t, pid)
+    webhook(t, pid)
+    assert linked(reserved) == ["published", "reserved", "101", "SYNT-1", ["101"]]
+    assert put(reserved).status_code == 409
+    assert put(reserved, parentIssueId="999", parentIssueKey="SYNT-1").status_code == 409
+    for _ in range(2):
+        result = put(reserved, parentIssueId="101", parentIssueKey="SYNT-1")
+        assert result.status_code == 200
+        assert result.json()["state"] == "reserved"
+    assert read(reserved) == saved
+    assert put(reserved, publicationId=str(uuid4())).status_code == 409
+
+
+@pytest.mark.parametrize("change", [dict(site="other"), dict(project_id="999"), dict(step=1),
+    dict(step=None), dict(subtask=True), dict(extra="syntrace-draft-unrelated"),
+    dict(extra="syntrace-meeting-duplicate-0"), dict(publication_id=str(uuid4()))])
+def test_reject_unrelated_webhook(reserved, change):
+    webhook(reserved["companyId"], **{"publication_id": reserved["publicationId"], **change})
+    assert linked(reserved) == ["approved", "reserved", None, None, []]
+
+
+def test_late_event_and_conflicting_parent(reserved):
+    t, pid = reserved["companyId"], reserved["publicationId"]
+    assert put(reserved, parentIssueId="101", parentIssueKey="SYNT-1").status_code == 200
+    webhook(t, pid, issue_id="102", key="SYNT-2")
+    assert linked(reserved) == ["approved", "reserved", "101", None, []]
+    webhook(t, pid)
+    webhook(t, pid, issue_id="103", key="SYNT-3")
+    assert linked(reserved) == ["published", "reserved", "101", "SYNT-1", ["101"]]
+
+
+def test_legacy_link_cannot_be_republished(data):
+    t = data["companyId"]
+    data["expectedDraft"]["jiraLabel"] = prepare_label(t)
+    webhook(t, data["publicationId"], step=None)
+    assert linked(data) == ["published", None, None, "SYNT-1", ["101"]]
+    assert put(data).status_code == 409
+
+
+def test_review_and_removal_are_blocked_even_after_parent_event(reserved):
+    t = reserved["companyId"]
+    webhook(t, reserved["publicationId"])
+    ctx = AccessContext(t, ("PROJECT-1",))
+    before = read(reserved)
+    for call in [
+        lambda: meeting_notes.review_source(ctx, "source-1", delete=[t + ":item-1"]),
+        lambda: meeting_notes.review_source(ctx, "source-1", delete=[t + ":draft-1"]),
+        lambda: meeting_notes.review_draft(ctx, "source-1", t + ":draft-1", 3, {"title": "Different"}, False, "reviewer"),
+        lambda: meeting_notes.delete_source(ctx, "source-1"),
+    ]:
+        with pytest.raises(MeetingError) as error:
+            call()
+        assert error.value.status == 409
+    assert read(reserved) == before
+    assert put(reserved, parentIssueId="101", parentIssueKey="SYNT-1").status_code == 200
+
+
+def test_simultaneous_parent_and_continuation(reserved):
+    t = reserved["companyId"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        event = pool.submit(webhook, t, reserved["publicationId"])
+        continuation = pool.submit(put, reserved, parentIssueId="101", parentIssueKey="SYNT-1")
+        event.result(timeout=30)
+        assert continuation.result(timeout=30).status_code == 200
+    assert linked(reserved) == ["published", "reserved", "101", "SYNT-1", ["101"]]
+
+
+def test_elapsed_time_does_not_unlock_or_allow_source_replacement(reserved):
+    tenant = reserved["companyId"]
+    ctx = AccessContext(tenant, ("PROJECT-1",))
+    with get_driver().session() as session:
+        session.run("MATCH (d:DraftTask {tenant_id:$t}) SET d.publication_reserved_at=datetime('2020-01-01T00:00:00Z')",
+                    t=tenant).consume()
+        with pytest.raises(MeetingError) as error:
+            session.execute_write(meeting_notes._write_submitted,
+                                  meeting_notes.source_uid(tenant, "source-1"), {"project_key": "PROJECT-1"}, ctx)
+        assert error.value.status == 409
+    saved = read(reserved)
+    assert put(reserved, publicationId=str(uuid4())).status_code == 409
+    assert put(reserved).status_code == 200
+    assert read(reserved) == saved
+
+
+def test_copied_draft_label_from_another_tenant_is_ignored(reserved):
+    foreign = "other-reservation-" + uuid4().hex
+    try:
+        webhook(foreign, reserved["publicationId"], label=reserved["expectedDraft"]["jiraLabel"])
+        assert linked(reserved) == ["approved", "reserved", None, None, []]
+    finally:
+        cleanup(foreign)

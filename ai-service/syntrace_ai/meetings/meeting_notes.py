@@ -593,7 +593,21 @@ def redact(text, evidences):
     return "\n".join(kept_lines)
 
 
+def _lock_for_edit(tx, uid, ctx):
+    """Serialize source mutations with publication, including stale review requests."""
+    reserved = tx.run("""
+        MATCH (s:Source {uid:$uid, tenant_id:$tenant})
+        WHERE s.project_key IN $allowed
+        SET s._publication_lock=true REMOVE s._publication_lock
+        WITH s MATCH (s)-[:HAS_ITEM]->(:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask)
+        WHERE d.publication_state='reserved' RETURN d.uid LIMIT 1
+        """, uid=uid, tenant=ctx.tenant_id, allowed=list(ctx.allowed_projects)).single()
+    if reserved:
+        raise MeetingError("publication in progress", 409)
+
+
 def _write_submitted(tx, uid, props, ctx):
+    _lock_for_edit(tx, uid, ctx)
     existing = tx.run("MATCH (s:Source {uid: $uid}) RETURN s.status AS status, s.tenant_id AS tenant, "
                       "s.project_key AS project", uid=uid).single()
     if existing and (existing["tenant"] != ctx.tenant_id or existing["project"] not in ctx.allowed_projects):
@@ -995,6 +1009,7 @@ def _check_draft_changes(tx, uid, approve, delete):
 
 
 def _write_review(tx, uid, ctx, approve, delete, reviewer, links, accepted=None):
+    _lock_for_edit(tx, uid, ctx)
     source = _load_source(tx, uid, ctx)
     if not source:
         raise MeetingError("source not found", 404)
@@ -1140,6 +1155,7 @@ def edit_document(ctx, source_id, text, editor=None):
               "jira_keys": [], "status": "pending", "added_by": editor, "added_at": _now()} for a in plan["added"]]
 
     def work(tx):
+        _lock_for_edit(tx, uid, ctx)
         if tx.run("MATCH (s:Source {uid: $uid, status: $pending}) RETURN s.uid", uid=uid, pending=PENDING).single() is None:
             raise MeetingError("only a meeting in review can be edited", 409)
         for c in plan["changed"]:
@@ -1245,13 +1261,14 @@ def review_draft(ctx, source_id, draft_id, revision, fields, approve, reviewer):
             WHERE s.project_key IN $allowed AND d.tenant_id=$tenant
             SET d.revision = coalesce(d.revision, 0) + 1
             RETURN s.status AS meeting, i.status AS item, i.needs_review AS needsReview,
-                   d.status AS status, d.jira_key AS published, d.stale AS stale, d.revision AS revision
+                   d.status AS status, d.jira_key AS published, d.stale AS stale, d.revision AS revision,
+                   d.publication_state AS publication
             """, uid=source_uid(ctx.tenant_id, source_id), tenant=ctx.tenant_id,
             allowed=list(ctx.allowed_projects), draft=draft_id).single()
         if not row:
             raise MeetingError("draft not found", 404)
         if (row["meeting"] != APPROVED or row["item"] != "approved" or row["needsReview"]
-                or row["status"] != "pending" or row["published"] or row["stale"]):
+                or row["status"] != "pending" or row["published"] or row["stale"] or row["publication"]):
             raise MeetingError("this draft is not available for review", 409)
         if row["revision"] != revision + 1:
             raise MeetingError("the draft changed; reload it before reviewing", 409)
@@ -1274,15 +1291,7 @@ def delete_source(ctx, source_id):
     def work(tx):
         if not _load_source(tx, uid, ctx):
             raise MeetingError("source not found", 404)
-        # Serialize deletion with the reservation transaction on this source.
-        reserved = tx.run("""
-            MATCH (s:Source {uid:$uid, tenant_id:$tenant})
-            SET s._publication_lock=true REMOVE s._publication_lock
-            WITH s MATCH (s)-[:HAS_ITEM]->(:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask)
-            WHERE d.publication_state='reserved' RETURN d.uid LIMIT 1
-            """, uid=uid, tenant=ctx.tenant_id).single()
-        if reserved:
-            raise MeetingError("publication in progress", 409)
+        _lock_for_edit(tx, uid, ctx)
         requirement_memory.forget_source(tx, uid)
         tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask) DETACH DELETE d",
                uid=uid)

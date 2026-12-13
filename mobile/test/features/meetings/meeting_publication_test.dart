@@ -226,6 +226,13 @@ void main() {
         meetingId: 'meeting',
         draftId: 'draft',
       );
+  test('published parents retain ledger access without enabling preparation', () {
+    expect(canInspectPublication({'status': 'published', 'jiraKey': 'SYNT-1'}), isTrue);
+    expect(canInspectPublication({'status': 'approved'}), isTrue);
+    expect(canInspectPublication({'status': 'pending'}), isFalse);
+    expect(canInspectPublication({}), isFalse);
+  });
+
   test('staged is not published', () {
     final value = parseStatus(status(['pending', 'pending']));
     expect(value.published, isFalse);
