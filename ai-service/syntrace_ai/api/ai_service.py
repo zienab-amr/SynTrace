@@ -36,6 +36,7 @@ from syntrace_ai.assistant import cancel
 from syntrace_ai.assistant import conversation
 from syntrace_ai.assistant import names
 from syntrace_ai.assistant.answer_generator import _is_arabic, generate_answer_result
+from syntrace_ai.api.meeting_publication import publication_router
 from syntrace_ai.graph.query_engine import AccessContext, run_query
 
 log = logging.getLogger("syntrace.service")
@@ -843,6 +844,18 @@ def _meeting_call(company, work, correlation):
     except Exception as exc:
         log.error("meeting call failed correlation=%s error=%s", correlation, type(exc).__name__)
         raise HTTPException(503, "meeting notes are unavailable") from None
+
+
+def _reserve_publication(source, draft, request):
+    from syntrace_ai.meetings import publication
+
+    identity = request.model_dump(by_alias=True, exclude={"allowed_projects", "expected_draft"})
+    expected = request.expected_draft.model_dump(by_alias=True)
+    return _meeting_call(request.company_id, lambda _: publication.reserve(
+        source, draft, identity, expected), request.publication_id)
+
+
+app.include_router(publication_router(_authorize, _reserve_publication))
 
 
 def _meeting_response(result, correlation):

@@ -1274,6 +1274,15 @@ def delete_source(ctx, source_id):
     def work(tx):
         if not _load_source(tx, uid, ctx):
             raise MeetingError("source not found", 404)
+        # Serialize deletion with the reservation transaction on this source.
+        reserved = tx.run("""
+            MATCH (s:Source {uid:$uid, tenant_id:$tenant})
+            SET s._publication_lock=true REMOVE s._publication_lock
+            WITH s MATCH (s)-[:HAS_ITEM]->(:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask)
+            WHERE d.publication_state='reserved' RETURN d.uid LIMIT 1
+            """, uid=uid, tenant=ctx.tenant_id).single()
+        if reserved:
+            raise MeetingError("publication in progress", 409)
         requirement_memory.forget_source(tx, uid)
         tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask) DETACH DELETE d",
                uid=uid)

@@ -101,7 +101,7 @@ class Completion(Identity):
         return self
 
 
-def publication_router(authorize, reserve, complete):
+def publication_router(authorize, reserve, complete=None):
     """Mount only with durable handlers. They must return the committed identity."""
     router = APIRouter(prefix="/meetings/{source_id}/drafts/{draft_id}")
 
@@ -125,6 +125,9 @@ def publication_router(authorize, reserve, complete):
                         x_correlation_id: str = Header(min_length=1, max_length=200)):
         return dispatch(source_id, draft_id, request, x_internal_api_key, x_correlation_id,
                         reserve, "reserved")
+
+    if complete is None:
+        return router
 
     @router.put("/publication-completion")
     def put_completion(source_id: RouteId, draft_id: RouteId, request: Completion,
