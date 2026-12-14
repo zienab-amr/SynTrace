@@ -118,6 +118,25 @@ def memory_block(requirements, questions, facts=(), *, scoped=False):
 
 
 def parse(reply):
+    """Only an explicit suggestions array acknowledges a completed analysis."""
+    body = reply.rsplit("</think>", 1)[-1].strip() if isinstance(reply, str) else ""
+    if body.startswith("```") and body.endswith("```"):
+        body = body[3:-3].strip()
+        if body[:4].lower() == "json":
+            body = body[4:].strip()
+    try:
+        data = json.loads(body)
+    except ValueError:
+        raise MeetingError("incomplete live analysis", 503) from None
+    rows = data.get("suggestions") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or not tx.clean_text(row.get("kind"), 50)
+            or not tx.clean_text(row.get("text"), 300) for row in rows):
+        raise MeetingError("incomplete live analysis", 503)
+    return data
+
+
+def _legacy_wrap(reply):
     reply = (reply or "").rsplit("</think>", 1)[-1]
     start, end = reply.find("{"), reply.rfind("}")
     if start < 0 or end < start:
@@ -275,10 +294,10 @@ class LiveSessions:
                                        question=question or "none", max=MAX_SUGGESTIONS)
         data = parse(self.llm(prompt))
         answer = answer_text(data, transcript) if question else None
-        if offset is not None and (not isinstance(data.get("suggestions"), list) or (question and not answer)):
+        if question and not answer:
             raise MeetingError("incomplete live analysis", 503)
         known = set(s.get("keys") or [])
-        found = check(data.get("suggestions"), transcript, refs, known)
+        found = check(data["suggestions"], transcript, refs, known)
         if offset is not None:
             for item in found + ([answer] if answer else []):
                 item["lines"] = [n + offset for n in item["lines"]]
@@ -312,7 +331,7 @@ class LiveSessions:
                                        given="\n".join(f"- {g['text']}" for g in given) or "none",
                                        transcript=numbered(lines, (offset or 0) + 1)[-WRAP_UP_CHARS:])
         known = set(s.get("keys") or [])
-        found = check(parse(self.wrap_llm(prompt)).get("suggestions"), transcript, refs, known, limit=MAX_WRAP_UP)
+        found = check(_legacy_wrap(self.wrap_llm(prompt)).get("suggestions"), transcript, refs, known, limit=MAX_WRAP_UP)
         kept = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.lines_seen = $seen, l.suggestions = $given, "
                        "l.keys = $keys, l.updated_at = $at",

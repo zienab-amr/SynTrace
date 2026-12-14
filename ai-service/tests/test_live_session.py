@@ -115,7 +115,7 @@ class LiveSessionTests(unittest.TestCase):
 
     def test_a_line_still_being_spoken_is_read_again_when_it_grows(self):
         prompts = []
-        svc = service(lambda p: prompts.append(p) or "{}")
+        svc = service(model([], prompts=prompts))
         svc.start(CTX, "m9", "SYNT")
         svc.assist(CTX, "m9", "Client: hello\nClient: we need the login to take under")
         svc.assist(CTX, "m9", "Client: hello\nClient: we need the login to take under two seconds")
@@ -126,7 +126,7 @@ class LiveSessionTests(unittest.TestCase):
 
     def test_nothing_new_costs_no_model_call(self):
         calls = []
-        svc = service(lambda p: calls.append(p) or "{}")
+        svc = service(model([], prompts=calls))
         svc.start(CTX, "m7", "SYNT")
         svc.assist(CTX, "m7", PART1)
         svc.assist(CTX, "m7", PART1)

@@ -467,3 +467,20 @@ def test_reject_invalid_scope_before_reading_pages(paged):
         assert r.send("assist", key(), transcriptRef=r.ref, evidenceScope=scope).status_code == 422
     assert not r.pages
     r.model.assert_not_called()
+
+
+def test_inline_invalid_reply_preserves_cursor_and_allows_retry(room):
+    r = room
+    assert r.send("start", key("start"), startedBy="host").is_success
+    args = dict(transcript="Client: We need login.\n", evidenceScope=evidence(r))
+    for bad in ("broken json", "{}", '{"suggestions":[null]}', '{"suggestions":{}}'):
+        r.model.return_value = bad
+        op = key()
+        assert r.send("assist", op, **args).status_code == 503
+        assert r.read(op).json()["safeToRetry"] is True
+        assert r.read().json()["linesSeen"] == 0
+    r.model.return_value = '{"suggestions":[]}'
+    assert r.send("assist", key(), question="Which methods?", **args).status_code == 503
+    assert r.read().json()["linesSeen"] == 0
+    assert r.send("assist", key(), **args).json()["linesSeen"] == 2
+    assert r.model.call_count == 6
