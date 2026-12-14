@@ -1,6 +1,7 @@
 import '../controllers/meeting_screen_share_controller.dart';
 import '../widgets/call/live_participant_tile.dart';
-import '../widgets/call/meeting_duration.dart';
+import '../widgets/call/meeting_call_header.dart';
+import '../widgets/call/meeting_connection_view.dart';
 import '../widgets/participants/meeting_participants_panel.dart';
 import 'meeting_finalization_screen.dart';
 
@@ -89,6 +90,21 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
   bool _camera = false;
 
   String? _error;
+
+  MeetingConnectionPhase get _connectionPhase {
+    if (_revoked || !_repository.isCurrent) {
+      return MeetingConnectionPhase.restricted;
+    }
+    if (_sdkReconnecting) {
+      return MeetingConnectionPhase.reconnecting;
+    }
+    if (_connecting) {
+      return MeetingConnectionPhase.connecting;
+    }
+    return _connected
+        ? MeetingConnectionPhase.connected
+        : MeetingConnectionPhase.disconnected;
+  }
 
   @override
   void initState() {
@@ -853,38 +869,28 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
     ];
 
     return Scaffold(
-      backgroundColor: const Color(0xFF091321),
+      backgroundColor: Theme.of(context).colorScheme.surface,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF091321),
-        foregroundColor: Colors.white,
-        title: Text(
-          _meeting.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Center(
-              child: MeetingDuration(
-                startedAt: _meeting.startedAtUtc,
-                endedAt: _meeting.endedAtUtc,
-              ),
-            ),
+        toolbarHeight: 64,
+        titleSpacing: 0,
+        title: Padding(
+          padding: const EdgeInsets.only(right: 16),
+          child: MeetingCallHeader(
+            title: _meeting.title,
+            phase: _connectionPhase,
+            startedAt: _meeting.startedAtUtc,
+            endedAt: _meeting.endedAtUtc,
           ),
-        ],
+        ),
       ),
       body: SafeArea(
         child: Column(
           children: [
             Material(
-              color: const Color(0xFF142438),
+              color: Theme.of(context).colorScheme.surfaceContainer,
               child: SwitchListTile(
                 dense: true,
-                title: const Text(
-                  'Transcription consent',
-                  style: TextStyle(color: Colors.white),
-                ),
+                title: const Text('Transcription consent'),
                 value: _consent,
                 onChanged: _consentBusy || _revoked || !_connected
                     ? null
@@ -901,12 +907,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
                   textAlign: TextAlign.center,
                 ),
               ),
-            if (!_connecting && !_connected && !_revoked)
-              TextButton.icon(
-                onPressed: _rejoin,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Reconnect'),
-              ),
+
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -914,12 +915,15 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
                   Expanded(
                     child: LayoutBuilder(
                       builder: (context, constraints) {
-                        if (participants.isEmpty || _revoked) {
-                          return const Center(
-                            child: Text(
-                              'Waiting for connection...',
-                              style: TextStyle(color: Colors.white70),
-                            ),
+                        if (_connectionPhase !=
+                                MeetingConnectionPhase.connected ||
+                            participants.isEmpty) {
+                          return MeetingConnectionView(
+                            phase: _connectionPhase,
+                            onReconnect:
+                                _reconciling || _closing || _sdkReconnecting
+                                ? null
+                                : _rejoin,
                           );
                         }
 
@@ -1045,11 +1049,21 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
                     icon: const Icon(Icons.people_outline),
                   ),
                   FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.error,
+                      foregroundColor: Theme.of(context).colorScheme.onError,
+                    ),
                     onPressed: _closing ? null : () => _leave(),
                     icon: const Icon(Icons.call_end),
                     label: const Text('Leave'),
                   ),
-                  if (_meeting.isHost && !_revoked)
+                  if (_meeting.isHost &&
+                      !_revoked &&
+                      _repository.isCurrent &&
+                      _intelligence.capabilities?.isHost == true &&
+                      PermissionRuntime.instance.cubit.allows(
+                        'Meetings.ManageLiveSessions',
+                      ))
                     FilledButton(
                       style: FilledButton.styleFrom(
                         backgroundColor: Colors.red.shade700,
