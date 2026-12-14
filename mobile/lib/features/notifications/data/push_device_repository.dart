@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
 import 'package:syntrace/core/network/api_client.dart';
@@ -36,6 +37,17 @@ class PushDeviceRepository {
 
     final data = response.data;
 
+    if (kDebugMode) {
+      debugPrint(
+        '[FCM-QA] API response '
+        '${response.requestOptions.method} '
+        'HTTP=${response.statusCode} '
+        'shape=${data.runtimeType} '
+        'hasEnabled=${data is Map && data.containsKey('enabled')} '
+        'hasDeviceId=${data is Map && data.containsKey('deviceId')}',
+      );
+    }
+
     if (response.statusCode != 200 ||
         data is! Map ||
         data['enabled'] is! bool) {
@@ -72,6 +84,17 @@ class PushDeviceRepository {
     _verify(generation);
 
     final data = response.data;
+
+    if (kDebugMode) {
+      debugPrint(
+        '[FCM-QA] API response '
+        '${response.requestOptions.method} '
+        'HTTP=${response.statusCode} '
+        'shape=${data.runtimeType} '
+        'hasEnabled=${data is Map && data.containsKey('enabled')} '
+        'hasDeviceId=${data is Map && data.containsKey('deviceId')}',
+      );
+    }
 
     if (response.statusCode != 200 ||
         data is! Map ||
