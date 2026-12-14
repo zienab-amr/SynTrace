@@ -1,13 +1,17 @@
 """Requirement traceability vocabulary shared by graph schema setup and Jarvis.
 
 The public graph gateway does not expose these SQL-owned projections. Their
-population requires a backend change feed with revocations and revision order.
+worker uses a separate version label because KnowledgeEvidence is recreated
+on publication. Both writers share the stable TraceRequirement root.
 """
 # Stable entity identity is distinct from the approval of a particular version.
 # Execution identity preserves history even when the latest outcome changes.
 IDENTITIES = {
     "TraceRequirement": ("tenant_id", "requirement_id"),
     "TraceRequirementVersion": ("tenant_id", "requirement_id", "source_id", "source_version", "evidence_id"),
+    "TraceSnapshotVersion": ("tenant_id", "requirement_id", "source_id", "source_version", "evidence_id"),
+    "TraceabilityCheckpoint": ("tenant_id",),
+    "RequirementJiraLink": ("tenant_id", "link_id"),
     "RequirementGitHubLink": ("tenant_id", "link_id"),
     "RequirementTestCase": ("tenant_id", "test_case_id"),
     "RequirementTestExecution": ("tenant_id", "execution_id"),

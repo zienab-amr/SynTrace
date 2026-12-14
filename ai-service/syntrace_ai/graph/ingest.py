@@ -1195,6 +1195,7 @@ def apply_issue_link(tx, link, tenant_id, site_id, remove=False):
 # Kept when a company disconnects Jira: they come from meetings and the backend's knowledge sources.
 MEETING_LABELS = ("Source", "MeetingItem", "SourceChunk", "DraftTask", "MeetingPublicationProof",
                   "KnowledgeSource", "KnowledgeEvidence", "KnowledgeCursor", "TraceRequirement",
+                  "TraceProjection", "TraceabilityCheckpoint",
                   "GitHubRepository", "Commit", "PullRequest", "CodeFile", "CodeChunk", "GitHubRevoked",
                   "GitHubUser", "GitHubBindingState")
 

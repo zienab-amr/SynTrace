@@ -314,6 +314,20 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  ai-traceability-worker:
+    logging: *bounded-logs
+    <<: *ai
+    environment:
+      <<: *ai-env
+      TRACEABILITY_COMPANY_IDS: ${TRACEABILITY_COMPANY_IDS:-}
+    command: ["python", "-m", "syntrace_ai.workers.traceability_sync"]
+    depends_on:
+      ai-setup:
+        condition: service_completed_successfully
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
 # ---------------- Web Frontends ----------------
   react-web:
     logging: *bounded-logs
