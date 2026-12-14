@@ -15,6 +15,7 @@ import 'package:syntrace/features/projects/data/knowledge/project_knowledge_poli
 
 import '../logo_mark.dart';
 import '../user_avatar.dart';
+import 'workspace_mobile_navigation.dart';
 
 /// Shared adaptive shell for native and Flutter web. The router's Navigator
 /// remains the same child when the flex direction changes on resize.
@@ -146,7 +147,25 @@ class _WebParityShellState extends State<WebParityShell> {
       },
     );
     if (!mounted || route == null) return;
-    context.go(route);
+    _navigateIfAllowed(route);
+  }
+
+  void _navigateIfAllowed(String route) {
+    if (!mounted) return;
+    final access = context.read<PermissionCubit>().state;
+    final path = Uri.parse(route).path;
+    if (path == AppRoutes.dashboard || path == AppRoutes.settings) {
+      context.go(route);
+      return;
+    }
+    if (access.snapshot == null) return;
+    final allowed = path == AppRoutes.knowledgeLibrary
+        ? ProjectKnowledgePolicy.canOpenLibrary(
+            access.allows,
+            access.isCompanyManager,
+          )
+        : PermissionRoutePolicy.canOpen(path, access.allows);
+    if (allowed) context.go(route);
   }
 
   @override
@@ -264,6 +283,21 @@ class _WebParityShellState extends State<WebParityShell> {
       ),
     ];
     final uri = GoRouterState.of(context).uri;
+    final mobileDestinations = <WorkspaceMobileDestination>[
+      for (final (route, label) in const [
+        (AppRoutes.dashboard, 'Home'),
+        (AppRoutes.projects, 'Projects'),
+        (AppRoutes.tasks, 'Tasks'),
+        (AppRoutes.chat, 'Jarvis'),
+      ])
+        for (final entry in entries.where((item) => item.route == route))
+          WorkspaceMobileDestination(
+            route: route,
+            label: label,
+            icon: entry.icon,
+            selected: entry.selected(uri),
+          ),
+    ];
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       resizeToAvoidBottomInset: true,
@@ -315,6 +349,12 @@ class _WebParityShellState extends State<WebParityShell> {
                     ],
                   ),
                 ),
+                if (compact && MediaQuery.viewInsetsOf(context).bottom == 0)
+                  WorkspaceMobileNavigation(
+                    destinations: mobileDestinations,
+                    onNavigate: _navigateIfAllowed,
+                    onMore: () => _openMobileNavigation(entries, uri),
+                  ),
               ],
             );
           },
