@@ -48,6 +48,7 @@ class Policy:
     checked: float
     sampled: float
     expires: float
+    cutoff: int | None = None
 
     def offset(self):
         return int(1000 * (self.checked + time.monotonic() - self.sampled))
@@ -88,9 +89,10 @@ class Backend:
         return Room(meeting, started, guid(data["workerParticipantId"]),
                     identifier(data["participantIdentity"]), url, data["participantToken"])
 
-    async def policy(self, room):
+    async def policy(self, room, *, drain=False):
         before = time.monotonic()
-        data = await self.request("GET", f"{room.meeting}/capture/policy", timeout=1.0)
+        route = "drain-policy" if drain else "policy"
+        data = await self.request("GET", f"{room.meeting}/capture/{route}", timeout=1.0)
         now = time.monotonic()
         checked = instant(data["checkedAtUtc"])
         if (guid(data["meetingId"]) != room.meeting or instant(data["startedAtUtc"]) != room.started
@@ -107,4 +109,19 @@ class Backend:
         expiry = min(before + 2.0, now + 2.0 - age)
         if expiry <= now:
             raise ValueError("expired capture policy")
-        return Policy(grants, checked - room.started, now, expiry)
+        cutoff = None
+        if drain:
+            stop = instant(data["captureStopAtUtc"])
+            if not room.started <= stop <= checked:
+                raise ValueError("invalid drain cutoff")
+            cutoff = int((stop - room.started) * 1000)
+        return Policy(grants, checked - room.started, now, expiry, cutoff)
+
+    async def complete(self, meeting, worker, flushed):
+        data = await self.request("POST", f"{meeting}/capture/complete",
+                                  json=dict(workerParticipantId=worker, fullyFlushed=flushed))
+        if (guid(data["meetingId"]) != meeting or type(data["transcriptSequence"]) is not int
+                or data["transcriptSequence"] < 0 or type(data["captureIncomplete"]) is not bool):
+            raise ValueError("invalid completion receipt")
+        instant(data["sealedAtUtc"])
+        return data["captureIncomplete"]
