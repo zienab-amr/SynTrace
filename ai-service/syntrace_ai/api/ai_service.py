@@ -26,7 +26,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import SecretStr, field_validator
-from syntrace_ai.assistant import traceability_client
+from syntrace_ai.assistant import traceability_client, traceability_chat
 from fastapi import FastAPI, Header, HTTPException, Query, Response
 from pydantic import model_serializer, AliasChoices, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -435,7 +435,8 @@ def ask(
     if len(correlation) > 200:
         raise HTTPException(400, "bad correlation id")
     # A completed background result must never stand in for fresh authorization.
-    if request.background and traceability_client.approval_id(request) is None:
+    if (request.background and traceability_client.approval_id(request) is None
+            and not traceability_chat.matches(request)):
         return _ask_in_background(request, correlation)
     with _stream_lock:
         if correlation in _streams:
@@ -634,6 +635,11 @@ def _answer(request, correlation, deadline=None, background=False):
 
     try:
         cancel.check()   # cancelled before it started
+        if traceability_chat.matches(request):
+            reply = traceability_chat.answer(request)
+            cancel.check()
+            timing.end(timer)
+            return AskResponse(**reply, links=[], correlation_id=correlation)
         requirement_id = traceability_client.approval_id(request)
         if requirement_id is not None:
             confirmed = traceability_client.approved(request, requirement_id)
