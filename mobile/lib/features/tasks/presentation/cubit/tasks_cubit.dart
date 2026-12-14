@@ -135,7 +135,14 @@ class TasksCubit extends Cubit<TasksState> {
       if (previous != null) {
         emit(previous.withPaging(loadingMore: false, moreError: message));
       } else {
-        emit(TasksError(message));
+        emit(
+          TasksError(
+            message,
+            status: error is TasksFailure ? error.status : null,
+            code: error is TasksFailure ? error.code : null,
+            traceId: error is TasksFailure ? error.traceId : null,
+          ),
+        );
       }
     }
   }

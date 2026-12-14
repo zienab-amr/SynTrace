@@ -9,8 +9,11 @@ import '../models/task_model.dart';
 enum TaskScope { all, mine, bugs }
 
 class TasksFailure implements Exception {
-  const TasksFailure(this.message);
+  const TasksFailure(this.message, {this.status, this.code, this.traceId});
   final String message;
+  final int? status;
+  final String? code;
+  final String? traceId;
 }
 
 class TasksRepository {
@@ -82,6 +85,9 @@ class TasksRepository {
         problem.traceId == null
             ? problem.message
             : '${problem.message}\nReference: ${problem.traceId}',
+        status: problem.status,
+        code: problem.code,
+        traceId: problem.traceId,
       );
     }
     if (response.data is! Map) {

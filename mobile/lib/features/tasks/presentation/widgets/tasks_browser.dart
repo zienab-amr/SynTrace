@@ -85,6 +85,11 @@ class _TasksBrowserState extends State<TasksBrowser> {
             if (!modes.contains(cubit.scope)) {
               return const Center(child: Text('Task access is restricted.'));
             }
+            if (state is TasksError &&
+                cubit.projectId != null &&
+                state.isMissingJiraMapping) {
+              return _body(context, cubit, state);
+            }
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -168,9 +173,8 @@ class _TasksBrowserState extends State<TasksBrowser> {
 
   Widget _body(BuildContext context, TasksCubit cubit, TasksState state) {
     if (state is TasksError) {
-      final missingMapping = state.message.toLowerCase().contains(
-        'no synchronized jira project is mapped',
-      );
+      final missingMapping =
+          cubit.projectId != null && state.isMissingJiraMapping;
 
       return WorkspaceStatusView(
         title: missingMapping
@@ -179,7 +183,7 @@ class _TasksBrowserState extends State<TasksBrowser> {
         message: missingMapping
             ? 'Link and synchronize a Jira project to see its tasks and bugs here.'
             : 'We could not retrieve your issues. Please try again.',
-        details: state.message,
+        details: state.traceId == null ? null : 'Reference: ${state.traceId}',
         icon: missingMapping
             ? Icons.link_off_rounded
             : Icons.cloud_off_outlined,
