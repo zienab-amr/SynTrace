@@ -188,13 +188,15 @@ class MeetingGraphTests(unittest.TestCase):
             "project": {"key": "SYNTECH"}, "status": {"name": "To Do", "statusCategory": {"key": "new"}},
             "issuetype": {"name": "Story"}, "updated": "2026-11-26T10:00:00.000+0000"}}
         with get_driver().session() as session:
-            session.execute_write(lambda tx: ingest.upsert_issue_detailed(tx, issue, self.tenant, payload_mode="full"))
+            session.execute_write(lambda tx: ingest.upsert_issue_detailed(
+                tx, issue, self.tenant, payload_mode="full", site_id="meeting-test.invalid"))
         view = mn.get_source(self.ctx, "m1")
         draft = next(i for i in view["items"] if "Dark" in i["text"])["drafts"][0]
         self.assertEqual((draft["status"], draft["jira_key"]), ("published", "SYNTECH-77"))
-        rows = run_query("MATCH (:DraftTask {tenant_id: $t})-[:PUBLISHED_AS]->(w:WorkItem) RETURN w.key AS key",
-                         t=self.tenant)
-        self.assertEqual([r["key"] for r in rows], ["SYNTECH-77"])
+        rows = run_query("MATCH (:DraftTask {tenant_id: $t})-[:PUBLISHED_AS]->(w:WorkItem) "
+                         "RETURN w.key AS key, w.jira_site_id AS site, w.jira_id AS issue", t=self.tenant)
+        self.assertEqual([(r["key"], r["site"], r["issue"]) for r in rows],
+                         [("SYNTECH-77", "meeting-test.invalid", "9001")])
 
     def test_analysis_and_drafts_are_stored_reviewed_and_deleted(self):
         with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):
