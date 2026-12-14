@@ -35,6 +35,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
   List<Map<String, dynamic>> suggestions = [];
   Map<String, dynamic>? answer;
+  String? _evidenceScopeId;
 
   int _after = 0;
 
@@ -334,6 +335,15 @@ class MeetingIntelligenceController extends ChangeNotifier {
         .toList(growable: false);
   }
 
+  void _checkEvidenceScope(Map response) {
+    final scope = response['evidenceScopeId'] as String?;
+    if (_evidenceScopeId != scope) {
+      answer = null;
+      suggestions = [];
+      _evidenceScopeId = scope;
+    }
+  }
+
   Future<void> _loadCopilot() async {
     final data = await _repository.copilot(meetingId);
 
@@ -354,6 +364,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
     }
     transcriptSequence = received;
     analyzedSequence = analyzed;
+    _checkEvidenceScope(data);
     suggestions = _parseSuggestions(data['suggestions']);
 
     final operationId = data['recoveredAnswerOperationId'];
@@ -430,6 +441,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
       if (!canUseCopilot) return;
 
+      _checkEvidenceScope(result);
       suggestions = _parseSuggestions(result['suggestions']);
 
       final rawAnswer = result['answer'];

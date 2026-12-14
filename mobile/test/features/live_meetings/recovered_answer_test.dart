@@ -6,6 +6,7 @@ import 'package:syntrace/features/live_meetings/presentation/cubit/meeting_intel
 class _Rooms extends Fake implements LiveMeetingRepository {
   bool fail = false;
   int reads = 0;
+  String scope = 'first';
   String operation = 'abababab-1234-1234-1234-123456789abc';
 
   @override
@@ -30,6 +31,7 @@ class _Rooms extends Fake implements LiveMeetingRepository {
   @override
   Future<Map> copilot(String id) async => {
     'meetingId': id,
+    'evidenceScopeId': scope,
     'isBusy': false,
     'transcriptSequence': 1,
     'analyzedSequence': 1,
@@ -47,6 +49,21 @@ class _Rooms extends Fake implements LiveMeetingRepository {
 }
 
 void main() {
+  test('source access changes discard a recovered answer', () async {
+    final rooms = _Rooms();
+    final controller = MeetingIntelligenceController(
+      meetingId: 'room',
+      repository: rooms,
+    );
+    addTearDown(controller.dispose);
+    await controller.refresh();
+    expect(controller.answer?['text'], 'Recovered 1');
+    rooms.scope = 'second';
+    await controller.refresh();
+    expect(controller.answer, isNull);
+    expect(rooms.reads, 1);
+  });
+
   test(
     'a refresh failure clears protected content without replaying an old answer',
     () async {
