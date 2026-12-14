@@ -15,7 +15,7 @@ namespace SynTrace.Infrastructure.Services.Meetings;
 
 // Only trusted identities from validated employee JWTs or server-side jobs.
 public sealed class LiveRoomCopilotAccess(SynTraceDbContext db, EmployeePermissionReader permissions,
-    ProjectIntegrationAccess projects, AssistantAccessContextProvider assistant)
+    ProjectIntegrationAccess projects, AssistantAccessContextProvider assistant, AssistantTraceabilityGrant grants)
 {
     public async Task<MeetingRoom?> ResolveAsync(string companyId, string employeeId, Guid id, CancellationToken ct)
     {
@@ -73,11 +73,28 @@ public sealed class LiveRoomCopilotAccess(SynTraceDbContext db, EmployeePermissi
             GitHub(PermissionKeys.GitHub.ReadActivity), GitHub(PermissionKeys.GitHub.ReadCode),
             Granted(sources?.DocumentationProjectIds), Granted(sources?.RequirementsProjectIds),
             Granted(sources?.MeetingKnowledgeProjectIds), Granted(sources?.MeetingProjectIds), "");
-        return scope with { ScopeId = Convert.ToHexString(SHA256.HashData(
-            JsonSerializer.SerializeToUtf8Bytes(new { fingerprint, scope }))) };
+        // Restrict the existing capability to this room's project. A fresh randomized
+        // token must never change the evidence fingerprint or invalidate a replay.
+        var token = scope.Requirements && auth is not null
+            ? grants.Issue(company, room.HostEmployeeId, auth with
+            {
+                SourceScopes = auth.SourceScopes with { RequirementsProjectIds = [projectId] }
+            }) : null;
+        return scope with {
+            ScopeId = Convert.ToHexString(SHA256.HashData(
+                JsonSerializer.SerializeToUtf8Bytes(new { fingerprint, scope }))),
+            TraceabilityGrant = token,
+            AuthorizationRevision = token is null ? null : auth!.AuthorizationRevision,
+            TracePermissions = token is null ? null : auth!.EffectivePermissions.Where(p =>
+                p is PermissionKeys.Assistant.Use or PermissionKeys.KnowledgeGraph.Read or PermissionKeys.Requirements.ReadApproved).ToArray()
+        };
     }
 }
 
 internal sealed record LiveEvidenceScope(string CompanyId, string EmployeeId, string ProjectId,
     string? JiraKey, string[] BindingIds, bool Activity, bool Code, bool Documentation,
-    bool Requirements, bool MeetingNotes, bool MeetingHistory, string ScopeId);
+    bool Requirements, bool MeetingNotes, bool MeetingHistory, string ScopeId,
+    string? TraceabilityGrant = null, string? AuthorizationRevision = null, string[]? TracePermissions = null)
+{
+    public override string ToString() => "LiveEvidenceScope [redacted]";
+}
