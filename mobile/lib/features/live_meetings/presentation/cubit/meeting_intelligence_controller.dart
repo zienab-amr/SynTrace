@@ -11,8 +11,10 @@ import '../../data/models/live_meeting_capabilities.dart';
 import '../../data/repositories/live_meeting_repository.dart';
 
 class MeetingIntelligenceController extends ChangeNotifier {
-  MeetingIntelligenceController({required this.meetingId})
-    : _repository = LiveMeetingRepository() {
+  MeetingIntelligenceController({
+    required this.meetingId,
+    LiveMeetingRepository? repository,
+  }) : _repository = repository ?? LiveMeetingRepository() {
     CurrentUserService.instance.userNotifier.addListener(_checkAccess);
 
     _permissions = PermissionRuntime.instance.cubit.stream.listen(
@@ -76,7 +78,6 @@ class MeetingIntelligenceController extends ChangeNotifier {
   }
 
   void _clearProtectedData() {
-    _recoveredOperations.clear();
     _segments.clear();
     _after = 0;
     transcriptSequence = 0;
@@ -93,6 +94,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
     connected = false;
     loading = false;
     _clearProtectedData();
+    _recoveredOperations.clear();
     _repository.dispose();
     unawaited(_stopRealtime());
     error = 'Meeting access revoked.';
@@ -109,6 +111,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
       error = 'Meeting access changed. Reopen the meeting.';
 
+      _recoveredOperations.clear();
       _repository.dispose();
       unawaited(_stopRealtime());
 
@@ -365,7 +368,8 @@ class MeetingIntelligenceController extends ChangeNotifier {
         throw const FormatException('Invalid recovered operation identity.');
       }
 
-      if (!_recoveredOperations.contains(operationId)) {
+      final key = operationId.toLowerCase();
+      if (!_recoveredOperations.contains(key)) {
         final recovered = await _repository.recoveredAnswer(
           meetingId,
           operationId,
@@ -377,7 +381,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
         if (rawAnswer is Map && rawAnswer['text'] is String) {
           answer = Map<String, dynamic>.from(rawAnswer);
-          _recoveredOperations.add(operationId);
+          _recoveredOperations.add(key);
         }
       }
     }
@@ -493,6 +497,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
     _clearProtectedData();
     capabilities = null;
 
+    _recoveredOperations.clear();
     _repository.dispose();
 
     unawaited(_stopRealtime());
