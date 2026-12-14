@@ -7,7 +7,8 @@ public sealed record MeetingCaptureConnection(Guid MeetingId, Guid WorkerPartici
 public sealed record MeetingCaptureSpeaker(Guid ParticipantId, string ParticipantIdentity,
     DateTimeOffset ConsentAtUtc);
 public sealed record MeetingCapturePolicy(Guid MeetingId, DateTimeOffset StartedAtUtc,
-    DateTimeOffset CheckedAtUtc, IReadOnlyList<MeetingCaptureSpeaker> Speakers);
+    DateTimeOffset CheckedAtUtc, IReadOnlyList<MeetingCaptureSpeaker> Speakers,
+    DateTimeOffset? CaptureStopAtUtc = null);
 public sealed record FinalTranscriptSegment(string ParticipantIdentity, string SourceSegmentId,
     long StartOffsetMs, long EndOffsetMs, string Text, DateTimeOffset ConsentAtUtc, string? Language = null);
 public sealed record SubmitMeetingTranscriptRequest(Guid WorkerParticipantId, IReadOnlyList<FinalTranscriptSegment> Segments);
@@ -26,6 +27,7 @@ public interface IMeetingTranscriptService
     Task<ActiveMeetingCapturePage> ListActiveAsync(int page, int pageSize, CancellationToken ct);
     Task<MeetingCaptureConnection> ConnectWorkerAsync(Guid id, CancellationToken ct);
     Task<MeetingCapturePolicy> GetCapturePolicyAsync(Guid id, CancellationToken ct);
+    Task<MeetingCapturePolicy> GetDrainPolicyAsync(Guid id, CancellationToken ct);
     Task<SubmitMeetingTranscriptResponse> SubmitAsync(Guid id, SubmitMeetingTranscriptRequest request, CancellationToken ct);
     Task<CompleteMeetingCaptureResponse> CompleteCaptureAsync(Guid id, CompleteMeetingCaptureRequest request, CancellationToken ct);
     Task<MeetingTranscriptPage> ReadAsync(Guid id, long after, int take, CancellationToken ct);

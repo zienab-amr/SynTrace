@@ -38,6 +38,13 @@ public sealed class InternalMeetingCaptureController(IMeetingTranscriptService t
         return transcripts.GetCapturePolicyAsync(id, ct);
     }
 
+    [HttpGet("{id:guid}/capture/drain-policy")]
+    public Task<MeetingCapturePolicy> DrainPolicy(Guid id, CancellationToken ct)
+    {
+        AuthorizeWorker();
+        return transcripts.GetDrainPolicyAsync(id, ct);
+    }
+
     [HttpPost("{id:guid}/transcript")]
     [RequestSizeLimit(1_048_576)]
     public Task<SubmitMeetingTranscriptResponse> Submit(Guid id, SubmitMeetingTranscriptRequest request, CancellationToken ct)
