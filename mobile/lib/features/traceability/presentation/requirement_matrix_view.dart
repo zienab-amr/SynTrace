@@ -2,6 +2,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import '../data/requirement_matrix_model.dart';
 import '../data/traceability_repository.dart';
+import 'widgets/requirement_matrix_record_card.dart';
+import 'package:syntrace/shared/widgets/workspace_status_view.dart';
 
 class RequirementMatrixView extends StatefulWidget {
   final String projectId;
@@ -221,6 +223,35 @@ class _RequirementMatrixViewState extends State<RequirementMatrixView> {
     );
   }
 
+  Widget _compactRecords(RequirementMatrixPage page) => ListView.separated(
+    key: ValueKey((page.offset, _term, _source)),
+    padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+    itemCount: page.items.length,
+    separatorBuilder: (_, _) => const SizedBox(height: 10),
+    itemBuilder: (context, index) {
+      final r = page.items[index];
+      final cells = _row(r).cells;
+      const titles = [
+        'Jira tasks',
+        'GitHub evidence',
+        'Testing coverage',
+        'Defects',
+        'Recorded delivery decision',
+      ];
+      return RequirementMatrixRecordCard(
+        key: ValueKey(r.requirementId),
+        requirement: r.requirement,
+        source: '${r.sourceTitle} Â· Version ${r.sourceVersion}',
+        sections: [
+          for (var i = 0; i < titles.length; i++)
+            (title: titles[i], content: cells[i + 1].child),
+        ],
+        onOpen: () => _open(r),
+        onGraph: widget.onGraph == null ? null : () => widget.onGraph!(r),
+      );
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
     final page = _page;
@@ -311,30 +342,48 @@ class _RequirementMatrixViewState extends State<RequirementMatrixView> {
                   ),
                 )
               : page == null || page.items.isEmpty
-              ? const Center(child: Text('No visible requirements.'))
-              : Scrollbar(
-                  controller: _horizontal,
-                  thumbVisibility: true,
-                  child: SingleChildScrollView(
-                    controller: _horizontal,
-                    scrollDirection: Axis.horizontal,
-                    child: SingleChildScrollView(
-                      child: DataTable(
-                        columnSpacing: 20,
-                        dataRowMinHeight: 100,
-                        dataRowMaxHeight: double.infinity,
-                        columns: const [
-                          DataColumn(label: Text('Requirement')),
-                          DataColumn(label: Text('Jira tasks')),
-                          DataColumn(label: Text('GitHub evidence')),
-                          DataColumn(label: Text('Testing coverage')),
-                          DataColumn(label: Text('Defects')),
-                          DataColumn(label: Text('Recorded delivery decision')),
-                        ],
-                        rows: page.items.map(_row).toList(),
+              ? WorkspaceStatusView(
+                  title: 'No visible requirements',
+                  message: _term.isNotEmpty || _source != null
+                      ? 'No requirements match this search and source. Try different filters.'
+                      : 'No requirements were returned for this project under your current access.',
+                  icon: Icons.fact_check_outlined,
+                  actionLabel: 'Refresh requirements',
+                  onRetry: () => _load(_requestedOffset),
+                )
+              : LayoutBuilder(
+                  builder: (context, bounds) {
+                    if (bounds.maxWidth < 900 ||
+                        MediaQuery.textScalerOf(context).scale(1) > 1.25) {
+                      return _compactRecords(page);
+                    }
+                    return Scrollbar(
+                      controller: _horizontal,
+                      thumbVisibility: true,
+                      child: SingleChildScrollView(
+                        controller: _horizontal,
+                        scrollDirection: Axis.horizontal,
+                        child: SingleChildScrollView(
+                          child: DataTable(
+                            columnSpacing: 20,
+                            dataRowMinHeight: 100,
+                            dataRowMaxHeight: double.infinity,
+                            columns: const [
+                              DataColumn(label: Text('Requirement')),
+                              DataColumn(label: Text('Jira tasks')),
+                              DataColumn(label: Text('GitHub evidence')),
+                              DataColumn(label: Text('Testing coverage')),
+                              DataColumn(label: Text('Defects')),
+                              DataColumn(
+                                label: Text('Recorded delivery decision'),
+                              ),
+                            ],
+                            rows: page.items.map(_row).toList(),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
         ),
         if (page != null)
