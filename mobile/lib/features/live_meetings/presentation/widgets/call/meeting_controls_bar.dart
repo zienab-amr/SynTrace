@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/theme/app_colors.dart';
 
 class MeetingControlAction {
   const MeetingControlAction({
@@ -14,7 +15,7 @@ class MeetingControlAction {
   final bool active;
 }
 
-class MeetingControlsBar extends StatelessWidget {
+class MeetingControlsBar extends StatefulWidget {
   const MeetingControlsBar({
     super.key,
     required this.connected,
@@ -34,131 +35,186 @@ class MeetingControlsBar extends StatelessWidget {
   final VoidCallback? onJarvis;
   final VoidCallback? onEnd;
 
-  Future<void> _showMore(BuildContext context) async {
-    final selected = await showModalBottomSheet<int>(
-      context: context,
-      showDragHandle: true,
-      useSafeArea: true,
-      builder: (context) => ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.only(bottom: 16),
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-            child: Text(
-              'Meeting tools',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
+  @override
+  State<MeetingControlsBar> createState() => _MeetingControlsBarState();
+}
+
+class _MeetingControlsBarState extends State<MeetingControlsBar> {
+  bool _moreOpen = false;
+
+  Future<void> _showMore() async {
+    if (_moreOpen || widget.closing || !widget.connected) return;
+    _moreOpen = true;
+    final actions = List<MeetingControlAction>.of(widget.secondaryActions);
+    final canEnd = widget.onEnd != null;
+    try {
+      final selected = await showModalBottomSheet<int>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        useSafeArea: true,
+        builder: (sheetContext) => ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheetContext).height * .72,
           ),
-          for (var i = 0; i < secondaryActions.length; i++)
-            ListTile(
-              enabled: secondaryActions[i].onPressed != null,
-              leading: Icon(secondaryActions[i].icon),
-              title: Text(secondaryActions[i].label),
-              onTap: secondaryActions[i].onPressed == null
-                  ? null
-                  : () => Navigator.pop(context, i),
-            ),
-          if (onEnd != null)
-            ListTile(
-              leading: Icon(
-                Icons.call_end_rounded,
-                color: Theme.of(context).colorScheme.error,
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                child: Text(
+                  'Meeting tools',
+                  style: Theme.of(sheetContext).textTheme.titleLarge,
+                ),
               ),
-              title: const Text('End for everyone'),
-              onTap: () => Navigator.pop(context, secondaryActions.length),
-            ),
-        ],
-      ),
-    );
-
-    if (!context.mounted || selected == null) return;
-
-    if (selected == secondaryActions.length) {
-      onEnd?.call();
-    } else {
-      secondaryActions[selected].onPressed?.call();
+              for (var i = 0; i < actions.length; i++)
+                ListTile(
+                  enabled: actions[i].onPressed != null,
+                  leading: Icon(actions[i].icon),
+                  title: Text(actions[i].label),
+                  onTap: actions[i].onPressed == null
+                      ? null
+                      : () => Navigator.pop(sheetContext, i),
+                ),
+              if (canEnd) ...[
+                const Divider(),
+                ListTile(
+                  leading: Icon(
+                    Icons.call_end_rounded,
+                    color: Theme.of(sheetContext).colorScheme.error,
+                  ),
+                  title: const Text('End for everyone'),
+                  subtitle: const Text('Disconnect all participants'),
+                  onTap: () => Navigator.pop(sheetContext, actions.length),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+      if (!mounted || selected == null || widget.closing || !widget.connected) {
+        return;
+      }
+      if (selected == actions.length && canEnd) {
+        widget.onEnd?.call();
+      } else if (selected >= 0 && selected < actions.length) {
+        // Re-resolve against current actions, not the stale callback in the sheet.
+        final matches = widget.secondaryActions.where(
+          (action) => action.label == actions[selected].label,
+        );
+        if (matches.length == 1) matches.single.onPressed?.call();
+      }
+    } finally {
+      _moreOpen = false;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-
+    final actions = <MeetingControlAction>[
+      ...widget.primaryActions,
+      if (widget.secondaryActions.isNotEmpty || widget.onEnd != null)
+        MeetingControlAction(
+          icon: Icons.more_horiz_rounded,
+          label: 'More',
+          onPressed: _showMore,
+        ),
+    ];
+    final showJarvis = widget.connected && widget.onJarvis != null;
+    final leave = FilledButton.icon(
+      style: FilledButton.styleFrom(
+        backgroundColor: AppColors.error,
+        foregroundColor: Colors.white,
+        disabledBackgroundColor: AppColors.railControl,
+        disabledForegroundColor: AppColors.railMuted,
+        minimumSize: const Size(0, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      ),
+      onPressed: widget.closing ? null : widget.onLeave,
+      icon: widget.closing
+          ? const SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppColors.railMuted,
+              ),
+            )
+          : const Icon(Icons.call_end_rounded, size: 20),
+      label: Text(widget.closing ? 'Leaving...' : 'Leave'),
+    );
+    final jarvis = FilledButton.tonalIcon(
+      style: FilledButton.styleFrom(
+        backgroundColor: AppColors.profileSurface,
+        foregroundColor: AppColors.brandIce,
+        disabledBackgroundColor: AppColors.railControl,
+        disabledForegroundColor: AppColors.railMuted,
+        minimumSize: const Size(0, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      ),
+      onPressed: widget.closing ? null : widget.onJarvis,
+      icon: const Icon(
+        Icons.auto_awesome_rounded,
+        color: AppColors.brandBlue,
+        size: 20,
+      ),
+      label: const Text('Jarvis'),
+    );
     return SafeArea(
       top: false,
-      minimum: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      minimum: const EdgeInsets.fromLTRB(12, 6, 12, 10),
       child: Center(
         heightFactor: 1,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
+          constraints: const BoxConstraints(maxWidth: 760),
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: colors.surfaceContainer,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: colors.outlineVariant),
+              color: AppColors.brandNavy,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: AppColors.borderStrongDark),
             ),
             child: Padding(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(10),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (connected) ...[
+                  if (widget.connected) ...[
                     Wrap(
                       alignment: WrapAlignment.center,
-                      spacing: 12,
-                      runSpacing: 10,
+                      spacing: 10,
+                      runSpacing: 6,
                       children: [
-                        for (final action in primaryActions)
-                          _ControlButton(action: action),
-                        if (secondaryActions.isNotEmpty || onEnd != null)
+                        for (final action in actions)
                           _ControlButton(
-                            action: MeetingControlAction(
-                              icon: Icons.more_horiz_rounded,
-                              label: 'More',
-                              onPressed: closing
-                                  ? null
-                                  : () => _showMore(context),
-                            ),
+                            action: action,
+                            disabled: widget.closing,
                           ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                    const Divider(height: 1),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
+                    const Divider(height: 1, color: AppColors.borderDark),
+                    const SizedBox(height: 8),
                   ],
-                  Row(
-                    children: [
-                      if (connected && onJarvis != null) ...[
-                        Expanded(
-                          child: FilledButton.tonalIcon(
-                            onPressed: closing ? null : onJarvis,
-                            icon: const Icon(Icons.auto_awesome_rounded),
-                            label: const Text('Jarvis'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                      ],
-                      Expanded(
-                        child: FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: colors.error,
-                            foregroundColor: colors.onError,
-                            minimumSize: const Size(0, 48),
-                          ),
-                          onPressed: closing ? null : onLeave,
-                          icon: closing
-                              ? const SizedBox.square(
-                                  dimension: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.call_end_rounded),
-                          label: Text(closing ? 'Leaving...' : 'Leave'),
-                        ),
-                      ),
-                    ],
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      if (!showJarvis)
+                        return SizedBox(width: double.infinity, child: leave);
+                      final scale =
+                          MediaQuery.textScalerOf(context).scale(14) / 14;
+                      if (constraints.maxWidth < 250 || scale > 1.5) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [jarvis, const SizedBox(height: 6), leave],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: jarvis),
+                          const SizedBox(width: 8),
+                          Expanded(child: leave),
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),
@@ -171,34 +227,43 @@ class MeetingControlsBar extends StatelessWidget {
 }
 
 class _ControlButton extends StatelessWidget {
-  const _ControlButton({required this.action});
-
+  const _ControlButton({required this.action, required this.disabled});
   final MeetingControlAction action;
+  final bool disabled;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-
+    final enabled = !disabled && action.onPressed != null;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        IconButton.filledTonal(
-          tooltip: action.label,
-          style: IconButton.styleFrom(
-            minimumSize: const Size(48, 48),
-            backgroundColor: action.active
-                ? colors.primaryContainer
-                : colors.surfaceContainerHighest,
-            foregroundColor: action.active
-                ? colors.onPrimaryContainer
-                : colors.onSurface,
+        Semantics(
+          selected: action.active,
+          child: IconButton.filledTonal(
+            tooltip: action.label,
+            style: IconButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              backgroundColor: action.active
+                  ? AppColors.brandMint
+                  : AppColors.profileSurface,
+              foregroundColor: action.active
+                  ? AppColors.onBrandAccent
+                  : AppColors.brandIce,
+              disabledBackgroundColor: AppColors.railControl,
+              disabledForegroundColor: AppColors.railMuted,
+              shape: const CircleBorder(),
+            ),
+            onPressed: enabled ? action.onPressed : null,
+            icon: Icon(action.icon, size: 22),
           ),
-          onPressed: action.onPressed,
-          icon: Icon(action.icon),
         ),
-        const SizedBox(height: 5),
-        Text(action.label, style: theme.textTheme.labelSmall),
+        const SizedBox(height: 3),
+        Text(
+          action.label,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            color: enabled ? AppColors.brandIce : AppColors.railMuted,
+          ),
+        ),
       ],
     );
   }

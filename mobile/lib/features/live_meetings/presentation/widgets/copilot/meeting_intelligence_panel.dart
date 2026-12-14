@@ -1,5 +1,7 @@
 import 'meeting_evidence_reference.dart';
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/theme/app_theme_extension.dart';
+import 'package:syntrace/core/theme/app_spacing.dart';
 
 import '../../cubit/meeting_intelligence_controller.dart';
 
@@ -49,14 +51,26 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
               padding: const EdgeInsets.all(16),
               child: Row(
                 children: [
-                  Icon(Icons.auto_awesome, color: theme.colorScheme.primary),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(AppSpacing.md),
+                      child: Icon(
+                        Icons.auto_awesome_rounded,
+                        color: theme.colorScheme.onPrimaryContainer,
+                      ),
+                    ),
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Meeting intelligence',
+                          'Jarvis · Meeting intelligence',
                           style: theme.textTheme.titleMedium,
                         ),
                         Text(
@@ -78,36 +92,34 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
             ),
             if (controller.loading || controller.isBusy || controller.acting)
               const LinearProgressIndicator(),
-            if (controller.canUseCopilot)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 6,
-                ),
-                child: Text(
-                  'Analyzed ${controller.analyzedSequence} / ${controller.transcriptSequence} transcript segments',
-                ),
-              ),
-            if (controller.isBusy)
-              const Padding(
-                padding: EdgeInsets.all(10),
-                child: Text(
-                  'Jarvis is analyzing the conversation...',
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            if (controller.error != null)
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: Text(
-                  controller.error!,
-                  style: TextStyle(color: theme.colorScheme.error),
-                ),
-              ),
+
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.all(12),
                 children: [
+                  if (controller.canUseCopilot) ...[
+                    _PanelNotice(
+                      icon: Icons.insights_outlined,
+                      message:
+                          'Analyzed ${controller.analyzedSequence} / ${controller.transcriptSequence} transcript segments',
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  if (controller.isBusy) ...[
+                    const _PanelNotice(
+                      icon: Icons.auto_awesome_outlined,
+                      message: 'Jarvis is analyzing the conversation...',
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  if (controller.error != null) ...[
+                    _PanelNotice(
+                      icon: Icons.error_outline,
+                      message: controller.error!,
+                      isError: true,
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   if (controller.canUseCopilot) ...[
                     Row(
                       children: [
@@ -125,7 +137,10 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
                     if (controller.suggestions
                         .where((s) => s['done'] != true)
                         .isEmpty)
-                      const Text('No pending suggestions.'),
+                      const _PanelNotice(
+                        icon: Icons.check_circle_outline,
+                        message: 'No pending suggestions.',
+                      ),
                     for (final suggestion in controller.suggestions)
                       if (suggestion['done'] != true)
                         _SuggestionCard(
@@ -176,10 +191,19 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
                     Text('Live transcript', style: theme.textTheme.titleMedium),
                     const SizedBox(height: 12),
                     if (controller.transcript.isEmpty)
-                      const Text('Waiting for consented transcript segments.'),
+                      const _PanelNotice(
+                        icon: Icons.notes_rounded,
+                        message: 'Waiting for consented transcript segments.',
+                      ),
                     for (final segment in controller.transcript)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
+                      Container(
+                        margin: const EdgeInsets.only(bottom: AppSpacing.md),
+                        padding: const EdgeInsets.all(AppSpacing.md),
+                        decoration: BoxDecoration(
+                          color: context.appColors.surfaceMuted,
+                          border: Border.all(color: context.appColors.border),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -248,7 +272,11 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
 
                               await controller.ask(text);
 
-                              if (mounted && controller.error == null) {
+                              if (mounted &&
+                                  controller.isCurrent &&
+                                  controller.canUseCopilot &&
+                                  controller.error == null &&
+                                  _question.text.trim() == text) {
                                 _question.clear();
                               }
                             },
@@ -302,6 +330,7 @@ class _SuggestionCard extends StatelessWidget {
     };
 
     return Card(
+      margin: const EdgeInsets.only(bottom: AppSpacing.md),
       clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -346,6 +375,49 @@ class _SuggestionCard extends StatelessWidget {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _PanelNotice extends StatelessWidget {
+  const _PanelNotice({
+    required this.icon,
+    required this.message,
+    this.isError = false,
+  });
+  final IconData icon;
+  final String message;
+  final bool isError;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: isError ? colors.errorSurface : colors.surfaceMuted,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.border),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            icon,
+            size: 18,
+            color: isError ? colors.error : colors.textSecondary,
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Text(
+              message,
+              style: context.appText.bodySmall?.copyWith(
+                color: isError ? colors.error : colors.textSecondary,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

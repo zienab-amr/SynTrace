@@ -787,9 +787,14 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (_) => FractionallySizedBox(
-        heightFactor: .86,
-        child: MeetingIntelligencePanel(controller: _intelligence),
+      builder: (sheetContext) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
+        ),
+        child: FractionallySizedBox(
+          heightFactor: .86,
+          child: MeetingIntelligencePanel(controller: _intelligence),
+        ),
       ),
     );
   }
