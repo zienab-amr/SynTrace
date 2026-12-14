@@ -639,7 +639,7 @@ def _answer(request, correlation, deadline=None, background=False):
             reply = traceability_chat.answer(request)
             cancel.check()
             timing.end(timer)
-            return AskResponse(**reply, links=[], correlation_id=correlation)
+            return AskResponse(**reply, correlation_id=correlation)
         requirement_id = traceability_client.approval_id(request)
         if requirement_id is not None:
             confirmed = traceability_client.approved(request, requirement_id)

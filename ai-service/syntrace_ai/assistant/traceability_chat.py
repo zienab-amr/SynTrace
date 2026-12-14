@@ -1,18 +1,20 @@
-"""Explicit bilingual lookup commands. Button clicks always start a new read."""
-import re
-
+"""Traceability chat. A button selection always starts a new authorized lookup."""
 from syntrace_ai.assistant.traceability_client import lookup
-
-_COMMAND = re.compile(r"^(traceability|تتبع)\s*:\s*(?:\[([^\]\r\n]+)\]\s*)?(.*)$", re.I | re.S)
+from syntrace_ai.assistant.traceability_intent import parse
+from syntrace_ai.assistant.traceability_report import render
 
 
 def matches(request):
-    return not request.transcript and _COMMAND.fullmatch(request.question.strip()) is not None
+    return parse(request) is not None
 
 
 def answer(request):
-    prefix, project, term = _COMMAND.fullmatch(request.question.strip()).groups()
-    ar = prefix == "تتبع"
+    intent = parse(request)
+    prefix, project, term, ar = intent.command(), intent.project, intent.term, intent.arabic
+    links = []
+    if not term.strip():
+        return dict(status="ok", source="clarification", links=[], choices=[],
+                    answer="إيه اسم المتطلب أو المعرّف بتاعه؟" if ar else "Which requirement name or ID should I check?")
     result = lookup(request, term, project=project)
     choices = []
     if result.status == "projects":
@@ -28,11 +30,7 @@ def answer(request):
             text += f"\n{rid} — {label}"
             choices.append(f"{prefix}: {scope}{rid}")
     elif result.status == "verified":
-        item = result.evaluation
-        label = " ".join(item["requirement"].split())[:240]
-        version = item["citation"]["sourceVersion"]
-        text = (f"راجعت أدلة المتطلب «{label}» على إصدار المصدر رقم {version}."
-                if ar else f"I checked the evidence for “{label}” against source version {version}.")
+        text, links = render(result.evaluation, intent)
     elif result.status == "changed":
         text = "تعذّرت قراءة نسخة مستقرة. جرّبي تاني." if ar else "I couldn't get a stable read. Please retry."
     elif result.status == "invalid":
@@ -41,4 +39,4 @@ def answer(request):
         text = ("مقدرتش أتحقق من المتطلب في نطاق صلاحياتك."
                 if ar else "I couldn't verify the requirement within your access scope.")
     return dict(status="ok" if choices or result.status == "verified" else "no_results",
-                answer=text, choices=choices, source="clarification" if choices else "traceability")
+                answer=text, links=links, choices=choices, source="clarification" if choices else "traceability")
