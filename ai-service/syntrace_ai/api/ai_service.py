@@ -22,6 +22,11 @@ from datetime import datetime, timezone
 from typing import Annotated, Dict, List, Literal, Optional, Union
 
 from dotenv import load_dotenv
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import SecretStr, field_validator
+from syntrace_ai.assistant import traceability_client
 from fastapi import FastAPI, Header, HTTPException, Query, Response
 from pydantic import model_serializer, AliasChoices, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -83,11 +88,29 @@ async def _lifespan(_app):
 app = FastAPI(title="SynTrace AI", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
 
 
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request, exc):
+    # Validation errors can include the entire input, even before model creation.
+    if request.url.path.rstrip("/") in {"/ask", "/ask/stream"}:
+        return JSONResponse(status_code=422, content={"detail": "Invalid assistant request"})
+    return await request_validation_exception_handler(request, exc)
+
+
 class CamelModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
 
 class AskRequest(CamelModel):
+    traceability_grant: SecretStr | None = Field(default=None, exclude=True, repr=False)
+
+    @field_validator("traceability_grant", mode="before")
+    @classmethod
+    def _valid_grant(cls, value):
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32768}", value):
+            return value
+        return None
+
+
     question: str = Field(min_length=1, max_length=2000)
     company_id: str = Field(min_length=1, max_length=200)
     employee_id: str = Field(min_length=1, max_length=200)
@@ -411,7 +434,8 @@ def ask(
     correlation = x_correlation_id or uuid.uuid4().hex
     if len(correlation) > 200:
         raise HTTPException(400, "bad correlation id")
-    if request.background:
+    # A completed background result must never stand in for fresh authorization.
+    if request.background and traceability_client.approval_id(request) is None:
         return _ask_in_background(request, correlation)
     with _stream_lock:
         if correlation in _streams:
@@ -610,6 +634,17 @@ def _answer(request, correlation, deadline=None, background=False):
 
     try:
         cancel.check()   # cancelled before it started
+        requirement_id = traceability_client.approval_id(request)
+        if requirement_id is not None:
+            confirmed = traceability_client.approved(request, requirement_id)
+            cancel.check()
+            if request.question.strip().startswith("هل"):
+                text = "أيوه، المتطلب معتمد." if confirmed else "مقدرتش أتأكد من اعتماد المتطلب في نطاق صلاحياتك."
+            else:
+                text = "Yes, the requirement is approved." if confirmed else "I couldn't verify approval within your access scope."
+            timing.end(timer)
+            return AskResponse(status="ok" if confirmed else "no_results", answer=text,
+                               links=[], correlation_id=correlation, source="traceability")
         if history_sent:
             turns = conversation.from_history([(t.question, t.answer) for t in request.history])
         else:
