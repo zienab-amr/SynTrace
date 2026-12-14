@@ -289,3 +289,15 @@ def test_failed_end_leaves_no_source_and_no_cursor(paged, monkeypatch):
     assert not run_query("MATCH (s:Source {tenant_id:$t}) RETURN s.uid", t=r.tenant)
     assert r.send("end", key(), transcriptRef=r.ref).json()["status"] == "ended"
     assert len(r.jobs) == 1
+
+
+def test_replay_returns_current_header_without_changing_saved_result(room):
+    r = room
+    r.send("start", key("start"))
+    op = key()
+    r.headers["X-Correlation-Id"] = "original"
+    first = r.send("assist", op, question="Ready?").json()
+    r.headers["X-Correlation-Id"] = "retry"
+    assert r.send("assist", op, question="Ready?").json() == dict(first, correlationId="retry")
+    assert r.read(op).json()["result"] == first
+    assert first["correlationId"] == "original" and r.model.call_count == 1

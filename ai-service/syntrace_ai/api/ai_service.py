@@ -1243,7 +1243,7 @@ def _live_view(v, correlation):
             "suggestions": [_suggestion_json(g) for g in v["suggestions"]], "correlationId": correlation}
 
 
-def _live_write(ctx, sid, action, request, key, correlation):
+def _live_write(ctx, sid, action, request, key, correlation, *, requested_id=None):
     def render(live, result):
         if action == "start":
             view = result or live.start(ctx, sid, request.project_key, request.title, request.started_by)
@@ -1268,8 +1268,13 @@ def _live_write(ctx, sid, action, request, key, correlation):
             body["processedThroughSequence"] = result["processedThroughSequence"]
         return body
 
-    return _meeting_call(ctx.tenant_id, lambda m: live_operations.execute(
+    result = _meeting_call(ctx.tenant_id, lambda m: live_operations.execute(
         m, ctx, sid, action, request, key, render), correlation)
+    # A replay reuses the business result, but the HTTP caller validates
+    # its own correlation ID. Keep the original operation record immutable.
+    if requested_id and isinstance(result, dict):
+        return {**result, "correlationId": requested_id}
+    return result
 
 
 @app.get("/live-sessions/{session_id}/operations/{operation_id}")
@@ -1291,7 +1296,7 @@ def start_live_session(session_id: str, request: LiveStartRequest, x_internal_ap
     if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", session_id):
         raise HTTPException(400, "bad session id")
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    return _live_write(ctx, session_id, "start", request, x_meeting_operation_id, correlation)
+    return _live_write(ctx, session_id, "start", request, x_meeting_operation_id, correlation, requested_id=x_correlation_id)
 
 
 @app.post("/live-sessions/{session_id}/assist")
@@ -1302,7 +1307,7 @@ def assist_live_session(session_id: str, request: LiveAssistRequest, x_internal_
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    return _live_write(ctx, session_id, "assist", request, x_meeting_operation_id, correlation)
+    return _live_write(ctx, session_id, "assist", request, x_meeting_operation_id, correlation, requested_id=x_correlation_id)
 
 
 @app.get("/live-sessions/{session_id}")
@@ -1335,7 +1340,7 @@ def wrap_up_live_session(session_id: str, request: LiveWrapUpRequest,
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
     if not request.transcript_ref and not request.transcript:
         raise HTTPException(422, "transcript required")
-    return _live_write(ctx, session_id, "wrap-up", request, x_meeting_operation_id, correlation)
+    return _live_write(ctx, session_id, "wrap-up", request, x_meeting_operation_id, correlation, requested_id=x_correlation_id)
 
 
 @app.post("/live-sessions/{session_id}/end")
@@ -1347,7 +1352,7 @@ def end_live_session(session_id: str, request: LiveEndRequest, x_internal_api_ke
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    return _live_write(ctx, session_id, "end", request, x_meeting_operation_id, correlation)
+    return _live_write(ctx, session_id, "end", request, x_meeting_operation_id, correlation, requested_id=x_correlation_id)
 
 
 def _end_response(result, correlation):
