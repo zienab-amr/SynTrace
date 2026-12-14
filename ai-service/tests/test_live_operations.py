@@ -281,7 +281,7 @@ def test_failed_end_leaves_no_source_and_no_cursor(paged, monkeypatch):
     r = paged
     op = key()
     with monkeypatch.context() as ctx:
-        ctx.setattr(mn, "MAX_SOURCE_CHARS", 100)
+        ctx.setattr(mn, "MAX_PAGED_CHARS", 100)
         assert r.send("end", op, transcriptRef=r.ref).status_code == 413
     assert r.read(op).json()["safeToRetry"] is True
     assert r.read().json()["status"] == "live"
@@ -301,3 +301,40 @@ def test_replay_returns_current_header_without_changing_saved_result(room):
     assert r.send("assist", op, question="Ready?").json() == dict(first, correlationId="retry")
     assert r.read(op).json()["result"] == first
     assert first["correlationId"] == "original" and r.model.call_count == 1
+
+
+def test_long_sealed_transcript_survives_restart_and_keeps_evidence(paged, monkeypatch):
+    r = paged
+    r.ref = reference(r, 0, 301)
+    op = key()
+    response = r.send("end", op, transcriptRef=r.ref, captureIncomplete=True)
+    assert response.status_code == 200, response.text
+    assert response.json()["transcriptThroughSequence"] == 301
+    assert len(r.pages) == 19
+    assert r.send("end", op, transcriptRef=r.ref, captureIncomplete=True).json() == response.json()
+    assert len(r.pages) == 19 and len(r.jobs) == 1
+    uid, job = r.jobs.pop()
+    row, = run_query("MATCH (s:Source {tenant_id:$t}) RETURN s.text AS text, s.segment_ids AS ids, "
+                     "s.capture_incomplete AS gap", t=r.tenant)
+    assert len(row["text"]) > 150000 and len(set(row["ids"])) == 301 and row["gap"]
+    mn.resume_processing()
+    assert r.jobs.count((uid, job)) == 1
+    monkeypatch.setattr(mn, "part_chars", lambda: 400000)
+    prompts = []
+
+    def model(prompt):
+        prompts.append(prompt)
+        return json.dumps({"items": [
+            dict(type="decision", text=f"Decision {i}", evidence=f"Evidence on row {i}.")
+            for i in (1, 301) if f"Evidence on row {i}." in prompt]})
+
+    monkeypatch.setattr(mn, "suggest_links", lambda *args: None)
+    monkeypatch.setattr(mn.requirement_writer, "write", lambda *args: None)
+    from syntrace_ai.meetings import meeting_agent
+    monkeypatch.setattr(meeting_agent, "analyze", lambda *args: ({}, None))
+    mn.process_job(uid, job, llm=model)
+    assert len(prompts) == 2
+    stored = run_query("MATCH (s:Source {uid:$u})-[:HAS_ITEM]->(i) RETURN s.status AS status, "
+                       "i.lines AS lines ORDER BY i.lines", u=uid)
+    assert [x["lines"] for x in stored] == [[1], [301]]
+    assert all(x["status"] == mn.PENDING for x in stored)

@@ -26,7 +26,7 @@ class TranscriptRef(BaseModel):
     through_sequence: int = Field(strict=True, ge=0, le=2**63-1)
 
 
-def _lines(ref, sid, key):
+def _lines(ref, sid, key, segment_ids=None):
     base = os.getenv("KNOWLEDGE_API_URL", "").rstrip("/")
     secret = os.getenv("AI_API_KEY")
     if not secret or not _ORIGIN.fullmatch(base):
@@ -63,6 +63,8 @@ def _lines(ref, sid, key):
                         or not isinstance(text, str) or not text.strip() or len(text) > 4000):
                     raise MeetingError(_INVALID, 503)
                 seen.add(segment)
+                if segment_ids is not None:
+                    segment_ids.append(str(segment))
                 yield mask_sensitive(" ".join(name.split()) + ": " + " ".join(text.split()))
             if (type(page.get("nextAfter")) is not int or page["nextAfter"] != after or
                     page.get("hasMore") is not (after < through)):
@@ -98,17 +100,19 @@ def apply_pages(live, ctx, sid, state, action, request, key):
             after != (cursor if automatic else 0) or
             (not automatic and action != "end" and through != cursor) or through < cursor):
         raise MeetingError("meeting transcript range conflict", 409)
-    lines = _lines(ref, sid, key)
+    segment_ids = [] if action == "end" else None
+    lines = _lines(ref, sid, key, segment_ids)
     found, answer = [], None
     if action == "end":
-        from syntrace_ai.meetings.meeting_notes import MAX_SOURCE_CHARS
+        from syntrace_ai.meetings.meeting_notes import MAX_PAGED_CHARS
         final, size = [], 0
         for line in lines:
             size += len(line) + bool(final)
-            if size > MAX_SOURCE_CHARS:
+            if size > MAX_PAGED_CHARS:
                 raise MeetingError("final transcript exceeds meeting source limit", 413)
             final.append(line)
-        result = live.end(ctx, sid, "\n".join(final), request.meeting_date, request.created_by)
+        result = live.end(ctx, sid, "\n".join(final), request.meeting_date, request.created_by,
+                          segment_ids=segment_ids, capture_incomplete=request.capture_incomplete)
         result["transcriptThroughSequence"] = through
     else:
         context, recent, size = [], deque(), 0

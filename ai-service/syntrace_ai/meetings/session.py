@@ -313,7 +313,8 @@ class LiveSessions:
                        uid=s["uid"], seen=len(lines), given=kept, keys=sorted(known)[-MAX_KEPT * 2:], at=_now())
         return {"suggestions": found}
 
-    def end(self, ctx, session_id, transcript=None, meeting_date=None, created_by=None):
+    def end(self, ctx, session_id, transcript=None, meeting_date=None, created_by=None, *,
+            segment_ids=None, capture_incomplete=False):
         """End the session: the questions for the next meeting, and the transcript (when sent) goes to the
         after-meeting pipeline as an online meeting source."""
         s = self._load(ctx, session_id)
@@ -328,8 +329,10 @@ class LiveSessions:
         source_id = s.get("source_id")
         if transcript and transcript.strip() and self.submit and not source_id:
             source_id = f"live-{s['session_id']}"[:200]
+            metadata = {} if segment_ids is None else dict(segment_ids=segment_ids,
+                                                            capture_incomplete=capture_incomplete)
             self.submit(ctx, source_id, s["project_key"], "online", s.get("title"), meeting_date, transcript,
-                        created_by=created_by)
+                        created_by=created_by, **metadata)
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.status = $ended, l.ended_at = $at, "
                        "l.source_id = $source", uid=s["uid"], ended=ENDED, at=_now(), source=source_id)
         return {"session_id": s["session_id"], "status": ENDED, "source_id": source_id,

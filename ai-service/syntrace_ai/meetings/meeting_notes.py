@@ -65,6 +65,8 @@ CHUNK_CHARS = int(os.getenv("MEETING_CHUNK_CHARS", "800"))
 CHUNK_OVERLAP = 100
 MAX_ITEMS_PER_PART = 40
 MAX_SOURCE_CHARS = int(os.getenv("MEETING_MAX_CHARS", "150000"))   # about 3 hours of talk
+# Only sealed, backend-paged transcripts may exceed the interactive upload budget.
+MAX_PAGED_CHARS = int(os.getenv("MEETING_MAX_PAGED_CHARS", "2000000"))
 LLM_ATTEMPTS = int(os.getenv("MEETING_LLM_ATTEMPTS", "6"))   # the worker can wait out a rate limit
 RATE_LIMIT_WAIT = int(os.getenv("MEETING_RATE_LIMIT_WAIT_SECONDS", "20"))
 SEARCH_MIN_SCORE = float(os.getenv("MEETING_SEARCH_MIN_SCORE", "0.35"))
@@ -401,6 +403,10 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
                    second=False):
     llm = llm or _llm
     size = size or part_chars()
+    if len(text) > MAX_SOURCE_CHARS:
+        # Reuse the existing overlapping extraction, global evidence index
+        # and deduplication on every pass, including retries after a restart.
+        size = min(size, max(EXTRACT_OVERLAP * 2 + 1, MAX_SOURCE_CHARS))
     whole = len(text.strip()) <= size
     index = evidence_index(text)
     items, seen, rejected = [], set(), 0
@@ -634,7 +640,7 @@ def _write_submitted(tx, uid, props, ctx):
 
 def submit_source(ctx, source_id, project, source_type, title, meeting_date=None, text=None,
                   pdf_base64=None, created_by=None, linked_source_id=None, llm=None, inline=False, glossary=(),
-                  *, live_tx=None, live_jobs=None):
+                  *, live_tx=None, live_jobs=None, segment_ids=None, capture_incomplete=False):
     """Check, mask and store a source as `processing`; the extraction runs in the background so the
     caller does not wait for the model. Sending the same sourceId again restarts it, until it is approved.
     `inline` runs the extraction now (tests and scripts). -> the review view of the source."""
@@ -649,8 +655,10 @@ def submit_source(ctx, source_id, project, source_type, title, meeting_date=None
     raw = pdf_text(pdf_base64) if pdf_base64 else text
     if not raw or not raw.strip():
         raise MeetingError("the source has no text", 422)
-    if len(raw) > MAX_SOURCE_CHARS:   # every part is a model call; a huge source would use the day's tokens
-        raise MeetingError(f"the source is longer than {MAX_SOURCE_CHARS} characters; split it into parts", 413)
+    paged = live_tx is not None and segment_ids is not None and source_type == "online" and not pdf_base64
+    limit = MAX_PAGED_CHARS if paged else MAX_SOURCE_CHARS
+    if len(raw) > limit:
+        raise MeetingError(f"the source is longer than {limit} characters; split it into parts", 413)
     try:
         day = (date.fromisoformat(meeting_date[:10]) if meeting_date else date.today()).isoformat()
     except ValueError:
@@ -659,12 +667,20 @@ def submit_source(ctx, source_id, project, source_type, title, meeting_date=None
     job = uuid.uuid4().hex
     props = {"tenant_id": ctx.tenant_id, "project_key": project, "source_id": source_id,
              "source_type": source_type, "title": (title or "").strip()[:300] or None, "meeting_date": day,
-             "text": mask_sensitive(raw), "status": PROCESSING, "job_id": job, "lifecycle_revision": lifecycle.current_revision(), "error": None,
+             "text": mask_sensitive(raw) if not paged else "\n".join(mask_sensitive(line) for line in raw.split("\n")),
+             "status": PROCESSING, "job_id": job, "lifecycle_revision": lifecycle.current_revision(), "error": None,
              "scope_projects": sorted(ctx.allowed_projects), "created_at": _now(), "created_by": created_by,
              "linked_source_id": linked_source_id, "unresolved_keys": [], "rejected_items": 0,
              "removed_evidence": [],
              "glossary": [g for g in (_clean(t, 60) for t in (glossary or [])[:MAX_GLOSSARY] if isinstance(t, str)) if g]}
     if live_tx is not None:
+        if paged:
+            # The sealed range starts at 1 and was checked for gaps and duplicate IDs.
+            # One-based position is the original sequence number, even after restart.
+            if len(segment_ids) != raw.count("\n") + 1:
+                raise MeetingError("final transcript sequence mismatch", 409)
+            props.update(segment_ids=segment_ids, capture_incomplete=capture_incomplete,
+                         transcript_through=len(segment_ids))
         # The caller commits the source, ended session and operation atomically.
         if live_tx.run("MATCH (s:Source {uid:$uid}) RETURN s.uid", uid=uid).single():
             raise MeetingError("live meeting source already exists", 409)
