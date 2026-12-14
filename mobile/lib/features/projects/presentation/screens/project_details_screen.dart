@@ -1,3 +1,4 @@
+import '../widgets/details/project_details_layout.dart';
 import 'package:syntrace/features/live_meetings/presentation/screens/project_live_meetings_screen.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
@@ -132,10 +133,8 @@ class _ProjectDetailsViewState extends State<_ProjectDetailsView>
           );
         }
 
-        return AppPageScaffold(
+        return ProjectDetailsLayout(
           title: project.name,
-          showBackButton: true,
-          scrollable: false,
           actions: [
             if (PermissionRuntime.instance.cubit.allows('Projects.Read') &&
                 (PermissionRuntime.instance.cubit.allows(
