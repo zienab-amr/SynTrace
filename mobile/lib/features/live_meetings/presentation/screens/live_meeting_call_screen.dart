@@ -1,6 +1,7 @@
 import '../widgets/call/meeting_participant_grid.dart';
 import '../widgets/call/meeting_controls_bar.dart';
 import '../controllers/meeting_screen_share_controller.dart';
+import '../controllers/meeting_lifecycle_controller.dart';
 import '../widgets/call/live_participant_tile.dart';
 import '../widgets/call/meeting_call_header.dart';
 import '../widgets/call/meeting_connection_view.dart';
@@ -43,14 +44,18 @@ class LiveMeetingCallScreen extends StatefulWidget {
 class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
     with WidgetsBindingObserver {
   final lk.Room _room = lk.Room();
+  final _lifecycle = MeetingLifecycleController();
   final _screenShare = MeetingScreenShareController();
 
-  Future<void> _disconnectMeeting() async {
-    try {
-      await _room.disconnect();
-    } finally {
-      await _releaseScreenShareService();
-    }
+  Future<void> _disconnectMeeting() {
+    return _lifecycle.disconnect(
+      disconnectRoom: () async {
+        debugPrint('[MEETING-QA] LiveKit disconnect started');
+        await _room.disconnect();
+        debugPrint('[MEETING-QA] LiveKit disconnect completed');
+      },
+      releaseMedia: _releaseScreenShareService,
+    );
   }
 
   Future<void> _releaseScreenShareService() async {
@@ -69,6 +74,9 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
   bool _sdkReconnecting = false;
   bool _intentionalDisconnect = false;
   bool _navigatingAway = false;
+  bool _localExitRequested = false;
+  bool _leaveNotificationStarted = false;
+  String? _exitMessage;
 
   late final LiveMeetingRepository _repository;
 
@@ -94,6 +102,9 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
   String? _error;
 
   MeetingConnectionPhase get _connectionPhase {
+    if (_localExitRequested) {
+      return MeetingConnectionPhase.disconnected;
+    }
     if (_revoked || !_repository.isCurrent) {
       return MeetingConnectionPhase.restricted;
     }
@@ -139,7 +150,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (!mounted || _closing || _revoked) return;
+    if (!mounted || _closing || _revoked || _localExitRequested) return;
 
     if (state == AppLifecycleState.resumed) {
       _checkAccess();
@@ -154,10 +165,15 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
     if (_revoked || _repository.isCurrent) return;
 
     _revoked = true;
+    _lifecycle.updateConnection(false);
     _intelligence.revoke();
     _repository.dispose();
 
-    unawaited(_disconnectMeeting());
+    unawaited(
+      _disconnectMeeting().catchError((Object error, StackTrace stack) {
+        debugPrint('[MEETING-QA] Access cleanup failed: ${error.runtimeType}');
+      }),
+    );
 
     if (mounted) {
       setState(() {
@@ -171,21 +187,23 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
     _roomEvents = _room.createListener();
 
     _roomEvents.on<lk.RoomReconnectingEvent>((event) {
-      if (!mounted || _closing || _revoked) return;
+      if (!mounted || _closing || _revoked || _localExitRequested) return;
 
       setState(() {
         _connected = false;
         _sdkReconnecting = true;
+        _lifecycle.updateConnection(false);
         _error = 'Connection interrupted. Reconnecting...';
       });
     });
 
     _roomEvents.on<lk.RoomReconnectedEvent>((event) {
-      if (!mounted || _closing || _revoked) return;
+      if (!mounted || _closing || _revoked || _localExitRequested) return;
 
       setState(() {
         _sdkReconnecting = false;
         _connected = true;
+        _lifecycle.updateConnection(true);
         _error = null;
       });
 
@@ -201,6 +219,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
       setState(() {
         _connected = false;
         _sdkReconnecting = false;
+        _lifecycle.updateConnection(false);
         _mic = false;
         _camera = false;
         _sharing = false;
@@ -211,7 +230,8 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
   }
 
   Future<void> _reconcileMeeting() async {
-    if (_reconciling ||
+    if (_localExitRequested ||
+        _reconciling ||
         _closing ||
         _revoked ||
         !_repository.isCurrent ||
@@ -238,7 +258,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
         _intentionalDisconnect = true;
         await _disconnectMeeting();
 
-        if (!mounted || _navigatingAway) return;
+        if (!mounted || _navigatingAway || _closing) return;
 
         setState(() {
           _connected = false;
@@ -287,9 +307,18 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
         return;
       }
 
+      if (!mounted || _closing || _revoked || !_repository.isCurrent) {
+        return;
+      }
+
       await _intelligence.refresh();
 
-      if (mounted && !_connected && !_sdkReconnecting) {
+      if (mounted &&
+          !_closing &&
+          !_revoked &&
+          _repository.isCurrent &&
+          !_connected &&
+          !_sdkReconnecting) {
         setState(() {
           _error = 'Connection lost. Rejoin when ready.';
         });
@@ -322,10 +351,18 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
   }
 
   void _onRoomChanged() {
-    if (!mounted || _revoked) return;
+    if (_localExitRequested ||
+        !mounted ||
+        _revoked ||
+        _closing ||
+        _navigatingAway ||
+        !_repository.isCurrent) {
+      return;
+    }
 
     setState(() {
       _connected = _room.connectionState == lk.ConnectionState.connected;
+      _lifecycle.updateConnection(_connected);
       final local = _room.localParticipant;
       _mic = local?.isMicrophoneEnabled() ?? false;
       _camera = local?.isCameraEnabled() ?? false;
@@ -341,6 +378,11 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
   }
 
   Future<void> _connect(LiveMeetingCredentials credentials) async {
+    if (_localExitRequested || _closing || _revoked) {
+      if (mounted) setState(() => _connecting = false);
+      return;
+    }
+
     try {
       if (!_repository.isCurrent || credentials.isExpired) {
         throw const LiveMeetingException(
@@ -350,11 +392,16 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
 
       await _room.connect(credentials.serverUrl, credentials.participantToken);
 
-      if (!mounted || !_repository.isCurrent || _revoked || _closing) {
+      if (!mounted ||
+          !_repository.isCurrent ||
+          _revoked ||
+          _closing ||
+          _localExitRequested) {
         await _disconnectMeeting();
         return;
       }
 
+      _lifecycle.updateConnection(true);
       setState(() => _connected = true);
       if (!_initialMediaApplied) {
         _initialMediaApplied = true;
@@ -379,7 +426,8 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
   }
 
   Future<void> _rejoin() async {
-    if (_connecting ||
+    if (_localExitRequested ||
+        _connecting ||
         _closing ||
         _revoked ||
         _sdkReconnecting ||
@@ -399,6 +447,10 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
         await _disconnectMeeting();
       } finally {
         _intentionalDisconnect = false;
+      }
+
+      if (!mounted || _closing || _revoked || !_repository.isCurrent) {
+        return;
       }
 
       _mic = false;
@@ -452,7 +504,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
 
       if (!mounted || !_repository.isCurrent) return;
 
-      if (_revoked || _closing || !mounted) return;
+      if (_revoked || _closing || _localExitRequested || !mounted) return;
 
       setState(() {
         _consent = credentials.transcriptionConsent;
@@ -742,67 +794,170 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
     );
   }
 
+  Future<void> _leaveLocally() async {
+    if (!mounted || _closing || _navigatingAway || !_lifecycle.beginClosing()) {
+      return;
+    }
+
+    _intentionalDisconnect = true;
+
+    setState(() {
+      _localExitRequested = true;
+      _closing = true;
+      _connected = false;
+      _sdkReconnecting = false;
+      _showIntelligence = false;
+      _exitMessage = null;
+    });
+
+    try {
+      await _disconnectMeeting().timeout(const Duration(seconds: 12));
+
+      if (!mounted) return;
+
+      if (_connecting || _mediaBusy) {
+        setState(() {
+          _exitMessage =
+              'A media operation is still finishing. '
+              'Try leaving again shortly.';
+        });
+        return;
+      }
+
+      if (_repository.isCurrent && !_leaveNotificationStarted) {
+        _leaveNotificationStarted = true;
+
+        try {
+          await _repository
+              .leave(_meeting.id)
+              .timeout(const Duration(seconds: 5));
+
+          debugPrint('[MEETING-QA] Leave acknowledged');
+        } catch (error) {
+          debugPrint(
+            '[MEETING-QA] Leave acknowledgement unavailable: '
+            '${error.runtimeType}',
+          );
+        }
+      }
+
+      if (!mounted || _navigatingAway) return;
+
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        setState(() {
+          _exitMessage = 'Close the open panel, then select Leave again.';
+        });
+        return;
+      }
+
+      _navigatingAway = true;
+      Navigator.of(context).pop();
+    } on TimeoutException {
+      if (mounted) {
+        setState(() {
+          _exitMessage =
+              'Media cleanup is taking longer than expected. '
+              'Select Leave again to check its progress.';
+        });
+      }
+
+      debugPrint('[MEETING-QA] Local cleanup wait timed out');
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _exitMessage =
+              'Media cleanup could not be confirmed. '
+              'Please try leaving again.';
+        });
+      }
+
+      debugPrint('[MEETING-QA] Local leave failed: ${error.runtimeType}');
+    } finally {
+      _lifecycle.finishClosing();
+
+      if (mounted && !_navigatingAway) {
+        setState(() => _closing = false);
+      }
+    }
+  }
+
   Future<void> _leave({bool end = false}) async {
-    if (_closing) return;
+    if (!end) {
+      await _leaveLocally();
+      return;
+    }
+
+    if (!mounted ||
+        _localExitRequested ||
+        _closing ||
+        _navigatingAway ||
+        _revoked ||
+        !_repository.isCurrent ||
+        !_meeting.isHost ||
+        !PermissionRuntime.instance.cubit.allows(
+          'Meetings.ManageLiveSessions',
+        ) ||
+        !_lifecycle.beginClosing()) {
+      return;
+    }
 
     setState(() => _closing = true);
 
     try {
-      if (end) {
-        final latest = await _repository.end(_meeting.id);
-
-        if (mounted) setState(() => _meeting = latest);
-      } else {
-        _intentionalDisconnect = true;
-        await _disconnectMeeting();
-        if (_repository.isCurrent) {
-          try {
-            await _repository
-                .leave(_meeting.id)
-                .timeout(const Duration(seconds: 5));
-          } catch (_) {
-            // Local media is already disconnected. Do not replay the write.
-          }
-        }
-      }
-
-      if (end) await _disconnectMeeting();
-
-      if (mounted) {
-        if (end && _meeting.status == LiveMeetingStatus.ended) {
-          _openFinishedMeeting();
-        } else {
-          Navigator.pop(context);
-        }
-      }
-    } catch (error) {
-      if (!mounted) return;
+      LiveMeetingRoom latest;
 
       try {
-        final latest = await _repository.get(_meeting.id);
-
-        if (!mounted) return;
-
-        setState(() => _meeting = latest);
-
-        if (latest.isTerminal) {
-          await _disconnectMeeting();
-
-          if (mounted) {
-            if (latest.status == LiveMeetingStatus.ended) {
-              _openFinishedMeeting();
-            } else {
-              Navigator.pop(context);
-            }
-          }
-
-          return;
-        }
+        latest = await _repository.end(_meeting.id);
       } catch (_) {
-        // The outcome remains unconfirmed.
+        latest = await _repository.get(_meeting.id);
       }
 
-      if (mounted) {
+      if (!mounted || !_repository.isCurrent) return;
+
+      if (latest.projectId != _meeting.projectId || !latest.isTerminal) {
+        throw StateError('Meeting termination is unconfirmed.');
+      }
+
+      setState(() {
+        _meeting = latest;
+        _connected = false;
+      });
+
+      _intentionalDisconnect = true;
+
+      try {
+        await _disconnectMeeting().timeout(const Duration(seconds: 12));
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _localExitRequested = true;
+            _exitMessage =
+                'The meeting has ended. Media cleanup is pending. '
+                'Select Leave to continue.';
+          });
+        }
+        return;
+      }
+
+      if (!mounted || _navigatingAway) return;
+
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        setState(() {
+          _localExitRequested = true;
+          _exitMessage = 'The meeting has ended. Select Leave to continue.';
+        });
+        return;
+      }
+
+      _navigatingAway = true;
+
+      if (latest.status == LiveMeetingStatus.ended) {
+        _openFinishedMeeting();
+      } else {
+        Navigator.of(context).pop();
+      }
+    } catch (_) {
+      if (mounted && !_revoked) {
         setState(() {
           _error =
               'Meeting end was not confirmed. '
@@ -810,7 +965,17 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
         });
       }
     } finally {
-      if (mounted) setState(() => _closing = false);
+      _lifecycle.finishClosing();
+
+      if (mounted && !_navigatingAway) {
+        _lifecycle.updateConnection(
+          _connected &&
+              !_revoked &&
+              _repository.isCurrent &&
+              !_localExitRequested,
+        );
+        setState(() => _closing = false);
+      }
     }
   }
 
@@ -848,6 +1013,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     WidgetsBinding.instance.removeObserver(this);
     CurrentUserService.instance.userNotifier.removeListener(_checkAccess);
 
@@ -860,7 +1026,11 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
     unawaited(_roomEvents.dispose());
     _intelligence.dispose();
 
-    unawaited(_disposeRoom());
+    unawaited(
+      _disposeRoom().catchError((Object error, StackTrace stack) {
+        debugPrint('[MEETING-QA] Room disposal failed: ${error.runtimeType}');
+      }),
+    );
 
     super.dispose();
   }
@@ -893,6 +1063,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
         title: Padding(
           padding: const EdgeInsets.only(right: 16),
           child: MeetingCallHeader(
+            connectedDuration: _lifecycle.connectedDuration,
             title: _connectionPhase == MeetingConnectionPhase.restricted
                 ? 'Live meeting'
                 : _meeting.title,
@@ -937,6 +1108,45 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
                   Expanded(
                     child: LayoutBuilder(
                       builder: (context, constraints) {
+                        if (_localExitRequested) {
+                          return Center(
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (_closing)
+                                    const CircularProgressIndicator()
+                                  else
+                                    Icon(
+                                      Icons.info_outline_rounded,
+                                      size: 36,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                    ),
+                                  const SizedBox(height: 20),
+                                  Text(
+                                    _closing
+                                        ? 'Leaving meeting'
+                                        : 'Finish leaving',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleLarge,
+                                    textAlign: TextAlign.center,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    _exitMessage ??
+                                        'Closing your meeting connection.',
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        }
+
                         if (_connectionPhase !=
                                 MeetingConnectionPhase.connected ||
                             participants.isEmpty) {

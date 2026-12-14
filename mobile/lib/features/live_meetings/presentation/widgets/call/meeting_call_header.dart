@@ -1,19 +1,22 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'meeting_connection_view.dart';
-import 'meeting_duration.dart';
 
 class MeetingCallHeader extends StatelessWidget {
   const MeetingCallHeader({
     super.key,
     required this.title,
     required this.phase,
+    required this.connectedDuration,
     this.startedAt,
     this.endedAt,
   });
 
   final String title;
   final MeetingConnectionPhase phase;
+  final Stopwatch connectedDuration;
   final DateTime? startedAt;
   final DateTime? endedAt;
 
@@ -32,9 +35,7 @@ class MeetingCallHeader extends StatelessWidget {
       MeetingConnectionPhase.restricted => 'Access unavailable',
     };
 
-    final accent = connected
-        ? const Color(0xFF34C59A)
-        : colors.onSurfaceVariant;
+    final accent = connected ? colors.primary : colors.onSurfaceVariant;
 
     return Row(
       children: [
@@ -74,17 +75,69 @@ class MeetingCallHeader extends StatelessWidget {
             ],
           ),
         ),
-        if (connected && startedAt != null) ...[
-          const SizedBox(width: 8),
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text('Room duration', style: theme.textTheme.labelSmall),
-              MeetingDuration(startedAt: startedAt, endedAt: endedAt),
-            ],
-          ),
+        if (connected) ...[
+          const SizedBox(width: 12),
+          _ConnectedTimer(stopwatch: connectedDuration),
         ],
+      ],
+    );
+  }
+}
+
+class _ConnectedTimer extends StatefulWidget {
+  const _ConnectedTimer({required this.stopwatch});
+
+  final Stopwatch stopwatch;
+
+  @override
+  State<_ConnectedTimer> createState() => _ConnectedTimerState();
+}
+
+class _ConnectedTimerState extends State<_ConnectedTimer> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  String get _formattedDuration {
+    final elapsed = widget.stopwatch.elapsed;
+
+    final hours = elapsed.inHours.toString().padLeft(2, '0');
+
+    final minutes = elapsed.inMinutes.remainder(60).toString().padLeft(2, '0');
+
+    final seconds = elapsed.inSeconds.remainder(60).toString().padLeft(2, '0');
+
+    return '$hours:$minutes:$seconds';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Text('Connected time', style: theme.textTheme.labelSmall),
+        Text(
+          _formattedDuration,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
       ],
     );
   }
