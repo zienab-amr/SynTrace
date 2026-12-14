@@ -5,8 +5,10 @@ namespace SynTrace.Application.Contracts.Meetings;
 public sealed record MeetingCopilotQuestion(string Question);
 public sealed record MeetingCopilotDismiss(string SuggestionId);
 public sealed record MeetingCopilotState(Guid MeetingId, string MeetingStatus, string ProcessingStatus,
-    bool IsBusy, long TranscriptSequence, long AnalyzedSequence, string? Error, JsonElement Suggestions, Guid? RecoveredAnswerOperationId = null);
-public sealed record MeetingCopilotActionResponse(JsonElement Suggestions, JsonElement? Answer);
+    bool IsBusy, long TranscriptSequence, long AnalyzedSequence, string? Error, JsonElement Suggestions, Guid? RecoveredAnswerOperationId = null,
+    string? EvidenceScopeId = null);
+public sealed record MeetingCopilotActionResponse(JsonElement Suggestions, JsonElement? Answer,
+    string? EvidenceScopeId = null);
 
 public sealed record MeetingRecoveredAnswer(Guid OperationId, JsonElement? Answer);
 

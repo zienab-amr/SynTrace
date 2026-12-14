@@ -22,6 +22,7 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
     {
         var room = await RequireAsync(id, ct);
         var suggestions = EmptySuggestions;
+        string? scopeId = null;
         if (room.AiSessionId is string session)
         {
             // Do not expose the AI session identifier or the raw provider response.
@@ -30,7 +31,10 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
                 using var result = await SendAsync(HttpMethod.Get, SessionPath(session) + Query(room), null, ct);
                 ValidateView(result.RootElement, room, session);
                 MeetingResultValidator.LiveView(result.RootElement, session, room.ProjectId);
-                suggestions = Suggestions(result.RootElement);
+                room = await RequireAsync(id, ct);
+                scopeId = (await access.EvidenceAsync(room, ct)).ScopeId;
+                if (Match(result.RootElement, "evidenceScopeId", scopeId))
+                    suggestions = Suggestions(result.RootElement);
             }
             catch (RequestFailureException ex) when (ex.StatusCode == 404 && room.AiAnalyzedSequence == 0)
             {
@@ -41,7 +45,7 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
                 throw new RequestFailureException(409, "Meeting analysis changed. Reload.");
         }
         return new(id, room.Status.ToString(), room.ProcessingStatus.ToString(), room.AiAnalysisInFlight,
-            room.NextTranscriptSequence - 1, room.AiAnalyzedSequence, room.AiAnalysisError, suggestions, room.AiRecoveredOperationId);
+            room.NextTranscriptSequence - 1, room.AiAnalyzedSequence, room.AiAnalysisError, suggestions, room.AiRecoveredOperationId, scopeId);
     }
 
     public async Task<MeetingRecoveredAnswer> ReadRecoveredAnswerAsync(Guid id, Guid operationId, CancellationToken ct)
@@ -60,6 +64,8 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
         var current = await RequireAsync(id, ct);
         if (current.AiSessionId != session || current.AiRecoveredOperationId != operationId)
             throw new RequestFailureException(409, "Recovered answer changed. Reload.");
+        if (!Match(result, "evidenceScopeId", (await access.EvidenceAsync(current, ct)).ScopeId))
+            return new(operationId, null);
         MeetingResultValidator.LiveSuggestions(result, null);
         JsonElement? answer = result.TryGetProperty("answer", out var value) && value.ValueKind != JsonValueKind.Null
             ? value.Clone() : null;
@@ -166,8 +172,9 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             MeetingResultValidator.LiveView(started.RootElement, session, room.ProjectId);
             if (!Match(started.RootElement, "status", "live") || !MeetingTranscriptProtocol.MatchesMode(room, started.RootElement))
                 throw new RequestFailureException(409, "Meeting AI session has ended.");
-            if (dismiss is not null && !Suggestions(started.RootElement).EnumerateArray()
-                .Any(x => Match(x, "id", dismiss)))
+            var evidenceScope = await access.EvidenceAsync(current, ct);
+            if (dismiss is not null && (!Match(started.RootElement, "evidenceScopeId", evidenceScope.ScopeId) ||
+                !Suggestions(started.RootElement).EnumerateArray().Any(x => Match(x, "id", dismiss))))
             {
                 acknowledged = true;
                 throw new RequestFailureException(404, "Suggestion is unavailable.");
@@ -186,14 +193,14 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             {
                 var reference = MeetingTranscriptProtocol.Reference(room, 0, room.AiAnalyzedSequence);
                 payload = action == "wrap-up"
-                    ? (object)new { companyId = room.CompanyId, allowedProjects = allowed, transcriptRef = reference }
-                    : new { companyId = room.CompanyId, allowedProjects = allowed, transcriptRef = reference,
+                    ? (object)new { companyId = room.CompanyId, allowedProjects = allowed, evidenceScope, transcriptRef = reference }
+                    : new { companyId = room.CompanyId, allowedProjects = allowed, evidenceScope, transcriptRef = reference,
                         question, dismiss = dismiss is null ? Array.Empty<string>() : new[] { dismiss } };
             }
             else
                 payload = action == "wrap-up"
-                    ? (object)new { companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString() }
-                    : new { companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString(),
+                    ? (object)new { companyId = room.CompanyId, allowedProjects = allowed, evidenceScope, transcript = text.ToString() }
+                    : new { companyId = room.CompanyId, allowedProjects = allowed, evidenceScope, transcript = text.ToString(),
                         question, dismiss = dismiss is null ? Array.Empty<string>() : new[] { dismiss } };
             using var result = await SendAsync(HttpMethod.Post, path + suffix, payload, ct, MeetingOperationProtocol.Key(operationId, "apply"));
             var root = result.RootElement;
@@ -203,7 +210,9 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
             var suggestions = Suggestions(root);
             JsonElement? answer = root.TryGetProperty("answer", out var value) && value.ValueKind != JsonValueKind.Null
                 ? value.Clone() : null;
-            output = new(suggestions, answer);
+            if (!Match(root, "evidenceScopeId", evidenceScope.ScopeId))
+                throw MeetingResultValidator.Invalid();
+            output = new(suggestions, answer, evidenceScope.ScopeId);
             acknowledged = true;
         }
         catch
@@ -213,7 +222,9 @@ public sealed class LiveRoomCopilotService(SynTraceDbContext db, ICurrentTenant 
         }
         await ReleaseAsync(room, session, operationId, false, CancellationToken.None);
         // A permission change while the model was running must not disclose content.
-        await RequireAsync(id, ct);
+        var latest = await RequireAsync(id, ct);
+        if (latest.AiSessionId != session || output.EvidenceScopeId != (await access.EvidenceAsync(latest, ct)).ScopeId)
+            throw new RequestFailureException(409, "Meeting evidence access changed. Reload.");
         return output;
     }
 
