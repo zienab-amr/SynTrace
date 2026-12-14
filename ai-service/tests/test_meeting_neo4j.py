@@ -243,6 +243,40 @@ class MeetingGraphTests(unittest.TestCase):
         self.assertTrue(all(i["earlier"] and i["earlier"][0]["uid"] == earlier for i in view["items"]))
         self.assertEqual(view["items"][0]["earlier"][0]["date"], "2026-11-04")
 
+    def test_pdf_evidence_rewrite_and_approved_export(self):
+        import base64
+        import io
+        from fpdf import FPDF
+        from pypdf import PdfReader
+
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_font("Helvetica", size=12)
+        pdf.multi_cell(160, 8, "Client meeting notes\nThe mobile app must support dark mode.")
+        encoded = base64.b64encode(pdf.output()).decode("ascii")
+        reply = json.dumps({"items": [{"type": "requirement", "text": "Support dark mode",
+                                       "evidence": "The mobile app must support dark mode."}]})
+        with patch.object(mn, "suggest_links", self.suggest_dark_theme):
+            view = mn.submit_source(self.ctx, "pdf1", "SYNTECH", "pdf", "Review", "2026-11-04",
+                                    pdf_base64=encoded, llm=lambda prompt: reply, inline=True)
+        self.assertEqual(view["source"]["status"], mn.PENDING)
+        item, = view["items"]
+        self.assertEqual(item["lines"], [2])
+        before = mn.document(self.ctx, "pdf1")
+        result = mn.rewrite_document(self.ctx, "pdf1", "Clarify the deadline",
+                                     llm=lambda prompt: "Support dark mode within 47 days.")
+        self.assertTrue(any("47" in w for w in result["warnings"]))
+        self.assertEqual(mn.document(self.ctx, "pdf1"), before)
+        with self.assertRaises(mn.MeetingError) as denied:
+            mn.requirements_pdf(self.ctx, "pdf1")
+        self.assertEqual(denied.exception.status, 409)
+        with patch.object(mn, "_embed_now", return_value=True):
+            mn.review_source(self.ctx, "pdf1", approve=[item["uid"]], reviewer="po", inline=True)
+        data = mn.requirements_pdf(self.ctx, "pdf1")
+        text = PdfReader(io.BytesIO(data)).pages[0].extract_text()
+        self.assertIn("dark mode", text.lower())
+        self.assertNotIn("47 days", text)
+
     def test_full_lifecycle(self):
         result = self.process()
         self.assertEqual(result["source"]["status"], mn.PENDING)
