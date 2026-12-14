@@ -193,9 +193,7 @@ class _OverviewHeading extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final tone = refreshing || partial
-        ? colors.textSecondary
-        : const Color(0xFF0A987D);
+    final tone = refreshing || partial ? colors.textSecondary : colors.success;
     final status = refreshing
         ? 'Syncing workspace'
         : partial
@@ -240,23 +238,31 @@ class _OverviewHeading extends StatelessWidget {
         ),
       ],
     );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth >= 940) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(child: heading),
-              const SizedBox(width: 16),
-              actions,
-            ],
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border.all(color: colors.border),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth >= 940) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(child: heading),
+                const SizedBox(width: 16),
+                actions,
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [heading, const SizedBox(height: 16), actions],
           );
-        }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [heading, const SizedBox(height: 10), actions],
-        );
-      },
+        },
+      ),
     );
   }
 }
