@@ -18,12 +18,47 @@ STATE = Path(os.getenv("CAPTURE_STATE", ".capture-state"))
 HEALTH = STATE / "ready"
 
 
+async def run_owned(channel, start):
+    # One discovery process per deployment vhost. A non-robust connection
+    # makes loss of the exclusive queue terminal for this process.
+    await channel.declare_queue("syntrace.capture.leader", exclusive=True, durable=False, timeout=5)
+    closed = channel.closed()
+    if closed.done():
+        raise RuntimeError("capture ownership unavailable")
+    task = asyncio.create_task(start())
+    try:
+        await asyncio.wait((closed, task), return_when=asyncio.FIRST_COMPLETED)
+        if closed.done():
+            raise RuntimeError("capture ownership lost")
+        await task
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        closed.cancel()
+
+
 async def main():
+    if os.getenv("CAPTURE_ENABLED") != "1" or not all(
+        os.getenv(key, "").strip() for key in ("AI_API_KEY", "SONIOX_API_KEY", "RABBITMQ_USER", "RABBITMQ_PASSWORD")
+    ):
+        raise SystemExit("Capture disabled or credentials missing")
+    import aio_pika
+    try:
+        async with await aio_pika.connect(
+            host=os.environ["RABBITMQ_HOST"], port=int(os.getenv("RABBITMQ_PORT", "5672")),
+            login=os.environ["RABBITMQ_USER"], password=os.environ["RABBITMQ_PASSWORD"],
+            virtualhost=os.getenv("RABBITMQ_VHOST", "/"), heartbeat=10, timeout=10,
+        ) as broker:
+            async with broker.channel() as channel:
+                await run_owned(channel, run_capture)
+    except Exception as exc:
+        raise SystemExit(f"Capture unavailable ({type(exc).__name__})") from None
+
+
+async def run_capture():
     url = os.getenv("CAPTURE_BACKEND_URL", "http://backend:8080")
     key = os.getenv("AI_API_KEY", "").strip()
     provider = os.getenv("SONIOX_API_KEY", "").strip()
-    if not key or not provider or os.getenv("CAPTURE_ENABLED") != "1":
-        raise SystemExit("Capture disabled or credentials missing")
     from livekit import rtc
     STATE.mkdir(parents=True, exist_ok=True)
     HEALTH.unlink(missing_ok=True)

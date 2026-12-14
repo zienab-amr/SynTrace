@@ -288,7 +288,13 @@ services:
       SONIOX_MODEL: ${SONIOX_MODEL:-stt-rt-v6}
       CAPTURE_TERMS: ${CAPTURE_TERMS:-}
       CAPTURE_STATE: /state
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${CAPTURE_RABBITMQ_USER:-}
+      RABBITMQ_PASSWORD: ${CAPTURE_RABBITMQ_PASSWORD:-}
     depends_on:
+      rabbitmq:
+        condition: service_healthy
       backend:
         condition: service_started
     volumes:

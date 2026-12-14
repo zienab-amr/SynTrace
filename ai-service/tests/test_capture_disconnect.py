@@ -136,6 +136,36 @@ def test_kick_cannot_restart_from_next_discovery():
     asyncio.run(check())
 
 
+def test_ownership_loss_cancels_capture_and_conflict_never_starts():
+    pytest.importorskip("websockets.asyncio.client")
+    from syntrace_ai.capture.__main__ import run_owned
+
+    async def check():
+        started, cancelled = asyncio.Event(), asyncio.Event()
+        closed = asyncio.get_running_loop().create_future()
+        channel = Obj(closed=lambda: closed, declare_queue=AsyncMock(side_effect=RuntimeError("busy")))
+
+        async def capture():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        with pytest.raises(RuntimeError, match="busy"):
+            await run_owned(channel, capture)
+        assert not started.is_set()
+        channel.declare_queue.side_effect = None
+        task = asyncio.create_task(run_owned(channel, capture))
+        await asyncio.wait_for(started.wait(), 1)
+        assert channel.declare_queue.call_args.kwargs["exclusive"]
+        closed.set_result(True)
+        with pytest.raises(RuntimeError, match="ownership lost"):
+            await asyncio.wait_for(task, 1)
+        assert cancelled.is_set()
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("reason", [4, 2, 0])
 def test_restart_respects_removal_but_retries_transport_loss(tmp_path, reason):
     from syntrace_ai.capture.recovery import Journal
