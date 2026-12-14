@@ -28,7 +28,7 @@ class JarvisWelcome extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
           child: Column(
@@ -37,7 +37,7 @@ class JarvisWelcome extends StatelessWidget {
               const Center(child: _JarvisOrb()),
               const SizedBox(height: 12),
               Text(
-                'JARVIS 5.1',
+                'JARVIS 5.1 / WORKSPACE ASSISTANT',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 10,
@@ -59,8 +59,8 @@ class JarvisWelcome extends StatelessWidget {
                 ),
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  fontSize: 28,
-                  height: 1.12,
+                  fontSize: 27,
+                  height: 1.18,
                   letterSpacing: -.7,
                   color: colors.onSurface,
                   fontWeight: FontWeight.w700,
@@ -71,28 +71,33 @@ class JarvisWelcome extends StatelessWidget {
                 'Ask about the projects and knowledge records you are authorized to access. Answers use your company-scoped workspace.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 14,
                   height: 1.5,
                   color: colors.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 20),
+              Text(
+                'Start with a question',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 8),
               for (final prompt in prompts)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 7),
                   child: Material(
                     color: colors.surface,
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(16),
                       side: BorderSide(color: colors.outlineVariant),
                     ),
                     child: InkWell(
                       onTap: onPrompt == null
                           ? null
                           : () => onPrompt!(prompt.$3),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(16),
                       child: Padding(
-                        padding: const EdgeInsets.all(9),
+                        padding: const EdgeInsets.all(12),
                         child: Row(
                           children: [
                             Container(
@@ -116,17 +121,15 @@ class JarvisWelcome extends StatelessWidget {
                                   Text(
                                     prompt.$2,
                                     style: const TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
                                   const SizedBox(height: 3),
                                   Text(
                                     prompt.$3,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 10,
+                                      fontSize: 12,
                                       height: 1.3,
                                       color: colors.onSurfaceVariant,
                                     ),

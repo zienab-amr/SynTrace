@@ -18,7 +18,7 @@ class ChatInput extends StatefulWidget {
     this.enabled = true,
     this.onStopTyping,
     this.stopTooltip = 'Stop typing animation',
-    this.hintText = 'Say something...',
+    this.hintText = 'Ask Jarvis about your workspace...',
   });
 
   @override
@@ -141,6 +141,11 @@ class ChatInputState extends State<ChatInput> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final canSend = _hasText && widget.enabled && !_submitting;
+    final viewport = MediaQuery.sizeOf(context);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final quoteHeight = ((viewport.height - keyboard) * .18)
+        .clamp(44.0, 112.0)
+        .toDouble();
 
     return Container(
       padding: const EdgeInsets.fromLTRB(10, 5, 10, 8),
@@ -171,56 +176,57 @@ class ChatInputState extends State<ChatInput> {
                           color: AppColors.primary,
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          'Replying to ${_quotedTexts.length} excerpt(s)',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: AppColors.primary,
-                          ),
-                        ),
-                        const Spacer(),
-                        InkWell(
-                          onTap: () => setState(() => _quotedTexts = []),
-                          child: Icon(
-                            Icons.close,
-                            size: 16,
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.5,
+                        Expanded(
+                          child: Text(
+                            'Replying to ${_quotedTexts.length} excerpt(s)',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: theme.colorScheme.primary,
                             ),
                           ),
+                        ),
+                        IconButton(
+                          tooltip: 'Remove all excerpts',
+                          onPressed: () => setState(() => _quotedTexts = []),
+                          icon: const Icon(Icons.close, size: 18),
                         ),
                       ],
                     ),
                     const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _quotedTexts.asMap().entries.map((entry) {
-                        return Chip(
-                          label: Text(
-                            entry.value,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: theme.colorScheme.onSurface,
-                            ),
-                          ),
-                          deleteIcon: const Icon(Icons.close, size: 14),
-                          onDeleted: () => _removeQuote(entry.key),
-                          backgroundColor: theme.scaffoldBackgroundColor,
-                        );
-                      }).toList(),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: quoteHeight),
+                      child: SingleChildScrollView(
+                        key: const ValueKey('chat-quote-preview'),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: _quotedTexts.asMap().entries.map((entry) {
+                            return Chip(
+                              label: Text(
+                                entry.value,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: theme.colorScheme.onSurface,
+                                ),
+                              ),
+                              deleteIcon: const Icon(Icons.close, size: 14),
+                              onDeleted: () => _removeQuote(entry.key),
+                              backgroundColor: theme.scaffoldBackgroundColor,
+                            );
+                          }).toList(),
+                        ),
+                      ),
                     ),
                   ],
                 ),
               ),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(
                 color: theme.colorScheme.surface,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(20),
                 border: Border.all(color: theme.colorScheme.outlineVariant),
               ),
               child: Column(
@@ -235,7 +241,7 @@ class ChatInputState extends State<ChatInput> {
                         focusNode: _focusNode,
                         scrollController: _inputScroll,
                         minLines: 1,
-                        maxLines: 5,
+                        maxLines: keyboard > 0 ? 3 : 5,
                         keyboardType: TextInputType.multiline,
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) {
@@ -329,30 +335,16 @@ class ChatInputState extends State<ChatInput> {
 
   Widget _buildSendButton(bool canSend, ThemeData theme) {
     return Material(
-      color: canSend ? theme.colorScheme.primary : Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      child: InkWell(
-        onTap: canSend ? _handleSend : null,
-        customBorder: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
+      color: Colors.transparent,
+      child: IconButton.filled(
+        tooltip: 'Send message',
+        onPressed: canSend ? _handleSend : null,
+        style: IconButton.styleFrom(
+          minimumSize: const Size(48, 48),
+          backgroundColor: theme.colorScheme.primary,
+          foregroundColor: theme.colorScheme.onPrimary,
         ),
-        child: Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            color: canSend
-                ? null
-                : theme.colorScheme.onSurface.withValues(alpha: 0.05),
-          ),
-          child: Icon(
-            Icons.arrow_upward_rounded,
-            color: canSend
-                ? theme.colorScheme.onPrimary
-                : theme.colorScheme.onSurface.withValues(alpha: 0.3),
-            size: 20,
-          ),
-        ),
+        icon: const Icon(Icons.arrow_upward_rounded, size: 22),
       ),
     );
   }
