@@ -1,3 +1,4 @@
+import '../widgets/call/meeting_controls_bar.dart';
 import '../controllers/meeting_screen_share_controller.dart';
 import '../widgets/call/live_participant_tile.dart';
 import '../widgets/call/meeting_call_header.dart';
@@ -965,115 +966,144 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  IconButton.filledTonal(
-                    tooltip: _mic ? 'Mute' : 'Unmute',
-                    onPressed: _connected && !_mediaBusy
-                        ? () => _toggleMedia(camera: false)
-                        : null,
-                    icon: Icon(_mic ? Icons.mic : Icons.mic_off),
-                  ),
-                  IconButton.filledTonal(
-                    tooltip: _camera ? 'Turn camera off' : 'Turn camera on',
-                    onPressed: _connected && !_mediaBusy
-                        ? () => _toggleMedia(camera: true)
-                        : null,
-                    icon: Icon(_camera ? Icons.videocam : Icons.videocam_off),
-                  ),
-                  if (!kIsWeb &&
-                      (defaultTargetPlatform == TargetPlatform.android ||
-                          defaultTargetPlatform == TargetPlatform.iOS))
-                    IconButton.filledTonal(
-                      tooltip: 'Switch camera',
-                      onPressed: _connected && _camera && !_mediaBusy
-                          ? _switchCamera
+            ListenableBuilder(
+              listenable: _intelligence,
+              builder: (context, _) {
+                final connected =
+                    _connectionPhase == MeetingConnectionPhase.connected;
+
+                bool canAct() =>
+                    mounted &&
+                    !_closing &&
+                    !_revoked &&
+                    _repository.isCurrent &&
+                    _connected &&
+                    !_sdkReconnecting;
+
+                VoidCallback guarded(VoidCallback action) {
+                  return () {
+                    if (canAct()) action();
+                  };
+                }
+
+                final mediaAvailable = connected && !_mediaBusy && !_closing;
+
+                final canInvite =
+                    _intelligence.capabilities?.canManageInvitations == true;
+
+                final canUseJarvis =
+                    _intelligence.canUseCopilot ||
+                    _intelligence.canReadTranscript;
+
+                final canEnd =
+                    _meeting.isHost &&
+                    _intelligence.capabilities?.isHost == true &&
+                    PermissionRuntime.instance.cubit.allows(
+                      'Meetings.ManageLiveSessions',
+                    );
+
+                return MeetingControlsBar(
+                  connected: connected,
+                  closing: _closing,
+                  onLeave: _closing ? null : () => _leave(),
+                  primaryActions: [
+                    MeetingControlAction(
+                      icon: _mic ? Icons.mic : Icons.mic_off,
+                      label: 'Mic',
+                      active: _mic,
+                      onPressed: mediaAvailable
+                          ? guarded(() {
+                              if (!_mediaBusy) {
+                                _toggleMedia(camera: false);
+                              }
+                            })
                           : null,
-                      icon: const Icon(Icons.cameraswitch_outlined),
                     ),
-                  if (MeetingScreenShareController.supported)
-                    IconButton.filledTonal(
-                      tooltip: _sharing
-                          ? 'Stop screen sharing'
-                          : 'Share screen',
-                      onPressed: _connected && !_mediaBusy
-                          ? _toggleScreenShare
+                    MeetingControlAction(
+                      icon: _camera ? Icons.videocam : Icons.videocam_off,
+                      label: 'Camera',
+                      active: _camera,
+                      onPressed: mediaAvailable
+                          ? guarded(() {
+                              if (!_mediaBusy) {
+                                _toggleMedia(camera: true);
+                              }
+                            })
                           : null,
-                      icon: Icon(
-                        _sharing
+                    ),
+                    if (MeetingScreenShareController.supported)
+                      MeetingControlAction(
+                        icon: _sharing
                             ? Icons.stop_screen_share_outlined
                             : Icons.screen_share_outlined,
+                        label: _sharing ? 'Stop share' : 'Share',
+                        active: _sharing,
+                        onPressed: mediaAvailable
+                            ? guarded(() {
+                                if (!_mediaBusy) {
+                                  _toggleScreenShare();
+                                }
+                              })
+                            : null,
                       ),
+                  ],
+                  secondaryActions: [
+                    MeetingControlAction(
+                      icon: Icons.people_outline,
+                      label: 'Participants',
+                      onPressed: connected
+                          ? guarded(() => _openParticipants())
+                          : null,
                     ),
-                  ListenableBuilder(
-                    listenable: _intelligence,
-                    builder: (context, _) {
-                      if (_intelligence.capabilities?.canManageInvitations !=
-                              true ||
-                          !_repository.isCurrent) {
-                        return const SizedBox.shrink();
-                      }
-
-                      return IconButton.filledTonal(
-                        tooltip: 'Guest invitations',
-                        onPressed: _openInvitations,
-                        icon: const Icon(Icons.person_add_alt_1),
-                      );
-                    },
-                  ),
-                  ListenableBuilder(
-                    listenable: _intelligence,
-                    builder: (context, _) {
-                      if (!_intelligence.canUseCopilot &&
-                          !_intelligence.canReadTranscript) {
-                        return const SizedBox.shrink();
-                      }
-
-                      return IconButton.filledTonal(
-                        tooltip: 'Meeting intelligence',
-                        onPressed: _openIntelligence,
-                        icon: const Icon(Icons.auto_awesome),
-                      );
-                    },
-                  ),
-                  IconButton.filledTonal(
-                    tooltip: 'Participants',
-                    onPressed: _connected && !_revoked
-                        ? _openParticipants
-                        : null,
-                    icon: const Icon(Icons.people_outline),
-                  ),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Theme.of(context).colorScheme.error,
-                      foregroundColor: Theme.of(context).colorScheme.onError,
-                    ),
-                    onPressed: _closing ? null : () => _leave(),
-                    icon: const Icon(Icons.call_end),
-                    label: const Text('Leave'),
-                  ),
-                  if (_meeting.isHost &&
-                      !_revoked &&
-                      _repository.isCurrent &&
-                      _intelligence.capabilities?.isHost == true &&
-                      PermissionRuntime.instance.cubit.allows(
-                        'Meetings.ManageLiveSessions',
-                      ))
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Colors.red.shade700,
-                        foregroundColor: Colors.white,
+                    if (!kIsWeb &&
+                        (defaultTargetPlatform == TargetPlatform.android ||
+                            defaultTargetPlatform == TargetPlatform.iOS))
+                      MeetingControlAction(
+                        icon: Icons.cameraswitch_outlined,
+                        label: 'Switch camera',
+                        onPressed: mediaAvailable && _camera
+                            ? guarded(() {
+                                if (!_mediaBusy && _camera) {
+                                  _switchCamera();
+                                }
+                              })
+                            : null,
                       ),
-                      onPressed: _closing ? null : _confirmEnd,
-                      child: const Text('End for everyone'),
-                    ),
-                ],
-              ),
+                    if (canInvite)
+                      MeetingControlAction(
+                        icon: Icons.person_add_alt_1,
+                        label: 'Guest invitations',
+                        onPressed: guarded(() {
+                          if (_intelligence
+                                  .capabilities
+                                  ?.canManageInvitations ==
+                              true) {
+                            _openInvitations();
+                          }
+                        }),
+                      ),
+                  ],
+                  onJarvis: connected && canUseJarvis
+                      ? guarded(() {
+                          if (_intelligence.canUseCopilot ||
+                              _intelligence.canReadTranscript) {
+                            _openIntelligence();
+                          }
+                        })
+                      : null,
+                  onEnd: connected && canEnd
+                      ? guarded(() {
+                          if (_meeting.isHost &&
+                              _intelligence.capabilities?.isHost == true &&
+                              PermissionRuntime.instance.cubit.allows(
+                                'Meetings.ManageLiveSessions',
+                              )) {
+                            _confirmEnd();
+                          }
+                        })
+                      : null,
+                );
+              },
             ),
           ],
         ),
