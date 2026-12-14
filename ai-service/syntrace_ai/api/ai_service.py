@@ -34,6 +34,8 @@ from pydantic.alias_generators import to_camel
 load_dotenv()
 
 from syntrace_ai import lifecycle
+from syntrace_ai.meetings import live_operations
+from syntrace_ai.meetings.paged_transcript import TranscriptRef
 from syntrace_ai.graph import read_api
 from syntrace_ai.assistant import jira_preview
 from syntrace_ai.assistant import cache_version
@@ -1196,6 +1198,7 @@ def list_open_questions(project_key: str, company_id: str = Query(alias="company
 # Read-only help during a meeting: nothing reaches Jira or the project's memory before review and approval.
 
 class LiveStartRequest(CamelModel):
+    transcript_mode: Optional[Literal["paged-v1"]] = None
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
     project_key: str = Field(min_length=1, max_length=100)
@@ -1206,15 +1209,18 @@ class LiveStartRequest(CamelModel):
 class LiveAssistRequest(CamelModel):
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
-    transcript: str = Field(default="", max_length=400_000)   # everything so far; only new lines are read
+    transcript_ref: Optional[TranscriptRef] = None
+    transcript: Optional[str] = Field(default=None, max_length=400_000)
     question: Optional[str] = Field(default=None, max_length=400)
     dismiss: List[str] = Field(default_factory=list, max_length=100)   # suggestion ids asked or not needed
 
 
 class LiveEndRequest(CamelModel):
+    capture_incomplete: bool = False
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
-    transcript: Optional[str] = Field(default=None, max_length=400_000)   # sent: it goes to review as a meeting
+    transcript_ref: Optional[TranscriptRef] = None
+    transcript: Optional[str] = Field(default=None, max_length=400_000)
     meeting_date: Optional[str] = Field(default=None, max_length=40)
     created_by: Optional[str] = Field(default=None, max_length=200)
 
@@ -1227,13 +1233,57 @@ def _suggestion_json(g):
 
 
 def _live_view(v, correlation):
-    return {"sessionId": v["session_id"], "projectKey": v["project"], "title": v.get("title"), "status": v["status"],
+    extra = {}
+    if v.get("mode"):
+        extra.update(transcriptMode=v["mode"], processedThroughSequence=v["processed"])
+        if v.get("through") is not None:
+            extra["transcriptThroughSequence"] = v["through"]
+    return {**extra, "sessionId": v["session_id"], "projectKey": v.get("wire_project") or v["project"], "title": v.get("title"), "status": v["status"],
             "linesSeen": v["lines_seen"], "startedAt": v.get("started_at"), "sourceId": v.get("source_id"),
             "suggestions": [_suggestion_json(g) for g in v["suggestions"]], "correlationId": correlation}
 
 
+def _live_write(ctx, sid, action, request, key, correlation):
+    def render(live, result):
+        if action == "start":
+            view = result or live.start(ctx, sid, request.project_key, request.title, request.started_by)
+            return _live_view(view, correlation)
+        if action == "delete":
+            return live.delete(ctx, sid)
+        if action == "end":
+            result = result or live.end(ctx, sid, request.transcript, request.meeting_date, request.created_by)
+            return _end_response(result, correlation)
+        if action == "wrap-up":
+            if result is None:
+                result = live.wrap_up(ctx, sid, request.transcript)
+        elif result is None:
+            result = live.assist(ctx, sid, request.transcript or "", request.question, request.dismiss)
+        body = {"suggestions": [_suggestion_json(g) for g in result["suggestions"]], "correlationId": correlation}
+        if action == "assist":
+            answer = result.get("answer")
+            body.update(linesSeen=result["lines_seen"], answer={
+                "text": answer["text"], "quote": answer.get("quote"), "lines": answer.get("lines") or []
+            } if answer else None)
+        if "processedThroughSequence" in result:
+            body["processedThroughSequence"] = result["processedThroughSequence"]
+        return body
+
+    return _meeting_call(ctx.tenant_id, lambda m: live_operations.execute(
+        m, ctx, sid, action, request, key, render), correlation)
+
+
+@app.get("/live-sessions/{session_id}/operations/{operation_id}")
+def read_live_operation(session_id: str, operation_id: str, company_id: str = Query(alias="companyId", min_length=1),
+                        allowed_projects: str = Query(alias="allowedProjects", default=""),
+                        x_internal_api_key: Optional[str] = Header(default=None)):
+    _authorize(x_internal_api_key)
+    ctx = _meeting_ctx(company_id, allowed_projects.split(","))
+    return _meeting_call(company_id, lambda _: live_operations.read(ctx, session_id, operation_id), uuid.uuid4().hex)
+
+
 @app.put("/live-sessions/{session_id}")
 def start_live_session(session_id: str, request: LiveStartRequest, x_internal_api_key: Optional[str] = Header(default=None),
+                       x_meeting_operation_id: Optional[str] = Header(default=None),
                        x_correlation_id: Optional[str] = Header(default=None)):
     """Start (or reopen) a live session for a meeting. The id is the backend's."""
     _authorize(x_internal_api_key)
@@ -1241,24 +1291,18 @@ def start_live_session(session_id: str, request: LiveStartRequest, x_internal_ap
     if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", session_id):
         raise HTTPException(400, "bad session id")
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    view = _meeting_call(ctx.tenant_id, lambda m: m.live_sessions().start(ctx, session_id, request.project_key, request.title,
-                                                           request.started_by), correlation)
-    return _live_view(view, correlation)
+    return _live_write(ctx, session_id, "start", request, x_meeting_operation_id, correlation)
 
 
 @app.post("/live-sessions/{session_id}/assist")
 def assist_live_session(session_id: str, request: LiveAssistRequest, x_internal_api_key: Optional[str] = Header(default=None),
+                        x_meeting_operation_id: Optional[str] = Header(default=None),
                         x_correlation_id: Optional[str] = Header(default=None)):
     """Send the transcript so far (and a question, if any): only help not given before comes back."""
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    result = _meeting_call(ctx.tenant_id, lambda m: m.live_sessions().assist(ctx, session_id, request.transcript, request.question,
-                                                              request.dismiss), correlation)
-    answer = result.get("answer")
-    return {"suggestions": [_suggestion_json(g) for g in result["suggestions"]], "linesSeen": result["lines_seen"],
-            "answer": {"text": answer["text"], "quote": answer.get("quote"), "lines": answer.get("lines") or []}
-            if answer else None, "correlationId": correlation}
+    return _live_write(ctx, session_id, "assist", request, x_meeting_operation_id, correlation)
 
 
 @app.get("/live-sessions/{session_id}")
@@ -1275,34 +1319,42 @@ def get_live_session(session_id: str, company_id: str = Query(alias="companyId",
 class LiveWrapUpRequest(CamelModel):
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
-    transcript: str = Field(min_length=1, max_length=400_000)
+    transcript_ref: Optional[TranscriptRef] = None
+    transcript: Optional[str] = Field(default=None, max_length=400_000)
 
 
 @app.post("/live-sessions/{session_id}/wrap-up")
 def wrap_up_live_session(session_id: str, request: LiveWrapUpRequest,
                          x_internal_api_key: Optional[str] = Header(default=None),
+                         x_meeting_operation_id: Optional[str] = Header(default=None),
                          x_correlation_id: Optional[str] = Header(default=None)):
     """Before ending: everything the meeting has not covered yet (details never asked, unclear points,
     open questions from earlier meetings), so the team asks now instead of calling the client again."""
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    result = _meeting_call(ctx.tenant_id, lambda m: m.live_sessions().wrap_up(ctx, session_id, request.transcript), correlation)
-    return {"suggestions": [_suggestion_json(g) for g in result["suggestions"]], "correlationId": correlation}
+    if not request.transcript_ref and not request.transcript:
+        raise HTTPException(422, "transcript required")
+    return _live_write(ctx, session_id, "wrap-up", request, x_meeting_operation_id, correlation)
 
 
 @app.post("/live-sessions/{session_id}/end")
 def end_live_session(session_id: str, request: LiveEndRequest, x_internal_api_key: Optional[str] = Header(default=None),
+                     x_meeting_operation_id: Optional[str] = Header(default=None),
                      x_correlation_id: Optional[str] = Header(default=None)):
     """End the session: questions for the next meeting, and the transcript (when sent) starts the usual
     after-meeting extraction as an online meeting source (`sourceId`)."""
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    result = _meeting_call(ctx.tenant_id, lambda m: m.live_sessions().end(ctx, session_id, request.transcript, request.meeting_date,
-                                                           request.created_by), correlation)
+    return _live_write(ctx, session_id, "end", request, x_meeting_operation_id, correlation)
+
+
+def _end_response(result, correlation):
     nxt = result["next_meeting"]
-    return {"sessionId": result["session_id"], "status": result["status"], "sourceId": result.get("source_id"),
+    extra = {k: result[k] for k in ("transcriptThroughSequence",) if k in result}
+    return {**extra,
+            "sessionId": result["session_id"], "status": result["status"], "sourceId": result.get("source_id"),
             "nextMeeting": {"notAsked": nxt["not_asked"],
                             "openQuestions": [{"id": q["uid"], "text": q["text"], "meeting": q.get("meeting"),
                                                "meetingDate": q.get("date")} for q in nxt["open_questions"]]},
@@ -1317,7 +1369,7 @@ def delete_live_session(session_id: str, company_id: str = Query(alias="companyI
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(company_id, allowed_projects.split(","))
-    _meeting_call(ctx.tenant_id, lambda m: m.live_sessions().delete(ctx, session_id), correlation)
+    _live_write(ctx, session_id, "delete", None, None, correlation)
     return Response(status_code=204)
 
 

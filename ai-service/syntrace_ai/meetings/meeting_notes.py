@@ -633,7 +633,8 @@ def _write_submitted(tx, uid, props, ctx):
 
 
 def submit_source(ctx, source_id, project, source_type, title, meeting_date=None, text=None,
-                  pdf_base64=None, created_by=None, linked_source_id=None, llm=None, inline=False, glossary=()):
+                  pdf_base64=None, created_by=None, linked_source_id=None, llm=None, inline=False, glossary=(),
+                  *, live_tx=None, live_jobs=None):
     """Check, mask and store a source as `processing`; the extraction runs in the background so the
     caller does not wait for the model. Sending the same sourceId again restarts it, until it is approved.
     `inline` runs the extraction now (tests and scripts). -> the review view of the source."""
@@ -663,6 +664,13 @@ def submit_source(ctx, source_id, project, source_type, title, meeting_date=None
              "linked_source_id": linked_source_id, "unresolved_keys": [], "rejected_items": 0,
              "removed_evidence": [],
              "glossary": [g for g in (_clean(t, 60) for t in (glossary or [])[:MAX_GLOSSARY] if isinstance(t, str)) if g]}
+    if live_tx is not None:
+        # The caller commits the source, ended session and operation atomically.
+        if live_tx.run("MATCH (s:Source {uid:$uid}) RETURN s.uid", uid=uid).single():
+            raise MeetingError("live meeting source already exists", 409)
+        _write_submitted(live_tx, uid, props, ctx)
+        live_jobs.append((uid, job))
+        return
     with get_driver().session() as session:
         lifecycle.execute_write(session, lambda tx: _write_submitted(tx, uid, props, ctx))
     if inline:
@@ -1369,7 +1377,7 @@ def live_sessions(llm=None):
                         submit=submit_source,
                         # the wrap-up runs while the client is still there: it may use the reserved requests
                         wrap_llm=llm_client.for_step("extract", urgent=True) if injected is None else None,
-                        facts=live_facts)
+                        facts=live_facts, driver=get_driver)
 
 
 def meeting_ctx(ctx):
