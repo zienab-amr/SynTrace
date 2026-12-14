@@ -344,6 +344,35 @@ def evidence(r, **grants):
     return dict(companyId=r.tenant, employeeId="host", projectId=r.project, scopeId="A"*64, **grants)
 
 
+def test_room_traceability_grant_rotates_without_leaking_or_repeating_sql(room, monkeypatch):
+    from syntrace_ai.assistant import traceability_client
+    from syntrace_ai.meetings import live_evidence
+    from test_traceability_lookup import evaluation
+    r = room
+    assert r.send("start", key("start"), startedBy="host").is_success
+    item = evaluation()
+    item["citation"]["projectId"] = r.project
+    item["delivery"]["state"] = "blocked"
+    lookup = Mock(return_value=traceability_client.Lookup("verified", evaluation=item))
+    monkeypatch.setattr(traceability_client, "lookup", lookup)
+    monkeypatch.setattr(live_evidence, "facts", lambda *args: [])
+    scope = evidence(r, requirements=True, tracePermissions=["Assistant.Use", "Requirements.ReadApproved",
+                     "KnowledgeGraph.Read"], traceabilityGrant="opaque-ticket", authorizationRevision="B"*64)
+    r.model.return_value = json.dumps(dict(answer="Blocked", suggestions=[dict(
+        kind="conflict", text="Check delivery", quote="Login is delivered.", ref="T1")]))
+    op = key()
+    args = dict(transcript="Guest: Login is delivered.", question="Requirement: Reset password",
+                evidenceScope=scope)
+    response = r.send("assist", op, **args)
+    assert response.status_code == 200
+    assert response.json()["suggestions"][0]["ref"]["type"] == "traceability"
+    assert "Delivery is blocked" in r.model.call_args.args[0]
+    assert "opaque-ticket" not in response.text + r.model.call_args.args[0] + r.read(op).text
+    scope["traceabilityGrant"] = "replacement"
+    assert r.send("assist", op, **args).json() == response.json()
+    lookup.assert_called_once()
+
+
 @pytest.mark.parametrize("field", ["employeeId", "companyId", "projectId"])
 def test_wrong_evidence_identity_never_reaches_model(room, field):
     r = room
