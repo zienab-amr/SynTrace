@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 
 class ProjectDetailsLayout extends StatefulWidget {
@@ -125,7 +127,18 @@ class _ProjectHeader extends StatelessWidget {
       children: [
         IconButton(
           tooltip: 'Back',
-          onPressed: () => Navigator.maybePop(context),
+          onPressed: () async {
+            final router = GoRouter.maybeOf(context);
+            if (router != null) {
+              if (router.canPop()) {
+                router.pop();
+              } else {
+                router.go(AppRoutes.projects);
+              }
+            } else {
+              await Navigator.maybePop(context);
+            }
+          },
           icon: const Icon(Icons.arrow_back_rounded),
         ),
         Expanded(
