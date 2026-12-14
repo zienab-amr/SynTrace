@@ -157,6 +157,11 @@ class Reader:
             raise Changed
         return data
 
+    def validate(self):
+        data = self.get("snapshot/validate", snapshotCursor=self.stamp.cursor,
+                        lifecycleRevision=self.stamp.lifecycle)
+        require(data.get("valid") is True)
+
     def items(self, page):
         rows = page.get("items")
         require(isinstance(rows, list) and len(rows) <= self.take and all(isinstance(x, dict) for x in rows))
@@ -255,8 +260,15 @@ class Reader:
                 require(any(v["evidenceId"] == req["evidenceId"] and v["sourceVersion"] == req["sourceVersion"]
                             for v in records["versions"]))
                 batch.requirements.append((req,records))
-        require(self.get("snapshot/validate", **pinned).get("valid") is True)
+        self.validate()
         return batch
+
+
+def validate_current(backend, stamp):
+    """Recheck the exact company, generation and int64 watermark before commit."""
+    reader = Reader(backend, stamp.company, max_requests=1)
+    reader.stamp = stamp
+    reader.validate()
 
 
 def sync_once(backend, company, previous, replace, **limits):

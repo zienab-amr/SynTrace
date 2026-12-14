@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from syntrace_ai import lifecycle
 from syntrace_ai.graph.traceability import schema_statements
-from syntrace_ai.workers.traceability_worker import Backend, Changed, KINDS, Checkpoint, require, sync_once
+from syntrace_ai.workers.traceability_worker import Backend, Changed, KINDS, Checkpoint, require, sync_once, validate_current
 
 log = logging.getLogger("syntrace.traceability")
 # Labels, key fields and relationship types are constants, never feed strings.
@@ -130,7 +130,7 @@ def _reference_page(tx, tenant, rows):
             MERGE (l)-[:TRACE_FAILURE]->(e)""",tenant=tenant,rows=rows["defectLinks"]).consume()
 
 
-def _apply(tx, previous, generation, batch, rows):
+def _apply(tx, previous, generation, batch, rows, backend):
     stamp = batch.checkpoint
     tenant = stamp.company
     require(previous is None or previous.company == tenant)
@@ -151,12 +151,15 @@ def _apply(tx, previous, generation, batch, rows):
     _clear(tx, tenant, batch.scopes)
     _insert(tx, rows)
     _references(tx, tenant, rows)
+    # A newer SQL write may have landed while the transaction was waiting for
+    # its lock or inserting rows. A failed fence rolls back the entire attempt.
+    validate_current(backend, stamp)
     tx.run("""MATCH (c:TraceabilityCheckpoint {tenant_id:$tenant})
         SET c.cursor=$cursor,c.lifecycle=$revision,c.generation=c.lock_token REMOVE c.lock_token""",
         tenant=tenant,cursor=stamp.cursor,revision=stamp.lifecycle).consume()
 
 
-def _resolve_pending(tx, stamp, generation):
+def _resolve_pending(tx, stamp, generation, backend):
     # Jira and GitHub arrive on independent feeds. A missing target can appear
     # without changing the SQL cursor. Resolve only already-authorized link IDs.
     if lifecycle.current_revision() not in (None, stamp.lifecycle):
@@ -176,6 +179,7 @@ def _resolve_pending(tx, stamp, generation):
     if not locked or locked["generation"] != generation:
         raise Changed("projection changed before target resolution")
     _references(tx, stamp.company, rows)
+    validate_current(backend, stamp)
 
 
 def ensure_schema(driver):
@@ -196,12 +200,23 @@ def project_company(backend, driver, company, **limits):
         def replace(old, batch):
             require(batch.checkpoint.company == company)
             rows = _prepare(batch)
-            lifecycle.execute_write(session, _apply, old, generation, batch, rows)
+            lifecycle.execute_write(session, _apply, old, generation, batch, rows, backend)
 
         result = sync_once(backend, company, previous, replace, **limits)
         if result is None and previous is not None:
-            lifecycle.execute_write(session, _resolve_pending, previous, generation)
+            lifecycle.execute_write(session, _resolve_pending, previous, generation, backend)
         return result
+
+
+def sync_company(backend, driver, company, **limits):
+    """Poll only active organizations. The deletion consumer owns tenant purge.
+
+    A failed feed request or an incomplete discovery list is never a deletion
+    event. CompanyDeleted and complete CompaniesSnapshot messages trigger the
+    independent lifecycle check in EventProcessor.
+    """
+    with lifecycle.operation(company):
+        return project_company(backend, driver, company, **limits)
 
 
 def companies(backend, driver):
@@ -233,8 +248,10 @@ def main():
         while True:
             for company in companies(backend,driver):
                 try:
-                    with lifecycle.operation(company):
-                        project_company(backend,driver,company)
+                    sync_company(backend, driver, company)
+                except lifecycle.Inactive:
+                    # Includes missing tenants pending an authoritative purge.
+                    continue
                 except Exception as exc:
                     log.warning("Traceability sync deferred: %s",type(exc).__name__)
             time.sleep(30)

@@ -119,6 +119,8 @@ def test_two_replicas_do_not_overwrite_each_other(graph):
         feed.cursor=cursor
         def pause(path,data):
             if path=="snapshot/validate":
+                # Synchronize before either writer takes the Neo4j lock.
+                feed.change=lambda *_:None
                 barrier.wait()
         feed.change=pause
         try:
