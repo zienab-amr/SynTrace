@@ -98,16 +98,21 @@ class Soniox:
         if terms:
             self.config["context"] = {"terms": list(terms)}
 
-    async def __call__(self, backend, room, grant, stream, authorized, offset):
+    async def __call__(self, backend, room, grant, stream, authorized, offset, closing=None):
         if not authorized():
             return
         clock, finals = Timeline(), Finals()
         consent = (instant(grant.consent) - room.started) * 1000
         audio = asyncio.Queue(maxsize=100)
+        if closing is None:
+            from .worker import Drain
+            closing = Drain()
+        ended = asyncio.Event()
 
         async def capture():
             async for event in stream:
-                if not authorized():
+                await closing.ready.wait()
+                if closing.is_set() or not authorized():
                     return
                 pcm = bytes(event.frame.data)
                 end = offset()
@@ -116,15 +121,24 @@ class Soniox:
 
         async def send(ws):
             while True:
-                pcm, end = await audio.get()
+                packet = await audio.get()
+                await closing.ready.wait()
                 if not authorized():
                     return
+                if packet is None:
+                    ended.set()
+                    await ws.send("")  # Soniox EOS is a text frame, not zero-length PCM
+                    return
+                pcm, end = packet
+                if closing.is_set() and end > closing.cutoff:
+                    raise Rejected("audio after stop")
                 clock.append(pcm, end)
                 async with asyncio.timeout(2):
                     await ws.send(pcm)
 
         async def receive(ws):
             while authorized():
+                finished = False
                 try:
                     message = await asyncio.wait_for(ws.recv(), 0.8 if finals.tokens else 20)
                 except TimeoutError:
@@ -134,7 +148,8 @@ class Soniox:
                 else:
                     data = json.loads(message)
                     chunks = list(finals.read(data, clock))
-                    if data.get("finished"):
+                    if data.get("finished") is True:
+                        finished = True
                         chunks.extend(finals.flush(clock))
                 for start, end, text, lang in chunks:
                     if not authorized():
@@ -143,6 +158,9 @@ class Soniox:
                         raise Rejected("before consent")
                     rows = list(segments(room, grant, start, end, text, lang))
                     await deliver(backend, room, rows, authorized)
+                if finished:
+                    return ended.is_set()
+            return False
 
         tasks = [asyncio.create_task(capture())]
         try:
@@ -152,11 +170,22 @@ class Soniox:
                 if not authorized():
                     return
                 await ws.send(json.dumps(self.config))
-                tasks.extend([asyncio.create_task(send(ws)), asyncio.create_task(receive(ws))])
+                sender = asyncio.create_task(send(ws))
+                receiver = asyncio.create_task(receive(ws))
+                finish = asyncio.create_task(closing.wait())
+                tasks.extend([sender, receiver, finish])
                 try:
                     done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     for task in done:
                         task.result()
+                    if not closing.is_set() or not authorized():
+                        return False
+                    tasks[0].cancel()
+                    await asyncio.gather(tasks[0], return_exceptions=True)
+                    async with asyncio.timeout(12):
+                        await audio.put(None)
+                        await sender
+                        return await receiver
                 finally:
                     for task in tasks:
                         task.cancel()

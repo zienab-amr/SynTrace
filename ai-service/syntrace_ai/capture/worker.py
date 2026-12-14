@@ -8,6 +8,15 @@ import httpx
 log = logging.getLogger(__name__)
 
 
+class Drain(asyncio.Event):
+    cutoff = None
+
+    def __init__(self):
+        super().__init__()
+        self.ready = asyncio.Event()
+        self.ready.set()
+
+
 class Capture:
     def __init__(self, backend, room, rtc, transcribe, max_speakers=12):
         self.backend, self.room, self.rtc = backend, room, rtc
@@ -21,12 +30,57 @@ class Capture:
         self.changed = asyncio.Event()
         self.reconnecting = False
         self.retry_at = {}
+        self.closing = Drain()
+        self.incomplete = False
+        self.disconnected = False
+        self.shutting_down = False
+
+    def shutdown(self):
+        self.shutting_down = True
+        self.changed.set()
+
+    def offline(self, *_):
+        self.disconnected = True
+        self.changed.set()
+
+    async def drain(self, active=False):
+        # Freeze new input before obtaining the final allowlist and server cutoff.
+        self.closing.ready.clear()
+        try:
+            policy = await self.backend.policy(self.room, drain=not active)
+        except Exception:
+            self.suspend()
+            return False
+        self.policy = policy
+        self.closing.cutoff = policy.offset() if active else policy.cutoff
+        for identity, (grant, _, _, task) in list(self.slots.items()):
+            if policy.grants.get(identity) != grant or task is None:
+                self.drop(identity)
+                self.incomplete = True
+        self.closing.set()
+        self.closing.ready.set()
+        try:
+            async with asyncio.timeout(15):
+                while self.pending:
+                    _, pending = await asyncio.wait(self.pending.copy(), timeout=0.5)
+                    if pending:
+                        fresh = await self.backend.policy(self.room, drain=not active)
+                        if fresh.cutoff != policy.cutoff:
+                            return False
+                        self.policy = fresh
+                        for identity, (grant, _, _, _) in list(self.slots.items()):
+                            if fresh.grants.get(identity) != grant:
+                                self.drop(identity)
+                return not self.incomplete
+        except Exception:
+            return False
 
     def drop(self, identity):
         entry = self.slots.pop(identity, None)
         if entry:
             _, pub, _, task = entry
-            if task:
+            if task and not task.done():
+                self.incomplete = True
                 task.cancel()
             try:
                 pub.set_subscribed(False)
@@ -69,7 +123,7 @@ class Capture:
         return (self.policy is not None and time.monotonic() < self.policy.expires
                 and self.policy.grants.get(grant.identity) == grant and not self.closed.is_set()
                 and entry is not None and entry[0] is grant and entry[1] is pub and entry[2] is track
-                and not pub.muted and pub.track is track)
+                and (self.closing.is_set() or (not pub.muted and pub.track is track)))
 
     async def consume(self, grant, pub, track):
         owner = asyncio.current_task()
@@ -81,13 +135,15 @@ class Capture:
             return
         stream = self.rtc.AudioStream(track, sample_rate=16000, num_channels=1, capacity=50)
         try:
-            await self.transcribe(self.backend, self.room, grant, stream, authorized,
-                                  lambda: self.policy.offset())
+            return await self.transcribe(self.backend, self.room, grant, stream, authorized,
+                                         lambda: self.policy.offset(), self.closing)
         finally:
             await stream.aclose()
 
     def finished(self, task):
         self.pending.discard(task)
+        if task.cancelled() or task.exception() or task.result() is not True:
+            self.incomplete = True
         if not task.cancelled() and task.exception():
             log.warning("Speaker stream stopped: %s", type(task.exception()).__name__)
         for identity, entry in list(self.slots.items()):
@@ -106,12 +162,15 @@ class Capture:
         desired = {}
         for person in self.media.remote_participants.values():
             identity = person.identity
-            if identity not in policy.grants or len(desired) >= self.max_speakers:
+            if identity not in policy.grants:
                 continue
             for pub in person.track_publications.values():
                 if (pub.kind == self.rtc.TrackKind.KIND_AUDIO and not pub.muted
                         and pub.source == self.rtc.TrackSource.SOURCE_MICROPHONE):
-                    desired[identity] = pub
+                    if len(desired) >= self.max_speakers:
+                        self.incomplete = True
+                    else:
+                        desired[identity] = pub
                     break
         for identity, (grant, pub, track, _) in list(self.slots.items()):
             if (desired.get(identity) is not pub or grant != policy.grants.get(identity)
@@ -137,7 +196,7 @@ class Capture:
             self.media.on(event, self.wake)
         for event in ("participant_disconnected", "track_unpublished", "track_unsubscribed"):
             self.media.on(event, self.removed)
-        self.media.on("disconnected", self.stop)
+        self.media.on("disconnected", self.offline)
         self.media.on("track_muted", self.muted)
         self.media.on("reconnecting", self.pause)
         self.media.on("reconnected", self.resume)
@@ -149,19 +208,30 @@ class Capture:
                 raise ValueError("worker identity mismatch")
             while not self.closed.is_set():
                 self.changed.clear()
-                if self.reconnecting:
-                    await self.changed.wait()
+                if self.shutting_down:
+                    await self.drain(active=True)
+                    return None
+                if self.reconnecting and not self.disconnected:
+                    try:
+                        await asyncio.wait_for(self.changed.wait(), 5)
+                    except TimeoutError:
+                        return None
                     continue
                 try:
                     async with asyncio.timeout(1.2):
                         policy = await self.backend.policy(self.room)
                 except Exception as exc:
+                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 409:
+                        return await self.drain()
+                    self.incomplete = True
                     self.suspend()
-                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403, 404, 409):
+                    if self.disconnected or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403, 404):
                         return
                     log.warning("Capture policy unavailable: %s", type(exc).__name__)
                     await asyncio.sleep(0.5)
                     continue
+                if self.disconnected:
+                    return None
                 if not self.changed.is_set():
                     self.reconcile(policy)
                 try:
@@ -174,19 +244,30 @@ class Capture:
             await self.media.disconnect()
 
 
-async def supervise(backend, factory, limit=4, interval=2):
+async def supervise(backend, factory, limit=4, interval=2, *, journal=None, stop=None, heartbeat=None):
     if limit < 1:
         raise ValueError("invalid meeting limit")
     jobs = {}
+    rooms = {}
+    stop = stop or asyncio.Event()
 
     async def run_one(meeting, started):
         try:
-            await factory(await backend.connect(meeting, started)).run()
+            room = await backend.connect(meeting, started)
+            if stop.is_set():
+                return
+            resumed = journal.start(room) if journal else False
+            rooms[meeting] = factory(room)
+            result = await rooms[meeting].run()
+            if journal and result is not None:
+                journal.finish(meeting, result and not resumed)
         except Exception as exc:
             log.warning("Room capture stopped: %s", type(exc).__name__)
+        finally:
+            rooms.pop(meeting, None)
 
     try:
-        while True:
+        while not stop.is_set():
             jobs = {k: v for k, v in jobs.items() if not v.done()}
             try:
                 active = await backend.active()
@@ -194,16 +275,25 @@ async def supervise(backend, factory, limit=4, interval=2):
                 log.warning("Discovery unavailable: %s", type(exc).__name__)
                 # Each existing room has its own independently expiring policy.
             else:
-                for meeting, task in jobs.items():
-                    if meeting not in active:
-                        task.cancel()
+                # Discovery omits ending rooms. Let their policy poll trigger drain.
+                if journal:
+                    await journal.pump(backend, active, jobs)
+                if heartbeat:
+                    heartbeat()
                 for meeting, started in active.items():
                     if len(jobs) >= limit:
                         break
                     if meeting not in jobs:
                         jobs[meeting] = asyncio.create_task(run_one(meeting, started))
-            await asyncio.sleep(interval)
+            try:
+                await asyncio.wait_for(stop.wait(), interval)
+            except TimeoutError:
+                pass
     finally:
+        if stop.is_set() and jobs:
+            for capture in list(rooms.values()):
+                capture.shutdown()
+            await asyncio.wait(jobs.values(), timeout=20)
         for task in jobs.values():
             task.cancel()
         await asyncio.gather(*jobs.values(), return_exceptions=True)

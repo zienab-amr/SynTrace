@@ -53,7 +53,7 @@ def test_two_microphones_revocation_reconsent_mute_and_disconnect():
     async def exercise():
         rtc, people, grants = fixture()
         live = {}
-        async def transcribe(backend, room, grant, stream, valid, offset):
+        async def transcribe(backend, room, grant, stream, valid, offset, closing):
             live[grant.identity] = valid
             await asyncio.Event().wait()
         cap = Capture(None, None, rtc, transcribe)
