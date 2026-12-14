@@ -185,21 +185,36 @@ class _SettingsTabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          for (final tab in tabs)
-            Padding(
-              padding: const EdgeInsets.only(right: AppSpacing.xs),
-              child: _SettingsTabButton(
-                tab: tab,
-                selected: selected == tab.section,
-                onTap: () => onSelected(tab.section),
-              ),
-            ),
-        ],
-      ),
+    final buttons = [
+      for (final tab in tabs)
+        _SettingsTabButton(
+          tab: tab,
+          selected: selected == tab.section,
+          onTap: () => onSelected(tab.section),
+        ),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 680) {
+          return Wrap(
+            spacing: AppSpacing.xs,
+            runSpacing: AppSpacing.xs,
+            children: buttons,
+          );
+        }
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final button in buttons)
+                Padding(
+                  padding: const EdgeInsets.only(right: AppSpacing.xs),
+                  child: button,
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

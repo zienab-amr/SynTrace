@@ -47,7 +47,11 @@ class AppearanceTab extends StatelessWidget {
                   builder: (context, selectedMode, _) {
                     return LayoutBuilder(
                       builder: (context, constraints) {
-                        final columns = constraints.maxWidth < 260 ? 1 : 3;
+                        final columns =
+                            constraints.maxWidth < 480 ||
+                                MediaQuery.textScalerOf(context).scale(1) > 1.25
+                            ? 1
+                            : 3;
 
                         final itemWidth =
                             (constraints.maxWidth -
