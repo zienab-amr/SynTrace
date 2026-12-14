@@ -140,7 +140,8 @@ def check(rows, transcript, refs, known, limit=MAX_SUGGESTIONS):
         quote = tx.clean_text(row.get("quote"), tx.MAX_EVIDENCE_CHARS)
         if quote and not tx.evidence_found(quote, index):
             fixed = tx.repair_evidence(quote, transcript)
-            quote = fixed if fixed and tx.evidence_found(fixed, index) else None
+            quote = fixed if (fixed and tx.numbers_in(fixed) == tx.numbers_in(quote)
+                              and tx.evidence_found(fixed, index)) else None
         if quote and tx.blames_a_person(quote):
             continue
         ref = row.get("ref") if row.get("ref") in refs else None
@@ -182,7 +183,8 @@ class LiveSessions:
     function, `history` and `open_questions` read the project's memory, `submit` starts the usual
     after-meeting pipeline."""
 
-    def __init__(self, run_query, llm, history, open_questions, submit=None, wrap_llm=None, facts=None):
+    def __init__(self, run_query, llm, history, open_questions, submit=None, wrap_llm=None, facts=None, driver=None):
+        self.driver = driver
         self.run_query, self.llm, self.wrap_llm = run_query, llm, wrap_llm or llm
         self.history, self.open_questions, self.submit = history, open_questions, submit
         self.facts = facts   # (ctx, text, project) -> tickets and pull requests about the text
@@ -205,7 +207,8 @@ class LiveSessions:
             raise MeetingError("live session not found", 404)
         return dict(rows[0]["l"])
 
-    def start(self, ctx, session_id, project, title=None, started_by=None):
+    def start(self, ctx, session_id, project, title=None, started_by=None, mode=None):
+        wire_project = project.strip() if project else None
         project = (project or "").strip().upper()
         if project not in ctx.allowed_projects:
             raise MeetingError("project is not in the allowed projects", 403)
@@ -213,7 +216,8 @@ class LiveSessions:
             "MERGE (l:LiveSession {uid: $uid}) "
             "ON CREATE SET l.tenant_id = $tenant, l.project_key = $project, l.session_id = $sid, l.title = $title, "
             "l.started_by = $by, l.started_at = $at, l.status = $live, l.lines_seen = 0, l.suggestions = [], "
-            "l.keys = [], l.dismissed = []",
+            "l.keys = [], l.dismissed = [], l.transcript_mode = $mode, l.wire_project = $wire",
+            mode=mode, wire=wire_project,
             uid=session_uid(ctx.tenant_id, session_id), tenant=ctx.tenant_id, project=project, sid=session_id,
             title=(title or "").strip()[:300] or None, by=started_by, at=_now(), live=LIVE)
         return self.view(ctx, session_id)
@@ -225,9 +229,11 @@ class LiveSessions:
         return {"session_id": s["session_id"], "project": s["project_key"], "title": s.get("title"),
                 "status": s["status"], "lines_seen": s.get("lines_seen") or 0, "started_at": s.get("started_at"),
                 "suggestions": [dict(g, done=g["id"] in dismissed) for g in given],
-                "source_id": s.get("source_id")}
+                "source_id": s.get("source_id"), "wire_project": s.get("wire_project"),
+                "mode": s.get("transcript_mode"), "processed": s.get("processed", 0),
+                "through": s.get("transcript_through")}
 
-    def assist(self, ctx, session_id, transcript, question=None, dismiss=()):
+    def assist(self, ctx, session_id, transcript, question=None, dismiss=(), *, offset=None, context=()):
         """Read the new lines and return only new help (and the answer to `question`, when asked)."""
         s = self._load(ctx, session_id)
         if s["status"] != LIVE:
@@ -236,13 +242,18 @@ class LiveSessions:
         if dismiss:   # the team asked it or does not need it
             self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.dismissed = l.dismissed + "
                            "[d IN $ids WHERE NOT d IN l.dismissed]", uid=s["uid"], ids=list(dismiss)[:100])
-        first, new, before, lines = new_part(transcript, s.get("lines_seen") or 0)
+        if offset is None:
+            first, new, before, lines = new_part(transcript, s.get("lines_seen") or 0)
+        else:
+            # Each final segment is one immutable line, including the last one.
+            lines = new = transcript.splitlines() if transcript else []
+            first, before = offset + 1, context
         question = tx.clean_text(question, 400)
         # the unfinished last line, read last time and not grown since: nothing new to read
         last = transcript.split("\n")[-1]
         partial = last if last.strip() else None
-        if (not any(line.strip() for line in new) or (partial and new == [partial] and partial == s.get("partial"))) \
-                and not question:
+        unchanged = offset is None and partial and new == [partial] and partial == s.get("partial")
+        if not question and (unchanged or not any(line.strip() for line in new)):
             return {"suggestions": [], "answer": None, "lines_seen": len(lines)}
         new_text = "\n".join(new)
         try:
@@ -258,9 +269,14 @@ class LiveSessions:
                                        new=numbered(new, first) or "none",
                                        question=question or "none", max=MAX_SUGGESTIONS)
         data = parse(self.llm(prompt))
+        answer = answer_text(data, transcript) if question else None
+        if offset is not None and (not isinstance(data.get("suggestions"), list) or (question and not answer)):
+            raise MeetingError("incomplete live analysis", 503)
         known = set(s.get("keys") or [])
         found = check(data.get("suggestions"), transcript, refs, known)
-        answer = answer_text(data, transcript) if question else None
+        if offset is not None:
+            for item in found + ([answer] if answer else []):
+                item["lines"] = [n + offset for n in item["lines"]]
         given = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.lines_seen = $seen, l.suggestions = $given, "
                        "l.keys = $keys, l.updated_at = $at, l.partial = $partial",
@@ -268,7 +284,7 @@ class LiveSessions:
                        partial=partial)
         return {"suggestions": found, "answer": answer, "lines_seen": len(lines)}
 
-    def wrap_up(self, ctx, session_id, transcript):
+    def wrap_up(self, ctx, session_id, transcript, *, offset=None):
         """Before the meeting ends: read it all once and return what is still not covered (only points
         not given before), so the team can ask now."""
         s = self._load(ctx, session_id)
@@ -288,7 +304,7 @@ class LiveSessions:
         given = [json.loads(x) for x in s.get("suggestions") or []]
         prompt = WRAP_UP_PROMPT.format(project=s["project_key"], memory=memory, max=MAX_WRAP_UP, spoken=SPOKEN_NOTE,
                                        given="\n".join(f"- {g['text']}" for g in given) or "none",
-                                       transcript=numbered(lines, 1)[-WRAP_UP_CHARS:])
+                                       transcript=numbered(lines, (offset or 0) + 1)[-WRAP_UP_CHARS:])
         known = set(s.get("keys") or [])
         found = check(parse(self.wrap_llm(prompt)).get("suggestions"), transcript, refs, known, limit=MAX_WRAP_UP)
         kept = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
@@ -323,4 +339,6 @@ class LiveSessions:
 
     def delete(self, ctx, session_id):
         s = self._load(ctx, session_id)
-        self.run_query("MATCH (l:LiveSession {uid: $uid}) DETACH DELETE l", uid=s["uid"])
+        self.run_query("MATCH (l:LiveSession {uid: $uid, tenant_id:$tenant}) "
+                       "OPTIONAL MATCH (l)-[:HAS_OPERATION]->(o:LiveOperation {tenant_id:$tenant}) "
+                       "DETACH DELETE o,l", uid=s["uid"], tenant=ctx.tenant_id)
