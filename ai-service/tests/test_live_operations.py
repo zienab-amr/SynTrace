@@ -140,7 +140,7 @@ def paged(room, monkeypatch):
 
     monkeypatch.setattr("requests.Session.get", get)
     r.ref = reference(r)
-    start = r.send("start", key("start"), transcriptMode="paged-v1")
+    start = r.send("start", key("start"), transcriptMode="paged-v1", startedBy="host")
     assert start.status_code == 200
     r.start = start.json()
     return r
@@ -338,3 +338,132 @@ def test_long_sealed_transcript_survives_restart_and_keeps_evidence(paged, monke
                        "i.lines AS lines ORDER BY i.lines", u=uid)
     assert [x["lines"] for x in stored] == [[1], [301]]
     assert all(x["status"] == mn.PENDING for x in stored)
+
+
+def evidence(r, **grants):
+    return dict(companyId=r.tenant, employeeId="host", projectId=r.project, scopeId="A"*64, **grants)
+
+
+@pytest.mark.parametrize("field", ["employeeId", "companyId", "projectId"])
+def test_wrong_evidence_identity_never_reaches_model(room, field):
+    r = room
+    assert r.send("start", key("start"), startedBy="host").is_success
+    scope = evidence(r)
+    scope[field] = "foreign"
+    result = r.send("assist", key(), transcript="hello", evidenceScope=scope)
+    assert result.status_code == 403
+    r.model.assert_not_called()
+
+
+def test_room_transcript_only_by_default(room, monkeypatch):
+    r = room
+    factory = mn.live_sessions
+    reads = Mock(return_value=[])
+
+    def service():
+        live = factory()
+        live.history = live.open_questions = live.facts = reads
+        return live
+
+    monkeypatch.setattr(mn, "live_sessions", service)
+    assert r.send("start", key("start"), startedBy="host").is_success
+    assert r.send("assist", key(), transcript="hello").is_success
+    reads.assert_not_called()
+    r.model.assert_called_once()
+
+
+def test_room_mapped_jira_and_revocation(room, monkeypatch):
+    from syntrace_ai.graph import semantic_search
+    r = room
+    assert r.send("start", key("start"), startedBy="host").is_success
+    search = Mock(return_value=[dict(key="APP-1", summary="approved-only"),
+                                dict(key="APP-2", summary="blocked", restricted=True),
+                                dict(key="ELSE-1", summary="outside")])
+    monkeypatch.setattr(semantic_search, "semantic_search", search)
+    r.model.return_value = json.dumps(dict(suggestions=[
+        dict(kind="conflict", text="private-finding", quote="ship now", ref="T1")]))
+    op = key()
+    args = dict(transcript="ship now", evidenceScope=evidence(r, jiraKey="APP"))
+    response = r.send("assist", op, **args)
+    assert response.is_success
+    search.assert_called_once()
+    assert search.call_args.args[1].allowed_projects == ("APP",)
+    prompt = r.model.call_args.args[0]
+    assert "approved-only" in prompt and "blocked" not in prompt and "outside" not in prompt
+    assert response.json()["suggestions"][0]["ref"]["id"] == "APP-1"
+    assert r.read().json()["evidenceScopeId"] == "A"*64
+    revoked = dict(evidence(r), scopeId="B"*64)
+    assert r.send("assist", op, transcript="ship now", evidenceScope=revoked).status_code == 409
+    assert r.send("wrap-up", key(), transcript="ship now", evidenceScope=revoked).is_success
+    assert "private-finding" not in r.model.call_args.args[0]
+    assert not r.read().json()["suggestions"]
+    assert r.read().json()["linesSeen"] == 1
+    assert r.read(op).json()["result"]["evidenceScopeId"] == "A"*64
+    search.assert_called_once()
+
+
+@pytest.mark.parametrize("grant,expected", [("activity", "change-title"), ("code", "private-code"),
+                                            ("documentation", "design-document"), ("requirements", "spec-only"),
+                                            ("meetingNotes", "notes-only"), (None, None)])
+def test_independent_room_sources(room, monkeypatch, grant, expected):
+    from syntrace_ai.graph import embeddings
+    from syntrace_ai.workers import knowledge_worker
+    r = room
+    assert r.send("start", key("start"), startedBy="host").is_success
+    monkeypatch.setattr(embeddings, "embed_texts", lambda _: [[1.0]])
+    backend = Mock()
+    backend.published.return_value = {"evidence": [{"id": "ok", "decision": "Approved"}]}
+    monkeypatch.setattr(knowledge_worker, "Backend", lambda: backend)
+    run_query("""
+        UNWIND [['Documentation','design-document'],['Requirements','spec-only'],
+                ['MeetingNotes','notes-only']] AS item
+        CREATE (s:KnowledgeSource {tenant_id:$t, syntrace_project_id:$p, source_id:item[0],
+                kind:item[0], version:1})
+        CREATE (s)-[:HAS_EVIDENCE]->(:KnowledgeEvidence {tenant_id:$t, evidence_id:'ok',
+                text:item[1], embedding:[1.0]})
+        CREATE (s)-[:HAS_EVIDENCE]->(:KnowledgeEvidence {tenant_id:$t, evidence_id:'old',
+                text:'withdrawn-evidence', embedding:[1.0]})""", t=r.tenant, p=r.project)
+    run_query("""
+        CREATE (:PullRequest {tenant_id:$t, syntrace_project_id:$p, binding_id:'repo',
+                uid:$t+'-pr', number:1, title:'change-title', embedding:[1.0]})
+        WITH 1 AS seed
+        UNWIND [[$p,'repo','private-code'],[$p,'deny','wrong-binding'],['else','repo','wrong-project']] AS row
+        CREATE (:CodeChunk {tenant_id:$t, syntrace_project_id:row[0], binding_id:row[1],
+                uid:$t+row[2], path:'example.py', start_line:1, text:row[2], embedding:[1.0]})
+        """, t=r.tenant, p=r.project)
+    scope = evidence(r, bindingIds=["repo"], **({grant: True} if grant else {}))
+    assert r.send("assist", key(), transcript="ship now", evidenceScope=scope).is_success
+    prompt = r.model.call_args.args[0]
+    for text in ("change-title", "private-code", "design-document", "spec-only", "notes-only",
+                 "withdrawn-evidence", "wrong-binding", "wrong-project"):
+        assert (text in prompt) == (text == expected)
+    assert not r.jobs
+
+
+def test_scoped_pages_replay_and_private_end(paged, monkeypatch):
+    from syntrace_ai.graph import semantic_search
+    r = paged
+    search = Mock(return_value=[dict(key="APP-7", summary="host-only")])
+    monkeypatch.setattr(semantic_search, "semantic_search", search)
+    r.model.return_value = json.dumps(dict(suggestions=[
+        dict(kind="ask_client", text="Check the host-only option?", quote="Evidence on row 17.", ref="T1")]))
+    scope = evidence(r, jiraKey="APP")
+    op = key()
+    args = dict(transcriptRef=r.ref, evidenceScope=scope)
+    response = r.send("assist", op, **args)
+    assert response.json()["suggestions"][0]["lines"] == [17]
+    assert response.json()["evidenceScopeId"] == scope["scopeId"]
+    calls = search.call_count
+    assert calls and r.send("assist", op, **args).json() == response.json()
+    assert search.call_count == calls
+    assert not r.jobs
+    end = r.send("end", key(), transcriptRef=r.ref)
+    assert end.is_success and "host-only" not in end.text and len(r.jobs) == 1
+
+
+def test_reject_invalid_scope_before_reading_pages(paged):
+    r = paged
+    for scope in (evidence(r, code="false"), evidence(r, jiraKey="APP,OTHER"), evidence(r, admin=True)):
+        assert r.send("assist", key(), transcriptRef=r.ref, evidenceScope=scope).status_code == 422
+    assert not r.pages
+    r.model.assert_not_called()

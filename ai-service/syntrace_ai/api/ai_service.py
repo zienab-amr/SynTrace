@@ -35,6 +35,7 @@ load_dotenv()
 
 from syntrace_ai import lifecycle
 from syntrace_ai.meetings import live_operations
+from syntrace_ai.meetings.live_evidence import LiveEvidenceScope
 from syntrace_ai.meetings.paged_transcript import TranscriptRef
 from syntrace_ai.graph import read_api
 from syntrace_ai.assistant import jira_preview
@@ -1212,6 +1213,7 @@ class LiveStartRequest(CamelModel):
 
 
 class LiveAssistRequest(CamelModel):
+    evidence_scope: Optional[LiveEvidenceScope] = None
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
     transcript_ref: Optional[TranscriptRef] = None
@@ -1239,6 +1241,8 @@ def _suggestion_json(g):
 
 def _live_view(v, correlation):
     extra = {}
+    if v.get("evidence_scope_id"):
+        extra["evidenceScopeId"] = v["evidence_scope_id"]
     if v.get("mode"):
         extra.update(transcriptMode=v["mode"], processedThroughSequence=v["processed"])
         if v.get("through") is not None:
@@ -1327,6 +1331,7 @@ def get_live_session(session_id: str, company_id: str = Query(alias="companyId",
 
 
 class LiveWrapUpRequest(CamelModel):
+    evidence_scope: Optional[LiveEvidenceScope] = None
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
     transcript_ref: Optional[TranscriptRef] = None

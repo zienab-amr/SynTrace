@@ -6,6 +6,7 @@ from copy import copy
 from functools import partial
 
 from syntrace_ai import lifecycle
+from syntrace_ai.meetings import live_evidence
 from syntrace_ai.meetings.errors import MeetingError
 from syntrace_ai.meetings.session import session_uid
 from syntrace_ai.meetings.paged_transcript import apply_pages
@@ -89,12 +90,18 @@ def execute(m, ctx, sid, action, request, key, render):
         raise MeetingError("paged meetings require a room session and operation id")
     if ref and getattr(request, "transcript", None) is not None:
         raise MeetingError("ambiguous transcript")
+    scope = getattr(request, "evidence_scope", None)
+    room = sid.lower().startswith("room-")
+    if scope and not room:
+        raise MeetingError("source scope requires a room", 403)
     svc = m.live_sessions()
     if not svc.driver:
-        if key:
+        if key or room:
             raise MeetingError("operation storage unavailable", 503)
         return render(svc, None)
     payload = request.model_dump(mode="json") if request is not None else {}
+    if scope is None:
+        payload.pop("evidence_scope", None)  # keep pre-upgrade operation digests stable
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     jobs = []
     with svc.driver().session() as db, db.begin_transaction() as tx:
@@ -122,6 +129,10 @@ def execute(m, ctx, sid, action, request, key, render):
                 raise MeetingError("operation conflict", 409)
             return json.loads(op["result"])
         try:
+            if room and action in ("assist", "wrap-up"):
+                live_evidence.bind(live, tx, state, request, scope)
+            if room and action == "end":
+                live.open_questions = lambda *_: []
             if action == "delete":
                 live.delete(ctx, sid)
                 result = None
@@ -133,6 +144,10 @@ def execute(m, ctx, sid, action, request, key, render):
                 result = render(live, apply_pages(live, ctx, sid, state, action, request, key))
             else:
                 result = render(live, None)
+            if room and action == "end":
+                result["nextMeeting"]["notAsked"] = []
+            if scope:
+                result["evidenceScopeId"] = scope.scope_id
             if key:
                 _save(tx, state, key, action, digest, result)
         except Exception:

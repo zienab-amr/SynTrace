@@ -42,6 +42,7 @@ log = logging.getLogger("syntrace.meetings.session")
 
 KINDS = ("ask_client", "missing", "conflict", "reminder", "risk", "unverified")
 FACT_TYPES = ("ticket", "pull_request")
+ROOM_FACT_TYPES = FACT_TYPES + ("commit", "code", "Documentation", "Requirements", "MeetingNotes")
 LIVE, ENDED = "live", "ended"
 NEW_CHARS = 6000           # the newest part read per call (Groq: about 8K tokens per request)
 CONTEXT_LINES = 8          # earlier lines shown before the new part, so a reply makes sense
@@ -88,7 +89,7 @@ def numbered(lines, first):
     return "\n".join(f"{first + n}: {line}" for n, line in enumerate(lines))
 
 
-def memory_block(requirements, questions, facts=()):
+def memory_block(requirements, questions, facts=(), *, scoped=False):
     """The project's memory as references the model may cite: R1.. requirements, Q1.. open questions,
     T1.. Jira tickets and pull requests about what was just said."""
     refs, lines = {}, []
@@ -104,10 +105,12 @@ def memory_block(requirements, questions, facts=()):
         where = f'{q.get("meeting") or "untitled meeting"} ({q.get("date")})'
         refs[label] = {"type": "open_question", "uid": q["uid"], "text": q["text"], "where": where}
         lines.append(f'{label}: open question from {where}: "{q["text"]}"')
-    for n, f in enumerate([f for f in facts or () if f.get("type") in FACT_TYPES][:MEMORY_FACTS], 1):
+    allowed = ROOM_FACT_TYPES if scoped else FACT_TYPES
+    for n, f in enumerate([f for f in facts or () if f.get("type") in allowed][:MEMORY_FACTS], 1):
         label = f"T{n}"
         what = f'Jira ticket {f["key"]}' if f["type"] == "ticket" else \
             f'pull request {f["key"]}' + (f' for {f["ticket"]}' if f.get("ticket") else "")
+        what = f.get("where") or what
         refs[label] = {"type": f["type"], "uid": f["key"], "text": f.get("text") or "", "where": what,
                        "status": f.get("status")}
         lines.append(f'{label}: {what} [{f.get("status") or "unknown"}] "{f.get("text") or ""}"')
@@ -147,7 +150,7 @@ def check(rows, transcript, refs, known, limit=MAX_SUGGESTIONS):
         ref = row.get("ref") if row.get("ref") in refs else None
         if kind in ("ask_client", "missing", "risk", "conflict", "unverified") and not quote:
             continue   # help about what was said must point at what was said
-        if kind == "conflict" and (not ref or refs[ref]["type"] not in ("requirement",) + FACT_TYPES):
+        if kind == "conflict" and (not ref or refs[ref]["type"] not in ("requirement",) + ROOM_FACT_TYPES):
             continue
         if kind == "unverified" and ref and refs[ref]["type"] != "open_question":
             ref = None   # "not on record" points at nothing on record
@@ -230,6 +233,7 @@ class LiveSessions:
                 "status": s["status"], "lines_seen": s.get("lines_seen") or 0, "started_at": s.get("started_at"),
                 "suggestions": [dict(g, done=g["id"] in dismissed) for g in given],
                 "source_id": s.get("source_id"), "wire_project": s.get("wire_project"),
+                "evidence_scope_id": s.get("evidence_scope_id"),
                 "mode": s.get("transcript_mode"), "processed": s.get("processed", 0),
                 "through": s.get("transcript_through")}
 
@@ -263,7 +267,8 @@ class LiveSessions:
             log.warning("live memory unavailable: %s", type(exc).__name__)
             requirements, questions = [], []
         refs, memory = memory_block(requirements, questions,
-                                    self._facts(ctx, (question or "") + " " + new_text, s["project_key"]))
+                                    self._facts(ctx, (question or "") + " " + new_text, s["project_key"]),
+                                    scoped=bool(s.get("evidence_scope_id")))
         prompt = SESSION_PROMPT.format(project=s["project_key"], memory=memory, spoken=SPOKEN_NOTE,
                                        before=numbered(before, first - len(before)) or "none",
                                        new=numbered(new, first) or "none",
@@ -300,7 +305,8 @@ class LiveSessions:
         except Exception as exc:
             log.warning("live memory unavailable: %s", type(exc).__name__)
             requirements, questions = [], []
-        refs, memory = memory_block(requirements, questions)
+        facts = self._facts(ctx, transcript[-4000:], s["project_key"]) if s.get("evidence_scope_id") else ()
+        refs, memory = memory_block(requirements, questions, facts, scoped=bool(s.get("evidence_scope_id")))
         given = [json.loads(x) for x in s.get("suggestions") or []]
         prompt = WRAP_UP_PROMPT.format(project=s["project_key"], memory=memory, max=MAX_WRAP_UP, spoken=SPOKEN_NOTE,
                                        given="\n".join(f"- {g['text']}" for g in given) or "none",
