@@ -203,8 +203,31 @@ class LobbyMediaPreview extends StatelessWidget {
               child: ColoredBox(
                 color: Theme.of(context).colorScheme.surface,
                 child: video == null
-                    ? const Center(child: Text('Camera off'))
-                    : lk.VideoTrackRenderer(video),
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircleAvatar(
+                              radius: 27,
+                              backgroundColor: Theme.of(
+                                context,
+                              ).colorScheme.primaryContainer,
+                              child: Icon(
+                                Icons.videocam_off_outlined,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onPrimaryContainer,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Camera off',
+                              style: Theme.of(context).textTheme.labelMedium,
+                            ),
+                          ],
+                        ),
+                      )
+                    : lk.VideoTrackRenderer(video, key: ObjectKey(video)),
               ),
             ),
           ),
@@ -241,7 +264,7 @@ class LobbyMediaPreview extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           const Text(
-            'Preview is local only. Audio and video are not sent until you join.',
+            'Local preview only. Nothing is transmitted until you join.',
           ),
           if (controller.busy) const LinearProgressIndicator(),
           if (controller.error != null)

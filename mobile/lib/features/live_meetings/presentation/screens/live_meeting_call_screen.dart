@@ -1,3 +1,4 @@
+import '../widgets/call/meeting_participant_grid.dart';
 import '../widgets/call/meeting_controls_bar.dart';
 import '../controllers/meeting_screen_share_controller.dart';
 import '../widgets/call/live_participant_tile.dart';
@@ -404,6 +405,9 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
       _camera = false;
 
       final latest = await _repository.get(_meeting.id);
+      if (latest.projectId != _meeting.projectId) {
+        throw const LiveMeetingException('Meeting project mismatch.');
+      }
       final capabilities = await _repository.capabilities(_meeting.id);
 
       if (!mounted || !_repository.isCurrent) return;
@@ -748,17 +752,21 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
         final latest = await _repository.end(_meeting.id);
 
         if (mounted) setState(() => _meeting = latest);
-      } else if (_repository.isCurrent) {
+      } else {
         _intentionalDisconnect = true;
         await _disconnectMeeting();
-        try {
-          await _repository.leave(_meeting.id);
-        } catch (_) {
-          // Local media must still be disconnected.
+        if (_repository.isCurrent) {
+          try {
+            await _repository
+                .leave(_meeting.id)
+                .timeout(const Duration(seconds: 5));
+          } catch (_) {
+            // Local media is already disconnected. Do not replay the write.
+          }
         }
       }
 
-      await _disconnectMeeting();
+      if (end) await _disconnectMeeting();
 
       if (mounted) {
         if (end && _meeting.status == LiveMeetingStatus.ended) {
@@ -825,7 +833,15 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
       ),
     );
 
-    if (mounted && confirmed == true) {
+    if (mounted &&
+        confirmed == true &&
+        !_closing &&
+        !_revoked &&
+        _repository.isCurrent &&
+        _meeting.isHost &&
+        PermissionRuntime.instance.cubit.allows(
+          'Meetings.ManageLiveSessions',
+        )) {
       await _leave(end: true);
     }
   }
@@ -877,7 +893,9 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
         title: Padding(
           padding: const EdgeInsets.only(right: 16),
           child: MeetingCallHeader(
-            title: _meeting.title,
+            title: _connectionPhase == MeetingConnectionPhase.restricted
+                ? 'Live meeting'
+                : _meeting.title,
             phase: _connectionPhase,
             startedAt: _meeting.startedAtUtc,
             endedAt: _meeting.endedAtUtc,
@@ -887,24 +905,27 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
       body: SafeArea(
         child: Column(
           children: [
-            Material(
-              color: Theme.of(context).colorScheme.surfaceContainer,
-              child: SwitchListTile(
-                dense: true,
-                title: const Text('Transcription consent'),
-                value: _consent,
-                onChanged: _consentBusy || _revoked || !_connected
-                    ? null
-                    : _updateConsent,
+            if (_connectionPhase == MeetingConnectionPhase.connected)
+              Material(
+                color: Theme.of(context).colorScheme.surfaceContainer,
+                child: SwitchListTile(
+                  dense: true,
+                  title: const Text('Transcription consent'),
+                  value: _consent,
+                  onChanged: _consentBusy || _revoked || !_connected
+                      ? null
+                      : _updateConsent,
+                ),
               ),
-            ),
-            if (_connecting) const LinearProgressIndicator(),
-            if (_error != null)
+            if (_error != null &&
+                _connectionPhase == MeetingConnectionPhase.connected)
               Padding(
                 padding: const EdgeInsets.all(12),
                 child: Text(
                   _error!,
-                  style: const TextStyle(color: Colors.white),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                   textAlign: TextAlign.center,
                 ),
               ),
@@ -928,22 +949,11 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
                           );
                         }
 
-                        final columns = constraints.maxWidth >= 1000
-                            ? 3
-                            : constraints.maxWidth >= 600
-                            ? 2
-                            : 1;
-
-                        return GridView.builder(
-                          padding: const EdgeInsets.all(12),
-                          gridDelegate:
-                              SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: columns,
-                                crossAxisSpacing: 12,
-                                mainAxisSpacing: 12,
-                                childAspectRatio: 1.45,
-                              ),
+                        return MeetingParticipantGrid(
                           itemCount: participants.length,
+                          focusedIndex: participants.indexWhere(
+                            LiveParticipantTile.hasScreenShare,
+                          ),
                           itemBuilder: (context, index) => LiveParticipantTile(
                             key: ValueKey(participants[index].identity),
                             participant: participants[index],
@@ -953,6 +963,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
                     ),
                   ),
                   if (_showIntelligence &&
+                      _connectionPhase == MeetingConnectionPhase.connected &&
                       !_revoked &&
                       MediaQuery.sizeOf(context).width >= 1000)
                     SizedBox(

@@ -1,3 +1,4 @@
+import '../widgets/lobby/meeting_consent_card.dart';
 import '../controllers/meeting_access_controller.dart';
 import 'package:syntrace/shared/widgets/workspace_status_view.dart';
 import '../widgets/lobby/lobby_media_preview.dart';
@@ -151,7 +152,8 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen>
         _revoked = true;
         _room = null;
         _capabilities = null;
-        _error = 'Meeting access changed. Reopen this screen.';
+        _consent = null;
+        _error = 'Meeting access needs verification.';
       });
     }
   }
@@ -195,9 +197,11 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen>
   }
 
   void _showError(Object error) {
-    if (!mounted) return;
-
+    if (!mounted || _revoked) return;
+    _releasePreview();
     setState(() {
+      _room = null;
+      _capabilities = null;
       _error = error is LiveMeetingException
           ? error.message
           : 'Meeting state could not be confirmed.';
@@ -345,6 +349,8 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen>
     final canEnter =
         !_busy &&
         !_preview.busy &&
+        !_recovering &&
+        _repository.isCurrent &&
         !_revoked &&
         _consent != null &&
         room != null &&
@@ -388,76 +394,71 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen>
               )
             : Center(
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 640),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Container(
-                          padding: const EdgeInsets.all(24),
+                          padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(
                             color: theme.colorScheme.surfaceContainer,
                             borderRadius: BorderRadius.circular(24),
                           ),
                           child: Column(
                             children: [
-                              Icon(
-                                Icons.video_camera_front_outlined,
-                                size: 72,
-                                color: theme.colorScheme.primary,
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.video_camera_front_outlined,
+                                    size: 20,
+                                    color: theme.colorScheme.primary,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      room?.status.name.toUpperCase() ??
+                                          'CHECKING STATUS',
+                                      style: theme.textTheme.labelSmall,
+                                    ),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(height: 16),
+                              const SizedBox(height: 10),
                               Text(
                                 room?.title ?? 'Preparing meeting',
                                 textAlign: TextAlign.center,
                                 style: theme.textTheme.headlineSmall,
                               ),
                               const SizedBox(height: 8),
-                              Text(room?.status.name ?? 'Loading'),
-                              const SizedBox(height: 16),
-                              if (!_revoked && room != null && !room.isTerminal)
+                              const SizedBox(height: 12),
+                              if (!_revoked &&
+                                  _repository.isCurrent &&
+                                  room != null &&
+                                  (room.canStart || room.isActive))
                                 LobbyMediaPreview(
                                   controller: _preview,
-                                  enabled: !_busy,
+                                  enabled:
+                                      !_busy &&
+                                      !_recovering &&
+                                      _repository.isCurrent,
                                 ),
                             ],
                           ),
                         ),
-                        const SizedBox(height: 24),
-                        if (!_revoked && room != null) ...[
-                          Text(
-                            'Transcription consent',
-                            style: theme.textTheme.titleLarge,
+                        const SizedBox(height: 14),
+                        if (!_revoked &&
+                            room != null &&
+                            (room.canStart || room.isActive)) ...[
+                          MeetingConsentCard(
+                            value: _consent,
+                            onChanged:
+                                _busy || _recovering || !_repository.isCurrent
+                                ? null
+                                : (value) => setState(() => _consent = value),
                           ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Allow your spoken audio to be converted '
-                            'to text and analyzed by Jarvis. You can '
-                            'join without granting consent.',
-                          ),
-                          const SizedBox(height: 16),
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 8,
-                            children: [
-                              ChoiceChip(
-                                label: const Text('I agree'),
-                                selected: _consent == true,
-                                onSelected: _busy
-                                    ? null
-                                    : (_) => setState(() => _consent = true),
-                              ),
-                              ChoiceChip(
-                                label: const Text('Join without consent'),
-                                selected: _consent == false,
-                                onSelected: _busy
-                                    ? null
-                                    : (_) => setState(() => _consent = false),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 24),
+                          const SizedBox(height: 14),
                           FilledButton.icon(
                             onPressed: canEnter ? _enter : null,
                             icon: const Icon(Icons.video_call),

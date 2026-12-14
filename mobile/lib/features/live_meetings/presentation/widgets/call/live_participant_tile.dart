@@ -4,6 +4,14 @@ import 'package:livekit_client/livekit_client.dart' as lk;
 class LiveParticipantTile extends StatelessWidget {
   const LiveParticipantTile({super.key, required this.participant});
   final lk.Participant participant;
+
+  static bool hasScreenShare(lk.Participant participant) =>
+      participant.videoTrackPublications.any(
+        (publication) =>
+            publication.source == lk.TrackSource.screenShareVideo &&
+            !publication.muted &&
+            publication.track is lk.VideoTrack,
+      );
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: participant,
@@ -23,12 +31,13 @@ class LiveParticipantTile extends StatelessWidget {
           ? 'Participant'
           : participant.name;
       final speaking = participant.isSpeaking;
+      final colors = Theme.of(context).colorScheme;
       return DecoratedBox(
         decoration: BoxDecoration(
-          color: const Color(0xFF16283C),
+          color: colors.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
-            color: speaking ? Colors.tealAccent : Colors.white12,
+            color: speaking ? colors.primary : colors.outlineVariant,
             width: 2,
           ),
         ),
@@ -38,13 +47,20 @@ class LiveParticipantTile extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               if (track != null)
-                lk.VideoTrackRenderer(track)
+                lk.VideoTrackRenderer(track, key: ObjectKey(track))
               else
                 Center(
                   child: CircleAvatar(
-                    radius: 32,
+                    radius: 28,
+                    backgroundColor: colors.primaryContainer,
+                    foregroundColor: colors.onPrimaryContainer,
                     child: Text(
-                      name[0].toUpperCase(),
+                      name
+                          .trim()
+                          .split(RegExp(r'\s+'))
+                          .take(2)
+                          .map((part) => part.characters.first.toUpperCase())
+                          .join(),
                       style: const TextStyle(fontSize: 24),
                     ),
                   ),
@@ -67,7 +83,7 @@ class LiveParticipantTile extends StatelessWidget {
                 left: 0,
                 right: 0,
                 child: ColoredBox(
-                  color: Colors.black54,
+                  color: track == null ? colors.inverseSurface : Colors.black54,
                   child: Padding(
                     padding: const EdgeInsets.all(8),
                     child: Row(
@@ -77,7 +93,9 @@ class LiveParticipantTile extends StatelessWidget {
                               ? Icons.mic
                               : Icons.mic_off,
                           size: 16,
-                          color: Colors.white,
+                          color: track == null
+                              ? colors.onInverseSurface
+                              : Colors.white,
                         ),
                         const SizedBox(width: 6),
                         Expanded(
@@ -85,15 +103,21 @@ class LiveParticipantTile extends StatelessWidget {
                             name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white),
+                            style: TextStyle(
+                              color: track == null
+                                  ? colors.onInverseSurface
+                                  : Colors.white,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 6),
                         Text(
                           participant.connectionQuality.name,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
-                            color: Colors.white70,
+                            color: track == null
+                                ? colors.onInverseSurface
+                                : Colors.white70,
                           ),
                         ),
                       ],
