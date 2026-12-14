@@ -10,6 +10,7 @@ import 'package:syntrace/core/permissions/permission_snapshot.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
+import 'package:syntrace/shared/widgets/workspace_status_view.dart';
 import '../../data/workspace_graph_data.dart';
 import '../../data/workspace_graph_repository.dart';
 
@@ -70,6 +71,7 @@ class _GraphBodyState extends State<_GraphBody> {
   String? _root;
   Size? _viewport;
   bool _needsFit = true;
+  bool _browseRecords = false;
   @override
   void initState() {
     super.initState();
@@ -266,11 +268,28 @@ class _GraphBodyState extends State<_GraphBody> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => setState(() {
+                  _browseRecords = !_browseRecords;
+                  _needsFit = true;
+                }),
+                icon: Icon(
+                  _browseRecords
+                      ? Icons.account_tree_outlined
+                      : Icons.view_list_outlined,
+                ),
+                label: Text(_browseRecords ? 'Show graph' : 'Browse records'),
+              ),
+            ),
             Expanded(
               child: LayoutBuilder(
                 builder: (context, bounds) {
                   final wide = bounds.maxWidth >= 850;
-                  final canvas = _canvas(context, visible, links);
+                  final canvas = _browseRecords
+                      ? _recordList(context, visible)
+                      : _canvas(context, visible, links);
                   final inspector = _inspector(
                     context,
                     selected,
@@ -312,6 +331,43 @@ class _GraphBodyState extends State<_GraphBody> {
     );
   }
 
+  Widget _recordList(BuildContext context, List<WorkspaceGraphRecord> records) {
+    if (records.isEmpty) {
+      return const WorkspaceStatusView(
+        title: 'No matching records',
+        message:
+            'Try another search or record type. Only records you can access are shown.',
+        icon: Icons.search_off_rounded,
+      );
+    }
+    final colors = context.appColors;
+    return ListView.separated(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      itemCount: records.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 6),
+      itemBuilder: (context, index) {
+        final record = records[index];
+        return Card(
+          margin: EdgeInsets.zero,
+          child: ListTile(
+            selected: record.id == _selected,
+            selectedTileColor: colors.selected,
+            leading: Icon(
+              Icons.circle_outlined,
+              color: _tone(record.kind, context),
+            ),
+            title: Text(record.title),
+            subtitle: Text(
+              '${record.nodeType ?? _label(record.kind)} Â· ${record.subtitle}',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _select(record),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _canvas(
     BuildContext context,
     List<WorkspaceGraphRecord> records,
@@ -341,14 +397,11 @@ class _GraphBodyState extends State<_GraphBody> {
               });
             }
             if (records.isEmpty) {
-              return const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(12),
-                  child: Text(
-                    'No matching accessible workspace records',
-                    textAlign: TextAlign.center,
-                  ),
-                ),
+              return const WorkspaceStatusView(
+                title: 'No matching accessible workspace records',
+                message:
+                    'Try changing your search or record type. Only authorized relationships are shown.',
+                icon: Icons.account_tree_outlined,
               );
             }
             return Stack(
