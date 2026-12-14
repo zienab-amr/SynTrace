@@ -208,6 +208,9 @@ Suggestions (at most {max}, only when they really help now; [] is a good answer)
   Jira shows it In Progress, or a ticket closed it as won't do). "ref" is that R or T label; the text
   says what is on record and what is said now ("Jira shows ..." for a T, as of the last sync); "quote"
   is the words from NEW. A different topic is not a conflict.
+  For two incompatible statements about the same decision in THIS meeting, use "conflict" with
+  "ref": null, "earlier_quote": the exact earlier words from BEFORE or NEW, and "quote": the
+  exact later words from a different line in NEW. Ask which applies. Skip resolved corrections.
 - "unverified": the client relies on an earlier agreement, a promise or a delivered state ("as we
   agreed", "you already delivered it", "that was in the contract") and nothing in MEMORY shows it. The
   text tells the team it is not on record, to confirm it before building on it; "quote" is the client's
@@ -250,7 +253,7 @@ The whole meeting so far:
 TRANSCRIPT>>>
 
 Return one JSON object and no other text:
-{{"suggestions": [{{"kind": "missing|ask_client|reminder", "text": "...", "quote": "...", "ref": "Q1|null"}}]}}
+{{"suggestions": [{{"kind": "missing|ask_client|reminder|conflict", "text": "...", "quote": "...", "ref": "Q1|null"}}]}}
 
 At most {max} points, the most important first; [] when nothing is missing:
 - "missing": a detail needed to build something the client asked for, never said and never asked (who
@@ -258,6 +261,9 @@ At most {max} points, the most important first; [] when nothing is missing:
   is the client's request it is about, copied exactly.
 - "ask_client": something the client said that is still unclear or has two meanings. "quote" is it.
 - "reminder": an open question in MEMORY that was not raised in this meeting. "ref" is its Q label.
+- "conflict": two unresolved, incompatible statements on different lines of this transcript. Set
+  "ref" to null, copy the first into "earlier_quote" and the later into "quote". Ask which applies.
+  Skip resolved corrections.
 "text" is the question to ask, in English, one sentence. Nothing personal and nothing about anyone's
 character or effort. Copy every quote exactly, without the line number or the speaker name.
 """.strip()

@@ -497,3 +497,21 @@ def test_invalid_wrap_rolls_back_and_valid_empty_wrap_succeeds(paged):
     assert r.read().json()["processedThroughSequence"] == 17
     r.model.return_value = '{"suggestions":[]}'
     assert r.send("wrap-up", key(), **args).json()["suggestions"] == []
+
+
+def test_conflict_without_project_history_has_two_verified_lines(room):
+    r = room
+    assert r.send("start", key("start"), startedBy="host").is_success
+    prior = "Set timeout to 10 minutes."
+    later = "Set timeout to 30 minutes."
+    row = dict(kind="conflict", text="Which timeout applies?", quote=later, earlier_quote=prior)
+    r.model.return_value = json.dumps(dict(suggestions=[row]))
+    args = dict(transcript=f"Client: {prior}\nClient: {later}", evidenceScope=evidence(r))
+    op = key()
+    result = r.send("assist", op, **args).json()
+    suggestion, = result["suggestions"]
+    assert suggestion["lines"] == [2]
+    assert suggestion["ref"] == dict(type="transcript", id="L1", text=prior, where="Meeting line 1")
+    assert r.send("assist", op, **args).json() == result
+    assert r.model.call_count == 1
+    assert not r.jobs

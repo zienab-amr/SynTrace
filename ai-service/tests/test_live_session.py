@@ -64,6 +64,29 @@ def service(llm, submitted=None):
 
 
 class LiveSessionTests(unittest.TestCase):
+    def test_conflict_requires_different_ordered_lines_and_no_fake_reference(self):
+        old, new = "Use ten minutes.", "Use thirty minutes."
+        row = dict(kind="conflict", text="Which limit applies?", earlier_quote=old, quote=new)
+        for transcript, change in [(old + " " + new, {}), (new + "\n" + old, {}),
+                                   (old + "\n" + new, dict(earlier_quote="Use five minutes.")),
+                                   (old + "\n" + new, dict(ref="R123")),
+                                   (old + "\n" + old, dict(quote=old))]:
+            self.assertEqual(live.check([{**row, **change}], transcript, {}, set()), [])
+
+    def test_conflict_across_batches_and_wrap_use_absolute_lines(self):
+        row = dict(kind="conflict", text="Which limit applies?",
+                   earlier_quote="Use ten minutes.", quote="Use thirty minutes.")
+        for wrap in (True, False):
+            svc = service(model([row]))
+            svc.start(CTX, "two", "SYNT")
+            if wrap:
+                result = svc.wrap_up(CTX, "two", "Use ten minutes.\nUse thirty minutes.", offset=15)
+            else:
+                result = svc.assist(CTX, "two", "Use thirty minutes.", offset=16, context=["Use ten minutes."])
+            item, = result["suggestions"]
+            self.assertEqual(item["ref"]["where"], "Meeting line 16")
+            self.assertEqual(item["lines"], [17])
+
     def test_only_new_lines_are_read_and_help_is_not_repeated(self):
         prompts = []
         rows = [{"kind": "ask_client", "text": "Ask whether cash on delivery is needed too.",

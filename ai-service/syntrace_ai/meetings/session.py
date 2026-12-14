@@ -136,7 +136,26 @@ def parse(reply):
     return data
 
 
-def check(rows, transcript, refs, known, limit=MAX_SUGGESTIONS):
+def _contrast(row, quote, prior, new, first):
+    """Resolve both quotes from the model window, never model line numbers."""
+    earlier = tx.clean_text(row.get("earlier_quote"), tx.MAX_EVIDENCE_CHARS)
+    if not earlier or tx.blames_a_person(earlier) or tx.normalize(earlier) == tx.normalize(quote):
+        return None
+    new_text = "\n".join(new)
+    current = tx.evidence_lines(quote, new_text)
+    if not current or not tx.evidence_found(quote, tx.evidence_index(new_text)):
+        return None
+    prefix = "\n".join([*prior, *new[:current[0] - 1]])
+    old = tx.evidence_lines(earlier, prefix)
+    if not old or not tx.evidence_found(earlier, tx.evidence_index(prefix)):
+        return None
+    line = first - len(prior) + old[0] - 1
+    return (dict(type="transcript", uid=f"L{line}", label=f"L{line}",
+                 text=earlier, where=f"Meeting line {line}"),
+            [first + n - 1 for n in current])
+
+
+def check(rows, transcript, refs, known, limit=MAX_SUGGESTIONS, *, prior=(), new=None, first=1, offset=0):
     """Keep the suggestions whose quote is in the transcript and whose reference we gave, without blame,
     and not given before. -> list of clean suggestions."""
     index = tx.evidence_index(transcript)
@@ -154,11 +173,18 @@ def check(rows, transcript, refs, known, limit=MAX_SUGGESTIONS):
                               and tx.evidence_found(fixed, index)) else None
         if quote and tx.blames_a_person(quote):
             continue
-        ref = row.get("ref") if row.get("ref") in refs else None
+        label = row.get("ref")
+        ref = label if isinstance(label, str) and label in refs else None
         if kind in ("ask_client", "missing", "risk", "conflict", "unverified") and not quote:
             continue   # help about what was said must point at what was said
-        if kind == "conflict" and (not ref or refs[ref]["type"] not in ("requirement",) + ROOM_FACT_TYPES):
-            continue
+        contrast = None
+        if kind == "conflict":
+            if label in (None, "", "null"):
+                contrast = _contrast(row, quote, prior, new if new is not None else transcript.split("\n"), first)
+                if not contrast:
+                    continue
+            elif not ref or refs[ref]["type"] not in ("requirement",) + ROOM_FACT_TYPES:
+                continue
         if kind == "unverified" and ref and refs[ref]["type"] != "open_question":
             ref = None   # "not on record" points at nothing on record
         if kind == "reminder" and (not ref or refs[ref]["type"] != "open_question"):
@@ -167,9 +193,13 @@ def check(rows, transcript, refs, known, limit=MAX_SUGGESTIONS):
         if key in known:
             continue
         known.add(key)
+        if contrast:
+            reference, lines = contrast
+        else:
+            reference = dict(refs[ref], label=ref) if ref else None
+            lines = [n + offset for n in tx.evidence_lines(quote, transcript)] if quote else []
         kept.append({"id": key, "kind": kind, "text": text, "quote": quote,
-                     "lines": tx.evidence_lines(quote, transcript) if quote else [],
-                     "ref": dict(refs[ref], label=ref) if ref else None})
+                     "lines": lines, "ref": reference})
         if len(kept) >= limit:
             break
     return kept
@@ -285,10 +315,10 @@ class LiveSessions:
         if question and not answer:
             raise MeetingError("incomplete live analysis", 503)
         known = set(s.get("keys") or [])
-        found = check(data["suggestions"], transcript, refs, known)
-        if offset is not None:
-            for item in found + ([answer] if answer else []):
-                item["lines"] = [n + offset for n in item["lines"]]
+        found = check(data["suggestions"], transcript, refs, known, prior=before, new=new,
+                      first=first, offset=offset or 0)
+        if offset is not None and answer:
+            answer["lines"] = [n + offset for n in answer["lines"]]
         given = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.lines_seen = $seen, l.suggestions = $given, "
                        "l.keys = $keys, l.updated_at = $at, l.partial = $partial",
@@ -319,7 +349,8 @@ class LiveSessions:
                                        given="\n".join(f"- {g['text']}" for g in given) or "none",
                                        transcript=numbered(lines, (offset or 0) + 1)[-WRAP_UP_CHARS:])
         known = set(s.get("keys") or [])
-        found = check(parse(self.wrap_llm(prompt))["suggestions"], transcript, refs, known, limit=MAX_WRAP_UP)
+        found = check(parse(self.wrap_llm(prompt))["suggestions"], transcript, refs, known,
+                      limit=MAX_WRAP_UP, first=(offset or 0) + 1, offset=offset or 0)
         kept = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.lines_seen = $seen, l.suggestions = $given, "
                        "l.keys = $keys, l.updated_at = $at",
