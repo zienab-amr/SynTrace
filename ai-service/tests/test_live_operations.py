@@ -484,3 +484,16 @@ def test_inline_invalid_reply_preserves_cursor_and_allows_retry(room):
     assert r.read().json()["linesSeen"] == 0
     assert r.send("assist", key(), **args).json()["linesSeen"] == 2
     assert r.model.call_count == 6
+
+
+def test_invalid_wrap_rolls_back_and_valid_empty_wrap_succeeds(paged):
+    r = paged
+    args = dict(transcriptRef=r.ref, evidenceScope=evidence(r))
+    assert r.send("assist", key(), **args).is_success
+    op = key()
+    r.model.return_value = "broken json"
+    assert r.send("wrap-up", op, **args).status_code == 503
+    assert r.read(op).json()["safeToRetry"] is True
+    assert r.read().json()["processedThroughSequence"] == 17
+    r.model.return_value = '{"suggestions":[]}'
+    assert r.send("wrap-up", key(), **args).json()["suggestions"] == []

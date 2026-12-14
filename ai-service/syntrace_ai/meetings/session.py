@@ -136,18 +136,6 @@ def parse(reply):
     return data
 
 
-def _legacy_wrap(reply):
-    reply = (reply or "").rsplit("</think>", 1)[-1]
-    start, end = reply.find("{"), reply.rfind("}")
-    if start < 0 or end < start:
-        return {}
-    try:
-        data = json.loads(reply[start:end + 1])
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def check(rows, transcript, refs, known, limit=MAX_SUGGESTIONS):
     """Keep the suggestions whose quote is in the transcript and whose reference we gave, without blame,
     and not given before. -> list of clean suggestions."""
@@ -331,7 +319,7 @@ class LiveSessions:
                                        given="\n".join(f"- {g['text']}" for g in given) or "none",
                                        transcript=numbered(lines, (offset or 0) + 1)[-WRAP_UP_CHARS:])
         known = set(s.get("keys") or [])
-        found = check(_legacy_wrap(self.wrap_llm(prompt)).get("suggestions"), transcript, refs, known, limit=MAX_WRAP_UP)
+        found = check(parse(self.wrap_llm(prompt))["suggestions"], transcript, refs, known, limit=MAX_WRAP_UP)
         kept = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.lines_seen = $seen, l.suggestions = $given, "
                        "l.keys = $keys, l.updated_at = $at",
