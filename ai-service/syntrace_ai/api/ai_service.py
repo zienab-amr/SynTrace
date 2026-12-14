@@ -933,6 +933,9 @@ def _meeting_response(result, correlation):
                   "open": (source.get("scope") or {}).get("open") or []},
         "items": [{"id": i["uid"], "type": i["type"], "text": i["text"], "evidence": i["evidence"],
                    "evidenceLines": i.get("lines") or [],
+                   **({"evidenceSegments": [{"segmentId": segment, "sequenceNumber": number}
+                                            for segment, number in zip(i["segment_ids"], i["lines"], strict=True)]}
+                      if i.get("segment_ids") else {}),
                    "owner": i["owner"], "due": i["due"], "needsReview": i["needs_review"], "status": i["status"],
                    "jiraLinks": i["links"], "suggestedLinks": i.get("suggested") or [],
                    "speaker": i.get("speaker"), "relation": i.get("relation"),
@@ -956,6 +959,8 @@ def _meeting_response(result, correlation):
                               for d in i.get("drafts") or []]} for i in items],
         "correlationId": correlation,
     }
+    if source.get("capture_incomplete") is not None:
+        body["captureIncomplete"] = source["capture_incomplete"]
     if "indexed" in result:
         body["indexed"] = result["indexed"]
     return body
@@ -1358,6 +1363,8 @@ def end_live_session(session_id: str, request: LiveEndRequest, x_internal_api_ke
 def _end_response(result, correlation):
     nxt = result["next_meeting"]
     extra = {k: result[k] for k in ("transcriptThroughSequence",) if k in result}
+    if extra:
+        extra["transcriptMode"] = "paged-v1"
     return {**extra,
             "sessionId": result["session_id"], "status": result["status"], "sourceId": result.get("source_id"),
             "nextMeeting": {"notAsked": nxt["not_asked"],

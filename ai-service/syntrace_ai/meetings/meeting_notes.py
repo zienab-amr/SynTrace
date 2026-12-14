@@ -459,11 +459,15 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
                          "evidence": _clean(raw.get("evidence"), 300)})
                 continue
             key = (item["type"], normalize(item["text"]))
+            if meta and meta.get("paged"):
+                key += (normalize(item["owner"]), normalize(item["due"]))
             if key in seen:
                 continue
             seen.add(key)
             item["lines"] = evidence_lines(item["evidence"], text)
             if any(o["type"] == item["type"] and set(o["lines"]) & set(item["lines"])
+                   and (not (meta and meta.get("paged")) or
+                        (o["owner"], o["due"]) == (item["owner"], item["due"]))
                    and near_duplicate(o["text"], item["text"]) for o in items):
                 continue   # the same thing from the overlap between two parts, in other words
             items.append(item)
@@ -543,7 +547,10 @@ def source_uid(tenant_id, source_id):
 
 
 def item_uid(src_uid, item):
-    digest = hashlib.sha1(f"{item['type']}\n{normalize(item['text'])}".encode("utf-8")).hexdigest()[:16]
+    identity = f"{item['type']}\n{normalize(item['text'])}"
+    if item.get("segment_ids"):
+        identity += "\n" + normalize(item.get("owner")) + "\n" + normalize(item.get("due"))
+    digest = hashlib.sha1(identity.encode("utf-8")).hexdigest()[:16]
     return f"{src_uid}:item:{digest}"
 
 
@@ -738,13 +745,19 @@ def list_sources(ctx, project, status=None, limit=200):
 
 
 def _write_items(tx, uid, job, items, unresolved, rejected, tenant, analysis=None, analysis_error=None):
-    current = tx.run("MATCH (s:Source {uid: $uid, job_id: $job, status: $processing}) RETURN s.project_key AS project",
-                     uid=uid, job=job, processing=PROCESSING).single()
+    # Two workers resuming the same durable job must recheck status after locking.
+    current = tx.run("MATCH (s:Source {uid:$uid,tenant_id:$tenant}) "
+                     "SET s._result_lock = true REMOVE s._result_lock WITH s "
+                     "WHERE s.job_id=$job AND s.status=$processing RETURN s.project_key AS project",
+                     uid=uid, tenant=tenant, job=job, processing=PROCESSING).single()
     if not current:   # deleted or sent again while the model was working
         return False
     rows = [{"props": {
         "uid": i["id"], "tenant_id": tenant, "project_key": current["project"], "source_uid": uid,
         "type": i["type"], "text": i["text"], "evidence": i["evidence"], "lines": i.get("lines") or [],
+        "segment_ids": i.get("segment_ids"),
+        "conflict_line": i.get("conflict_line"), "prior_relation": i.get("prior_relation"),
+        "prior_note": i.get("prior_note"),
         "owner": i["owner"], "due": i["due"],
         "needs_review": i["needs_review"], "jira_keys": i["jira_keys"], "status": "pending",
         "speaker": i.get("speaker"), "relation": i.get("relation"), "related_keys": i.get("related_keys") or [],
@@ -869,7 +882,8 @@ def process_job(uid, job, llm=None):
     so the backend and the app can show it; the source can then be sent again."""
     rows = run_query(
         "MATCH (s:Source {uid: $uid, job_id: $job, status: $processing}) "
-        "RETURN s {.tenant_id, .project_key, .source_type, .title, .meeting_date, .text, .scope_projects, .glossary} AS s",
+        "RETURN s {.tenant_id, .project_key, .source_type, .title, .meeting_date, .text, .scope_projects, .glossary, "
+        ".segment_ids, .transcript_through} AS s",
         uid=uid, job=job, processing=PROCESSING)
     if not rows:
         return
@@ -886,8 +900,15 @@ def process_job(uid, job, llm=None):
     try:
         glossary = project_glossary(ctx, s["project_key"], s.get("glossary") or [])
         meta = {}
-        items, rejected = extract_items(s["text"], s["project_key"], s["source_type"], s["title"],
-                                        s["meeting_date"], llm=llm, glossary=glossary, meta=meta)
+        def read(text, info):
+            return extract_items(text, s["project_key"], s["source_type"], s["title"],
+                                 s["meeting_date"], llm=llm, glossary=glossary, meta=info)
+
+        if s.get("segment_ids") is not None:
+            from syntrace_ai.meetings import final_transcript
+            items, rejected = final_transcript.extract(s, min(part_chars(), MAX_SOURCE_CHARS), read, meta)
+        else:
+            items, rejected = read(s["text"], meta)
         lap("extract")
         for item in items:
             item["id"] = item_uid(uid, item)
@@ -899,6 +920,9 @@ def process_job(uid, job, llm=None):
         suggest_links(items, ctx)
         from syntrace_ai.meetings import meeting_agent   # speakers, comparison with the project, scope and draft tasks
         analysis, analysis_error = meeting_agent.analyze(items, s["text"], ctx, s["project_key"], uid, llm)
+        if s.get("segment_ids") is not None:
+            analysis = analysis or {}
+            final_transcript.review_scope(items, analysis)
         lap("analyze")
         analysis = dict(analysis or {}, run_info=dict(run_info(seconds, injected=llm is not None),
                                                       extract_fallback=meta.get("fallback"),
@@ -972,8 +996,8 @@ def get_source(ctx, source_id):
         WITH s, collect(i) AS nodes
         RETURN s {.source_id, .source_type, .title, .meeting_date, .status, .project_key, .error,
                   .unresolved_keys, .rejected_items, .linked_source_id, .summary, .notes, .scope,
-                  .analysis_error, .run_info, .notes_edited_by, .notes_edited_at} AS source,
-               [x IN nodes | x {.uid, .type, .text, .evidence, .lines, .owner, .due, .needs_review, .status,
+                  .analysis_error, .run_info, .notes_edited_by, .notes_edited_at, .capture_incomplete} AS source,
+               [x IN nodes | x {.uid, .type, .text, .evidence, .lines, .segment_ids, .owner, .due, .needs_review, .status,
                     .speaker, .relation, .related_keys, .relation_note, .user_story, .category, .clarity,
                     .clarify_question, .priority, .priority_quote, .acceptance_said, .acceptance_suggested,
                     .added_by, .edited_by,
@@ -1077,6 +1101,24 @@ def _write_review(tx, uid, ctx, approve, delete, reviewer, links, accepted=None)
                     "sum(CASE WHEN i.status = 'approved' THEN 1 ELSE 0 END) AS approved", uid=uid).single()
     if counts["pending"]:
         return False
+    # Only resolve a transcript conflict after explicit review of all items.
+    # Restore an independent relation to older project evidence, if present.
+    remaining = tx.run(
+        "MATCH (s:Source {uid:$uid})-[:HAS_ITEM]->(i:MeetingItem) WHERE i.conflict_line IS NOT NULL "
+        "RETURN i {.uid,.text,.owner,.due} AS item, s.scope AS scope", uid=uid).data()
+    if remaining:
+        from syntrace_ai.meetings.final_transcript import resolved_items
+        resolved = resolved_items([r["item"] for r in remaining])
+        scope = json.loads(remaining[0]["scope"] or "{}")
+        agreed = [r["id"] for r in tx.run(
+            "MATCH (s:Source {uid:$uid})-[:HAS_ITEM]->(i:MeetingItem) WHERE i.uid IN $ids "
+            "SET i.relation=i.prior_relation, i.relation_note=i.prior_note, "
+            "i.needs_review=coalesce(i.prior_relation='conflict',false) "
+            "REMOVE i.conflict_line, i.prior_relation, i.prior_note "
+            "WITH i WHERE NOT i.needs_review RETURN i.uid AS id", uid=uid, ids=resolved)]
+        scope["open"] = [key for key in scope.get("open", []) if key not in agreed]
+        scope.setdefault("agreed", []).extend(agreed)
+        tx.run("MATCH (s:Source {uid:$uid}) SET s.scope=$scope", uid=uid, scope=json.dumps(scope))
     tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(:MeetingItem)-[g:SUGGESTS]->() DELETE g", uid=uid)
     tx.run("MATCH (s:Source {uid: $uid}) SET s.status = $approved, s.approved_by = $by, s.approved_at = $at",
            uid=uid, approved=APPROVED, by=reviewer, at=_now())

@@ -426,6 +426,8 @@ def analyze(items, text, ctx, project, source_uid, llm, embed=None):
         compare_llm, plan_llm = (llm["compare"], llm["plan"]) if isinstance(llm, dict) else (llm, llm)
         details = find_candidates(items, ctx, project, source_uid, embed=embed)
         compare(items, details, project, compare_llm)
+        from syntrace_ai.meetings.final_transcript import flag_conflicts
+        flag_conflicts(items)
         return plan(items, ctx, project, details, plan_llm), None
     except Exception as exc:   # Ollama, Neo4j or the model: the PO still reviews the items
         log.warning("meeting analysis failed: %s", type(exc).__name__)
