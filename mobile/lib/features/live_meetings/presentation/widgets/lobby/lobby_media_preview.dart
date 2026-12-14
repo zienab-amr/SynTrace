@@ -1,6 +1,8 @@
 import 'microphone_level_meter.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/theme/app_colors.dart';
+import 'package:syntrace/core/theme/app_radius.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 
 /// Local capture only. Nothing is published before joining the room.
@@ -188,52 +190,81 @@ class LobbyMediaPreview extends StatelessWidget {
   });
   final LobbyMediaPreviewController controller;
   final bool enabled;
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
     builder: (context, _) {
       final video = controller.video;
       final ready = enabled && !controller.busy;
+      final theme = Theme.of(context);
+      final colors = theme.colorScheme;
       return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           AspectRatio(
             aspectRatio: 16 / 9,
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: AppRadius.extraLarge,
               child: ColoredBox(
-                color: Theme.of(context).colorScheme.surface,
-                child: video == null
-                    ? Center(
+                color: AppColors.brandNavy,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (video != null)
+                      lk.VideoTrackRenderer(video, key: ObjectKey(video))
+                    else
+                      Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            CircleAvatar(
-                              radius: 27,
-                              backgroundColor: Theme.of(
-                                context,
-                              ).colorScheme.primaryContainer,
+                            const CircleAvatar(
+                              radius: 30,
+                              backgroundColor: AppColors.profileSurface,
+                              foregroundColor: AppColors.brandIce,
                               child: Icon(
                                 Icons.videocam_off_outlined,
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onPrimaryContainer,
+                                size: 28,
                               ),
                             ),
                             const SizedBox(height: 8),
                             Text(
                               'Camera off',
-                              style: Theme.of(context).textTheme.labelMedium,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: AppColors.brandIce,
+                              ),
                             ),
                           ],
                         ),
-                      )
-                    : lk.VideoTrackRenderer(video, key: ObjectKey(video)),
+                      ),
+                    Positioned(
+                      left: 12,
+                      top: 12,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: AppRadius.pill,
+                        ),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          child: Text(
+                            'Local preview',
+                            style: TextStyle(color: Colors.white, fontSize: 11),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
           const SizedBox(height: 12),
           Wrap(
-            spacing: 12,
+            spacing: 8,
             runSpacing: 8,
             alignment: WrapAlignment.center,
             children: [
@@ -243,7 +274,11 @@ class LobbyMediaPreview extends StatelessWidget {
                 ),
                 selected: controller.cameraEnabled,
                 onSelected: ready ? (_) => controller.toggleCamera() : null,
-                avatar: const Icon(Icons.videocam_outlined),
+                avatar: Icon(
+                  controller.cameraEnabled
+                      ? Icons.videocam_outlined
+                      : Icons.videocam_off_outlined,
+                ),
               ),
               FilterChip(
                 label: Text(
@@ -253,24 +288,32 @@ class LobbyMediaPreview extends StatelessWidget {
                 ),
                 selected: controller.microphoneEnabled,
                 onSelected: ready ? (_) => controller.toggleMicrophone() : null,
-                avatar: const Icon(Icons.mic_none),
+                avatar: Icon(
+                  controller.microphoneEnabled
+                      ? Icons.mic_none
+                      : Icons.mic_off_outlined,
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           MicrophoneLevelMeter(
             levels: controller.levels,
             active: controller.microphoneEnabled,
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             'Local preview only. Nothing is transmitted until you join.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
           ),
-          if (controller.busy) const LinearProgressIndicator(),
+          if (controller.busy) const LinearProgressIndicator(minHeight: 2),
           if (controller.error != null)
             Text(
               controller.error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
+              style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
             ),
         ],
       );

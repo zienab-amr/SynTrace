@@ -20,6 +20,12 @@ class MeetingParticipantGrid extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        if (itemCount == 1 && constraints.hasBoundedHeight) {
+          return Padding(
+            padding: const EdgeInsets.all(12),
+            child: SizedBox.expand(child: itemBuilder(context, 0)),
+          );
+        }
         final focus = focusedIndex;
         if (focus != null &&
             focus >= 0 &&
