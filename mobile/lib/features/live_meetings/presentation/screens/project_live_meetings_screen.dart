@@ -1,3 +1,5 @@
+import '../controllers/meeting_access_controller.dart';
+import 'package:syntrace/shared/widgets/workspace_status_view.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -20,7 +22,56 @@ class ProjectLiveMeetingsScreen extends StatefulWidget {
 }
 
 class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
-  late final LiveMeetingRepository _repository;
+  late LiveMeetingRepository _repository;
+  final _accessController = MeetingAccessController();
+  bool _recovering = false;
+
+  Future<void> _restoreAccess() async {
+    if (_recovering || _loading || _creating) return;
+
+    setState(() => _recovering = true);
+
+    try {
+      final replacement = await _accessController.recover();
+
+      if (!mounted) {
+        replacement?.dispose();
+        return;
+      }
+
+      if (replacement == null || !_accessController.sameSession) {
+        replacement?.dispose();
+
+        setState(() {
+          _error = 'Meeting access could not be verified.';
+        });
+
+        return;
+      }
+
+      _repository.dispose();
+      _repository = replacement;
+
+      setState(() {
+        _revoked = false;
+        _rooms = [];
+        _error = null;
+      });
+
+      await _load(1);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _error = 'Unable to restore workspace access.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _recovering = false);
+      }
+    }
+  }
+
   StreamSubscription<dynamic>? _permissionSubscription;
 
   List<LiveMeetingRoom> _rooms = [];
@@ -62,7 +113,7 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
       setState(() {
         _revoked = true;
         _rooms = [];
-        _error = 'Workspace access changed. Reopen this screen.';
+        _error = 'Workspace authorization needs to be verified again.';
       });
     }
   }
@@ -226,7 +277,11 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
         actions: [
           IconButton(
             tooltip: 'Refresh meetings',
-            onPressed: _loading || _revoked ? null : () => _load(_page),
+            onPressed: _loading || _recovering
+                ? null
+                : _revoked
+                ? _restoreAccess
+                : () => _load(_page),
             icon: const Icon(Icons.refresh_rounded),
           ),
         ],
@@ -242,24 +297,27 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1100),
-            child: _loading
+            child: _loading || _recovering
                 ? const Center(child: CircularProgressIndicator())
                 : _error != null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(_error!, textAlign: TextAlign.center),
-                          if (!_revoked)
-                            TextButton(
-                              onPressed: () => _load(_page),
-                              child: const Text('Retry'),
-                            ),
-                        ],
-                      ),
-                    ),
+                ? WorkspaceStatusView(
+                    title: _revoked
+                        ? 'Verify workspace access'
+                        : 'Unable to load meetings',
+                    message: _revoked
+                        ? 'Verify your permissions to continue.'
+                        : 'Please check your connection and try again.',
+                    details: _error,
+                    icon: _revoked
+                        ? Icons.shield_outlined
+                        : Icons.cloud_off_outlined,
+                    isError: !_revoked,
+                    actionLabel: _revoked ? 'Restore access' : 'Try again',
+                    onRetry: _revoked
+                        ? (_accessController.sameSession
+                              ? _restoreAccess
+                              : null)
+                        : () => _load(_page),
                   )
                 : ListView(
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
