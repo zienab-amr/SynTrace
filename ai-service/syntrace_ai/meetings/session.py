@@ -42,7 +42,7 @@ log = logging.getLogger("syntrace.meetings.session")
 
 KINDS = ("ask_client", "missing", "conflict", "reminder", "risk", "unverified")
 FACT_TYPES = ("ticket", "pull_request")
-ROOM_FACT_TYPES = FACT_TYPES + ("commit", "code", "Documentation", "Requirements", "MeetingNotes")
+ROOM_FACT_TYPES = FACT_TYPES + ("commit", "code", "Documentation", "Requirements", "MeetingNotes", "traceability")
 LIVE, ENDED = "live", "ended"
 NEW_CHARS = 6000           # the newest part read per call (Groq: about 8K tokens per request)
 CONTEXT_LINES = 8          # earlier lines shown before the new part, so a reply makes sense
@@ -304,7 +304,7 @@ class LiveSessions:
             log.warning("live memory unavailable: %s", type(exc).__name__)
             requirements, questions = [], []
         refs, memory = memory_block(requirements, questions,
-                                    self._facts(ctx, (question or "") + " " + new_text, s["project_key"]),
+                                    self._facts(ctx, (question or "") + "\n" + new_text, s["project_key"]),
                                     scoped=bool(s.get("evidence_scope_id")))
         prompt = SESSION_PROMPT.format(project=s["project_key"], memory=memory, spoken=SPOKEN_NOTE,
                                        before=numbered(before, first - len(before)) or "none",

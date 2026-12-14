@@ -102,6 +102,10 @@ def execute(m, ctx, sid, action, request, key, render):
     payload = request.model_dump(mode="json") if request is not None else {}
     if scope is None:
         payload.pop("evidence_scope", None)  # keep pre-upgrade operation digests stable
+    else:
+        for field in ("trace_permissions", "authorization_revision"):
+            if payload["evidence_scope"].get(field) is None:
+                payload["evidence_scope"].pop(field, None)
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     jobs = []
     with svc.driver().session() as db, db.begin_transaction() as tx:

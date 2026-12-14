@@ -3,7 +3,9 @@ import logging
 import re
 from collections.abc import Callable
 
-from pydantic import BaseModel, ConfigDict, Field
+from types import SimpleNamespace
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic.alias_generators import to_camel
 
 from syntrace_ai import lifecycle
@@ -28,6 +30,9 @@ class LiveEvidenceScope(BaseModel):
     requirements: bool = False
     meeting_notes: bool = False
     meeting_history: bool = False
+    traceability_grant: SecretStr | None = Field(default=None, exclude=True, repr=False)
+    authorization_revision: str | None = Field(default=None, pattern=r"^[A-Fa-f0-9]{64}$")
+    trace_permissions: list[str] | None = None
 
     def context(self):
         project = (self.project_id,)
@@ -95,6 +100,35 @@ def facts(ctx, text):
     return [row for row in result if row.get("text") and row.get("key") and len(row["key"]) <= 1024]
 
 
+def trace(scope, text):
+    """Resolve one named requirement against the host's current, pinned SQL read."""
+    from syntrace_ai.assistant import traceability_client, traceability_report
+
+    if not (scope.requirements and scope.traceability_grant and scope.authorization_revision
+            and scope.trace_permissions):
+        return []
+    terms = re.findall(r"(?:\brequirement|\btrace|متطلب|تتبع)\s*[:：]\s*([^\n;؛?؟]{1,200})(?=[\n;؛?؟]|$)",
+                       text, re.I)
+    if len(terms) != 1:
+        return []
+    auth = SimpleNamespace(contract_version=1, authorization_revision=scope.authorization_revision,
+                           effective_permissions=scope.trace_permissions,
+                           source_scopes=SimpleNamespace(requirements_project_ids=[scope.project_id]))
+    envelope = SimpleNamespace(company_id=scope.company_id, employee_id=scope.employee_id,
+                               feature_authorization=auth, traceability_grant=scope.traceability_grant)
+    result = traceability_client.lookup(envelope, terms[0], project=scope.project_id)
+    if result.status != "verified":
+        return []
+    item = result.evaluation
+    cite = item["citation"]
+    if cite["projectId"] != scope.project_id:
+        return []
+    report, _ = traceability_report.render(item, SimpleNamespace(arabic=False, topics=()))
+    return [dict(type="traceability", key=cite["requirementId"],
+                 where=f"Requirement {cite['requirementId']} v{cite['sourceVersion']}",
+                 text=mask_sensitive(report[:2500]), status="SQL evidence")]
+
+
 def bind(live, tx, state, request, scope):
     if scope and (state.get("started_by") != scope.employee_id or state["tenant_id"] != scope.company_id
                   or state.get("wire_project") != scope.project_id or request.allowed_projects != [scope.project_id]):
@@ -104,7 +138,8 @@ def bind(live, tx, state, request, scope):
     live.facts = None
     if scope:
         context = scope.context()
-        live.facts = lambda _, text, project: facts(context, text)
+        live.facts = lambda _, text, project: (
+            _read("traceability", lambda: trace(scope, text)) + facts(context, text))
     scope_id = scope.scope_id if scope else ""
     if state.get("evidence_scope_id") != scope_id:
         # An earlier suggestion can itself contain protected material. Rotate the
