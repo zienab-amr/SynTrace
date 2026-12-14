@@ -1,15 +1,28 @@
 """Generate a reviewable Jira proposal. Only the authenticated backend may execute one."""
 import json
+import re
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
 from syntrace_ai.assistant import answer_generator
 
+
+def _wire_text(limit):
+    # JiraPreviewGateway.ValidText uses UTF-16 code units and rejects controls.
+    def validate(value):
+        if len(value.encode("utf-16-le")) > 2 * limit or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", value):
+            raise ValueError("Invalid preview text")
+        return value
+    return validate
+
+
+# Meeting drafts also import Short. Keep gateway-specific limits local to Jira.
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
-Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
-Key = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]*-[1-9][0-9]*$", max_length=100)]
+WireShort = Annotated[Short, AfterValidator(_wire_text(255))]
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000), AfterValidator(_wire_text(4000))]
+Key = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]*-[1-9][0-9]*$", max_length=64)]
 Operation = Literal["create", "edit", "assign", "comment", "transition", "delete"]
 
 
@@ -19,11 +32,11 @@ class Model(BaseModel):
 
 class Create(Model):
     operation: Literal["create"]
-    summary: Short
-    work_type: Short | None = None
+    summary: WireShort
+    work_type: WireShort | None = None
     description: Text | None = None
-    acceptance: list[Short] = Field(default_factory=list, max_length=20)
-    subtasks: list[Short] = Field(default_factory=list, max_length=19)
+    acceptance: list[WireShort] = Field(default_factory=list, max_length=20)
+    subtasks: list[WireShort] = Field(default_factory=list, max_length=19)
 
 
 class Target(Model):
@@ -32,7 +45,7 @@ class Target(Model):
 
 class Edit(Target):
     operation: Literal["edit"]
-    summary: Short | None = None
+    summary: WireShort | None = None
     description: Text | None = None
 
     @model_validator(mode="after")
@@ -44,7 +57,7 @@ class Edit(Target):
 
 class Assign(Target):
     operation: Literal["assign"]
-    assignee: Short  # display text for the backend to resolve to an assignable account
+    assignee: WireShort  # display text for the backend to resolve to an assignable account
 
 
 class Comment(Target):
@@ -54,7 +67,7 @@ class Comment(Target):
 
 class Transition(Target):
     operation: Literal["transition"]
-    status: Short  # the backend resolves a currently available Jira transition
+    status: WireShort  # the backend resolves a currently available Jira transition
 
 
 class Delete(Target):
@@ -75,7 +88,7 @@ class Plan(Model):
 
 
 class WriteScope(Model):
-    project_key: Short
+    project_key: WireShort
     operations: list[Operation] = Field(min_length=1, max_length=6)
     # Selected by the backend for this instruction. Per-issue grants can differ.
     targets: dict[Key, list[Operation]] = Field(default_factory=dict, max_length=20)
@@ -93,7 +106,14 @@ class WriteScope(Model):
 
 
 class Clarification(Model):
-    clarification: Short
+    clarification: WireShort
+
+
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate model field")
+    return result
 
 
 def preview(instruction, scope, previous=None):
@@ -121,7 +141,7 @@ def preview(instruction, scope, previous=None):
     if not raw:
         raise RuntimeError("Jira preview generation unavailable")
     try:
-        data = json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=_unique_fields)
         if isinstance(data, dict) and "clarification" in data:
             return {"status": "clarification", "question": Clarification.model_validate(data).clarification}
         plan = Plan.model_validate(data)

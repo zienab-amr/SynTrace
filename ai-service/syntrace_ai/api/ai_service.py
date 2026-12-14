@@ -221,6 +221,13 @@ class JiraPreviewRequest(CamelModel):
     write_scope: jira_preview.WriteScope
     previous: jira_preview.Plan | None = None
 
+    @field_validator("company_id", "employee_id")
+    @classmethod
+    def valid_identity(cls, value):
+        if not value.strip():
+            raise ValueError("Missing identity")
+        return value
+
 
 FEATURE_AUTHORIZATION_VERSION = 1
 
