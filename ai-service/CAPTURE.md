@@ -1,4 +1,4 @@
-# Meeting audio capture (tasks 19 and 20)
+# Meeting audio capture and delivery
 
 Run one standalone supervisor in an isolated test environment. This is opt-in. It does not run inside Uvicorn, start another analysis pipeline or write to Neo4j. The backend owns authorization, sequencing, persistence, analysis and publication.
 
@@ -8,7 +8,7 @@ Use Python 3.12+ in a dedicated virtual environment from ai-service.
 
 ```sh
 python -m pip install -r requirements-capture.txt pytest
-python -m pytest tests/test_capture_worker.py tests/test_capture_speech.py
+python -m pytest tests/test_capture_worker.py tests/test_capture_speech.py tests/test_capture_completion.py tests/test_capture_metrics.py
 ```
 
 The tests use synthetic PCM, a loopback WebSocket, fake room events and simulated responses. They require no API keys or participant recordings.
@@ -23,5 +23,23 @@ SONIOX_MODEL defaults to stt-rt-v6. Optional CAPTURE_TERMS is a comma-separated 
 - The active list refreshes every two seconds after discovery. Each room checks policy every 500 ms after a response and on media changes. A failed check cancels streams. Grants expire after at most two seconds from the request start. This bounds new sends under polling, not audio already transmitted. Synchronize clocks. Confirm the revocation target with the backend team.
 - Media uses bounded 16 kHz mono PCM queues. Each speaker gets an independent stream. Timing is estimated at frame reception from the backend clock. Provider timestamps map to the corresponding frames. Network delay and dropped frames affect timing.
 - Only final tokens are assembled. Mixed language is tagged mul. Stable segment IDs and original consent timestamps survive HTTP retries. At most three attempts per batch. Permanent rejections stop that stream. Reconnection starts with live audio only. There is no durable audio backlog or guarantee against missing audio during an outage.
-- Room disappearance, loss of authorization and policy 409 stop capture. Pending data is discarded on cancellation. Final drain, incomplete-capture reporting, /capture/complete, shutdown orchestration and Compose deployment belong to task 21. Do not deploy to production until these are wired and tested. The backend currently permits a limited drain interval and owns the final cutoff.
+- A policy 409 freezes input. The worker rechecks the existing consent epochs via the internal capture/drain-policy route. The backend supplies the cutoff and revalidates each submitted segment. The worker sends an empty text frame to end the speech stream and waits for final tokens and delivery receipts. A failed drain, cancellation, uncertain recovery or rejected batch marks capture incomplete. Only the backend calls the live session end operation.
 - For staging verify overlapping speakers, consent withdrawal and re-grant, forced removal, mute, track replacement, reconnect, delayed receipts and access loss in Flutter. Measure latency and transcription quality using authorized recordings before selecting a provider.
+
+## Running the opt-in service
+
+After the paired backend and AI upgrades, use the capture profile alongside ai. Enable CAPTURE_ENABLED=1 and provide both keys through the deployment secret store. Keep one replica. The production override expects the matching syntrace-capture release image. The existing VM release scripts enumerate services explicitly. Coordinate start, stop and rollback with the operator before enabling this optional profile there.
+
+```sh
+docker compose --profile ai --profile capture config --quiet
+docker compose --profile ai --profile capture up -d --build ai-capture
+docker compose --profile ai --profile capture ps ai-capture
+```
+
+The readiness check reports a successful discovery cycle within 30 seconds. It does not measure speech quality. The volume holds a SQLite journal of room/worker IDs, completion flags and retry times. It contains no audio or transcript. Keep it across restarts. The worker retries completion after 409 while the room is ending. The backend seals once and has a 90-second drain window. Interrupted active meetings are reported incomplete. No raw audio is replayed. SIGTERM gives active streams a bounded drain without declaring a running meeting ended.
+
+## Local review and quality measurements
+
+In Jarvis, ask e.g. `Requirement: Reset password` or `متطلب: تسجيل الدخول`. A single explicit name or UUID can retrieve current project evidence with the host's short-lived SQL grant. Ambiguous, stale or denied results add no SQL evidence. Delivery acceptance does not prove deployment.
+
+Use `python tests/score_capture.py path/to/review.jsonl` on approved samples outside the repository. One UTF-8 JSON object per aligned utterance, with reference and transcript strings, optional latencyMs from utterance end to persisted final text, and suggestions and requirements objects. Both contain expected and observed arrays of reviewer-assigned IDs. Match equivalent items to the same ID, label false positives separately and keep repeated predictions. The report includes word error rate after case folding and punctuation removal, nearest-rank p50/p95 delay and micro precision/recall. Missing denominators return null. Synthetic test results do not measure live model quality.
