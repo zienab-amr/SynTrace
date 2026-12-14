@@ -22,7 +22,7 @@ _ACTIONS = re.compile(
 _PROJECT = r"(?:jira\s+project|project|مشروع)\s+([\w-]+)"
 _PREFIX = re.compile(r"^(?:for\s+|in\s+|في\s+|ل)?" + _PROJECT + r"\s*[,،:]\s*", re.I)
 _SUFFIX = re.compile(r"\s+(?:for\s+|in\s+|في\s+|ل)" + _PROJECT + r"$", re.I)
-_HINT = re.compile(r"\s*\((?:meetings?|jira|github|knowledge)(?:\s*\+\s*(?:meetings?|jira|github|knowledge))*\)\s*$", re.I)
+_HINT = re.compile(r"\s*\((?:meetings?|jira|github|knowledge)(?:\s*\+\s*(?:meetings?|jira|github|knowledge))*\)[ .!?؟]*$", re.I)
 
 
 def _result(text, source="graph_query"):

@@ -48,6 +48,11 @@ def parse(request):
         return Intent(term, project, name == "تتبع", topics)
     if request.added_to:
         return None
+    # A source hint such as (Meetings + Jira + GitHub) is not a request
+    # for SQL links. Keep exact meeting questions on their scoped route.
+    from syntrace_ai.assistant.cross_source import meeting_intent
+    if meeting_intent(text)[0] is not None:
+        return None
     text = re.sub(r"[\u064b-\u065f]", "", text).replace("الـ", "").replace("ـ", "").strip(" ?؟!.")
     topics = tuple(k for k, pattern in _TOPICS.items() if re.search(pattern, text, re.I))
     if not topics:
