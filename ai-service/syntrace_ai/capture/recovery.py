@@ -16,6 +16,11 @@ class Journal:
             meeting TEXT PRIMARY KEY, worker TEXT NOT NULL, flushed INTEGER,
             due REAL NOT NULL, until_ts REAL NOT NULL, attempts INTEGER NOT NULL)""")
 
+    def pending(self, meeting):
+        return self.db.execute(
+            "SELECT 1 FROM capture WHERE meeting=? AND flushed IS NOT NULL", (meeting,)
+        ).fetchone() is not None
+
     def start(self, room):
         previous = self.db.execute("SELECT flushed FROM capture WHERE meeting=?", (room.meeting,)).fetchone()
         if previous and previous[0] is not None:
@@ -36,9 +41,15 @@ class Journal:
         for meeting, _, flushed, *_ in rows:
             if meeting not in running and meeting not in active and flushed is None:
                 self.finish(meeting, False)
-        pending = self.db.execute("SELECT * FROM capture WHERE flushed IS NOT NULL AND due <= ? LIMIT 16",
-                                  (time.time(),)).fetchall()
-        await asyncio.gather(*(self.send(backend, *row) for row in pending if row[0] not in active))
+        # Limit eligible sends, so active rooms cannot crowd out ended rooms.
+        pending = []
+        for row in self.db.execute("SELECT * FROM capture WHERE flushed IS NOT NULL AND due <= ? ORDER BY due",
+                                   (time.time(),)):
+            if row[0] not in active and row[0] not in running:
+                pending.append(row)
+                if len(pending) == 16:
+                    break
+        await asyncio.gather(*(self.send(backend, *row) for row in pending))
 
     async def send(self, backend, meeting, worker, flushed, due, until, attempts):
         retry = False

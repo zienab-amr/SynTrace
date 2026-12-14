@@ -33,15 +33,30 @@ class Capture:
         self.closing = Drain()
         self.incomplete = False
         self.disconnected = False
+        self.rejoin_blocked = False
+        self.on_removal = None
         self.shutting_down = False
 
     def shutdown(self):
         self.shutting_down = True
         self.changed.set()
 
-    def offline(self, *_):
+    def offline(self, reason=None, *_):
         self.disconnected = True
-        self.changed.set()
+        codes = self.rtc.DisconnectReason
+        if reason in (codes.ROOM_CLOSED, codes.ROOM_DELETED):
+            # Freeze pending PCM synchronously. Only the backend can authorize
+            # a final drain, even when the provider socket is still opening.
+            if not self.closing.is_set():
+                self.closing.ready.clear()
+            self.wake()
+            return
+        if reason in (codes.PARTICIPANT_REMOVED, codes.DUPLICATE_IDENTITY):
+            self.rejoin_blocked = True
+        self.incomplete = True
+        self.stop()
+        if self.rejoin_blocked and self.on_removal:
+            self.on_removal()
 
     async def drain(self, active=False):
         # Freeze new input before obtaining the final allowlist and server cutoff.
@@ -49,6 +64,9 @@ class Capture:
         try:
             policy = await self.backend.policy(self.room, drain=not active)
         except Exception:
+            self.suspend()
+            return False
+        if self.closed.is_set() or (active and self.disconnected):
             self.suspend()
             return False
         self.policy = policy
@@ -71,7 +89,7 @@ class Capture:
                         for identity, (grant, _, _, _) in list(self.slots.items()):
                             if fresh.grants.get(identity) != grant:
                                 self.drop(identity)
-                return not self.incomplete
+                return not self.incomplete and not self.closed.is_set()
         except Exception:
             return False
 
@@ -153,7 +171,7 @@ class Capture:
         self.wake()
 
     def reconcile(self, policy):
-        if self.closed.is_set() or self.reconnecting:
+        if self.closed.is_set() or self.reconnecting or self.disconnected:
             return
         if time.monotonic() >= policy.expires:
             self.suspend()
@@ -208,7 +226,7 @@ class Capture:
                 raise ValueError("worker identity mismatch")
             while not self.closed.is_set():
                 self.changed.clear()
-                if self.shutting_down:
+                if self.shutting_down and not self.disconnected:
                     await self.drain(active=True)
                     return None
                 if self.reconnecting and not self.disconnected:
@@ -221,6 +239,8 @@ class Capture:
                     async with asyncio.timeout(1.2):
                         policy = await self.backend.policy(self.room)
                 except Exception as exc:
+                    if self.closed.is_set():
+                        return None
                     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 409:
                         return await self.drain()
                     self.incomplete = True
@@ -249,6 +269,7 @@ async def supervise(backend, factory, limit=4, interval=2, *, journal=None, stop
         raise ValueError("invalid meeting limit")
     jobs = {}
     rooms = {}
+    removed = {}
     stop = stop or asyncio.Event()
 
     async def run_one(meeting, started):
@@ -258,13 +279,17 @@ async def supervise(backend, factory, limit=4, interval=2, *, journal=None, stop
                 return
             resumed = journal.start(room) if journal else False
             rooms[meeting] = factory(room)
+            if journal and isinstance(rooms[meeting], Capture):
+                rooms[meeting].on_removal = lambda: journal.finish(meeting, False)
             result = await rooms[meeting].run()
             if journal and result is not None:
                 journal.finish(meeting, result and not resumed)
         except Exception as exc:
             log.warning("Room capture stopped: %s", type(exc).__name__)
         finally:
-            rooms.pop(meeting, None)
+            capture = rooms.pop(meeting, None)
+            if getattr(capture, "rejoin_blocked", False):
+                removed[meeting] = started
 
     try:
         while not stop.is_set():
@@ -278,19 +303,24 @@ async def supervise(backend, factory, limit=4, interval=2, *, journal=None, stop
                 # Discovery omits ending rooms. Let their policy poll trigger drain.
                 if journal:
                     await journal.pump(backend, active, jobs)
+                for meeting in list(removed):
+                    if active.get(meeting) != removed[meeting]:
+                        del removed[meeting]
                 if heartbeat:
                     heartbeat()
                 for meeting, started in active.items():
                     if len(jobs) >= limit:
                         break
-                    if meeting not in jobs:
+                    if meeting not in jobs and meeting not in removed and not stop.is_set():
+                        if journal and journal.pending(meeting):
+                            continue
                         jobs[meeting] = asyncio.create_task(run_one(meeting, started))
             try:
                 await asyncio.wait_for(stop.wait(), interval)
             except TimeoutError:
                 pass
     finally:
-        if stop.is_set() and jobs:
+        if stop.is_set() and jobs and not asyncio.current_task().cancelling():
             for capture in list(rooms.values()):
                 capture.shutdown()
             await asyncio.wait(jobs.values(), timeout=20)
