@@ -18,6 +18,10 @@ services:
     image: ghcr.io/zienab-amr/syntrace-migrate:${RELEASE_TAG:?Set RELEASE_TAG}
     build: !reset null
 
+  ai-capture:
+    image: ghcr.io/zienab-amr/syntrace-capture:${RELEASE_TAG:?Set RELEASE_TAG}
+    build: !reset null
+
   ai-service:
     image: ghcr.io/zienab-amr/syntrace-ai:${RELEASE_TAG:?Set RELEASE_TAG}
     build: !reset null

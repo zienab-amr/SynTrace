@@ -272,6 +272,40 @@ services:
         condition: service_healthy
     restart: "no"
 
+  ai-capture:
+    profiles: [capture]
+    logging: *bounded-logs
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile.capture
+    image: syntrace-capture
+    environment:
+      CAPTURE_ENABLED: "${CAPTURE_ENABLED:-0}"
+      CAPTURE_BACKEND_URL: http://backend:8080
+      CAPTURE_MAX_ROOMS: "${CAPTURE_MAX_ROOMS:-4}"
+      AI_API_KEY: ${AI_API_KEY:-}
+      SONIOX_API_KEY: ${SONIOX_API_KEY:-}
+      SONIOX_MODEL: ${SONIOX_MODEL:-stt-rt-v6}
+      CAPTURE_TERMS: ${CAPTURE_TERMS:-}
+      CAPTURE_STATE: /state
+    depends_on:
+      backend:
+        condition: service_started
+    volumes:
+      - capture_state:/state
+    healthcheck:
+      test: ["CMD", "python", "-m", "syntrace_ai.capture", "--health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    init: true
+    cpus: "1.0"
+    mem_limit: 512m
+    pids_limit: 128
+    stop_grace_period: 35s
+    restart: unless-stopped
+
   ai-service:
     logging: *bounded-logs
     <<: *ai
@@ -421,6 +455,7 @@ configs:
       max_message_size = 30000000
 
 volumes:
+  capture_state:
   sqlserver_data:
   rabbitmq_data:
   dataprotection_keys:

@@ -126,6 +126,10 @@ jobs:
             context: ./ai-service
             dockerfile: ./ai-service/Dockerfile
 
+          - service: Capture
+            context: ./ai-service
+            dockerfile: ./ai-service/Dockerfile.capture
+
           - service: React
             context: ./frontend/web
             dockerfile: ./frontend/web/Dockerfile
@@ -183,7 +187,7 @@ jobs:
           SYNTRACE_SMTP_EMAIL: ${{ secrets.SYNTRACE_SMTP_EMAIL }}
           SYNTRACE_SMTP_APP_PASSWORD: ${{ secrets.SYNTRACE_SMTP_APP_PASSWORD }}
           SYNTRACE_GITHUB_PRIVATE_KEY_FILE: /tmp/github-app.pem
-        run: docker compose --profile ai --profile web config --quiet
+          run: docker compose --profile ai --profile web --profile capture config --quiet
 
   publish-images:
     name: Publish ${{ matrix.service }} to GHCR
@@ -225,6 +229,11 @@ jobs:
             image: syntrace-ai
             context: ./ai-service
             dockerfile: ./ai-service/Dockerfile
+
+          - service: Capture
+            image: syntrace-capture
+            context: ./ai-service
+            dockerfile: ./ai-service/Dockerfile.capture
 
           - service: React
             image: syntrace-react
