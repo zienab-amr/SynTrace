@@ -259,3 +259,39 @@ def test_provider_failure(raw):
         response = TestClient(api.app).post("/internal/jira/preview", json=request(["create"]),
                                             headers={"X-Internal-Api-Key": "test"})
     assert response.status_code == 503
+
+
+@pytest.mark.parametrize("instruction", ["Assign IS-1 to Sam", "اسند IS-1 لسام",
+                                         "Assign IS-1 to Sam saying create a task",
+                                         "Assign IS-1 to Sam, don't create a task"])
+def test_assignment_cannot_add_creation(instruction):
+    body = request(["assign", "create"], {"IS-1": ["assign"]})
+    body["instruction"] = instruction
+    assign = dict(operation="assign", issueKey="IS-1", assignee="Sam")
+    create = dict(operation="create", summary="Unexpected")
+    assert post(body, {"actions": [assign]})[0].json()["actions"] == [assign]
+    assert post(body, {"actions": [assign, create]})[0].json()["status"] == "clarification"
+    body["instruction"] = "Assign IS-1 to Sam and create a task for login"
+    assert post(body, {"actions": [assign, create]})[0].json()["status"] == "preview"
+
+
+@pytest.mark.parametrize("instruction", ["Change only the comment on IS-1 to bye", "عدل التعليق على IS-1 بس"])
+def test_comment_revision_is_bound_to_one_target(instruction):
+    body = request(["comment"], {"IS-1": ["comment"], "IS-2": ["comment"]})
+    second = dict(COMMENT, issueKey="IS-2")
+    body.update(instruction=instruction, previous={"actions": [COMMENT, second]})
+    first_new, second_new = dict(COMMENT, body="bye"), dict(second, body="bye")
+
+    def status(*actions):
+        return post(body, {"actions": list(actions)})[0].json()["status"]
+
+    assert status(first_new, second) == "preview"
+    assert status(first_new, second_new) == status(COMMENT, second_new) == "clarification"
+    body["instruction"] = "Change only the comment"
+    assert status(first_new, second) == "clarification"
+    body["instruction"] = "Change only the comment on IS-1 to see IS-2"
+    assert status(first_new, second_new) == "clarification"
+    body["instruction"] = "Update the comments on IS-1 and IS-2"
+    assert status(first_new, second_new) == "preview"
+    body.update(instruction=instruction, previous={"actions": [COMMENT, COMMENT]})
+    assert status(first_new, COMMENT) == "clarification"

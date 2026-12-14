@@ -114,7 +114,7 @@ class Clarification(Model):
 _QUOTED = re.compile(r'"[^"]*"|“[^”]*”|«[^»]*»|`[^`]*`|\x27[^\x27]*\x27')
 _SOURCE = re.compile(r"\b(?:saying|quoted text|jira description|github file|meeting transcript)\b|نص التعليق|وصف التذكرة", re.I)
 _READ = re.compile(r"^(?:who|what|which|show|list|tell me|meen|min|مين|ايه|إيه|اعرض|هل)\b", re.I)
-_COMMENT = re.compile(r"\b(?:comment|koment|reply)\b|تعليق|كومنت", re.I)
+_COMMENT = re.compile(r"\b(?:comments?|koment|reply)\b|تعليق|كومنت", re.I)
 _ISSUE = re.compile(r"\b[A-Z][A-Z0-9_]*-[1-9][0-9]*\b", re.I)
 
 
@@ -134,31 +134,70 @@ def _unique_fields(pairs):
     return result
 
 
+_INTENTS = {
+    "assign": re.compile(r"\b(?:assign|reassign|esned|asign)\b|اسند|أسند|عيّن|عين", re.I),
+    "create": re.compile(
+        r"\b(?:create|open|make|add|new)\s+(?:(?:a|an|the|new|\d+)\s+)*"
+        r"(?:issues?|tickets?|tasks?|stories|story|bugs?|epics?)\b|"
+        r"(?:اعمل|أنشئ|انشئ|ضيف|e3mel|a3mel)\s+(?:تاسك|مهمة|تذكرة|task|ticket)", re.I),
+    "transition": re.compile(r"\b(?:transition|move|close|reopen|resolve|en2el)\b|انقل|اقفل|غيّر الحالة", re.I),
+    "edit": re.compile(r"\b(?:edit|update|rename|change)\b|عدّل|عدل|غيّر|غير", re.I),
+    "comment": _COMMENT,
+    "delete": _DELETE,
+}
+
+
+def _comment_revision_conflicts(previous, plan, mentioned):
+    # A previous plan may contain several authorized comments. Authority
+    # alone cannot tell us which of them the current instruction refers to.
+    if len(previous.actions) != len(plan.actions):
+        return True
+    eligible = [a.issue_key for a in previous.actions if isinstance(a, Comment)
+                and (not mentioned or a.issue_key in mentioned)]
+    if not eligible or len(eligible) != len(set(eligible)):
+        return True
+    if (not mentioned and len(eligible) != 1) or (mentioned and set(eligible) != mentioned):
+        return True
+    changed = set()
+    for old, new in zip(previous.actions, plan.actions):
+        if old == new:
+            continue
+        if not (isinstance(old, Comment) and isinstance(new, Comment)
+                and old.issue_key == new.issue_key and old.issue_key in eligible):
+            return True
+        changed.add(old.issue_key)
+    return changed != set(eligible)
+
+
 def _needs_clarification(instruction, plan, scope, previous):
     text = _SOURCE.split(_QUOTED.sub(" ", instruction), 1)[0].strip()
     if not text or _READ.search(text):
         return True
-    if previous and _COMMENT.search(text) and re.search(
-            r"only|unchanged|keep (?:the )?rest|سيب باقي|فقط|بس\b", text, re.I):
-        # A comment-only revision must not silently change or drop other steps.
-        if len(previous.actions) != len(plan.actions):
-            return True
-        for old, new in zip(previous.actions, plan.actions):
-            if old == new:
-                continue
-            if not (isinstance(old, Comment) and isinstance(new, Comment)
-                    and old.issue_key == new.issue_key):
-                return True
-        return False
-
-    comment_only = _COMMENT.search(text) and not re.search(
-        r"\b(?:assign|transition|move|create|edit|delete|update|remove)\b|انقل|عين|عد[ّل]|احذف|امسح|أنشئ|اعمل تاسك|subtasks", text, re.I)
     mentioned = {key.upper() for key in _ISSUE.findall(text)}
+    intents = {op for op, pattern in _INTENTS.items() if pattern.search(text)}
+    if "create" in intents and re.search(
+            r"\b(?:not|never|without|don['’]t|لا|بدون|متعملش|ماتعملش)\b", text, re.I):
+        intents.discard("create")
+        if any(isinstance(a, Create) for a in plan.actions):
+            return True
+    edit_fields = re.search(r"\b(?:summary|description|title)\b|الوصف|العنوان", text, re.I)
+    if "comment" in intents and ((intents <= {"comment", "edit"} and not edit_fields) or re.search(
+            r"only|unchanged|keep (?:the )?rest|سيب باقي|فقط|بس\b", text, re.I)):
+        if previous and any(isinstance(a, Comment) for a in previous.actions):
+            if len(mentioned) > 1 and not re.search(r"\bcomments\b|تعليقات", text, re.I):
+                return True
+            return _comment_revision_conflicts(previous, plan, mentioned)
+        intents = {"comment"}
     deletions = {key.upper() for key in _DELETE.findall(text)}
     for action in plan.actions:
         if previous and action in previous.actions and plan.actions.count(action) <= previous.actions.count(action):
             continue
-        if comment_only and not isinstance(action, Comment):
+        if previous and action.operation == "create" and intents == {"edit"}:
+            # A revised title on an existing creation is not another creation.
+            if (len(plan.actions) == len(previous.actions) == 1
+                    and previous.actions[0].operation == "create"):
+                continue
+        if action.operation not in intents and (intents or len(scope.operations) > 1):
             return True
         if isinstance(action, Target):
             candidates = [key for key, ops in scope.targets.items() if action.operation in ops]
