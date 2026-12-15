@@ -6,7 +6,6 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 STATE_DIR="$HOME/.syntrace-deployment"
-
 MANIFEST="${1:-$STATE_DIR/latest-rollback.tsv}"
 
 if [[ ! -f "$MANIFEST" ]]; then
@@ -15,31 +14,60 @@ if [[ ! -f "$MANIFEST" ]]; then
 fi
 
 OVERRIDE=$(mktemp "$STATE_DIR/rollback-XXXXXX.yml")
-
 trap 'rm -f "$OVERRIDE"' EXIT
 
-echo "services:" > "$OVERRIDE"
+printf 'services:\n' > "$OVERRIDE"
 
 SERVICES=()
 ABSENT_SERVICES=()
 MANIFEST_ENTRIES=0
 
-while IFS=
+while IFS=$'\t' read -r SERVICE IMAGE_ID TAG; do
+    [[ -z "${SERVICE:-}" || "$SERVICE" == "Service" ]] && continue
 
+    MANIFEST_ENTRIES=$((MANIFEST_ENTRIES + 1))
+
+    case "$SERVICE" in
+        backend|worker|ai-service|ai-consumer|ai-knowledge-worker|ai-traceability-worker|react-web|flutter-web|gateway)
+            ;;
+        *)
+            echo "ERROR: Unexpected service in rollback manifest: $SERVICE"
+            exit 1
+            ;;
+    esac
+
+    if [[ "$IMAGE_ID" == "ABSENT" ]]; then
+        if [[ "$SERVICE" != "ai-traceability-worker" ]]; then
+            echo "ERROR: Only ai-traceability-worker may be absent in this release manifest."
+            exit 1
+        fi
+        ABSENT_SERVICES+=("$SERVICE")
+        echo "Rollback will restore pre-release absence: $SERVICE"
+        continue
+    fi
+
+    if [[ -z "${TAG:-}" || -z "${IMAGE_ID:-}" ]]; then
+        echo "ERROR: Incomplete rollback entry for $SERVICE"
+        exit 1
+    fi
+
+    ACTUAL_ID=$(docker image inspect "$TAG" --format '{{.Id}}')
     if [[ "$ACTUAL_ID" != "$IMAGE_ID" ]]; then
         echo "ERROR: Rollback image mismatch for $SERVICE"
         exit 1
     fi
 
-    printf '  %s:\n    image: %s\n    build: !reset null\n' \
-        "$SERVICE" "$TAG" >> "$OVERRIDE"
-
+    printf '  %s:\n    image: %s\n    build: !reset null\n' "$SERVICE" "$TAG" >> "$OVERRIDE"
     SERVICES+=("$SERVICE")
-
 done < "$MANIFEST"
 
-if [[ "$MANIFEST_ENTRIES" -ne 9 ]]; then
-    echo "ERROR: Incomplete rollback manifest."
+if [[ "$MANIFEST_ENTRIES" -ne 9 || "${#SERVICES[@]}" -ne 8 || "${#ABSENT_SERVICES[@]}" -ne 1 ]]; then
+    echo "ERROR: Incomplete or unexpected rollback manifest."
+    exit 1
+fi
+
+if [[ " ${SERVICES[*]} " != *" backend "* || " ${SERVICES[*]} " != *" gateway "* ]]; then
+    echo "ERROR: Rollback manifest must contain backend and gateway images."
     exit 1
 fi
 
@@ -52,7 +80,6 @@ COMPOSE=(
 )
 
 "${COMPOSE[@]}" config --quiet
-
 echo "===== Rollback Configuration Validated ====="
 
 if [[ "${ROLLBACK_EXECUTE:-false}" != "true" ]]; then
@@ -61,13 +88,13 @@ if [[ "${ROLLBACK_EXECUTE:-false}" != "true" ]]; then
 fi
 
 echo "===== Rolling Back Application Services ====="
-
-if [[ "${#SERVICES[@]}" -gt 0 ]]; then
-    "${COMPOSE[@]}" stop "${SERVICES[@]}"
-fi
+"${COMPOSE[@]}" stop "${SERVICES[@]}"
 
 for SERVICE in "${ABSENT_SERVICES[@]}"; do
-    "${COMPOSE[@]}" rm -sf "$SERVICE"
+    CONTAINER_IDS=$("${COMPOSE[@]}" ps -aq "$SERVICE")
+    if [[ -n "$CONTAINER_IDS" ]]; then
+        "${COMPOSE[@]}" rm -sf "$SERVICE"
+    fi
 done
 
 "${COMPOSE[@]}" up -d \
@@ -75,8 +102,7 @@ done
     --force-recreate backend
 
 for ((i=1; i<=60; i++)); do
-    if curl -fsS --max-time 5 \
-        http://127.0.0.1:8081/health/ready >/dev/null 2>&1; then
+    if curl -fsS --max-time 5 http://127.0.0.1:8081/health/ready >/dev/null 2>&1; then
         break
     fi
 
@@ -84,7 +110,6 @@ for ((i=1; i<=60; i++)); do
         echo "ERROR: Rollback backend readiness failed."
         exit 1
     fi
-
     sleep 3
 done
 
@@ -96,102 +121,13 @@ for SERVICE in "${SERVICES[@]}"; do
     esac
 done
 
-if [[ "${#START_SERVICES[@]}" -gt 0 ]]; then
-    "${COMPOSE[@]}" up -d \
-        --no-deps --no-build --pull never \
-        --force-recreate "${START_SERVICES[@]}"
-fi
-
-if [[ " ${SERVICES[*]} " == *" gateway "* ]]; then
-    "${COMPOSE[@]}" up -d \
-        --no-deps --no-build --pull never \
-        --force-recreate gateway
-fi
-
-./scripts/deployment/health-check.sh
-
-echo "===== APPLICATION ROLLBACK SUCCESSFUL ====="
-\t' read -r SERVICE IMAGE_ID TAG; do
-
-    [[ "$SERVICE" == "Service" ]] && continue
-    ((MANIFEST_ENTRIES+=1))
-
-    if [[ "$IMAGE_ID" == "ABSENT" ]]; then
-        ABSENT_SERVICES+=("$SERVICE")
-        echo "Rollback will restore pre-release absence: $SERVICE"
-        continue
-    fi
-
-    ACTUAL_ID=$(docker image inspect "$TAG" --format '{{.Id}}')
-
-    if [[ "$ACTUAL_ID" != "$IMAGE_ID" ]]; then
-        echo "ERROR: Rollback image mismatch for $SERVICE"
-        exit 1
-    fi
-
-    printf '  %s:\n    image: %s\n    build: !reset null\n' \
-        "$SERVICE" "$TAG" >> "$OVERRIDE"
-
-    SERVICES+=("$SERVICE")
-
-done < "$MANIFEST"
-
-if [[ "${#SERVICES[@]}" -ne 9 ]]; then
-    echo "ERROR: Incomplete rollback manifest."
-    exit 1
-fi
-
-COMPOSE=(
-    docker compose
-    -f docker-compose.yml
-    -f "$OVERRIDE"
-    --profile ai
-    --profile web
-)
-
-"${COMPOSE[@]}" config --quiet
-
-echo "===== Rollback Configuration Validated ====="
-
-if [[ "${ROLLBACK_EXECUTE:-false}" != "true" ]]; then
-    echo "Dry run completed. No containers changed."
-    exit 0
-fi
-
-echo "===== Rolling Back Application Services ====="
-
-"${COMPOSE[@]}" stop \
-    gateway worker ai-consumer ai-knowledge-worker \
-    ai-traceability-worker ai-service backend react-web flutter-web
-
 "${COMPOSE[@]}" up -d \
     --no-deps --no-build --pull never \
-    --force-recreate backend
-
-for ((i=1; i<=60; i++)); do
-    if curl -fsS --max-time 5 \
-        http://127.0.0.1:8081/health/ready >/dev/null 2>&1; then
-        break
-    fi
-
-    if (( i == 60 )); then
-        echo "ERROR: Rollback backend readiness failed."
-        exit 1
-    fi
-
-    sleep 3
-done
-
-"${COMPOSE[@]}" up -d \
-    --no-deps --no-build --pull never \
-    --force-recreate \
-    worker ai-service ai-consumer ai-knowledge-worker \
-    ai-traceability-worker react-web flutter-web
+    --force-recreate "${START_SERVICES[@]}"
 
 "${COMPOSE[@]}" up -d \
     --no-deps --no-build --pull never \
     --force-recreate gateway
 
 ./scripts/deployment/health-check.sh
-
 echo "===== APPLICATION ROLLBACK SUCCESSFUL ====="
