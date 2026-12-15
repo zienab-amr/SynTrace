@@ -163,7 +163,6 @@ class JiraWriteRepository {
       expectedRevision: ledger.revision,
     );
   }
-
   Future<JiraExecutionRecovery> recoverExecution({
     required JiraExecutionLedger ledger,
     required int stepIndex,
@@ -456,134 +455,10 @@ class JiraWriteRepository {
 
     if (suffix == '/execution' ||
         suffix == '/execution/stage' ||
-        RegExp(r'^/execution/steps/[0-9]+/execute
-
-    if (suffix == '/execution/prepare') {
-      if (result['state'] != 'prepared' ||
-          result['revision'] != body?['expectedRevision'] ||
-          result['executed'] != false ||
-          result['executionState'] != 'notStarted') {
-        throw const FormatException(
-          'Unexpected execution preparation response.',
-        );
-      }
-
-      return result;
-    }
-
-    if (suffix == '/metadata') {
-      if (result['persisted'] != false ||
-          result['revision'] != body?['expectedRevision'] ||
-          !const {
-            'needsInput',
-            'readyForConfirmation',
-          }.contains(result['state'])) {
-        throw const FormatException('Invalid metadata response.');
-      }
-    } else if (suffix == '/confirm' || result['status'] == 'confirmed') {
-      if (result['status'] != 'confirmed' ||
-          result['persisted'] != true ||
-          result['executed'] != false ||
-          result['executionState'] != 'notStarted') {
-        throw const FormatException('Unexpected confirmation response.');
-      }
-    } else if (result['persisted'] != true ||
-        !const {'preview', 'clarification'}.contains(result['status'])) {
-      throw const FormatException('Unexpected persistent preview response.');
-    }
-
-    return result;
-  }
-
-  Future<Map<String, dynamic>> _post(
-    String path,
-    JiraWriteRequest request,
-    Map<String, dynamic> body,
-    CancelToken token,
-  ) async {
-    final permissions = PermissionRuntime.instance.cubit;
-    final access = permissions.state;
-    final scope = CacheScope.fromCurrentUser();
-
-    if (scope == null ||
-        !JiraWritePolicy.canProposePlan(request.actions, access.allows)) {
-      throw const JiraWriteFailure('Jira write access is restricted.', 403);
-    }
-
-    final guard = CacheSessionGuard.capture(scope);
-
-    void verify() {
-      guard.ensureValid();
-
-      if (token.isCancelled ||
-          !identical(access, permissions.state) ||
-          !JiraWritePolicy.canProposePlan(
-            request.actions,
-            permissions.allows,
-          )) {
-        throw const JiraWriteFailure('Workspace access changed.', 403);
-      }
-    }
-
-    verify();
-
-    Response<dynamic> response;
-
-    try {
-      response = await ApiClient.instance.post(
-        path,
-        data: body,
-        cancelToken: token,
-        options: Options(
-          extra: {'allow_retry': false, 'auth_generation': guard.generation},
-          receiveTimeout: const Duration(seconds: 190),
-        ),
-      );
-    } on DioException catch (error) {
-      verify();
-
-      if (error.response == null) {
-        throw const JiraWriteFailure(
-          'Request could not be confirmed. Refresh before retrying.',
-          0,
-        );
-      }
-
-      response = error.response!;
-    }
-
-    verify();
-
-    final status = response.statusCode ?? 0;
-
-    if (status != 200) {
-      final problem = ApiProblemDetails.fromBody(
-        response.data,
-        status: status,
-        traceHeader: response.headers.value('X-SynTrace-Trace-Id'),
-      );
-
-      throw JiraWriteFailure(problem.message, status);
-    }
-
-    if (response.data is! Map) {
-      throw const FormatException('Invalid Jira response.');
-    }
-
-    final result = Map<String, dynamic>.from(response.data as Map);
-
-    if (result['projectId'] != request.projectId) {
-      throw const FormatException('Unexpected project scope.');
-    }
-
-    return result;
-  }
-}
-).hasMatch(suffix)) {
+        RegExp(r'^/execution/steps/[0-9]+/execute$').hasMatch(suffix)) {
       // Typed ledger parsing validates every step and aggregate outcome.
       return result;
     }
-
     if (suffix == '/execution/prepare') {
       if (result['state'] != 'prepared' ||
           result['revision'] != body?['expectedRevision'] ||
