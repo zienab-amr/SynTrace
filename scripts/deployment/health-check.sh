@@ -70,6 +70,7 @@ CONTAINERS=(
     syntrace-ai-service-1
     syntrace-ai-consumer-1
     syntrace-ai-knowledge-worker-1
+    syntrace-ai-traceability-worker-1
     syntrace-react-web-1
     syntrace-flutter-web-1
     syntrace-gateway-1

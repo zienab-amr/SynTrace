@@ -22,6 +22,7 @@ SERVICES=(
     ai-service
     ai-consumer
     ai-knowledge-worker
+    ai-traceability-worker
     react-web
     flutter-web
     gateway

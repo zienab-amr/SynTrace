@@ -40,7 +40,7 @@ while IFS=$'\t' read -r SERVICE IMAGE_ID TAG; do
 
 done < "$MANIFEST"
 
-if [[ "${#SERVICES[@]}" -ne 8 ]]; then
+if [[ "${#SERVICES[@]}" -ne 9 ]]; then
     echo "ERROR: Incomplete rollback manifest."
     exit 1
 fi
@@ -66,7 +66,7 @@ echo "===== Rolling Back Application Services ====="
 
 "${COMPOSE[@]}" stop \
     gateway worker ai-consumer ai-knowledge-worker \
-    ai-service backend react-web flutter-web
+    ai-traceability-worker ai-service backend react-web flutter-web
 
 "${COMPOSE[@]}" up -d \
     --no-deps --no-build --pull never \
@@ -90,7 +90,7 @@ done
     --no-deps --no-build --pull never \
     --force-recreate \
     worker ai-service ai-consumer ai-knowledge-worker \
-    react-web flutter-web
+    ai-traceability-worker react-web flutter-web
 
 "${COMPOSE[@]}" up -d \
     --no-deps --no-build --pull never \

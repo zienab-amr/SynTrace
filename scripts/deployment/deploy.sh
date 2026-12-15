@@ -91,7 +91,7 @@ PHASE="Pull Release Images"
 AVAILABLE_KB=$(df --output=avail -k . | tail -1)
 
 if (( AVAILABLE_KB < 5 * 1024 * 1024 )); then
-    echo "ERROR: Insufficient disk space."
+    echo "ERROR: Insufficient disk space before pulling release images."
     exit 1
 fi
 
@@ -113,6 +113,7 @@ PHASE="Stop Application Services"
     worker \
     ai-consumer \
     ai-knowledge-worker \
+    ai-traceability-worker \
     ai-service \
     backend \
     react-web \
@@ -180,7 +181,7 @@ PHASE="Start Workers and AI"
 "${COMPOSE[@]}" up -d \
     --no-deps --no-build --pull never \
     --force-recreate \
-    worker ai-service ai-consumer ai-knowledge-worker
+    worker ai-service ai-consumer ai-knowledge-worker ai-traceability-worker
 
 PHASE="Start Frontend Services"
 
