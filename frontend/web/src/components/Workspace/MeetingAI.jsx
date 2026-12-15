@@ -8,6 +8,7 @@ import {
   retryAIMeeting, reviewAIMeeting, rewriteAIMeetingDocument, saveAIMeetingDocument,
   startLiveMeeting, wrapUpLiveMeeting,
 } from '../../services/meetingAIService.js';
+import PageLink from './MeetingPdfPageLink.jsx';
 import './meeting-ai.css';
 
 const field = (obj, ...keys) => keys.map((key) => obj?.[key]).find((value) => value !== undefined && value !== null);
@@ -85,6 +86,7 @@ export default function MeetingAI({ projects = [], onBack }) {
   const [meetingDate, setMeetingDate] = useState(localDateTime());
   const [text, setText] = useState('');
   const [pdf, setPdf] = useState(null);
+  const [pdfKind, setPdfKind] = useState('client_document');
   const [glossary, setGlossary] = useState('');
   const [linkedSourceId, setLinkedSourceId] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -232,6 +234,7 @@ export default function MeetingAI({ projects = [], onBack }) {
         projectKey, sourceType, title: title.trim() || null,
         meetingDate: meetingDate ? meetingDate.slice(0, 10) : null,
         text: sourceType === 'pdf' ? null : text,
+        pdfKind: sourceType === 'pdf' ? pdfKind : null,
         pdfBase64: sourceType === 'pdf' ? await fileToBase64(pdf) : null,
         glossary: terms, linkedSourceId: linkedSourceId || null,
       };
@@ -337,9 +340,9 @@ export default function MeetingAI({ projects = [], onBack }) {
     finally { setBusy(''); }
   };
 
-  const handlePdf = async () => {
+  const handlePdf = async (original = false) => {
     setBusy('pdf'); setError('');
-    try { await downloadAIMeetingPdf(meeting.sourceId); }
+    try { await downloadAIMeetingPdf(meeting.sourceId, original === true); }
     catch (err) { setError(messageOf(err, 'PDF export is unavailable.')); }
     finally { setBusy(''); }
   };
@@ -524,6 +527,9 @@ export default function MeetingAI({ projects = [], onBack }) {
                   </label>
                   <label>Meeting date<input type="datetime-local" value={meetingDate} onChange={(event) => setMeetingDate(event.target.value)}/></label>
                   <label className="mai-full">Meeting title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={300} placeholder="e.g. Checkout flow requirements review"/></label>
+                  {sourceType === 'pdf' && <label>PDF content<select value={pdfKind} onChange={e => setPdfKind(e.target.value)}>
+                    <option value="client_document">Client document</option><option value="transcript">Meeting transcript</option>
+                  </select></label>}
                   {sourceType === 'pdf' ? <label className="mai-full mai-file-drop"><input type="file" accept="application/pdf,.pdf" onChange={(event) => setPdf(event.target.files?.[0] || null)}/><span className="mai-file-icon">↥</span><strong>{pdf?.name || 'Choose a PDF file'}</strong><small>Text-based PDF · up to 10 MB source size</small></label> : <label className="mai-full">Transcript or meeting notes<textarea rows={11} value={text} onChange={(event) => setText(event.target.value)} maxLength={400000} placeholder="Paste the transcript or notes here. Arabic and English can be mixed…"/></label>}
                   <label className="mai-full">Project glossary <small className="mai-inline-hint">Optional · up to 200 terms, comma or line separated</small><input value={glossary} onChange={(event) => setGlossary(event.target.value)} placeholder="Product names, acronyms, client terminology…"/></label>
                 </div>
@@ -534,6 +540,10 @@ export default function MeetingAI({ projects = [], onBack }) {
               </form>
             </> : <>
               <div className="mai-card-heading"><div><span className="mai-step">02 / ANALYSIS</span><h2>{meeting.title || 'Meeting analysis'}</h2><p>{currentProject?.name || meeting.projectKey} · {meeting.meetingDate ? new Date(meeting.meetingDate).toLocaleString() : 'Date not supplied'}</p><small className="mai-source-id">Source ID: {meeting.sourceId}{meeting.linkedSourceId ? ` · Correction of ${meeting.linkedSourceId}` : ''}</small></div><StatePill value={meeting.status}/></div>
+              {meeting.hasOriginalPdf === true && <div className="mai-original-actions">
+                <PageLink meeting={meeting} initial={1}>View original PDF</PageLink>
+                <button type="button" className="mai-secondary" onClick={() => handlePdf(true)} disabled={busy === 'pdf'}>Save original</button>
+              </div>}
               {nextMeetingPrompts.length > 0 && <section className="mai-wrap-up"><strong>Carry forward to the next meeting</strong><div className="mai-live-suggestions">{nextMeetingPrompts.map((prompt) => <article key={prompt.id}><StatePill value={prompt.kind}/><p>{prompt.text}</p></article>)}</div></section>}
           {meeting.status === 'processing' && <div className="mai-processing"><span className="mai-spinner"/><div><strong>Analyzing the conversation</strong><p>Extracting requirements, decisions, risks and evidence. This view refreshes automatically.</p></div></div>}
               {meeting.status === 'failed' && <div className="mai-inline-warning">{meeting.error || meeting.analysisError || 'Analysis failed.'}{canCreate ? ' Use Retry to process the stored source again.' : ' Check the service and ask an administrator for retry permission.'}<button type="button" className="mai-secondary" onClick={() => handleRetry(meeting.sourceId)} disabled={!canCreate || busy === `retry:${meeting.sourceId}`}>{busy === `retry:${meeting.sourceId}` ? 'Retrying…' : 'Retry same meeting'}</button></div>}
@@ -557,6 +567,8 @@ export default function MeetingAI({ projects = [], onBack }) {
                   <div className="mai-item-top"><span className={`mai-kind mai-kind--${item.type}`}>{pretty(item.type)}</span><span className="mai-item-state">{pretty(item.status)}{isProposal ? ' · Proposal to review' : ''}</span></div>
                   <h4>{item.text}</h4>
                   {item.userStory && <p className="mai-user-story">{item.userStory}</p>}
+                  {meeting.hasOriginalPdf === true && item.evidencePages?.map(n =>
+                    <PageLink key={n} meeting={meeting} initial={n}>View page {n}</PageLink>)}
                   {item.evidence && <blockquote>{item.evidence}{item.evidenceLines?.length > 0 && <small> · Lines {item.evidenceLines.join(', ')}</small>}</blockquote>}
                   <div className="mai-item-meta">
                     {item.speaker && <span>Speaker · {item.speaker}</span>}{item.owner && <span>Owner · {item.owner}</span>}{item.due && <span>Due · {item.due}</span>}

@@ -267,13 +267,19 @@ export async function deleteLiveMeeting(sessionId) {
 }
 
 
-export async function downloadAIMeetingPdf(sourceId) {
+export async function getOriginalPage(sourceId, page, signal) {
+  const blob = await downloadBlob(`${idPath(sourceId)}/original/pages/${page}`, { accept: 'image/png', signal });
+  if (blob.type.split(';')[0] !== 'image/png') throw new Error('Invalid preview');
+  return blob;
+}
+
+export async function downloadAIMeetingPdf(sourceId, original = false) {
   // Authenticated, session-scoped download (refreshes the token once, drops the file if the session changed).
-  const blob = await downloadBlob(`${idPath(sourceId)}/requirements.pdf`, { accept: 'application/pdf' });
+  const blob = await downloadBlob(`${idPath(sourceId)}/${original ? 'original' : 'requirements'}.pdf`, { accept: 'application/pdf' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = `syntrace-meeting-${String(sourceId).replace(/[^a-zA-Z0-9_-]/g, '')}.pdf`;
+  anchor.download = `syntrace-${original ? 'original' : 'meeting'}-${String(sourceId).replace(/[^a-zA-Z0-9_-]/g, '')}.pdf`;
   anchor.style.display = 'none';
   document.body.appendChild(anchor);
   anchor.click();

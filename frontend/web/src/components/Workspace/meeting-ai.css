@@ -41,3 +41,9 @@
 .mai-run-info summary{cursor:pointer;color:var(--mai-muted);font-weight:700}
 .mai-run-info>div{margin-top:10px}.mai-run-info strong{display:block;margin-bottom:4px;color:var(--mai-text)}
 .mai-run-info ul{margin:4px 0;padding-left:16px;color:var(--mai-muted);line-height:1.5}.mai-run-info small{display:block;margin-top:6px;color:var(--mai-muted)}
+
+.mai-original-actions { display:flex; align-items:center; flex-wrap:wrap; gap: .75rem; padding-block:.5rem; }
+.mai-original { border:0; border-radius:16px; width:min(94vw, 960px); max-height:90dvh; padding:0 1rem 1rem; color:CanvasText; background:Canvas; }
+.mai-original::backdrop { background:rgb(12 28 51 / 60%); }
+.mai-original .mai-original-actions { position:sticky; top:0; background:Canvas; justify-content:center; }
+.mai-original img { display:block; width:100%; }
