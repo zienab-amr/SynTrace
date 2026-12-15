@@ -279,7 +279,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
                 s.StepIndex, s.ActionIndex, s.Operation, issueKey = s.TargetIssueKey,
                 s.ParentStepIndex
             }),
-            executionEnabled = jira.DurableMutationDispatchReady(plan.Authority.ProjectKey),
+            executionEnabled = jira.DurableMutationDispatchReady(plan.Authority.CloudId, plan.Authority.ProjectKey),
             executed = false, executionState = "notStarted"
         };
     }
@@ -528,7 +528,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         var plan = claim.Plan;
         var scope = plan.Authority;
         // Recheck the project-scoped Staging gate before claiming the sending fence.
-        if (!jira.DurableMutationDispatchReady(scope.ProjectKey))
+        if (!jira.DurableMutationDispatchReady(scope.CloudId, scope.ProjectKey))
             return new("blockedPendingLedger");
         var fresh = await BuildExecutionStepPlanAsync(scope.CompanyId, scope.EmployeeId,
             plan.PreviewId, plan.ConfirmedRevision, claim.StepIndex, ct);
@@ -832,7 +832,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             if (owner.Status != "confirmed" || owner.Revision != input.ExpectedRevision)
                 throw new RequestFailureException(409, "A matching confirmed Jira preview is required.");
             var scope = Scope(owner);
-            executionEnabled = jira.DurableMutationDispatchReady(scope.ProjectKey);
+            executionEnabled = jira.DurableMutationDispatchReady(scope.CloudId, scope.ProjectKey);
             await RecheckHistoricalLocalAsync(scope, ct);
             var rows = await ExecutionRowsAsync(owner, ct);
             if (stepIndex < 0 || stepIndex >= rows.Length || rows[stepIndex].StepIndex != stepIndex)
@@ -917,7 +917,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             if (owner.Status != "confirmed" || owner.Revision != input.ExpectedRevision)
                 throw new RequestFailureException(409, "A matching confirmed Jira preview is required.");
             var ownerScope = Scope(owner);
-            if (!jira.DurableMutationDispatchReady(ownerScope.ProjectKey))
+            if (!jira.DurableMutationDispatchReady(ownerScope.CloudId, ownerScope.ProjectKey))
                 throw new RequestFailureException(503,
                     "Jira Write dispatch is disabled for this environment or project.");
             await RecheckHistoricalLocalAsync(ownerScope, ct);
