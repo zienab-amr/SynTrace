@@ -74,7 +74,8 @@ def _cosine(a, b, bnorm=None):
 
 
 def similar_tickets(vectors, query, k=CANDIDATE_TICKETS, min_score=CANDIDATE_MIN_SCORE):
-    scored = sorted(((_cosine(query, v, n), row) for row, v, n in vectors), key=lambda p: p[0], reverse=True)
+    scored = sorted(((_cosine(query, v, n), row) for row, v, n in vectors
+                     if len(v) == len(query)), key=lambda p: p[0], reverse=True)
     return [(row["rkey"], round(score, 3)) for score, row in scored[:k] if score >= min_score]
 
 

@@ -524,7 +524,8 @@ def suggest_links(items, ctx, embed=None):
     for item, query in zip(todo, queries):
         qnorm = math.sqrt(sum(x * x for x in query)) or 1.0
         scored = sorted(((sum(a * b for a, b in zip(query, vector)) / (qnorm * norm), row)
-                         for row, vector, norm in vectors), key=lambda pair: pair[0], reverse=True)
+                         for row, vector, norm in vectors if len(vector) == len(query)),
+                        key=lambda pair: pair[0], reverse=True)
         item["suggested"] = [{"uid": row["uid"], "key": row["rkey"], "url": row["url"], "score": round(score, 3)}
                              for score, row in scored[:MAX_SUGGESTIONS] if score >= LINK_MIN_SCORE]
 
