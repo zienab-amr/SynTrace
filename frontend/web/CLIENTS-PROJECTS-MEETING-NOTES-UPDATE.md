@@ -1,3 +1,5 @@
+> **Historical implementation note:** This document records an earlier change set and is retained for context. It is not proof of the current deployed state or a substitute for the source-backed status in `IMPLEMENTATION-STATUS.md`, `INTEGRATION-STATUS.md`, and `FRONTEND-BACKEND-INTEGRATION.md`.
+
 # SynTrace React workspace update — 30 November 2026
 
 This update changes only `frontend/web`. It does not modify the .NET backend, Flutter/mobile app, Docker configuration, or project feature contracts.

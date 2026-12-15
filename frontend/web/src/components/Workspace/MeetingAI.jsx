@@ -5,7 +5,7 @@ import {
   downloadAIMeetingPdf, editProjectRequirement, endLiveMeeting, getAIMeeting,
   getAIMeetingDocument, getMeetingPermissions, getProjectOpenQuestions,
   getProjectRequirementHistory, listAIMeetings, 
-  retryAIMeeting, reviewAIMeeting, rewriteAIMeetingDocument, saveAIMeetingDocument,
+  retryAIMeeting, reviewAIMeeting, reviewMeetingDraft, rewriteAIMeetingDocument, saveAIMeetingDocument,
   startLiveMeeting, wrapUpLiveMeeting,
 } from '../../services/meetingAIService.js';
 import './meeting-ai.css';
@@ -70,6 +70,47 @@ function TextList({ values, empty = 'None recorded.' }) {
   return <ul>{values.map((value, index) => <li key={index}>{typeof value === 'string' ? value : (value?.criterion || value?.text || value?.title || JSON.stringify(value))}{value?.quote && <small> · Evidence: {value.quote}</small>}{value?.lines?.length > 0 && <small> · Lines {value.lines.join(', ')}</small>}</li>)}</ul>;
 }
 
+function DraftEditor({ draft, busy, canEdit, canApprove, onClose, onSave, onApprove }) {
+  const [title, setTitle] = useState(draft.title || '');
+  const [description, setDescription] = useState(draft.description || '');
+  const [acceptance, setAcceptance] = useState((draft.acceptance || []).map((item) => typeof item === 'string' ? item : item?.text || item?.criterion || '').join('\n'));
+  const [subtasks, setSubtasks] = useState((draft.subtasks || []).map((item) => typeof item === 'string'
+    ? { title: item, tag: '', assignee: '' }
+    : { title: item?.title || '', tag: item?.tag || '', assignee: item?.assignee || '' }));
+  const fields = () => ({
+    title: title.trim(),
+    description,
+    acceptance: acceptance.split('\n').map((item) => item.trim()).filter(Boolean),
+    subtasks: subtasks.filter((item) => item.title.trim()).map((item) => ({
+      title: item.title.trim(), tag: item.tag.trim() || null, assignee: item.assignee.trim() || null,
+    })),
+  });
+  const acceptanceItems = acceptance.split('\n').map((item) => item.trim()).filter(Boolean);
+  const valid = Boolean(title.trim()) && description.length <= 4000 && acceptanceItems.length <= 50 && acceptanceItems.every((item) => item.length <= 255) && subtasks.length <= 50 && subtasks.every((item) => item.title.length <= 255 && item.tag.length <= 255 && item.assignee.length <= 255);
+  return (
+    <div className="mai-draft-editor-overlay" role="presentation">
+      <form className="mai-draft-editor" role="dialog" aria-modal="true" aria-labelledby="mai-draft-editor-title" onSubmit={(event) => { event.preventDefault(); if (valid && canEdit) onSave(fields()); }}>
+        <header><div><span className="mai-step">REVISIONED DRAFT REVIEW</span><h2 id="mai-draft-editor-title">Edit Jira draft</h2><p>Every save or approval is checked against the current server revision.</p></div><button type="button" className="mai-secondary" onClick={onClose} aria-label="Close editor">×</button></header>
+        <label>Title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={255} required/></label>
+        <label>Description<textarea rows={5} maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)}/></label>
+        <label>Acceptance criteria <small>One criterion per line</small><textarea rows={4} maxLength={12750} value={acceptance} onChange={(event) => setAcceptance(event.target.value)}/></label>
+        <section className="mai-draft-editor-subtasks"><div><strong>Subtasks</strong><small>Empty tag/assignee keeps the existing value; blank subtask titles remove that subtask.</small><button type="button" className="mai-secondary" onClick={() => setSubtasks((current) => current.length < 50 ? [...current, { title: '', tag: '', assignee: '' }] : current)} disabled={subtasks.length >= 50}>Add subtask</button></div>
+          {subtasks.map((item, index) => <div className="mai-draft-editor-subtask" key={index}>
+            <label>Title<input maxLength={255} value={item.title} onChange={(event) => setSubtasks((current) => current.map((row, i) => i === index ? { ...row, title: event.target.value } : row))}/></label>
+            <label>Tag<input maxLength={255} value={item.tag} onChange={(event) => setSubtasks((current) => current.map((row, i) => i === index ? { ...row, tag: event.target.value } : row))}/></label>
+            <label>Suggested assignee<input maxLength={255} value={item.assignee} onChange={(event) => setSubtasks((current) => current.map((row, i) => i === index ? { ...row, assignee: event.target.value } : row))}/></label>
+            <button type="button" className="mai-danger" onClick={() => setSubtasks((current) => current.filter((_, i) => i !== index))}>Remove</button>
+          </div>)}
+        </section>
+        <footer>
+          {canEdit && <button type="submit" className="mai-secondary" disabled={busy || !valid}>Save draft</button>}
+          {canApprove && <button type="button" className="mai-primary" disabled={busy || !valid} onClick={() => onApprove(fields())}>Save & approve draft</button>}
+        </footer>
+      </form>
+    </div>
+  );
+}
+
 export default function MeetingAI({ projects = [], onBack }) {
   const projectOptions = useMemo(() => projects.map((project) => ({
     key: projectKeyOf(project), name: projectNameOf(project),
@@ -99,8 +140,7 @@ export default function MeetingAI({ projects = [], onBack }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [decisions, setDecisions] = useState({});
-  const [draftApprovals, setDraftApprovals] = useState({});
-  const [draftRemovals, setDraftRemovals] = useState({});
+  const [editingDraft, setEditingDraft] = useState(null);
   const [jiraLinks, setJiraLinks] = useState({});
 
   const [meetingRows, setMeetingRows] = useState([]);
@@ -145,6 +185,8 @@ export default function MeetingAI({ projects = [], onBack }) {
   const canApprove = has('Meetings.Approve') && canReadPending;
   const canEdit = has('Meetings.Edit') && canReadPending;
   const canEditRequirement = has('Meetings.Edit') && canReadApproved;
+  const canEditDraft = has('Meetings.Edit') && canReadApproved;
+  const canApproveDraft = has('Meetings.Approve') && canReadApproved;
   const canRewrite = canEdit && has('Meetings.UseAgent');
   const canExport = canReadApproved && has('Meetings.ExportPdf');
   const canDelete = has('Meetings.Delete');
@@ -208,7 +250,7 @@ export default function MeetingAI({ projects = [], onBack }) {
   }, [view, refreshProjectMemory]);
 
   const resetMeeting = () => {
-    setMeeting(null); setDocumentText(''); setDocumentDirty(false); setRewritePrompt(''); setRewritePart(''); setRewriteWarnings([]); setDecisions({}); setDraftApprovals({}); setDraftRemovals({});
+    setMeeting(null); setDocumentText(''); setDocumentDirty(false); setRewritePrompt(''); setRewritePart(''); setRewriteWarnings([]); setDecisions({}); setEditingDraft(null);
     setJiraLinks({}); setLinkedSourceId(''); setText(''); setPdf(null); setTitle(''); setGlossary('');
     setSourceType('online'); setMeetingDate(localDateTime());
     setNextMeetingPrompts([]); setWrapSuggestions([]);
@@ -236,7 +278,7 @@ export default function MeetingAI({ projects = [], onBack }) {
         glossary: terms, linkedSourceId: linkedSourceId || null,
       };
       const created = await createAIMeeting(payload);
-      setMeeting(created); setDecisions({}); setDraftApprovals({}); setDraftRemovals({}); setJiraLinks({});
+      setMeeting(created); setDecisions({}); setEditingDraft(null); setJiraLinks({});
       setDocumentText(''); setDocumentDirty(false); setRewriteWarnings([]); setView('analyze');
       setNotice(linkedSourceId ? 'Correction submitted and linked to the approved meeting.' : 'Meeting submitted. SynTrace is analyzing it now.');
       if (created?.sourceId) await refreshMeeting(created.sourceId);
@@ -252,49 +294,68 @@ export default function MeetingAI({ projects = [], onBack }) {
 
   const handleReview = async () => {
     if (!meeting?.sourceId) return;
-    const approveItems = Object.entries(decisions).filter(([, value]) => value === 'approve').map(([id]) => id);
+    const approve = Object.entries(decisions).filter(([, value]) => value === 'approve').map(([id]) => id);
     const remove = Object.entries(decisions).filter(([, value]) => value === 'delete').map(([id]) => id);
-    const approveDrafts = Object.entries(draftApprovals).filter(([, value]) => value).map(([id]) => id);
-    const removeDrafts = Object.entries(draftRemovals).filter(([, value]) => value).map(([id]) => id);
-    const approve = [...new Set([...approveItems, ...approveDrafts])];
-    const removeAll = [...new Set([...remove, ...removeDrafts])];
     const hasConfirmedLinks = Object.values(jiraLinks).some((values) => Array.isArray(values) && values.some(Boolean));
-    const remainingItems = items.filter((item) => item.status !== 'approved' && !remove.includes(item.id) && !approveItems.includes(item.id));
+    const remainingItems = items.filter((item) => item.status !== 'approved' && !remove.includes(item.id) && !approve.includes(item.id));
     const finalizingSource = remainingItems.length === 0;
-    const unresolvedDrafts = items.flatMap((item) => (item.drafts || []).map((draft) => ({ item, draft })))
-      .filter(({ item, draft }) => !remove.includes(item.id) && !approve.includes(draft.id) && !removeDrafts.includes(draft.id) && draft.status !== 'approved' && !draft.jiraKey);
-    if (finalizingSource && unresolvedDrafts.length) {
-      return setError('Before approving the whole meeting, approve or decline every Jira draft. Draft approval is a separate decision.');
-    }
     const finalProposalWithoutDraft = finalizingSource && items.some((item) => {
       const isProposal = item.needsReview || String(item.text || '').startsWith('Proposed:');
       const draftEligible = item.type === 'requirement' && (!item.relation || ['new', 'change'].includes(item.relation)) && item.clarity !== 'unclear';
       return isProposal && draftEligible && decisions[item.id] === 'approve' && !(item.drafts || []).length;
     });
     if (finalProposalWithoutDraft) {
-      return setError('The current AI backend generates a Jira draft after accepting a proposal. It cannot review that new draft once the meeting is fully approved. Keep another item pending during proposal approval, or delete this proposal for now.');
+      return setError('An accepted proposal needs its Jira draft generated before the meeting is approved. Approve the meeting first, then review the draft in its own revisioned workflow.');
     }
-    if (!approve.length && !removeAll.length && !hasConfirmedLinks && items.length > 0) return setError('Choose an item decision, confirm a Jira link, or explicitly approve or decline a Jira draft.');
+    if (!approve.length && !remove.length && !hasConfirmedLinks && items.length > 0) {
+      return setError('Choose an evidence item decision or confirm a Jira link before saving the meeting review.');
+    }
     if (!items.length && !window.confirm('The AI returned no review items. Approve this empty analysis and finish the meeting review?')) return;
     setBusy('review'); setError('');
     try {
       const links = Object.fromEntries(Object.entries(jiraLinks)
         .map(([id, values]) => [id, (Array.isArray(values) ? values : []).filter(Boolean)])
         .filter(([, values]) => values.length));
-      const result = await reviewAIMeeting(meeting.sourceId, { approve, remove: removeAll, links });
-      setDecisions({}); setDraftApprovals({}); setDraftRemovals({}); setJiraLinks({});
+      const result = await reviewAIMeeting(meeting.sourceId, { approve, remove, links });
+      setDecisions({}); setJiraLinks({});
       setMeeting(result);
-      setNotice(result?.status === 'approved' ? 'Meeting approved and its accepted evidence was sent to project memory.' : 'Review decisions were saved. Items not decided remain pending.');
+      setNotice(result?.status === 'approved' ? 'Meeting approved and its accepted evidence was sent to project memory.' : 'Evidence review decisions were saved. Jira draft approval remains a separate revisioned action.');
       if (result?.sourceId) await refreshMeeting(result.sourceId);
     } catch (err) { setError(messageOf(err, 'Meeting review could not be saved.')); }
     finally { setBusy(''); }
+  };
+
+  const handleDraftReview = async (draft, action, fields = null) => {
+    if (!meeting?.sourceId || !draft?.id) return;
+    const expectedRevision = Number(draft.revision ?? draft.Revision);
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 0) {
+      return setError('This draft has no valid server revision. Refresh the meeting before reviewing it.');
+    }
+    setBusy(`draft:${draft.id}`); setError('');
+    try {
+      await reviewMeetingDraft(meeting.sourceId, draft.id, {
+        expectedRevision,
+        action,
+        ...(fields || {}),
+      });
+      setEditingDraft(null);
+      await refreshMeeting(meeting.sourceId);
+      setNotice(action === 'approve' ? 'Jira draft approved at its current revision.' : 'Jira draft saved with a new server revision.');
+    } catch (err) {
+      if (err?.status === 409) {
+        await refreshMeeting(meeting.sourceId);
+        setError('The draft changed on the server (409). The latest meeting was reloaded; review the new revision before trying again.');
+      } else {
+        setError(messageOf(err, 'The Jira draft review could not be saved.'));
+      }
+    } finally { setBusy(''); }
   };
 
   const handleRetry = async (sourceId) => {
     setBusy(`retry:${sourceId}`); setError('');
     try {
       const result = await retryAIMeeting(sourceId);
-      setMeeting(result); setDecisions({}); setDraftApprovals({}); setDraftRemovals({}); setView('analyze'); setNotice('Retry started using the meeting source already stored by the AI service.');
+      setMeeting(result); setDecisions({}); setEditingDraft(null); setView('analyze'); setNotice('Retry started using the meeting source already stored by the AI service.');
       await refreshMeeting(sourceId);
       setView('analyze');
     } catch (err) { setError(messageOf(err, 'This meeting could not be retried. Only failed meetings can be retried.')); }
@@ -346,7 +407,7 @@ export default function MeetingAI({ projects = [], onBack }) {
 
   const openMeeting = async (sourceId) => {
     setBusy(`open:${sourceId}`); setError('');
-    try { await refreshMeeting(sourceId); setDecisions({}); setDraftApprovals({}); setDraftRemovals({}); setJiraLinks({}); setRewritePrompt(''); setRewritePart(''); setRewriteWarnings([]); setView('analyze'); }
+    try { await refreshMeeting(sourceId); setDecisions({}); setEditingDraft(null); setJiraLinks({}); setRewritePrompt(''); setRewritePart(''); setRewriteWarnings([]); setView('analyze'); }
     catch (err) { setError(messageOf(err, 'Meeting details could not be loaded.')); }
     finally { setBusy(''); }
   };
@@ -580,7 +641,11 @@ export default function MeetingAI({ projects = [], onBack }) {
                     {draft.subtasks?.length > 0 && <div><small>Suggested subtasks</small><TextList values={draft.subtasks.map((subtask) => typeof subtask === 'string' ? subtask : [subtask.title, subtask.tag, subtask.assignee || subtask.suggestedAssignee, subtask.storyPoints != null ? `${subtask.storyPoints} points` : '', subtask.estimateHours != null ? `${subtask.estimateHours} hours` : ''].filter(Boolean).join(' · '))}/></div>}
                     {draft.estimateBasedOn?.length > 0 && <div><small>Estimate based on similar Jira tickets</small><TextList values={draft.estimateBasedOn}/></div>}
                     <div className="mai-draft-meta">{draft.storyPoints != null && <small>{draft.storyPoints} story points</small>}{draft.estimateHours != null && <small>{draft.estimateHours} hours</small>}{draft.jiraLabel && <small>Link label: {draft.jiraLabel}</small>}{draft.stale && <small>Draft needs refresh after document edits</small>}</div>
-                    {meeting.status === 'pending_review' && canApprove && draft.status !== 'approved' && <div className="mai-draft-review-controls"><label className="mai-draft-approve"><input type="checkbox" checked={Boolean(draftApprovals[draft.id])} disabled={Boolean(draftRemovals[draft.id])} onChange={(event) => setDraftApprovals((current) => ({ ...current, [draft.id]: event.target.checked }))}/> Approve this Jira draft separately</label><label className="mai-draft-decline"><input type="checkbox" checked={Boolean(draftRemovals[draft.id])} disabled={Boolean(draftApprovals[draft.id])} onChange={(event) => setDraftRemovals((current) => ({ ...current, [draft.id]: event.target.checked }))}/> Decline this draft (keep the requirement)</label></div>}
+                    {meeting.status === 'approved' && draft.status === 'pending' && <div className="mai-draft-review-controls">
+                      {canEditDraft && <button type="button" className="mai-secondary" onClick={() => setEditingDraft(draft)}>Edit draft</button>}
+                      {canApproveDraft && <button type="button" className="mai-primary" onClick={() => handleDraftReview(draft, 'approve')} disabled={busy === `draft:${draft.id}`}>{busy === `draft:${draft.id}` ? 'Approving…' : 'Approve draft'}</button>}
+                    </div>}
+                    {meeting.status === 'approved' && draft.status === 'pending' && <small className="mai-draft-wait">Draft approval is independent from evidence approval and Jira publication. Revision: {draft.revision}</small>}
                     {draft.jiraKey && <p className="mai-published">Published as {draft.jiraKey}</p>}
                     {!draft.jiraKey && meeting.status === 'approved' && draft.status === 'approved' && !draft.stale && !item.needsReview && canPublish && <button type="button" className="mai-secondary mai-publish" onClick={() => handlePublishDraft(draft)} disabled={busy === `publish:${draft.id}`}>Open Jira publication</button>}
                     {!draft.jiraKey && draft.stale && <small className="mai-draft-wait">This draft is stale after a document edit and cannot be published safely. Regenerate or review it in the backend before publishing.</small>}
@@ -604,7 +669,7 @@ export default function MeetingAI({ projects = [], onBack }) {
               </section>}
               <footer className="mai-analysis-footer">
                 <button type="button" className="mai-secondary" onClick={resetMeeting}>Start another meeting</button>
-                {meeting.status === 'pending_review' && canApprove && <button type="button" className="mai-primary" onClick={handleReview} disabled={busy === 'review'}>{busy === 'review' ? 'Saving review…' : items.length ? 'Submit selected review decisions' : 'Approve empty analysis'} <b>→</b></button>}
+                {meeting.status === 'pending_review' && canApprove && <button type="button" className="mai-primary" onClick={handleReview} disabled={busy === 'review'}>{busy === 'review' ? 'Saving review…' : items.length ? 'Save evidence review decisions' : 'Approve empty analysis'} <b>→</b></button>}
                 {meeting.status === 'approved' && canExport && <button type="button" className="mai-primary" onClick={handlePdf} disabled={busy === 'pdf'}>{busy === 'pdf' ? 'Preparing PDF…' : 'Export approved requirements PDF'} <b>↓</b></button>}
               </footer>
             </>}
@@ -677,6 +742,15 @@ export default function MeetingAI({ projects = [], onBack }) {
         </>}
         {!liveSession && nextMeetingPrompts.length > 0 && <section className="mai-wrap-up"><strong>Carry forward to the next meeting</strong><div className="mai-live-suggestions">{nextMeetingPrompts.map((prompt) => <article key={prompt.id}><StatePill value={prompt.kind}/><p>{prompt.text}</p>{prompt.quote && <blockquote>{prompt.quote}</blockquote>}</article>)}</div></section>}
       </section>}
+      {editingDraft && <DraftEditor
+        draft={editingDraft}
+        busy={busy === `draft:${editingDraft.id}`}
+        canEdit={canEditDraft}
+        canApprove={canApproveDraft}
+        onClose={() => setEditingDraft(null)}
+        onSave={(fields) => handleDraftReview(editingDraft, 'save', fields)}
+        onApprove={(fields) => handleDraftReview(editingDraft, 'approve', fields)}
+      />}
     </main>
   );
 }

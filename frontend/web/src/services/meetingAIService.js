@@ -22,7 +22,8 @@ export function unwrapMeetingResponse(value) {
 function normalizeDraft(raw = {}) {
   return {
     ...raw,
-    id: first(raw, 'id', 'Id', 'uid', 'UID'),
+    id: first(raw, 'draftId', 'DraftId', 'id', 'Id', 'uid', 'UID'),
+    revision: first(raw, 'revision', 'Revision') ?? null,
     title: first(raw, 'title', 'Title') || 'Jira draft',
     description: first(raw, 'description', 'Description') || '',
     acceptance: first(raw, 'acceptance', 'Acceptance') || [],
@@ -208,6 +209,12 @@ export async function rewriteAIMeetingDocument(sourceId, instruction, part = nul
 }
 
 /** Approve/delete item and draft IDs; the backend owns the final approval transaction. */
+export async function reviewMeetingDraft(sourceId, draftId, body) {
+  return normalizeMeeting(await jsonRequest(`${idPath(sourceId)}/drafts/${encodeURIComponent(draftId)}/review`, {
+    method: 'POST', body, timeoutMs: 60000, retryOn401: false,
+  }));
+}
+
 export async function reviewAIMeeting(sourceId, { approve = [], remove = [], links = {} } = {}) {
   return normalizeMeeting(await jsonRequest(`${idPath(sourceId)}/review`, {
     method: 'POST', body: { approve, delete: remove, links }, timeoutMs: 60000,

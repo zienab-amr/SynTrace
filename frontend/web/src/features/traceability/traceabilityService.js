@@ -1,14 +1,25 @@
 import { request } from '../../services/apiClient.js';
 import { bool, listOf, num, pick, safeHttpsUrl, str, unwrap } from '../../lib/unwrap.js';
-import { isJiraKey } from '../shared/executionModel.js';
 
-// Requirements Traceability Engine. Base: /api/traceability/requirements
-// Every metric and status is BACKEND-DRIVEN: this file only shapes it. Nothing is computed or inferred client-side
-// (in particular "Jira Done" is carried as its own field and is never mapped to "Delivered").
 export const TRACE_BASE = '/api/traceability/requirements';
 const rid = (requirementId) => `${TRACE_BASE}/${encodeURIComponent(requirementId)}`;
+const query = (values) => {
+  const params = new URLSearchParams();
+  Object.entries(values).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+  });
+  return params.toString();
+};
+const withProject = (projectId, values = {}) => `?${query({ projectId, ...values })}`;
+export function createRequestId() {
+  if (!globalThis.crypto?.getRandomValues) throw new Error('Secure random generation is unavailable in this browser.');
+  if (typeof globalThis.crypto.randomUUID === 'function') return globalThis.crypto.randomUUID();
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40; bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
-// Paths below the requirement. GitHub candidates live in RequirementGitHubCandidatesController (path ASSUMED, see checklist).
 export const TRACE_PATHS = Object.freeze({
   matrix: `${TRACE_BASE}/matrix`,
   history: (id) => `${rid(id)}/history`,
@@ -17,6 +28,7 @@ export const TRACE_PATHS = Object.freeze({
   githubLinks: (id) => `${rid(id)}/github-links`,
   githubCandidates: (id) => `${rid(id)}/github-candidates`,
   testCases: (id) => `${rid(id)}/test-cases`,
+  testExecutions: (id, testCaseId) => `${rid(id)}/test-cases/${encodeURIComponent(testCaseId)}/executions`,
   defects: (id) => `${rid(id)}/defects`,
   coverage: (id) => `${rid(id)}/coverage`,
   impact: (id) => `${rid(id)}/impact`,
@@ -25,96 +37,391 @@ export const TRACE_PATHS = Object.freeze({
   graph: (id) => `${rid(id)}/graph`,
 });
 
-export const page = (payload) => {
-  const data = unwrap(payload) || {};
-  const items = listOf(payload, 'requirements', 'matrix', 'rows');
-  return { items, total: num(pick(data, 'total', 'Total', 'totalCount', 'TotalCount'), items.length), nextCursor: str(pick(data, 'nextCursor', 'NextCursor')) || null, page: num(pick(data, 'page', 'Page'), 1), pageSize: num(pick(data, 'pageSize', 'PageSize'), items.length) };
-};
-
 export function normalizeRequirement(raw = {}) {
   return {
     id: str(pick(raw, 'requirementId', 'RequirementId', 'id', 'Id')),
-    stableKey: str(pick(raw, 'stableKey', 'StableKey', 'key', 'Key', 'code', 'Code')), // stable identity across versions
-    title: str(pick(raw, 'title', 'Title', 'text', 'Text')),
-    version: str(pick(raw, 'version', 'Version', 'revision', 'Revision')),
-    stale: bool(pick(raw, 'stale', 'Stale', 'isStale', 'IsStale')),
-    approvedAt: str(pick(raw, 'approvedAtUtc', 'ApprovedAtUtc', 'approvedAt', 'ApprovedAt')),
+    evidenceId: str(pick(raw, 'evidenceId', 'EvidenceId')),
+    sourceId: str(pick(raw, 'sourceId', 'SourceId')),
     projectId: str(pick(raw, 'projectId', 'ProjectId')),
-    deliveryStatus: str(pick(raw, 'deliveryStatus', 'DeliveryStatus', 'delivery', 'Delivery')),
-    coverageStatus: str(pick(raw, 'coverageStatus', 'CoverageStatus')),
-    coveragePercent: pick(raw, 'coveragePercent', 'CoveragePercent') === undefined ? null : num(pick(raw, 'coveragePercent', 'CoveragePercent')),
-    jiraStatus: str(pick(raw, 'jiraStatus', 'JiraStatus')),
-    jiraKeys: (pick(raw, 'jiraKeys', 'JiraKeys') || []).filter(isJiraKey),
-    failedTests: num(pick(raw, 'failedTests', 'FailedTests'), 0),
-    restricted: bool(pick(raw, 'restricted', 'Restricted', 'partial', 'Partial')),
+    stableKey: str(pick(raw, 'stableKey', 'StableKey', 'requirementId', 'RequirementId', 'id', 'Id')),
+    title: str(pick(raw, 'requirement', 'Requirement', 'title', 'Title', 'text', 'Text')),
+    description: str(pick(raw, 'quote', 'Quote', 'description', 'Description')),
+    quoteOffset: num(pick(raw, 'quoteOffset', 'QuoteOffset')),
+    sourceVersion: num(pick(raw, 'sourceVersion', 'SourceVersion')),
+    version: num(pick(raw, 'sourceVersion', 'SourceVersion', 'version', 'Version')),
+    sourceKind: str(pick(raw, 'sourceKind', 'SourceKind')),
+    sourceTitle: str(pick(raw, 'sourceTitle', 'SourceTitle')),
+    approvedAt: str(pick(raw, 'approvedAtUtc', 'ApprovedAtUtc')),
+    approvedBy: str(pick(raw, 'approvedByEmployeeId', 'ApprovedByEmployeeId')),
   };
 }
 
-export async function listRequirements({ q = '', status = '', projectId = '', page: pageNo = 1, pageSize = 25, signal } = {}) {
-  const params = new URLSearchParams({ page: String(pageNo), pageSize: String(pageSize) });
-  if (q.trim()) params.set('q', q.trim());
-  if (status) params.set('deliveryStatus', status);
-  if (projectId) params.set('projectId', projectId);
-  const result = page(await request(`${TRACE_BASE}?${params}`, { signal }));
-  return { ...result, items: result.items.map(normalizeRequirement).filter((item) => item.id) };
+export function normalizeMatrixRow(raw = {}) {
+  const base = normalizeRequirement(raw);
+  const jira = pick(raw, 'jira', 'Jira') || {};
+  const github = pick(raw, 'github', 'GitHub') || {};
+  const testing = pick(raw, 'testing', 'Testing') || {};
+  const decision = pick(raw, 'latestRecordedDecision', 'LatestRecordedDecision') || null;
+  return {
+    ...base,
+    jira: {
+      state: str(pick(jira, 'state', 'State')),
+      linkedWorkItems: pick(jira, 'linkedWorkItems', 'LinkedWorkItems') ?? null,
+      doneWorkItems: pick(jira, 'doneWorkItems', 'DoneWorkItems') ?? null,
+      openWorkItems: pick(jira, 'openWorkItems', 'OpenWorkItems') ?? null,
+      linkedDefects: pick(jira, 'linkedDefects', 'LinkedDefects') ?? null,
+      openDefects: pick(jira, 'openDefects', 'OpenDefects') ?? null,
+      unknownWorkItemStatus: pick(jira, 'unknownWorkItemStatus', 'UnknownWorkItemStatus') ?? null,
+      unclassifiedIssues: pick(jira, 'unclassifiedIssues', 'UnclassifiedIssues') ?? null,
+      closedInJiraDefects: pick(jira, 'closedInJiraDefects', 'ClosedInJiraDefects') ?? null,
+      unknownDefectStatus: pick(jira, 'unknownDefectStatus', 'UnknownDefectStatus') ?? null,
+      needsReviewLinks: pick(jira, 'needsReviewLinks', 'NeedsReviewLinks') ?? null,
+    },
+    github: {
+      state: str(pick(github, 'state', 'State')),
+      canReadActivity: bool(pick(github, 'canReadActivity', 'CanReadActivity')),
+      canReadCode: bool(pick(github, 'canReadCode', 'CanReadCode')),
+      confirmedCommits: pick(github, 'confirmedCommits', 'ConfirmedCommits') ?? null,
+      confirmedPullRequests: pick(github, 'confirmedPullRequests', 'ConfirmedPullRequests') ?? null,
+      confirmedFiles: pick(github, 'confirmedFiles', 'ConfirmedFiles') ?? null,
+      needsReviewLinks: pick(github, 'needsReviewLinks', 'NeedsReviewLinks') ?? null,
+    },
+    testing: {
+      state: str(pick(testing, 'state', 'State')),
+      currentCases: num(pick(testing, 'currentCases', 'CurrentCases')),
+      priorRevisionCases: num(pick(testing, 'priorRevisionCases', 'PriorRevisionCases')),
+      executedCases: num(pick(testing, 'executedCases', 'ExecutedCases')),
+      reportedPassed: num(pick(testing, 'reportedPassed', 'ReportedPassed')),
+      reportedFailed: num(pick(testing, 'reportedFailed', 'ReportedFailed')),
+      blocked: num(pick(testing, 'blocked', 'Blocked')),
+      notExecuted: num(pick(testing, 'notExecuted', 'NotExecuted')),
+      unknownOutcome: num(pick(testing, 'unknownOutcome', 'UnknownOutcome')),
+      executionCoveragePercent: pick(testing, 'executionCoveragePercent', 'ExecutionCoveragePercent') ?? null,
+      reportedPassCoveragePercent: pick(testing, 'reportedPassCoveragePercent', 'ReportedPassCoveragePercent') ?? null,
+      evidenceType: str(pick(testing, 'evidenceType', 'EvidenceType')),
+    },
+    deliveryEvaluationState: str(pick(raw, 'deliveryEvaluationState', 'DeliveryEvaluationState')),
+    latestDecision: decision ? {
+      id: str(pick(decision, 'decisionId', 'DecisionId')),
+      decision: str(pick(decision, 'decision', 'Decision')),
+      evidenceId: str(pick(decision, 'evidenceId', 'EvidenceId')),
+      sourceVersion: num(pick(decision, 'sourceVersion', 'SourceVersion')),
+      reviewedAt: str(pick(decision, 'reviewedAtUtc', 'ReviewedAtUtc')),
+      matchesCurrent: bool(pick(decision, 'matchesCurrentRequirementRevision', 'MatchesCurrentRequirementRevision')),
+    } : null,
+  };
 }
-export async function getRequirement(requirementId) {
-  const data = unwrap(await request(rid(requirementId))) || {};
-  return { ...normalizeRequirement(data), description: str(pick(data, 'description', 'Description', 'text', 'Text')), revision: str(pick(data, 'revision', 'Revision', 'etag', 'ETag')) };
+
+export function page(payload, mapper = (x) => x) {
+  const data = unwrap(payload) || {};
+  const items = listOf(data, 'items').map(mapper);
+  const limit = num(pick(data, 'limit', 'Limit'), 30);
+  const offset = num(pick(data, 'offset', 'Offset'), 0);
+  return {
+    items,
+    total: num(pick(data, 'total', 'Total', 'totalCount', 'TotalCount'), items.length),
+    offset,
+    limit,
+    page: Math.floor(offset / Math.max(1, limit)) + 1,
+    pageSize: limit,
+    nextOffset: pick(data, 'nextOffset', 'NextOffset') ?? null,
+  };
 }
-export async function getMatrix({ projectId = '', page: pageNo = 1, pageSize = 25, q = '' } = {}) {
-  const params = new URLSearchParams({ page: String(pageNo), pageSize: String(pageSize) });
-  if (projectId) params.set('projectId', projectId);
-  if (q.trim()) params.set('q', q.trim());
-  const result = page(await request(`${TRACE_PATHS.matrix}?${params}`));
-  return { ...result, items: result.items.map((raw) => ({ ...normalizeRequirement(raw), tests: num(pick(raw, 'testCount', 'TestCount', 'tests', 'Tests')), defects: num(pick(raw, 'defectCount', 'DefectCount', 'defects', 'Defects')), githubLinks: num(pick(raw, 'githubLinkCount', 'GitHubLinkCount', 'githubLinks')), jiraLinks: num(pick(raw, 'jiraLinkCount', 'JiraLinkCount', 'jiraLinks')) })) };
+
+export async function listRequirements({ projectId, q = '', page: pageNo = 1, pageSize = 30, sourceKind = '' } = {}) {
+  const limit = Math.min(100, Math.max(1, Number(pageSize) || 30));
+  const offset = Math.max(0, (Number(pageNo) - 1) * limit);
+  const params = query({ projectId, search: q.trim(), sourceKind, offset, limit });
+  return page(await request(`${TRACE_BASE}?${params}`), normalizeRequirement);
+}
+export async function getRequirement(requirementId, projectId) {
+  return normalizeRequirement(await request(`${rid(requirementId)}${withProject(projectId)}`));
+}
+export async function getMatrix({ projectId, page: pageNo = 1, pageSize = 30, q = '' } = {}) {
+  const limit = Math.min(100, Math.max(1, Number(pageSize) || 30));
+  const offset = Math.max(0, (Number(pageNo) - 1) * limit);
+  return page(await request(`${TRACE_PATHS.matrix}${withProject(projectId, { search: q.trim(), offset, limit })}`), normalizeMatrixRow);
 }
 
 const row = (raw, fields) => Object.fromEntries(Object.entries(fields).map(([key, names]) => [key, str(pick(raw, ...names))]));
 export const normalizers = {
-  history: (raw) => ({ ...row(raw, { id: ['id', 'Id'], version: ['version', 'Version'], summary: ['summary', 'Summary', 'change', 'Change'], actor: ['actor', 'Actor', 'changedBy', 'ChangedBy'], at: ['changedAtUtc', 'ChangedAtUtc', 'at', 'At'] }) }),
-  jiraLink: (raw) => ({ ...row(raw, { id: ['id', 'Id', 'linkId', 'LinkId'], key: ['issueKey', 'IssueKey', 'key', 'Key'], summary: ['summary', 'Summary'], status: ['status', 'Status'], type: ['issueType', 'IssueType', 'type', 'Type'], parentKey: ['parentKey', 'ParentKey'] }), missing: bool(pick(raw, 'missing', 'Missing', 'notFound', 'NotFound')), url: safeHttpsUrl(pick(raw, 'url', 'Url')) }),
-  githubLink: (raw) => ({ ...row(raw, { id: ['id', 'Id', 'linkId', 'LinkId'], kind: ['kind', 'Kind', 'type', 'Type'], ref: ['ref', 'Ref', 'sha', 'Sha', 'number', 'Number'], title: ['title', 'Title'], repository: ['repository', 'Repository'], state: ['state', 'State', 'status', 'Status'] }), revoked: bool(pick(raw, 'revoked', 'Revoked', 'accessRevoked', 'AccessRevoked')), url: safeHttpsUrl(pick(raw, 'url', 'Url')) }),
-  testCase: (raw) => ({ ...row(raw, { id: ['id', 'Id', 'testCaseId', 'TestCaseId'], title: ['title', 'Title'], lastResult: ['lastResult', 'LastResult', 'result', 'Result'], retest: ['retestStatus', 'RetestStatus'], lastRunAt: ['lastRunAtUtc', 'LastRunAtUtc'] }), executions: (pick(raw, 'executions', 'Executions') || []).map((e) => row(e, { id: ['id', 'Id'], result: ['result', 'Result', 'status', 'Status'], at: ['executedAtUtc', 'ExecutedAtUtc', 'at', 'At'], by: ['executedBy', 'ExecutedBy'] })) }),
-  defect: (raw) => ({ ...row(raw, { id: ['id', 'Id'], key: ['issueKey', 'IssueKey', 'key', 'Key'], summary: ['summary', 'Summary'], status: ['status', 'Status'], retest: ['retestStatus', 'RetestStatus'] }), url: safeHttpsUrl(pick(raw, 'url', 'Url')) }),
+  history: normalizeRequirement,
+  jiraLink: (raw) => ({
+    ...row(raw, { id: ['linkId', 'LinkId', 'id', 'Id'], key: ['issueKey', 'IssueKey'], summary: ['summary', 'Summary'], status: ['status', 'Status'], type: ['issueType', 'IssueType'], state: ['state', 'State'] }),
+    url: safeHttpsUrl(pick(raw, 'url', 'Url')),
+  }),
+  githubLink: (raw) => ({
+    ...row(raw, { id: ['linkId', 'LinkId', 'id', 'Id'], kind: ['kind', 'Kind'], ref: ['entityId', 'EntityId'], title: ['label', 'Label'], repository: ['repository', 'Repository'], state: ['state', 'State'] }),
+    revoked: /revoked/i.test(str(pick(raw, 'state', 'State'))),
+    confirmedSourceVersion: num(pick(raw, 'confirmedGitHubSourceVersion', 'ConfirmedGitHubSourceVersion')),
+    currentSourceVersion: num(pick(raw, 'currentGitHubSourceVersion', 'CurrentGitHubSourceVersion')),
+    activityState: str(pick(raw, 'activityState', 'ActivityState')),
+    mergedAt: str(pick(raw, 'mergedAt', 'MergedAt')),
+    changedFiles: listOf(raw, 'changedFiles').map((value) => String(value)),
+    filesMayBeIncomplete: pick(raw, 'filesMayBeIncomplete', 'FilesMayBeIncomplete') ?? null,
+    url: safeHttpsUrl(pick(raw, 'url', 'Url')),
+  }),
+  testCase: (raw) => {
+    const latest = pick(raw, 'latestExecution', 'LatestExecution') || {};
+    return {
+      id: str(pick(raw, 'testCaseId', 'TestCaseId')),
+      title: str(pick(raw, 'title', 'Title')),
+      steps: str(pick(raw, 'steps', 'Steps')),
+      expectedResult: str(pick(raw, 'expectedResult', 'ExpectedResult')),
+      state: str(pick(raw, 'state', 'State')),
+      lastResult: str(pick(latest, 'outcome', 'Outcome')),
+      latestExecution: {
+        id: str(pick(latest, 'executionId', 'ExecutionId')),
+        outcome: str(pick(latest, 'outcome', 'Outcome')),
+        observedResult: str(pick(latest, 'observedResult', 'ObservedResult')),
+        evidenceNote: str(pick(latest, 'evidenceNote', 'EvidenceNote')),
+        at: str(pick(latest, 'recordedAtUtc', 'RecordedAtUtc')),
+      },
+    };
+  },
+  execution: (raw) => ({
+    id: str(pick(raw, 'executionId', 'ExecutionId')),
+    outcome: str(pick(raw, 'outcome', 'Outcome')),
+    observedResult: str(pick(raw, 'observedResult', 'ObservedResult')),
+    evidenceNote: str(pick(raw, 'evidenceNote', 'EvidenceNote')),
+    at: str(pick(raw, 'recordedAtUtc', 'RecordedAtUtc')),
+    by: str(pick(raw, 'recordedByEmployeeId', 'RecordedByEmployeeId')),
+  }),
+  defect: (raw) => ({
+    id: str(pick(raw, 'linkId', 'LinkId')),
+    key: str(pick(raw, 'issueKey', 'IssueKey')),
+    summary: str(pick(raw, 'summary', 'Summary')),
+    status: str(pick(raw, 'status', 'Status')),
+    defectState: str(pick(raw, 'defectState', 'DefectState')),
+    retest: str(pick(raw, 'retestState', 'RetestState')),
+    linkState: str(pick(raw, 'linkState', 'LinkState')),
+    priority: str(pick(raw, 'priority', 'Priority')),
+    statusCategory: str(pick(raw, 'statusCategory', 'StatusCategory')),
+    latestOutcome: str(pick(raw, 'latestTestOutcome', 'LatestTestOutcome')),
+    testExecutionId: str(pick(raw, 'testExecutionId', 'TestExecutionId')),
+    url: safeHttpsUrl(pick(raw, 'url', 'Url')),
+  }),
 };
-export const getList = async (path, normalizer, signal) => listOf(await request(path, { signal }), 'items').map(normalizer);
 
-export async function getCoverage(requirementId) {
-  const data = unwrap(await request(TRACE_PATHS.coverage(requirementId))) || {};
-  return { percent: pick(data, 'percent', 'Percent', 'coveragePercent', 'CoveragePercent') === undefined ? null : num(pick(data, 'percent', 'Percent', 'coveragePercent', 'CoveragePercent')), status: str(pick(data, 'status', 'Status')), partial: bool(pick(data, 'partial', 'Partial', 'restricted', 'Restricted')), covered: num(pick(data, 'covered', 'Covered')), total: num(pick(data, 'total', 'Total')), notes: (pick(data, 'notes', 'Notes', 'gaps', 'Gaps') || []).filter((x) => typeof x === 'string') };
-}
-export async function getImpact(requirementId) {
-  const data = unwrap(await request(TRACE_PATHS.impact(requirementId))) || {};
-  return { summary: str(pick(data, 'summary', 'Summary')), level: str(pick(data, 'level', 'Level', 'severity', 'Severity')), items: listOf(data, 'impacted', 'impactedItems').map((raw) => row(raw, { kind: ['kind', 'Kind', 'type', 'Type'], ref: ['ref', 'Ref', 'key', 'Key', 'id', 'Id'], reason: ['reason', 'Reason'] })), partial: bool(pick(data, 'partial', 'Partial')) };
-}
-export async function getDelivery(requirementId) {
-  const data = unwrap(await request(TRACE_PATHS.delivery(requirementId))) || {};
+const pageQuery = (projectId, offset = 0, limit = 30) => withProject(projectId, { offset, limit });
+export const getHistory = (id, projectId, offset = 0, limit = 30) =>
+  request(`${TRACE_PATHS.history(id)}${pageQuery(projectId, offset, limit)}`).then((payload) => page(payload, normalizers.history));
+export const getJiraLinks = (id, projectId, offset = 0, limit = 30) =>
+  request(`${TRACE_PATHS.jiraLinks(id)}${pageQuery(projectId, offset, limit)}`).then((payload) => page(payload, normalizers.jiraLink));
+export const getJiraHierarchy = async (id, projectId, depth = 3, limit = 100) => {
+  const data = unwrap(await request(`${TRACE_PATHS.jiraHierarchy(id)}${withProject(projectId, { depth, limit })}`)) || {};
   return {
-    status: str(pick(data, 'status', 'Status', 'deliveryStatus', 'DeliveryStatus')),
-    jiraStatus: str(pick(data, 'jiraStatus', 'JiraStatus')),
-    assessment: str(pick(data, 'assessment', 'Assessment', 'summary', 'Summary')),
-    reasons: (pick(data, 'reasons', 'Reasons', 'blockers', 'Blockers') || []).map((x) => (typeof x === 'string' ? x : str(pick(x, 'message', 'Message')))).filter(Boolean),
-    revision: str(pick(data, 'revision', 'Revision', 'evidenceRevision', 'EvidenceRevision')),
-    canDecide: bool(pick(data, 'canDecide', 'CanDecide')),
-    decisions: listOf(data, 'decisions').map((raw) => ({ ...row(raw, { id: ['id', 'Id'], decision: ['decision', 'Decision'], reviewer: ['reviewer', 'Reviewer', 'decidedBy', 'DecidedBy'], at: ['decidedAtUtc', 'DecidedAtUtc'], note: ['note', 'Note', 'comment', 'Comment'] }), invalidated: bool(pick(raw, 'invalidated', 'Invalidated', 'stale', 'Stale', 'superseded', 'Superseded')) })),
+    state: str(pick(data, 'state', 'State')),
+    limited: bool(pick(data, 'limited', 'Limited')),
+    nodes: listOf(data, 'nodes').map(normalizers.jiraLink),
+    edges: listOf(data, 'edges').map((edge) => ({ parentId: str(pick(edge, 'parentId', 'ParentId')), childId: str(pick(edge, 'childId', 'ChildId')) })),
+  };
+};
+export const getGitHubLinks = (id, projectId, offset = 0, limit = 30) =>
+  request(`${TRACE_PATHS.githubLinks(id)}${pageQuery(projectId, offset, limit)}`).then((payload) => page(payload, normalizers.githubLink));
+export const getTestCases = (id, projectId, offset = 0, limit = 30) =>
+  request(`${TRACE_PATHS.testCases(id)}${pageQuery(projectId, offset, limit)}`).then((payload) => page(payload, normalizers.testCase));
+export const getTestExecutions = (id, testCaseId, projectId, offset = 0, limit = 30) =>
+  request(`${TRACE_PATHS.testExecutions(id, testCaseId)}${pageQuery(projectId, offset, limit)}`).then((payload) => page(payload, normalizers.execution));
+export const getDefects = (id, projectId, offset = 0, limit = 30) =>
+  request(`${TRACE_PATHS.defects(id)}${pageQuery(projectId, offset, limit)}`).then((payload) => page(payload, normalizers.defect));
+
+export async function getCoverage(id, projectId) {
+  const data = unwrap(await request(`${TRACE_PATHS.coverage(id)}${withProject(projectId)}`)) || {};
+  const map = (raw = {}) => ({
+    state: str(pick(raw, 'state', 'State')),
+    canReadActivity: bool(pick(raw, 'canReadActivity', 'CanReadActivity')),
+    canReadCode: bool(pick(raw, 'canReadCode', 'CanReadCode')),
+    linkedWorkItems: pick(raw, 'linkedWorkItems', 'LinkedWorkItems') ?? null,
+    doneWorkItems: pick(raw, 'doneWorkItems', 'DoneWorkItems') ?? null,
+    openWorkItems: pick(raw, 'openWorkItems', 'OpenWorkItems') ?? null,
+    linkedDefects: pick(raw, 'linkedDefects', 'LinkedDefects') ?? null,
+    openDefects: pick(raw, 'openDefects', 'OpenDefects') ?? null,
+    confirmedCommits: pick(raw, 'confirmedCommits', 'ConfirmedCommits') ?? null,
+    confirmedPullRequests: pick(raw, 'confirmedPullRequests', 'ConfirmedPullRequests') ?? null,
+    confirmedFiles: pick(raw, 'confirmedFiles', 'ConfirmedFiles') ?? null,
+    unknownWorkItemStatus: pick(raw, 'unknownWorkItemStatus', 'UnknownWorkItemStatus') ?? null,
+    unclassifiedIssues: pick(raw, 'unclassifiedIssues', 'UnclassifiedIssues') ?? null,
+    closedInJiraDefects: pick(raw, 'closedInJiraDefects', 'ClosedInJiraDefects') ?? null,
+    unknownDefectStatus: pick(raw, 'unknownDefectStatus', 'UnknownDefectStatus') ?? null,
+    needsReviewLinks: pick(raw, 'needsReviewLinks', 'NeedsReviewLinks') ?? null,
+    currentCases: num(pick(raw, 'currentCases', 'CurrentCases')),
+    priorRevisionCases: num(pick(raw, 'priorRevisionCases', 'PriorRevisionCases')),
+    executedCases: num(pick(raw, 'executedCases', 'ExecutedCases')),
+    reportedPassed: num(pick(raw, 'reportedPassed', 'ReportedPassed')),
+    reportedFailed: num(pick(raw, 'reportedFailed', 'ReportedFailed')),
+    blocked: num(pick(raw, 'blocked', 'Blocked')),
+    notExecuted: num(pick(raw, 'notExecuted', 'NotExecuted')),
+    unknownOutcome: num(pick(raw, 'unknownOutcome', 'UnknownOutcome')),
+    executionCoveragePercent: pick(raw, 'executionCoveragePercent', 'ExecutionCoveragePercent') ?? null,
+    reportedPassCoveragePercent: pick(raw, 'reportedPassCoveragePercent', 'ReportedPassCoveragePercent') ?? null,
+    evidenceType: str(pick(raw, 'evidenceType', 'EvidenceType')),
+  });
+  return {
+    requirementId: str(pick(data, 'requirementId', 'RequirementId')),
+    evidenceId: str(pick(data, 'evidenceId', 'EvidenceId')),
+    sourceVersion: num(pick(data, 'sourceVersion', 'SourceVersion')),
+    jira: map(pick(data, 'jira', 'Jira')),
+    github: map(pick(data, 'github', 'GitHub')),
+    testing: map(pick(data, 'testing', 'Testing')),
+    calculatedAt: str(pick(data, 'calculatedAtUtc', 'CalculatedAtUtc')),
   };
 }
-export async function getGraph(requirementId) { return unwrap(await request(TRACE_PATHS.graph(requirementId))); }
 
-// Mutations. Each carries the revision the user saw; the server answers 409 when it moved (the UI reloads, never retries).
-export const addJiraLink = (id, { issueKey, revision }) => request(TRACE_PATHS.jiraLinks(id), { method: 'POST', body: { issueKey, revision }, retryOn401: false });
-export const removeJiraLink = (id, linkId, revision) => request(`${TRACE_PATHS.jiraLinks(id)}/${encodeURIComponent(linkId)}`, { method: 'DELETE', body: { revision }, retryOn401: false });
-export const addGithubLink = (id, { candidateId, kind, ref, revision }) => request(TRACE_PATHS.githubLinks(id), { method: 'POST', body: { candidateId, kind, ref, revision }, retryOn401: false });
-export const removeGithubLink = (id, linkId, revision) => request(`${TRACE_PATHS.githubLinks(id)}/${encodeURIComponent(linkId)}`, { method: 'DELETE', body: { revision }, retryOn401: false });
-export const searchGithubCandidates = async (id, { q = '', kind = 'pull_request', cursor = '' } = {}) => {
-  const params = new URLSearchParams({ kind });
-  if (q.trim()) params.set('q', q.trim());
-  if (cursor) params.set('cursor', cursor);
-  const payload = await request(`${TRACE_PATHS.githubCandidates(id)}?${params}`);
-  return { items: listOf(payload, 'candidates').map((raw) => ({ id: str(pick(raw, 'candidateId', 'CandidateId', 'id', 'Id')), kind: str(pick(raw, 'kind', 'Kind'), kind), ref: str(pick(raw, 'ref', 'Ref', 'sha', 'Sha', 'number', 'Number')), title: str(pick(raw, 'title', 'Title', 'message', 'Message')), repository: str(pick(raw, 'repository', 'Repository')), url: safeHttpsUrl(pick(raw, 'url', 'Url')) })).filter((x) => x.id || x.ref), nextCursor: str(pick(unwrap(payload), 'nextCursor', 'NextCursor')) || null };
+export async function getImpact(id, projectId, limit = 30) {
+  const data = unwrap(await request(`${TRACE_PATHS.impact(id)}${withProject(projectId, { limit })}`)) || {};
+  const change = pick(data, 'change', 'Change') || {};
+  const jira = pick(data, 'jira', 'Jira') || {};
+  const github = pick(data, 'github', 'GitHub') || {};
+  const testing = pick(data, 'testing', 'Testing') || {};
+  return {
+    state: str(pick(data, 'state', 'State')),
+    change: {
+      previousSourceVersion: pick(change, 'previousSourceVersion', 'PreviousSourceVersion') ?? null,
+      previousRequirement: str(pick(change, 'previousRequirement', 'PreviousRequirement')),
+      currentRequirement: str(pick(change, 'currentRequirement', 'CurrentRequirement')),
+      textChanged: pick(change, 'textChanged', 'TextChanged') ?? null,
+      quoteChanged: pick(change, 'quoteChanged', 'QuoteChanged') ?? null,
+      state: str(pick(change, 'state', 'State')),
+    },
+    jira: { state: str(pick(jira, 'state', 'State')), total: pick(jira, 'total', 'Total') ?? null, items: listOf(jira, 'items').map((raw) => ({ key: str(pick(raw, 'issueKey', 'IssueKey')), summary: str(pick(raw, 'summary', 'Summary')), status: str(pick(raw, 'status', 'Status')), reason: str(pick(raw, 'reason', 'Reason')), isDefect: bool(pick(raw, 'isDefect', 'IsDefect')) })) },
+    github: { state: str(pick(github, 'state', 'State')), canReadActivity: bool(pick(github, 'canReadActivity', 'CanReadActivity')), canReadCode: bool(pick(github, 'canReadCode', 'CanReadCode')), total: pick(github, 'total', 'Total') ?? null, items: listOf(github, 'items').map((raw) => ({ repository: str(pick(raw, 'repository', 'Repository')), kind: str(pick(raw, 'kind', 'Kind')), entityId: str(pick(raw, 'entityId', 'EntityId')), reason: str(pick(raw, 'reason', 'Reason')) })) },
+    testing: { total: num(pick(testing, 'total', 'Total')), items: listOf(testing, 'items').map((raw) => ({ title: str(pick(raw, 'title', 'Title')), latestOutcome: str(pick(raw, 'latestOutcome', 'LatestOutcome')), reason: str(pick(raw, 'reason', 'Reason')) })) },
+    calculatedAt: str(pick(data, 'calculatedAtUtc', 'CalculatedAtUtc')),
+  };
+}
+
+export async function getDelivery(id, projectId) {
+  const data = unwrap(await request(`${TRACE_PATHS.delivery(id)}${withProject(projectId)}`)) || {};
+  const latest = pick(data, 'latestDecision', 'LatestDecision') || null;
+  return {
+    requirementId: str(pick(data, 'requirementId', 'RequirementId')),
+    evidenceId: str(pick(data, 'evidenceId', 'EvidenceId')),
+    sourceVersion: num(pick(data, 'sourceVersion', 'SourceVersion')),
+    status: str(pick(data, 'state', 'State')),
+    fingerprint: str(pick(data, 'evidenceFingerprint', 'EvidenceFingerprint')),
+    reasons: listOf(data, 'blockers').map((item) => String(item)),
+    verificationType: str(pick(data, 'verificationType', 'VerificationType')),
+    latestDecision: latest ? {
+      id: str(pick(latest, 'decisionId', 'DecisionId')),
+      decision: str(pick(latest, 'decision', 'Decision')),
+      note: str(pick(latest, 'note', 'Note')),
+      reviewedAt: str(pick(latest, 'reviewedAtUtc', 'ReviewedAtUtc')),
+      reviewer: str(pick(latest, 'reviewedByEmployeeId', 'ReviewedByEmployeeId')),
+      evidenceId: str(pick(latest, 'evidenceId', 'EvidenceId')),
+      sourceVersion: num(pick(latest, 'sourceVersion', 'SourceVersion')),
+      sequence: num(pick(latest, 'sequence', 'Sequence')),
+    } : null,
+  };
+}
+
+export async function getGraph(id, projectId, { section = 'all', offset = 0, limit = 20, depth = 2, expectedGraphRevision = '' } = {}) {
+  const data = unwrap(await request(`${TRACE_PATHS.graph(id)}${withProject(projectId, { section, offset, limit, depth, expectedGraphRevision })}`)) || {};
+  const nodes = listOf(data, 'nodes').map((raw) => {
+    const details = pick(raw, 'data', 'Data') || {};
+    return {
+      id: str(pick(raw, 'id', 'Id')),
+      type: str(pick(raw, 'type', 'Type')),
+      title: str(pick(raw, 'label', 'Label')),
+      description: str(pick(details, 'description', 'Description', 'summary', 'Summary', 'quote', 'Quote', 'text', 'Text')),
+      url: safeHttpsUrl(pick(details, 'url', 'Url')),
+      citations: [],
+      expandable: true,
+      restricted: false,
+      data: details,
+    };
+  });
+  const edges = listOf(data, 'edges').map((raw) => ({
+    id: str(pick(raw, 'id', 'Id')),
+    from: str(pick(raw, 'source', 'Source')),
+    to: str(pick(raw, 'target', 'Target')),
+    label: `${str(pick(raw, 'type', 'Type'))} · ${str(pick(raw, 'state', 'State'))}`,
+  }));
+  return {
+    graphRevision: str(pick(data, 'graphRevision', 'GraphRevision')),
+    evidenceId: str(pick(data, 'evidenceId', 'EvidenceId')),
+    sourceVersion: num(pick(data, 'sourceVersion', 'SourceVersion')),
+    calculatedAt: str(pick(data, 'calculatedAtUtc', 'CalculatedAtUtc')),
+    sections: listOf(data, 'sections').map((raw) => ({
+      section: str(pick(raw, 'section', 'Section')),
+      state: str(pick(raw, 'state', 'State')),
+      total: pick(raw, 'total', 'Total') ?? null,
+      offset: num(pick(raw, 'offset', 'Offset')),
+      limit: num(pick(raw, 'limit', 'Limit')),
+      nextOffset: pick(raw, 'nextOffset', 'NextOffset') ?? null,
+      limited: bool(pick(raw, 'limited', 'Limited')),
+    })),
+    nodes, edges,
+  };
+}
+
+// Mutations are revision-bound to the immutable evidence ID. The server rejects stale evidence with 409.
+export const addJiraLink = (id, projectId, { issueKey, evidenceId }) =>
+  request(`${TRACE_PATHS.jiraLinks(id)}${withProject(projectId)}`, {
+    method: 'POST', body: { expectedEvidenceId: evidenceId, issueKey }, retryOn401: false,
+  });
+export const removeJiraLink = (id, projectId, linkId, evidenceId) =>
+  request(`${TRACE_PATHS.jiraLinks(id)}/${encodeURIComponent(linkId)}${withProject(projectId, { expectedEvidenceId: evidenceId })}`, {
+    method: 'DELETE', retryOn401: false,
+  });
+export const addGithubLink = (id, projectId, { candidate, evidenceId }) =>
+  request(`${TRACE_PATHS.githubLinks(id)}${withProject(projectId)}`, {
+    method: 'POST', body: {
+      expectedEvidenceId: evidenceId,
+      bindingId: candidate.bindingId,
+      kind: candidate.kind,
+      entityId: candidate.entityId,
+      expectedGitHubSourceVersion: candidate.gitHubSourceVersion,
+    }, retryOn401: false,
+  });
+export const removeGithubLink = (id, projectId, linkId, evidenceId) =>
+  request(`${TRACE_PATHS.githubLinks(id)}/${encodeURIComponent(linkId)}${withProject(projectId, { expectedEvidenceId: evidenceId })}`, {
+    method: 'DELETE', retryOn401: false,
+  });
+export async function searchGithubCandidates(id, projectId, { kind = 'pull_request', offset = 0, limit = 30 } = {}) {
+  const data = unwrap(await request(`${TRACE_PATHS.githubCandidates(id)}${withProject(projectId, { kind, offset, limit })}`)) || {};
+  return {
+    evidenceId: str(pick(data, 'evidenceId', 'EvidenceId')),
+    items: listOf(data, 'items').map((raw) => ({
+      bindingId: str(pick(raw, 'bindingId', 'BindingId')),
+      repository: str(pick(raw, 'repository', 'Repository')),
+      kind: str(pick(raw, 'kind', 'Kind')),
+      entityId: str(pick(raw, 'entityId', 'EntityId')),
+      gitHubSourceVersion: num(pick(raw, 'gitHubSourceVersion', 'GitHubSourceVersion')),
+      label: str(pick(raw, 'label', 'Label')),
+    })),
+    offset: num(pick(data, 'offset', 'Offset')),
+    limit: num(pick(data, 'limit', 'Limit')),
+    total: num(pick(data, 'total', 'Total')),
+    nextOffset: pick(data, 'nextOffset', 'NextOffset') ?? null,
+  };
+}
+export const createTestCase = (id, projectId, { requestId, evidenceId, title, steps, expectedResult }) => {
+  if (!requestId) throw new Error('A stable request ID is required for test-case creation.');
+  return request(`${TRACE_PATHS.testCases(id)}${withProject(projectId)}`, {
+    method: 'POST', body: { requestId, expectedEvidenceId: evidenceId, title, steps, expectedResult }, retryOn401: false,
+  });
 };
-export const createTestCase = (id, { title, revision }) => request(TRACE_PATHS.testCases(id), { method: 'POST', body: { title, revision }, retryOn401: false });
-export const recordExecution = (id, testCaseId, { result, notes }) => request(`${TRACE_PATHS.testCases(id)}/${encodeURIComponent(testCaseId)}/executions`, { method: 'POST', body: { result, notes: notes || undefined }, retryOn401: false });
-export const linkDefect = (id, { issueKey, revision }) => request(TRACE_PATHS.defects(id), { method: 'POST', body: { issueKey, revision }, retryOn401: false });
-export const submitDecision = (id, { decision, note, evidenceRevision }) => request(TRACE_PATHS.decisions(id), { method: 'POST', body: { decision, note: note || undefined, evidenceRevision }, retryOn401: false });
+export const recordExecution = (id, testCaseId, projectId, { requestId, evidenceId, outcome, observedResult, evidenceNote }) => {
+  if (!requestId) throw new Error('A stable request ID is required for test-execution recording.');
+  return request(`${TRACE_PATHS.testExecutions(id, testCaseId)}${withProject(projectId)}`, {
+    method: 'POST', body: { requestId, expectedEvidenceId: evidenceId, outcome, observedResult, evidenceNote }, retryOn401: false,
+  });
+};
+export const linkDefect = (id, projectId, { evidenceId, issueKey, testExecutionId = null }) =>
+  request(`${TRACE_PATHS.defects(id)}${withProject(projectId)}`, {
+    method: 'POST', body: { expectedEvidenceId: evidenceId, issueKey, ...(testExecutionId ? { testExecutionId } : {}) }, retryOn401: false,
+  });
+export const submitDecision = (id, projectId, { requestId, evidenceId, decisionId = null, decision, fingerprint, note }) => {
+  if (!requestId) throw new Error('A stable request ID is required for delivery decisions.');
+  return request(`${TRACE_PATHS.decisions(id)}${withProject(projectId)}`, {
+    method: 'POST', body: {
+      requestId,
+      expectedEvidenceId: evidenceId,
+      expectedDecisionId: decisionId,
+      decision,
+      expectedFingerprint: fingerprint || null,
+      note,
+    }, retryOn401: false,
+  });
+};

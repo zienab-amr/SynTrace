@@ -1,17 +1,15 @@
-// Platform Administration session: COMPLETELY separate from the employee session.
-//  * its own token holder, in memory only (never localStorage/sessionStorage, never shared with tokenStore);
-//  * no refresh token: when it expires or the page reloads the operator signs in again (+MFA);
-//  * no MFA secret, recovery code or password is ever stored: they live only in component state while typing.
-let accessToken = null;
+// Platform Administration uses a backend-owned Secure + HttpOnly cookie.
+// The browser keeps only an in-memory "validated" flag; it never reads the cookie or stores a platform token.
+let active = false;
 let epoch = 0;
 const listeners = new Set();
 const notify = () => listeners.forEach((fn) => fn());
 
 export const platformSession = {
-  token: () => accessToken,
+  token: () => null,
   epoch: () => epoch,
-  isActive: () => Boolean(accessToken),
-  set(token) { accessToken = typeof token === 'string' && token ? token : null; epoch += 1; notify(); },
-  clear() { accessToken = null; epoch += 1; notify(); },
+  isActive: () => active,
+  set: () => { active = true; epoch += 1; notify(); },
+  clear: () => { active = false; epoch += 1; notify(); },
   subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
 };

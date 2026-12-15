@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { usePermissions } from '../../context/PermissionsContext.jsx';
+import { PK } from '../../config/permissionKeys.js';
 import { sessionScope } from '../../lib/sessionScope.js';
 import { isSilentError, errorMessage } from '../../lib/errors.js';
 import { useHubEvent } from '../../realtime/RealtimeProvider.jsx';
@@ -13,7 +14,8 @@ const POLL_FALLBACK_MS = 60000;
 
 export function NotificationsProvider({ children }) {
   const { status: authStatus } = useAuth();
-  const { ready } = usePermissions();
+  const { refresh: refreshPermissions, ready: permissionsReady, can } = usePermissions();
+  const canReadNotifications = permissionsReady && can(PK.Notifications.Read);
   const [state, setState] = useState(EMPTY);
   const requestSeq = useRef(0);
 
@@ -21,6 +23,7 @@ export function NotificationsProvider({ children }) {
   useEffect(() => sessionScope.registerCache(() => { requestSeq.current += 1; setState(EMPTY); }), []);
 
   const refresh = useCallback(async () => {
+    if (authStatus !== 'authenticated' || !canReadNotifications) { requestSeq.current += 1; setState(EMPTY); return; }
     const seq = ++requestSeq.current;
     setState((current) => ({ ...current, status: current.items.length ? current.status : 'loading', error: '' }));
     try {
@@ -31,13 +34,8 @@ export function NotificationsProvider({ children }) {
       if (isSilentError(error) || seq !== requestSeq.current) return;
       setState((current) => ({ ...current, status: 'error', error: errorMessage(error), items: error?.status === 403 ? [] : current.items }));
     }
-  }, []);
+  }, [authStatus, canReadNotifications]);
 
-  const refreshUnread = useCallback(async () => {
-    const seq = requestSeq.current;
-    try { const count = await getUnreadCount(); if (seq === requestSeq.current) setState((current) => ({ ...current, unread: count })); }
-    catch { /* the badge keeps its last value; the inbox refresh surfaces errors */ }
-  }, []);
 
   const loadMore = useCallback(async () => {
     const cursor = state.nextCursor;
@@ -77,11 +75,10 @@ export function NotificationsProvider({ children }) {
   }, [state]);
 
   // Load once the account is authenticated and its permissions are verified.
-  useEffect(() => { if (authStatus === 'authenticated' && ready) refresh(); }, [authStatus, ready, refresh]);
+  useEffect(() => { if (authStatus === 'authenticated' && canReadNotifications) refresh(); else { requestSeq.current += 1; setState(EMPTY); } }, [authStatus, canReadNotifications, refresh]);
 
   // Real-time: new notification / count change / back online after a dropped connection.
-  useHubEvent(HUB_EVENTS.notificationCreated, refresh);
-  useHubEvent(HUB_EVENTS.unreadCountChanged, refreshUnread);
+  useHubEvent(HUB_EVENTS.notificationsChanged, async () => { await refreshPermissions(); await refresh(); });
   useEffect(() => {
     const onReconnected = () => refresh();
     const onPermissions = () => refresh(); // the visible set can change with permissions
@@ -92,19 +89,19 @@ export function NotificationsProvider({ children }) {
 
   // Polling fallback only while the hub is not connected.
   useEffect(() => {
-    if (authStatus !== 'authenticated' || !ready) return undefined;
+    if (authStatus !== 'authenticated' || !canReadNotifications) return undefined;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && window.__stRealtimeConnected !== true) refreshUnread();
+      if (document.visibilityState === 'visible' && window.__stRealtimeConnected !== true) refresh();
     }, POLL_FALLBACK_MS);
     return () => window.clearInterval(timer);
-  }, [authStatus, ready, refreshUnread]);
+  }, [authStatus, canReadNotifications, refresh]);
   useEffect(() => {
     const onStatus = (event) => { window.__stRealtimeConnected = event.detail?.status === 'connected'; };
     window.addEventListener('st:realtime-status', onStatus);
     return () => window.removeEventListener('st:realtime-status', onStatus);
   }, []);
 
-  const value = useMemo(() => ({ ...state, refresh, refreshUnread, loadMore, markRead, markAllRead }), [state, refresh, refreshUnread, loadMore, markRead, markAllRead]);
+  const value = useMemo(() => ({ ...state, refresh, loadMore, markRead, markAllRead }), [state, refresh, loadMore, markRead, markAllRead]);
   return <NotificationsContext.Provider value={value}>{children}</NotificationsContext.Provider>;
 }
 

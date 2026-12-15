@@ -1,7 +1,7 @@
 import { API_BASE_URL } from '../config/api.js';
 import { tokenStore } from '../services/tokenStore.js';
 import { sessionScope } from '../lib/sessionScope.js';
-import { HUB_EVENTS, HUB_METHODS, HUB_PATH } from './hubContract.js';
+import { HUB_PATH } from './hubContract.js';
 
 // SignalR session lifecycle.
 //   * ONE connection per signed-in session (singleton). start() is idempotent and single-flight.
@@ -20,7 +20,6 @@ let starting = null;
 let connectionEpoch = -1;
 const handlers = new Map(); // event -> Set<fn>
 const attached = new Set();  // events already wired onto the current connection
-const watchedProjects = new Set();
 let factory = null; // test seam
 
 export const realtimeStatus = { value: 'disconnected' };
@@ -55,12 +54,6 @@ function attach(event) {
   });
 }
 
-async function resubscribeWatches() {
-  for (const projectId of watchedProjects) {
-    try { await connection.invoke(HUB_METHODS.watchProject, projectId); } catch { /* retried on next reconnect */ }
-  }
-}
-
 async function teardown() {
   const current = connection;
   connection = null; starting = null; attached.clear(); connectionEpoch = -1;
@@ -70,9 +63,10 @@ async function teardown() {
 
 export async function startRealtime() {
   if (!tokenStore.get()) return null;
-  // Single-flight: a start already running (or finished) for THIS session is reused, never duplicated.
-  if ((starting || connection) && connectionEpoch === sessionScope.epoch()) return starting || connection;
-  if (connection || starting) await teardown(); // belongs to an older session
+  // Reuse only an in-flight or live connection for this session; a terminally disconnected hub must be rebuilt.
+  if (starting && connectionEpoch === sessionScope.epoch()) return starting;
+  if (connection && connectionEpoch === sessionScope.epoch() && connection.state !== 'Disconnected') return connection;
+  if (connection || starting) await teardown();
 
   connectionEpoch = sessionScope.epoch();
   const epoch = connectionEpoch;
@@ -85,7 +79,6 @@ export async function startRealtime() {
     built.onreconnected(async () => {
       if (epoch !== sessionScope.epoch()) return;
       setStatus('connected');
-      await resubscribeWatches();
       window.dispatchEvent(new CustomEvent('st:realtime-reconnected'));
     });
     built.onclose(() => { if (connection === built) setStatus('disconnected'); });
@@ -93,7 +86,7 @@ export async function startRealtime() {
     await built.start();
     if (epoch !== sessionScope.epoch()) { await teardown(); return null; }
     setStatus('connected');
-    await resubscribeWatches();
+    window.dispatchEvent(new CustomEvent('st:realtime-reconnected'));
     return built;
   })().catch(() => { if (connectionEpoch === epoch) { connection = null; starting = null; attached.clear(); setStatus('disconnected'); } return null; });
   return starting;
@@ -113,30 +106,16 @@ export function onHubEvent(event, fn) {
   };
 }
 
-export async function watchProject(projectId) {
-  if (!projectId) return;
-  watchedProjects.add(String(projectId));
-  if (connection?.state === 'Connected') { try { await connection.invoke(HUB_METHODS.watchProject, String(projectId)); } catch { /* re-sent after reconnect */ } }
-}
-export async function unwatchProject(projectId) {
-  watchedProjects.delete(String(projectId));
-  if (connection?.state === 'Connected') { try { await connection.invoke(HUB_METHODS.unwatchProject, String(projectId)); } catch { /* group is dropped on disconnect anyway */ } }
-}
 
 // Lifecycle bindings -------------------------------------------------------------------------------------------
-// Logout, session revocation, account switching: drop the connection and every watched group.
-sessionScope.subscribe(({ kind }) => { if (kind === 'reset') { watchedProjects.clear(); teardown(); } });
+// Logout, session revocation, account switching: drop the notification hub connection.
+sessionScope.subscribe(({ kind }) => { if (kind === 'reset') teardown(); });
 
-// Server tells us the session is gone: end it locally exactly like an expired refresh token.
-onHubEvent(HUB_EVENTS.sessionRevoked, () => {
-  tokenStore.clear();
-  sessionScope.reset('session-revoked');
-  window.dispatchEvent(new Event('auth:expired'));
-});
-// Role / permission changes: re-verify the effective permissions (PermissionsContext listens).
-onHubEvent(HUB_EVENTS.authorizationChanged, () => window.dispatchEvent(new Event('st:authorization-event')));
-
-// A refreshed token after a dropped connection: bring the hub back with the new token.
+// Refresh the connection immediately so the old access-token session is not reused.
 if (typeof window !== 'undefined') {
-  window.addEventListener('st:token-refreshed', () => { if (!connection && tokenStore.get()) startRealtime(); });
+  window.addEventListener('st:token-refreshed', async () => {
+    if (!tokenStore.get()) return;
+    if (connection || starting) await teardown();
+    if (tokenStore.get()) startRealtime();
+  });
 }

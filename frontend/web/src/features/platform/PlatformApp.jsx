@@ -12,29 +12,35 @@ import '../traceability/traceability.css';
 const IDLE_LIMIT_MS = 15 * 60 * 1000;
 
 function Login({ onDone }) {
-  const [form, setForm] = useState({ email: '', password: '', mfaCode: '' });
-  const [step, setStep] = useState('credentials');
+  const [form, setForm] = useState({ operatorId: '', password: '', code: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const submit = async (event) => {
-    event.preventDefault(); setBusy(true); setError('');
+    event.preventDefault();
+    setBusy(true); setError('');
     try {
-      const result = await api.platformLogin({ email: form.email.trim().toLowerCase(), password: form.password, mfaCode: step === 'mfa' ? form.mfaCode.trim() : '' });
-      if (result.mfaRequired) { setStep('mfa'); setForm((current) => ({ ...current, mfaCode: '' })); }
-      else { setForm({ email: '', password: '', mfaCode: '' }); onDone(); } // credentials leave memory as soon as the session exists
-    } catch (caught) { setError(caught?.status === 429 ? 'Too many attempts. Wait before trying again.' : step === 'mfa' ? 'The verification code was not accepted.' : 'Sign-in failed. Check your credentials.'); setForm((current) => ({ ...current, password: step === 'mfa' ? current.password : '', mfaCode: '' })); }
-    finally { setBusy(false); }
+      await api.platformLogin({
+        operatorId: form.operatorId.trim().toLowerCase(),
+        password: form.password,
+        code: form.code.trim(),
+      });
+      setForm({ operatorId: '', password: '', code: '' });
+      onDone();
+    } catch (caught) {
+      setError(caught?.status === 429
+        ? 'Too many attempts. Wait before trying again.'
+        : 'Sign-in failed. Check the operator ID, password and authenticator code.');
+      setForm((current) => ({ ...current, password: '', code: '' }));
+    } finally { setBusy(false); }
   };
   return (
     <main className="st-pa-login"><form className="st-wf-dialog" onSubmit={submit} autoComplete="off">
-      <header><div><span className="st-section-label">SYNTRACE PLATFORM</span><h2>Platform administration</h2><p>Restricted area for SynTrace platform operators. This is separate from organization workspaces.</p></div></header>
+      <header><div><span className="st-section-label">SYNTRACE PLATFORM</span><h2>Platform administration</h2><p>Restricted operator access. This session is separate from organization workspaces and requires an authenticator code.</p></div></header>
       {error && <div className="st-wf-banner st-wf-banner--error" role="alert">{error}</div>}
-      {step === 'credentials' ? <>
-        <label className="st-wf-field">Operator email<input type="text" inputMode="email" autoComplete="username" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required/></label>
-        <label className="st-wf-field">Password<input type="password" autoComplete="current-password" maxLength={128} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required/></label></> : <>
-        <p>Enter the verification code from your authenticator app.</p>
-        <label className="st-wf-field">Verification code<input type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={10} value={form.mfaCode} onChange={(e) => setForm({ ...form, mfaCode: e.target.value.replace(/\s/g, '') })} required autoFocus/></label></>}
-      <div className="st-wf-row"><button type="submit" className="st-wf-button st-wf-button--primary" disabled={busy}>{busy ? 'Verifying…' : step === 'mfa' ? 'Verify' : 'Continue'}</button>{step === 'mfa' && <button type="button" className="st-wf-button" onClick={() => { setStep('credentials'); setForm({ email: form.email, password: '', mfaCode: '' }); }}>Back</button>}<button type="button" className="st-wf-button" onClick={() => navigate('/')}>Leave</button></div>
+      <label className="st-wf-field">Operator ID<input type="text" autoComplete="username" maxLength={64} value={form.operatorId} onChange={(e) => setForm({ ...form, operatorId: e.target.value })} required/></label>
+      <label className="st-wf-field">Password<input type="password" autoComplete="current-password" minLength={16} maxLength={256} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required/></label>
+      <label className="st-wf-field">Authenticator code<input type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value.replace(/\\D/g, '').slice(0, 6) })} required/></label>
+      <div className="st-wf-row"><button type="submit" className="st-wf-button st-wf-button--primary" disabled={busy || form.code.length !== 6}>{busy ? 'Verifying…' : 'Sign in securely'} </button><button type="button" className="st-wf-button" onClick={() => navigate('/')}>Leave</button></div>
     </form></main>
   );
 }
@@ -45,7 +51,7 @@ function StatusDialog({ org, onClose, onDone }) {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const ready = reason.trim().length >= 5 && typed.trim() === org.name;
+  const ready = reason.trim().length >= 5 && typed.trim() === org.id;
   const submit = async () => {
     setBusy(true); setError('');
     try { await api.setOrganizationStatus(org.id, { status: target, reason: reason.trim(), revision: org.revision }); onDone(); }
@@ -57,7 +63,7 @@ function StatusDialog({ org, onClose, onDone }) {
       <header><div><h2 id="st-pa-status-title">{target === 'suspended' ? 'Suspend' : 'Reactivate'} “{org.name}”?</h2><p>{target === 'suspended' ? 'Members lose access immediately and their sessions are revoked. Data is kept.' : 'Members regain access with their existing roles.'}</p></div></header>
       {error && <div className="st-wf-banner st-wf-banner--error" role="alert">{error}</div>}
       <label className="st-wf-field">Reason (recorded in the audit log)<textarea dir="auto" rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)}/></label>
-      <label className="st-wf-field">Type the organization name to confirm<input type="text" dir="auto" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off"/></label>
+      <label className="st-wf-field">Type the organization ID to confirm<input type="text" dir="ltr" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off"/></label>
       <div className="st-wf-row"><button type="button" className={`st-wf-button ${target === 'suspended' ? 'st-wf-button--danger' : 'st-wf-button--primary'}`} disabled={!ready || busy} onClick={submit}>{busy ? 'Working…' : target === 'suspended' ? 'Suspend organization' : 'Reactivate organization'}</button><button type="button" className="st-wf-button" onClick={onClose} disabled={busy}>Cancel</button></div>
     </section></div>
   );
@@ -90,14 +96,14 @@ function Organizations() {
 }
 
 function Audit() {
-  const [cursor, setCursor] = useState('');
+  const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState([]);
-  const r = useResource(async () => { const page = await api.listPlatformAudit({ cursor }); setRows((current) => (cursor ? [...current, ...page.items] : page.items)); return page; }, [cursor]);
+  const r = useResource(async () => { const page = await api.listPlatformAudit({ offset }); setRows((current) => (offset ? [...current, ...page.items] : page.items)); return page; }, [offset]);
   if (r.status === 'loading' && !rows.length) return <LoadingState/>;
   if (r.status === 'forbidden') return <ForbiddenState message="Your platform account cannot read the audit history."/>;
   if (r.status === 'error' && !rows.length) return <ErrorState error={r.error} onRetry={r.reload}/>;
   if (!rows.length) return <EmptyState title="No audit entries"/>;
-  return <div className="st-tr-grid"><ul className="st-tr-list">{rows.map((a) => <li key={a.id || `${a.at}${a.action}`}><strong>{a.action}</strong><span dir="auto">{a.detail}</span><small dir="ltr">{a.actor} → {a.target}</small><small>{a.at && new Date(a.at).toLocaleString()}</small></li>)}</ul>{r.data?.nextCursor && <button type="button" className="st-state__button" onClick={() => setCursor(r.data.nextCursor)}>Load older</button>}</div>;
+  return <div className="st-tr-grid"><ul className="st-tr-list">{rows.map((a) => <li key={a.id || `${a.at}${a.action}`}><strong>{a.action}</strong><span dir="auto">{a.detail}</span><small dir="ltr">{a.actor} → {a.target}</small><small>{a.at && new Date(a.at).toLocaleString()}</small></li>)}</ul>{r.data?.nextOffset != null && <button type="button" className="st-state__button" onClick={() => setOffset(r.data.nextOffset)}>Load older</button>}</div>;
 }
 
 export default function PlatformApp() {
@@ -108,6 +114,20 @@ export default function PlatformApp() {
   const idleTimer = useRef(null);
 
   useEffect(() => platformSession.subscribe(() => { setActive(platformSession.isActive()); if (!platformSession.isActive()) setMe(null); }), []);
+  useEffect(() => {
+    let alive = true;
+    api.platformMe().then((operator) => {
+      if (!alive) return;
+      platformSession.set();
+      setMe(operator);
+      setActive(true);
+    }).catch(() => {
+      if (!alive) return;
+      platformSession.clear();
+      setActive(false);
+    });
+    return () => { alive = false; };
+  }, []);
   const signOut = useCallback(async () => { try { await api.platformLogout(); } catch { /* the local session is cleared regardless */ } }, []);
 
   useEffect(() => {
@@ -123,7 +143,7 @@ export default function PlatformApp() {
   if (!active) return <Login onDone={() => setActive(true)}/>;
   return (
     <main className="st-tr st-pa">
-      <header className="st-tr-head"><div><span className="st-eyebrow">PLATFORM ADMINISTRATION</span><h1>SynTrace platform</h1><p>{loadingMe ? 'Verifying operator…' : me ? <>Signed in as <span dir="ltr">{me.email}</span>{me.mfaEnabled === false && ' · MFA not enabled'}</> : 'Operator session'}. This console is isolated from organization workspaces.</p></div>
+      <header className="st-tr-head"><div><span className="st-eyebrow">PLATFORM ADMINISTRATION</span><h1>SynTrace platform</h1><p>{loadingMe ? 'Verifying operator…' : me ? <>Signed in as <span dir="ltr">{me.operatorId}</span></> : 'Operator session'}. This console is isolated from organization workspaces.</p></div>
         <div className="st-wf-row"><ThemeToggle className="st-theme-toggle"/><div className="st-notif-tabs" role="tablist" aria-label="Platform sections">{[['organizations', 'Organizations'], ['audit', 'Audit']].map(([k, label]) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'is-active' : ''} onClick={() => setTab(k)}>{label}</button>)}</div><button type="button" className="st-wf-button" onClick={signOut}>Sign out</button></div></header>
       {tab === 'organizations' ? <Organizations/> : <Audit/>}
     </main>

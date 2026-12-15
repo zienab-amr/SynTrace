@@ -67,6 +67,27 @@ describe('PermissionsProvider', () => {
     off();
   });
 
+  it('fails closed and clears protected caches immediately after a 403 hint, then broadcasts reverified state', async () => {
+    getMyPermissions.mockResolvedValueOnce(snapshot());
+    unmount = await mount();
+    const clear = vi.fn();
+    const off = sessionScope.registerCache(clear);
+    let resolveRefresh;
+    getMyPermissions.mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
+    const changed = vi.fn();
+    window.addEventListener('st:permissions-changed', changed);
+    await act(async () => { window.dispatchEvent(new Event('st:permissions-stale')); });
+    expect(latest.ready).toBe(false);
+    expect(latest.can('Projects.Read')).toBe(false);
+    expect(clear).toHaveBeenCalledWith('permissions-unverified');
+    await act(async () => { resolveRefresh(snapshot({ permissions: [], delegatable: [] })); });
+    expect(latest.ready).toBe(true);
+    expect(latest.can('Projects.Read')).toBe(false);
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ reverified: true }) }));
+    window.removeEventListener('st:permissions-changed', changed);
+    off();
+  });
+
   it('refreshes on authorization events', async () => {
     getMyPermissions.mockResolvedValue(snapshot());
     unmount = await mount();

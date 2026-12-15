@@ -31,8 +31,6 @@ function RequireAuth({ children }) {
 function Routes() {
   const { pathname } = useLocation();
 
-  // Platform Administration: its own session and its own screens; never wrapped in RequireAuth (employee auth).
-  if (pathname === '/platform' || pathname.startsWith('/platform/')) return <PlatformApp />;
   if (pathname === '/') return <Intro onLogin={() => navigate('/login')} />;
   if (pathname === '/login') return <Login />;
   if (pathname === '/register') {
@@ -48,6 +46,9 @@ function Routes() {
 }
 
 export default function App() {
+  const { pathname } = useLocation();
+  // Isolated platform session: do not mount Employee Auth, Permissions, SignalR or Notifications here.
+  if (pathname === '/platform' || pathname.startsWith('/platform/')) return <PlatformApp />;
   return (
     <AuthProvider>
       <PermissionsProvider>

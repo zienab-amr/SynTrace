@@ -1,0 +1,22 @@
+.st-onboarding { display: grid; gap: 18px; margin: 0 0 22px; padding: 22px; border: 1px solid var(--st-border, #dce3e9); border-radius: 14px; background: var(--st-surface, #fff); }
+.st-onboarding--loading { padding: 12px; }
+.st-onboarding-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.st-onboarding-head h2 { margin: 4px 0; font-size: 21px; }
+.st-onboarding-head p { margin: 0; color: var(--st-muted, #687887); }
+.st-onboarding-step { white-space: nowrap; color: var(--st-muted, #687887); font-size: 12px; }
+.st-onboarding-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(240px, .8fr); gap: 22px; }
+.st-onboarding-checklist { display: grid; gap: 8px; }
+.st-onboarding-item { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px 0; border-bottom: 1px solid var(--st-border, #e4e9ee); }
+.st-onboarding-item > span { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; font-weight: 700; background: var(--st-subtle, #f2f5f7); }
+.st-onboarding-item > span.is-ready { color: var(--st-success, #277451); }
+.st-onboarding-item > span.is-pending { color: var(--st-muted, #687887); }
+.st-onboarding-item > div { display: grid; flex: 1; gap: 3px; }
+.st-onboarding-item small { color: var(--st-muted, #687887); }
+.st-onboarding-item button { border: 0; background: transparent; color: var(--st-accent, #246b80); font-weight: 650; cursor: pointer; }
+.st-onboarding-form { display: grid; align-content: start; gap: 12px; }
+.st-onboarding-form label { display: grid; gap: 6px; font-size: 13px; font-weight: 650; }
+.st-onboarding-form input, .st-onboarding-form select { width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid var(--st-border, #dce3e9); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+.st-onboarding-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-top: 14px; border-top: 1px solid var(--st-border, #dce3e9); }
+.st-onboarding-footer small { max-width: 560px; color: var(--st-muted, #687887); }
+.st-onboarding-footer > div { display: flex; gap: 8px; }
+@media (max-width: 760px) { .st-onboarding-grid { grid-template-columns: 1fr; } .st-onboarding-head, .st-onboarding-footer { flex-direction: column; align-items: stretch; } .st-onboarding-footer > div { justify-content: flex-end; flex-wrap: wrap; } }

@@ -2,6 +2,7 @@ import { assetUrl } from '../../lib/assetUrl.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ThemeToggle from '../common/ThemeToggle.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { sessionScope } from '../../lib/sessionScope.js';
 import { navigate } from '../../router/router.jsx';
 import ChatPage from '../Chat/ChatPage.jsx';
 import MeetingAI from './MeetingAI.jsx';
@@ -18,12 +19,13 @@ import KnowledgeGraphGatewayPage from './pages/KnowledgeGraph/KnowledgeGraphGate
 import NotificationBell from '../../features/notifications/NotificationBell.jsx';
 import NotificationCenterPage from '../../features/notifications/NotificationCenterPage.jsx';
 import { vetAuthorizationUrl } from '../../lib/oauth.js';
-import { ForbiddenState } from '../common/StateViews.jsx';
+import { ForbiddenState, LoadingState } from '../common/StateViews.jsx';
 import TraceabilityPage from '../../features/traceability/TraceabilityPage.jsx';
 import JiraWritePage from '../../features/jirawrite/JiraWritePage.jsx';
 import TasksPage from '../../features/tasks/TasksPage.jsx';
 import useDashboardStatistics from '../../features/tasks/useDashboardStatistics.js';
 import DashboardPage from './pages/Dashboard/DashboardPage.jsx';
+import OnboardingPanel from '../../features/onboarding/OnboardingPanel.jsx';
 import ProjectsPage from './pages/Projects/ProjectsPage.jsx';
 import EmployeeManageDialog from './EmployeeManageDialog.jsx';
 import RolesPermissionsPage from './pages/Roles/RolesPermissionsPage.jsx';
@@ -66,8 +68,8 @@ const unwrapProject = (payload) => payload?.data ?? payload?.result ?? payload ?
 
 export default function WorkspacePlaceholder() {
   const { user, logout } = useAuth();
-  const dashboardStats = useDashboardStatistics();
   const permissions0 = usePermissions();
+  const dashboardStats = useDashboardStatistics(permissions0.can(PK.Dashboard.Read));
   const permissions = permissions0;
   const [activeView, setActiveView] = useState('overview');
   const [activeNav, setActiveNav] = useState('overview');
@@ -201,7 +203,7 @@ export default function WorkspacePlaceholder() {
     } finally { setMeetingNotesLoading(false); }
   }, []);
 
-  const reloadWorkspace = async () => {
+  const reloadWorkspace = useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
@@ -212,9 +214,27 @@ export default function WorkspacePlaceholder() {
     } catch (error) {
       setLoadError(error?.message || 'Could not load workspace data.');
     } finally { setLoading(false); }
-  };
+  }, []);
 
-  useEffect(() => { reloadWorkspace(); }, []);
+  useEffect(() => {
+    if (!permissions.loading && !permissions.failed) reloadWorkspace();
+  }, [permissions.loading, permissions.failed, permissions.revision, reloadWorkspace]);
+
+  useEffect(() => sessionScope.registerCache(() => {
+    setActiveView('overview'); setActiveNav('overview'); setQuery('');
+    setProfileOpen(false); setProfileMounted(false); setProfileClosing(false);
+    setCreateOpen(false); setCreateMode(''); setEditingRecord(null);
+    setManagedEmployee(null); setManagedProject(null); setCompanyRoles([]);
+    setCreating(false); setJiraSyncing(false); setJiraPending(null); setGithubPending(null); setPersonalBusy('');
+    setKnowledgeFilters({ kind: '', status: '', meetingMode: '', meetingSourceType: '', meetingFrom: '', meetingTo: '' });
+    setGithubMapOpen(false); setGithubRepositories([]); setGithubProjectId(''); setGithubRepositoryId('');
+    setGithubProjectStatus(null); setGithubBusy(false); setGithubLoading(false);
+    setMeetingDetail(null); setMeetingDetailLoading(false); setMeetingDetailError('');
+    setMeetingRetrying(false); setMeetingDeleting(false); setMeetingReviewing(false); setMeetingEvidenceDecisions({});
+    setKnowledgePageSources([]); setMeetingNoteSources([]); setMeetingNotesLoading(false); setMeetingNotesError('');
+    setSnapshot({ projects: [], clients: [], employees: [], knowledgeSources: [], jiraStatus: { connected: null }, githubStatus: { connected: null }, personalIdentities: null, resourceStates: {}, resourceErrors: {}, failures: [] });
+    setLoading(true); setLoadError(''); setToast('');
+  }), []);
 
   useEffect(() => { if (activeView === 'meeting-notes') loadAllMeetingNotes(); }, [activeView, loadAllMeetingNotes]);
 
@@ -271,28 +291,46 @@ export default function WorkspacePlaceholder() {
 
   const handleSignOut = async () => { try { await logout(); } catch { /* Local credentials are cleared even when the API cannot confirm revocation. */ } finally { navigate('/login', { replace: true }); } };
   const allNavItems = [
-    { id: 'overview', icon: 'grid', label: 'Dashboard', group: 'WORKSPACE', visible: true },
+    { id: 'overview', icon: 'grid', label: 'Dashboard', group: 'WORKSPACE', visible: can(PK.Dashboard.Read) },
     { id: 'projects', icon: 'folder', label: 'Projects', group: 'WORKSPACE', visible: can(PK.Projects.Read) },
     { id: 'clients', icon: 'users', label: 'Clients', group: 'WORKSPACE', visible: can(PK.Clients.Read) },
     { id: 'team', icon: 'users', label: 'Team', group: 'WORKSPACE', visible: can(PK.Employees.Read) },
     { id: 'knowledge', icon: 'book', label: 'Knowledge sources', group: 'WORKSPACE', visible: canReadAnyKnowledge },
     { id: 'meeting-notes', icon: 'calendar', label: 'Meeting notes', group: 'WORKSPACE', visible: can(PK.Meetings.ReadApproved) || can(PK.Meetings.ReadPending) },
-    { id: 'graph', icon: 'graph', label: 'Knowledge Graph', group: 'WORKSPACE', visible: canReadAnyKnowledge },
-    { id: 'notifications', icon: 'bell', label: 'Notifications', group: 'WORKSPACE', visible: true },
-    { id: 'tasks', icon: 'check', label: 'Tasks & bugs', group: 'WORKSPACE', visible: can(PK.Jira.Read) || can(PK.Projects.Read) },
-    { id: 'traceability', icon: 'link', label: 'Traceability', group: 'WORKSPACE', visible: can(PK.Projects.Read) },
-    { id: 'jira-write', icon: 'plug', label: 'Jira Write', group: 'AI TOOLS', visible: can(PK.Assistant.Use) && can(PK.Jira.Read) },
-    { id: 'meetings', icon: 'calendar', label: 'Meeting AI', group: 'AI TOOLS', visible: can(PK.Meetings.ManageLiveSessions) || can(PK.Meetings.UseAgent) || can(PK.Meetings.ReadApproved) },
+    { id: 'graph', icon: 'graph', label: 'Knowledge Graph', group: 'WORKSPACE', visible: can(PK.KnowledgeGraph.Read) && can(PK.Projects.Read) },
+    { id: 'notifications', icon: 'bell', label: 'Notifications', group: 'WORKSPACE', visible: can(PK.Notifications.Read) },
+    { id: 'tasks', icon: 'check', label: 'Tasks & bugs', group: 'WORKSPACE', visible: canAny(PK.Tasks.Read, PK.Tasks.ReadOwn) },
+    { id: 'traceability', icon: 'link', label: 'Traceability', group: 'WORKSPACE', visible: can(PK.KnowledgeGraph.Read) && can(PK.Requirements.ReadApproved) && can(PK.Projects.Read) },
+    { id: 'jira-write', icon: 'plug', label: 'Jira Write', group: 'AI TOOLS', visible: can(PK.Assistant.Use) && canAny(PK.Jira.CreateIssues, PK.Jira.EditIssues, PK.Jira.AssignIssues, PK.Jira.AddComments, PK.Jira.TransitionIssues, PK.Jira.DeleteIssues) },
+    { id: 'meetings', icon: 'calendar', label: 'Meeting AI', group: 'AI TOOLS', visible: can(PK.Meetings.UseAgent) || can(PK.Meetings.ReadApproved) || can(PK.Meetings.ReadPending) },
     { id: 'assistant', icon: 'chat', label: 'AI Assistant', group: 'AI TOOLS', visible: can(PK.Assistant.Use) && can(PK.Projects.Read) },
-    { id: 'integrations', icon: 'plug', label: 'Integrations', group: 'MANAGE', visible: true },
+    { id: 'integrations', icon: 'plug', label: 'Integrations', group: 'MANAGE', visible: canAny(PK.Jira.Read, PK.Jira.ManageCompanyConnection, PK.Jira.ConnectPersonal, PK.GitHub.ReadActivity, PK.GitHub.ManageCompanyConnection, PK.GitHub.ConnectPersonal) },
     { id: 'roles', icon: 'users', label: 'Roles & permissions', group: 'MANAGE', visible: can(PK.Roles.Read) },
     { id: 'audit', icon: 'book', label: 'Audit log', group: 'MANAGE', visible: can(PK.Audit.Read) },
   ];
-  const navItems = allNavItems.filter((item) => item.visible || permissions.loading);
+  const navItems = allNavItems.filter((item) => item.visible);
   const openNav = (item) => {
     setActiveNav(item.id); setActiveView(item.id); setProfileOpen(false); setCreateOpen(false);
     setQuery('');
     if (item.id === 'overview') workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  const viewAllowed = {
+    overview: can(PK.Dashboard.Read),
+    projects: can(PK.Projects.Read),
+    clients: can(PK.Clients.Read),
+    team: can(PK.Employees.Read),
+    knowledge: canReadAnyKnowledge,
+    'meeting-notes': can(PK.Meetings.ReadApproved) || can(PK.Meetings.ReadPending),
+    graph: can(PK.KnowledgeGraph.Read) && can(PK.Projects.Read),
+    notifications: can(PK.Notifications.Read),
+    tasks: canAny(PK.Tasks.Read, PK.Tasks.ReadOwn),
+    traceability: can(PK.KnowledgeGraph.Read) && can(PK.Requirements.ReadApproved) && can(PK.Projects.Read),
+    'jira-write': can(PK.Assistant.Use) && canAny(PK.Jira.CreateIssues, PK.Jira.EditIssues, PK.Jira.AssignIssues, PK.Jira.AddComments, PK.Jira.TransitionIssues, PK.Jira.DeleteIssues),
+    meetings: can(PK.Meetings.UseAgent) || can(PK.Meetings.ReadApproved) || can(PK.Meetings.ReadPending),
+    assistant: can(PK.Assistant.Use) && can(PK.Projects.Read),
+    integrations: canAny(PK.Jira.Read, PK.Jira.ManageCompanyConnection, PK.Jira.ConnectPersonal, PK.GitHub.ReadActivity, PK.GitHub.ManageCompanyConnection, PK.GitHub.ConnectPersonal),
+    roles: can(PK.Roles.Read),
+    audit: can(PK.Audit.Read),
   };
   const openOAuthUrl = (response, provider) => {
     // Throws unless the URL is HTTPS on the provider's own host (see lib/oauth.js).
@@ -549,7 +587,7 @@ export default function WorkspacePlaceholder() {
           setToast('Client created successfully.');
         }
       } else if (createMode === 'employee') {
-        await createEmployee({ firstName: values.firstName.trim(), lastName: values.lastName.trim(), email: values.employeeEmail.trim().toLowerCase(), phoneNumber: values.employeePhone.trim() || null, password: values.password, roleId: values.roleId });
+        await createEmployee({ firstName: values.firstName.trim(), lastName: values.lastName.trim(), email: values.employeeEmail.trim().toLowerCase(), phoneNumber: values.employeePhone.trim() || null, password: values.password, roleIds: values.roleIds });
         setToast('Employee created successfully.');
       } else if (createMode === 'project') {
         const created = await createProject({ clientId: values.clientId, name: values.name.trim(), description: values.description.trim() || null });
@@ -652,8 +690,8 @@ export default function WorkspacePlaceholder() {
   };
 
   // Dashboard numbers are the backend's permission-scoped statistics: never recomputed from locally loaded lists.
-  const serverMetrics = dashboardStats.status === 'ready' && dashboardStats.data.metrics.length
-    ? dashboardStats.data.metrics.slice(0, 4).map((metric, index) => ({ id: metric.id, label: String(metric.label || metric.id).toUpperCase(), value: metric.value, caption: metric.caption || (dashboardStats.data.partial ? 'Partial: scoped to your access' : 'Permission-scoped'), icon: ['folder', 'link', 'users', 'database'][index % 4], tone: ['blue', 'mint', 'navy', 'teal'][index % 4] }))
+  const serverMetrics = dashboardStats.status === 'ready' && dashboardStats.data?.metrics?.length
+    ? dashboardStats.data.metrics.slice(0, 4).map((metric, index) => ({ id: metric.id, label: String(metric.label || metric.id).toUpperCase(), value: metric.value, caption: metric.caption || (dashboardStats.data?.partial ? 'Partial: scoped to your access' : 'Permission-scoped'), icon: ['folder', 'link', 'users', 'database'][index % 4], tone: ['blue', 'mint', 'navy', 'teal'][index % 4] }))
     : [{ id: 'statistics', label: 'WORKSPACE STATISTICS', value: '—', caption: dashboardStats.status === 'loading' ? 'Loading…' : dashboardStats.status === 'forbidden' ? 'Restricted for your account' : dashboardStats.status === 'ready' ? 'No statistics returned' : 'Statistics unavailable', icon: 'database', tone: 'blue' }];
 
   const jiraConnectionLabel = jiraStatus.connected === true ? 'Connected' : jiraStatus.connected === false ? 'Not connected' : (jiraStatus.error?.includes('restricted') ? 'Restricted' : 'Unavailable');
@@ -690,7 +728,7 @@ export default function WorkspacePlaceholder() {
           </div>
           <label className="st-search"><Icon name="search" size={17}/><input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => { const target = ['knowledge', 'clients', 'team', 'meeting-notes'].includes(activeView) ? activeView : 'projects'; if (activeView !== target) openNav({ id: target }); }} placeholder={activeView === 'knowledge' ? 'Search knowledge…' : activeView === 'clients' ? 'Search clients…' : activeView === 'team' ? 'Search team…' : activeView === 'meeting-notes' ? 'Search meeting notes…' : 'Search projects…'} aria-label={activeView === 'knowledge' ? 'Search knowledge sources' : activeView === 'clients' ? 'Search clients' : activeView === 'team' ? 'Search team members' : activeView === 'meeting-notes' ? 'Search meeting notes' : 'Search accessible projects'}/><kbd>⌘ K</kbd></label>
           <div className="st-topbar__tools">
-            <NotificationBell onOpenInbox={() => openNav({ id: 'notifications' })} onToast={setToast}/>
+            {can(PK.Notifications.Read) && <NotificationBell onOpenInbox={() => openNav({ id: 'notifications' })} onToast={setToast}/>}
             <ThemeToggle className="st-theme-toggle"/>
             <div className="st-dropdown-anchor"><button type="button" className="st-profile-button" onClick={() => setProfileOpen((open) => !open)} aria-label="Open profile menu" aria-expanded={profileOpen}><span>{initials}</span></button>
               {profileMounted && <div className={`st-popover st-profile-popover ${profileClosing ? 'is-closing' : ''}`} aria-hidden={profileClosing} inert={profileClosing}><strong>{displayName}</strong><small>{user?.email}</small><span className="st-profile-role">{roleNames.join(', ') || 'Workspace member'}</span><button type="button" onClick={handleSignOut}><Icon name="logout" size={15}/>Sign out</button></div>}
@@ -711,12 +749,11 @@ export default function WorkspacePlaceholder() {
 
           <section className="st-workspace" aria-label="SynTrace workspace">
             <div className="st-workspace__scroll" ref={workspaceScrollRef} key={activeView}>
-              {permissions.failed && <div className="st-forbidden-banner"><ForbiddenState title="Permissions could not be verified" message="Access is disabled until your permissions are verified. Retrying automatically." onRetry={permissions.refresh}/></div>}
-              {activeView === 'notifications' ? <NotificationCenterPage onToast={setToast}/> : activeView === 'tasks' ? <TasksPage projects={projects}/> : activeView === 'traceability' ? <TraceabilityPage permissions={{ canEdit: can(PK.Projects.Update), canDecide: can(PK.Meetings.Approve) }}/> : activeView === 'jira-write' ? <JiraWritePage/> : activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'meeting-notes' ? (
+              {permissions.loading ? <LoadingState label="Verifying effective permissions…"/> : permissions.failed ? <ForbiddenState title="Permissions could not be verified" message="Private workspace data stays hidden until the backend permissions endpoint is available." onRetry={permissions.refresh}/> : !viewAllowed[activeView] ? <ForbiddenState title="Access restricted" message="Your current backend permissions do not allow this workspace view."/> : activeView === 'notifications' ? <NotificationCenterPage onToast={setToast}/> : activeView === 'tasks' ? <TasksPage projects={projects} canReadProject={can(PK.Tasks.Read)} canReadOwn={can(PK.Tasks.ReadOwn)} canReadJira={can(PK.Jira.Read)}/> : activeView === 'traceability' ? <TraceabilityPage projects={projects} permissions={{ canEdit: can(PK.Requirements.Edit) && can(PK.Requirements.Approve), canDecide: can(PK.Requirements.Edit) && can(PK.Requirements.Approve), canReadJira: can(PK.Jira.Read) && can(PK.Tasks.Read), canReadGitHub: can(PK.GitHub.ReadActivity) && can(PK.GitHub.ReadCode) }}/> : activeView === 'jira-write' ? <JiraWritePage projects={projects} permissions={{ canCreateIssues: can(PK.Jira.CreateIssues), canEditIssues: can(PK.Jira.EditIssues), canAssignIssues: can(PK.Jira.AssignIssues), canAddComments: can(PK.Jira.AddComments), canTransitionIssues: can(PK.Jira.TransitionIssues), canDeleteIssues: can(PK.Jira.DeleteIssues), canBulkOperations: can(PK.Jira.BulkOperations) }} canReauthorize={can(PK.Jira.ConnectPersonal) || can(PK.Jira.ManageCompanyConnection)}/> : activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'meeting-notes' ? (
                 <MeetingNotesPage sources={meetingNoteSources} projects={projects} clients={clients} loading={meetingNotesLoading} error={meetingNotesError} query={query} canCreate={meetingCaps.canCreate} onCreate={() => { setEditingRecord(null); setCreateMode('meeting'); }} onRefresh={loadAllMeetingNotes} onOpenSource={handleOpenMeetingNote}/>
               ) : activeView === 'clients' ? (
                 <ClientsPage clients={clients} projects={projects} loading={loading} error={resourceErrors.clients} query={query} canCreate={can(PK.Clients.Create)} canUpdate={can(PK.Clients.Update)} onCreate={() => { setEditingRecord(null); setCreateMode('client'); }} onEdit={(client) => { setEditingRecord(client); setCreateMode('clientEdit'); }} onRefresh={reloadWorkspace}/>
-              ) : activeView === 'roles' ? <RolesPermissionsPage canManage={can(PK.Roles.ManagePermissions)} canCreate={can(PK.Roles.Create)} canUpdate={can(PK.Roles.Update)} canDelete={can(PK.Roles.Delete)} onChanged={() => permissions.refresh()} onRolesChanged={setCompanyRoles} onAddEmployee={async () => { try { const roles = await getCompanyRoles(); setCompanyRoles(roles); if (!roles.length) { setToast('Create a role first, then add an employee with it.'); return; } setEditingRecord(null); setCreateMode('employee'); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Roles could not be loaded.'); } }}/>
+              ) : activeView === 'roles' ? <RolesPermissionsPage canManage={can(PK.Roles.ManagePermissions)} canCreate={can(PK.Roles.Create)} canUpdate={can(PK.Roles.Update)} canDelete={can(PK.Roles.Delete)} onChanged={() => permissions.refresh()} onRolesChanged={setCompanyRoles} onAddEmployee={can(PK.Employees.Create) && can(PK.Employees.AssignRoles) ? async () => { try { const roles = await getCompanyRoles(); setCompanyRoles(roles); if (!roles.length) { setToast('Create a role first, then add an employee with it.'); return; } setEditingRecord(null); setCreateMode('employee'); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Roles could not be loaded.'); } } : undefined}/>
               : activeView === 'audit' ? <AuditPage employees={employees} roles={companyRoles}/>
               : activeView === 'meetings' ? <MeetingAI projects={projects} onBack={() => openNav({ id: 'overview' })}/> : activeView === 'integrations' ? (
                 <IntegrationHub
@@ -745,24 +782,35 @@ export default function WorkspacePlaceholder() {
               ) : activeView === 'graph' ? (
                 <KnowledgeGraphGatewayPage searchRef={graphSearchRef}/>
               ) : activeView === 'team' ? (
-                <TeamPage employees={employees} loading={loading} error={resourceErrors.employees} query={query} canCreate={can(PK.Employees.Create)} canManage={canManageEmployees} onManageEmployee={async (employee) => { try { if (!companyRoles.length) setCompanyRoles(await getCompanyRoles()); setManagedEmployee(employee); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } }} onAddEmployee={async () => { try { const roles = await getCompanyRoles(); setCompanyRoles(roles); if (!roles.length) { setToast('No company roles were returned. Check Admin access and create a role before adding an employee.'); return; } setEditingRecord(null); setCreateMode('employee'); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } }}/>
+                <TeamPage employees={employees} loading={loading} error={resourceErrors.employees} query={query} canCreate={can(PK.Employees.Create) && can(PK.Employees.AssignRoles)} canManage={canManageEmployees} onManageEmployee={async (employee) => { try { if (!companyRoles.length) setCompanyRoles(await getCompanyRoles()); setManagedEmployee(employee); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } }} onAddEmployee={can(PK.Employees.Create) && can(PK.Employees.AssignRoles) ? async () => { try { const roles = await getCompanyRoles(); setCompanyRoles(roles); if (!roles.length) { setToast('No company roles were returned. Check Admin access and create a role before adding an employee.'); return; } setEditingRecord(null); setCreateMode('employee'); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } } : undefined}/>
               ) : activeView === 'projects' ? (
                 <ProjectsPage projects={projects} clients={clients} sourceCounts={projectSourceCounts} loading={loading} query={query} canCreateProject={can(PK.Projects.Create)} canCreateClient={can(PK.Clients.Create)} canUpdateProject={can(PK.Projects.Update)} onCreate={() => { setEditingRecord(null); setCreateMode('project'); }} onCreateClient={() => { setEditingRecord(null); setCreateMode('client'); }} onEditProject={(project) => { setEditingRecord(project); setCreateMode('projectEdit'); }} onManageProject={(project) => setManagedProject(project)} onRefresh={reloadWorkspace} onOpenProject={(project) => { setGraphQuery(projectLabel(project)); openNav({ id: 'graph' }); }}/>
               ) : activeView === 'knowledge' ? (
                 <KnowledgePage sources={knowledgePageSources} projects={projects} clients={clients} loading={loading} query={query} filters={knowledgeFilters} onFiltersChange={loadKnowledgeWithFilters} knowledgeAvailable={resourceStates.knowledge === 'Available'} onOpenSource={handleOpenMeetingNote} onOpenGraph={() => openNav({ id: 'graph' })} onStartMeeting={() => openNav({ id: 'meetings' })}/>
               ) : (
-                <DashboardPage
-                  displayName={displayName}
-                  projects={projects}
-                  knowledgeSources={knowledgeSources}
-                  integrations={{ jira: resourceStates.jira, github: resourceStates.github }}
-                  onOpenSource={handleOpenMeetingNote}
-                  loading={loading}
-                  failures={snapshot.failures}
-                  onNavigate={(id) => openNav({ id })}
-                  onRefresh={reloadWorkspace}
-                  metrics={serverMetrics}
-                />
+                <>
+                  <DashboardPage
+                    displayName={displayName}
+                    projects={projects}
+                    knowledgeSources={knowledgeSources}
+                    integrations={{ jira: resourceStates.jira, github: resourceStates.github }}
+                    onOpenSource={handleOpenMeetingNote}
+                    loading={loading}
+                    failures={snapshot.failures}
+                    onNavigate={(id) => openNav({ id })}
+                    onRefresh={reloadWorkspace}
+                    metrics={serverMetrics}
+                  />
+                  {can(PK.Onboarding.Manage) && <OnboardingPanel
+                    onNavigate={(id) => openNav({ id })}
+                    permissions={{
+                      canCreateEmployee: can(PK.Employees.Create),
+                      canCreateProject: can(PK.Projects.Create),
+                      canManageJira: can(PK.Jira.ManageCompanyConnection) || can(PK.Jira.ConnectPersonal),
+                      canManageGitHub: can(PK.GitHub.ManageCompanyConnection) || can(PK.GitHub.ConnectPersonal),
+                    }}
+                  />}
+                </>
               )}
             </div>
           </section>

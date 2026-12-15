@@ -39,7 +39,7 @@ export const chatService = {
   cancelMessage: (conversationId, messageId) => request(`${conversationPath(conversationId)}/messages/${encodeURIComponent(messageId)}/cancel`, { method: 'POST' }),
 
   renameConversation: (id, title) => request(`${conversationPath(id)}/title`, { method: 'PUT', body: { title } }),
-  setPinned: (id, pinned) => request(`${conversationPath(id)}/pin`, { method: 'PUT', body: { pinned: Boolean(pinned) } }),
+  setPinned: (id, pinned) => request(`${conversationPath(id)}/pin`, { method: 'PUT', body: { isPinned: Boolean(pinned) } }),
   deleteConversation: (id) => request(conversationPath(id), { method: 'DELETE' }),
 };
 

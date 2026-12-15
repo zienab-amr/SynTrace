@@ -11,9 +11,9 @@ const errorText = (error, fallback) => error?.data?.detail || error?.data?.messa
 // and the optional GET /api/roles/{id}/permission-defaults suggestions. The server decides what is assignable; the UI only
 // disables what the catalog marks assignable = false.
 export default function RolesPermissionsPage({ canManage = false, canCreate = false, canUpdate = false, canDelete = false, onChanged, onRolesChanged, onAddEmployee }) {
-  const { canDelegate, delegatable } = usePermissions();
+  const { canDelegate } = usePermissions();
   // When the backend reports the caller's delegatable set, a permission outside it can never be granted from here.
-  const notDelegableByMe = (key) => delegatable.size > 0 && !canDelegate(key);
+  const notDelegableByMe = (key) => !canDelegate(key);
   const [roles, setRoles] = useState({ loading: true, error: '', items: [] });
   const [catalog, setCatalog] = useState({ loading: true, error: '', modules: [] });
   const [selectedId, setSelectedId] = useState('');

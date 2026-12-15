@@ -44,7 +44,7 @@ export default function EmployeeManageDialog({ employee, companyRoles = [], curr
   const run = async (name, action, success) => {
     setBusy(name); setError(''); setNotice('');
     try { await action(); setNotice(success); await onChanged?.(success); return true; }
-    catch (cause) { setError(messageOf(cause, 'The request could not be completed.')); return false; }
+    catch (cause) { setError(cause?.status === 409 ? 'The employee or role set changed on the server. The latest roles are being reloaded; review them before saving again.' : messageOf(cause, 'The request could not be completed.')); return false; }
     finally { setBusy(''); }
   };
 

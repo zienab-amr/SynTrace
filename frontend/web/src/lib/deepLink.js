@@ -6,19 +6,20 @@ import { PK } from '../config/permissionKeys.js';
 const VIEW_RULES = {
   assistant: (can) => can(PK.Assistant.Use) && can(PK.Assistant.ReadHistory),
   projects: (can) => can(PK.Projects.Read),
-  integrations: () => true,
+  tasks: (can) => can(PK.Tasks.Read) || can(PK.Tasks.ReadOwn),
+  integrations: (can) => can(PK.Jira.Read) || can(PK.Jira.ManageCompanyConnection) || can(PK.Jira.ConnectPersonal) || can(PK.GitHub.ReadActivity) || can(PK.GitHub.ManageCompanyConnection) || can(PK.GitHub.ConnectPersonal),
   roles: (can) => can(PK.Roles.Read),
   team: (can) => can(PK.Employees.Read),
   'meeting-notes': (can) => can(PK.Meetings.ReadApproved) || can(PK.Meetings.ReadPending),
-  meetings: (can) => can(PK.Meetings.ReadApproved) || can(PK.Meetings.UseAgent),
-  traceability: (can) => can(PK.Projects.Read),
-  overview: () => true,
+  meetings: (can) => can(PK.Meetings.ReadApproved) || can(PK.Meetings.ReadPending) || can(PK.Meetings.UseAgent),
+  traceability: (can) => can(PK.Projects.Read) && can(PK.KnowledgeGraph.Read) && can(PK.Requirements.ReadApproved),
+  overview: (can) => can(PK.Dashboard.Read),
 };
 
 const KIND_TO_VIEW = {
   assistant: 'assistant', conversation: 'assistant', assistantcompletion: 'assistant',
   role: 'roles', permission: 'roles', permissions: 'roles', authorization: 'overview',
-  project: 'projects', meeting: 'meetings', meetingnote: 'meeting-notes', publication: 'meetings',
+  project: 'projects', task: 'tasks', jira: 'tasks', meeting: 'meetings', meetingnote: 'meeting-notes', publication: 'meetings',
   requirement: 'traceability', traceability: 'traceability', integration: 'integrations',
 };
 

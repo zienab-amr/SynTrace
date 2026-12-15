@@ -1,3 +1,5 @@
+> **Historical implementation note:** This document records an earlier change set and is retained for context. It is not proof of the current deployed state or a substitute for the source-backed status in `IMPLEMENTATION-STATUS.md`, `INTEGRATION-STATUS.md`, and `FRONTEND-BACKEND-INTEGRATION.md`.
+
 # SynTrace Meeting AI — frontend integration and backend contract
 
 This folder contains the React Meeting AI workspace and its authenticated API client. It is aligned with the Meeting contract currently on these GitHub feature branches:
