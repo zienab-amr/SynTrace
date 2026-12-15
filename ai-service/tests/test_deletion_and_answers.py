@@ -69,6 +69,8 @@ class SearchAfterDeleteTests(unittest.TestCase):
         self.live = {"u1", "u2"}
 
     def fake_query(self, query, **p):
+        if "CacheVersion" in query:
+            return [{"token": "stable"}]
         if "w.embedding AS emb" in query:
             return [{"uid": u, "rkey": k, "summary": k, "status": "s", "url": None, "project": "FIX",
                      "assignee": None, "emb": [1.0, 0.0]} for u, k in (("u1", "FIX-1"), ("u2", "FIX-2"))]

@@ -38,8 +38,10 @@ def _load_vectors(ctx: AccessContext):
     cache_key = (ctx.tenant_id, tuple(sorted(ctx.allowed_projects)))
     # Production asks request fresh reads. Do not reuse a stale candidate set.
     fresh = getattr(ctx, "require_fresh", False)
-    hit = None if fresh else _CACHE.get(cache_key)
-    if hit and time.time() - hit[0] < CACHE_TTL:
+    from syntrace_ai.assistant import cache_version
+    version = None if fresh else cache_version.token(ctx.tenant_id, run_query)
+    hit = _CACHE.get(cache_key) if version is not None else None
+    if hit and hit[2] == version and time.time() - hit[0] < CACHE_TTL:
         return hit[1]
     rows = run_query(
         """
@@ -54,8 +56,8 @@ def _load_vectors(ctx: AccessContext):
         v = r["emb"]
         norm = math.sqrt(sum(x * x for x in v)) or 1.0
         items.append((r, v, norm))
-    if not fresh:
-        _CACHE[cache_key] = (time.time(), items)
+    if version is not None:
+        _CACHE[cache_key] = (time.time(), items, version)
     return items
 
 
