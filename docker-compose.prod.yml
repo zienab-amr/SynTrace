@@ -34,6 +34,10 @@ services:
     image: ghcr.io/zienab-amr/syntrace-ai:${RELEASE_TAG:?Set RELEASE_TAG}
     build: !reset null
 
+  ai-traceability-worker:
+    image: ghcr.io/zienab-amr/syntrace-ai:${RELEASE_TAG:?Set RELEASE_TAG}
+    build: !reset null
+
   ai-setup:
     image: ghcr.io/zienab-amr/syntrace-ai:${RELEASE_TAG:?Set RELEASE_TAG}
     build: !reset null

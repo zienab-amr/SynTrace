@@ -25,25 +25,6 @@ echo "===== Validating Compose Configuration ====="
 
 "${COMPOSE[@]}" config --quiet
 
-echo "===== Checking Available Disk Space ====="
-
-AVAILABLE_KB=$(df --output=avail -k . | tail -1 | tr -d ' ')
-
-if (( AVAILABLE_KB < 5 * 1024 * 1024 )); then
-    echo "ERROR: Less than 5 GB of free disk space."
-    exit 1
-fi
-
-echo "===== Pulling Release Images ====="
-
-"${COMPOSE[@]}" pull \
-    backend \
-    worker \
-    migrate \
-    ai-service \
-    react-web \
-    flutter-web
-
 echo "===== Creating Database Backup ====="
 
 BACKUP_NAME="SynTraceDB_PreDeploy_${RELEASE_TAG:0:12}_$(date -u +%Y%m%d_%H%M%S).bak"
