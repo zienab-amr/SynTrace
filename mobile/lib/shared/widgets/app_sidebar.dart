@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:syntrace/core/router/routes.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:syntrace/core/permissions/permission_cubit.dart';
+import 'package:syntrace/core/permissions/permission_route_policy.dart';
 import 'package:syntrace/shared/widgets/logo_mark.dart';
 import 'package:syntrace/shared/widgets/side_bar_item.dart';
 
@@ -17,6 +20,7 @@ class _AppSidebarState extends State<AppSidebar> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final permissions = context.watch<PermissionCubit>().state;
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 250),
@@ -61,42 +65,62 @@ class _AppSidebarState extends State<AppSidebar> {
                   route: AppRoutes.dashboard,
                   isCollapsed: _isCollapsed,
                 ),
-                SidebarItem(
-                  icon: CupertinoIcons.chat_bubble,
-                  label: 'AI Chat',
-                  route: AppRoutes.chat,
-                  isCollapsed: _isCollapsed,
-                ),
+                if (PermissionRoutePolicy.canOpen(
+                  AppRoutes.chat,
+                  permissions.allows,
+                ))
+                  SidebarItem(
+                    icon: CupertinoIcons.chat_bubble,
+                    label: 'AI Chat',
+                    route: AppRoutes.chat,
+                    isCollapsed: _isCollapsed,
+                  ),
                 SidebarItem(
                   icon: Icons.hub_outlined,
                   label: 'Knowledge Graph',
                   route: AppRoutes.graph,
                   isCollapsed: _isCollapsed,
                 ),
-                SidebarItem(
-                  icon: Icons.folder_outlined,
-                  label: 'Projects',
-                  route: AppRoutes.projects,
-                  isCollapsed: _isCollapsed,
-                ),
-                SidebarItem(
-                  icon: Icons.task_alt,
-                  label: 'Tasks',
-                  route: AppRoutes.tasks,
-                  isCollapsed: _isCollapsed,
-                ),
-                SidebarItem(
-                  icon: Icons.notifications_active_outlined,
-                  label: 'Activity Feed',
-                  route: AppRoutes.jiraActivity,
-                  isCollapsed: _isCollapsed,
-                ),
-                SidebarItem(
-                  icon: Icons.task_alt,
-                  label: 'Meetings',
-                  route: AppRoutes.meetings,
-                  isCollapsed: _isCollapsed,
-                ),
+                if (PermissionRoutePolicy.canOpen(
+                  AppRoutes.projects,
+                  permissions.allows,
+                ))
+                  SidebarItem(
+                    icon: Icons.folder_outlined,
+                    label: 'Projects',
+                    route: AppRoutes.projects,
+                    isCollapsed: _isCollapsed,
+                  ),
+                if (PermissionRoutePolicy.canOpen(
+                  AppRoutes.tasks,
+                  permissions.allows,
+                ))
+                  SidebarItem(
+                    icon: Icons.task_alt,
+                    label: 'Tasks',
+                    route: AppRoutes.tasks,
+                    isCollapsed: _isCollapsed,
+                  ),
+                if (PermissionRoutePolicy.canOpen(
+                  AppRoutes.jiraActivity,
+                  permissions.allows,
+                ))
+                  SidebarItem(
+                    icon: Icons.notifications_active_outlined,
+                    label: 'Activity Feed',
+                    route: AppRoutes.jiraActivity,
+                    isCollapsed: _isCollapsed,
+                  ),
+                if (PermissionRoutePolicy.canOpen(
+                  AppRoutes.meetings,
+                  permissions.allows,
+                ))
+                  SidebarItem(
+                    icon: Icons.task_alt,
+                    label: 'Meetings',
+                    route: AppRoutes.meetings,
+                    isCollapsed: _isCollapsed,
+                  ),
                 SidebarItem(
                   icon: Icons.grid_view_rounded,
                   label: 'Workspace',

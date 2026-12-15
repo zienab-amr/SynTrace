@@ -1,3 +1,5 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/workspace_permission_policy.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:syntrace/core/cache/cache_session.dart';
@@ -27,6 +29,7 @@ class SyncManager with WidgetsBindingObserver {
   });
 
   StreamSubscription<bool>? _connectionSubscription;
+  StreamSubscription<dynamic>? _permissionSubscription;
   Timer? _timer;
   CancelToken? _cancelToken;
 
@@ -56,8 +59,29 @@ class SyncManager with WidgetsBindingObserver {
       _onConnectionChanged,
     );
 
+    _permissionSubscription = PermissionRuntime.instance.cubit.stream.listen(
+      (_) => _onPermissionsChanged(),
+    );
     onSessionChanged();
   }
+
+  void _onPermissionsChanged() {
+    if (!_started) return;
+    _generation++;
+    _cancelCurrentSync();
+    _pending = false;
+    _lastTaskSync.clear();
+    _failures = 0;
+    cubit.reset();
+    if (PermissionRuntime.instance.cubit.state.snapshot != null) {
+      unawaited(requestSync(SyncTrigger.sessionChanged));
+    }
+  }
+
+  bool _canSyncTask(String id) => WorkspacePermissionPolicy.canSyncTask(
+    id,
+    PermissionRuntime.instance.cubit.allows,
+  );
 
   void onSessionChanged() {
     if (!_started) return;
@@ -104,7 +128,10 @@ class SyncManager with WidgetsBindingObserver {
   }
 
   Future<void> requestSync(SyncTrigger trigger) async {
-    if (!_started || !_foreground || _sessionBlocked) {
+    if (!_started ||
+        !_foreground ||
+        _sessionBlocked ||
+        PermissionRuntime.instance.cubit.state.snapshot == null) {
       return;
     }
 
@@ -113,6 +140,8 @@ class SyncManager with WidgetsBindingObserver {
     if (scope == null || !scope.isCurrentSession) {
       return;
     }
+
+    if (!registry.tasks.any((task) => _canSyncTask(task.id))) return;
 
     if (_running) {
       _pending = true;
@@ -168,6 +197,7 @@ class SyncManager with WidgetsBindingObserver {
       final now = DateTime.now().toUtc();
 
       final tasks = registry.tasks.where((task) {
+        if (!_canSyncTask(task.id)) return false;
         if (force) return true;
 
         final lastSync = _lastTaskSync[task.id];
@@ -184,7 +214,9 @@ class SyncManager with WidgetsBindingObserver {
       var hasFailures = false;
 
       for (final task in tasks) {
-        if (!_isActive(generation, scope) || cancelToken.isCancelled) {
+        if (!_isActive(generation, scope) ||
+            cancelToken.isCancelled ||
+            !_canSyncTask(task.id)) {
           return;
         }
 
@@ -268,7 +300,8 @@ class SyncManager with WidgetsBindingObserver {
         _foreground &&
         generation == _generation &&
         _activeScope == scope &&
-        scope.isCurrentSession;
+        scope.isCurrentSession &&
+        PermissionRuntime.instance.cubit.state.snapshot != null;
   }
 
   bool _isServerUnavailable(DioException error) {
@@ -362,6 +395,8 @@ class SyncManager with WidgetsBindingObserver {
 
     WidgetsBinding.instance.removeObserver(this);
 
+    await _permissionSubscription?.cancel();
+    _permissionSubscription = null;
     await _connectionSubscription?.cancel();
 
     _connectionSubscription = null;

@@ -1,0 +1,38 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+
+class MeetingDuration extends StatefulWidget {
+  const MeetingDuration({super.key, required this.startedAt, this.endedAt});
+  final DateTime? startedAt, endedAt;
+  @override
+  State<MeetingDuration> createState() => _MeetingDurationState();
+}
+
+class _MeetingDurationState extends State<MeetingDuration> {
+  Timer? _timer;
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && widget.endedAt == null) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final start = widget.startedAt;
+    if (start == null) return const Text('--:--');
+    final duration = (widget.endedAt ?? DateTime.now()).difference(start);
+    final seconds = duration.isNegative ? 0 : duration.inSeconds;
+    String two(int n) => n.toString().padLeft(2, '0');
+    return Text(
+      '${two(seconds ~/ 3600)}:${two(seconds ~/ 60 % 60)}:${two(seconds % 60)}',
+    );
+  }
+}

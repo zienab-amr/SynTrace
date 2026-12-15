@@ -1,8 +1,12 @@
+using System.Data;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Knowledge;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Application.Contracts.Meetings;
 using SynTrace.Domain.Entities.Knowledge;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
@@ -19,7 +23,8 @@ public sealed class KnowledgeSourceService(
     SynTraceDbContext db,
     ICurrentTenant tenant,
     ICurrentEmployee employee,
-    ProjectIntegrationAccess projects)
+    ProjectIntegrationAccess projects,
+    IEffectivePermissionService permissions)
 {
     public const int MaxPdfBytes = 5 * 1024 * 1024;
     public const int MaxTextLength = 256_000;
@@ -28,18 +33,67 @@ public sealed class KnowledgeSourceService(
     private DbSet<KnowledgeSourceVersion> Versions => db.Set<KnowledgeSourceVersion>();
     private DbSet<KnowledgePublicationChange> Changes => db.Set<KnowledgePublicationChange>();
 
-    private sealed record Actor(string Company, string Employee, bool Admin, bool CanReviewClient);
-    private sealed record SourceAccess(KnowledgeSource Source, Actor Actor, bool CanReview)
+    private sealed record KindGrants(bool Create, bool ReadPending, bool ReadApproved, bool Edit, bool Approve, bool Delete);
+
+    private sealed record Actor(string Company, string Employee, bool AllProjects, bool CanAccessUnlinkedKnowledge,
+        EffectivePermissionSnapshot Permissions)
     {
-        public bool CanEdit => CanReview || Source.CreatedByEmployeeId == Actor.Employee;
+        public KindGrants Grants(KnowledgeSourceKind kind) => kind switch
+        {
+            KnowledgeSourceKind.MeetingNotes => new(
+                Permissions.Allows(MeetingPermission.Create), Permissions.Allows(MeetingPermission.ReadPending),
+                Permissions.Allows(MeetingPermission.ReadApproved), Permissions.Allows(MeetingPermission.Edit),
+                Permissions.Allows(MeetingPermission.Approve), Permissions.Allows(MeetingPermission.Delete)),
+            KnowledgeSourceKind.Documentation => new(
+                Permissions.Allows(PermissionKeys.Documentation.Create), Permissions.Allows(PermissionKeys.Documentation.ReadPending),
+                Permissions.Allows(PermissionKeys.Documentation.ReadApproved), Permissions.Allows(PermissionKeys.Documentation.Edit),
+                Permissions.Allows(PermissionKeys.Documentation.Approve), Permissions.Allows(PermissionKeys.Documentation.Delete)),
+            KnowledgeSourceKind.Requirements => new(
+                Permissions.Allows(PermissionKeys.Requirements.Create), Permissions.Allows(PermissionKeys.Requirements.ReadPending),
+                Permissions.Allows(PermissionKeys.Requirements.ReadApproved), Permissions.Allows(PermissionKeys.Requirements.Edit),
+                Permissions.Allows(PermissionKeys.Requirements.Approve), Permissions.Allows(PermissionKeys.Requirements.Delete)),
+            _ => new(false, false, false, false, false, false)
+        };
     }
 
-    public async Task<KnowledgeSourceSummary> CreateAsync(CreateKnowledgeSourceRequest request,
+    private sealed record SourceAccess(KnowledgeSource Source, Actor Actor)
+    {
+        public KindGrants Grants => Actor.Grants(Source.Kind);
+    }
+
+    private static void Require(bool allowed)
+    {
+        if (!allowed)
+            throw Forbidden();
+    }
+
+    private static void RequireCurrentWrite(SourceAccess access, bool allowed, bool readsPublished = false)
+    {
+        // Write access never substitutes for the appropriate read grants.
+        Require(allowed && access.Grants.ReadPending);
+        if (access.Source.PublishedVersion == access.Source.CurrentVersion ||
+            (readsPublished && access.Source.PublishedVersion.HasValue))
+            Require(access.Grants.ReadApproved);
+    }
+
+    public Task<KnowledgeSourceSummary> CreateAsync(CreateKnowledgeSourceRequest request,
+        KnowledgeContent content, CancellationToken ct) =>
+        RunAuthorizedAsync<KnowledgeSourceSummary>(() => CreateCoreAsync(request, content, ct), ct);
+
+    private async Task<KnowledgeSourceSummary> CreateCoreAsync(CreateKnowledgeSourceRequest request,
         KnowledgeContent content, CancellationToken ct)
     {
         var actor = await GetActorAsync(ct);
         if (!Enum.IsDefined(request.Kind))
             throw Invalid("Choose Documentation, Requirements or MeetingNotes.");
+        if (request.Kind == KnowledgeSourceKind.MeetingNotes)
+            Require(MeetingOperationPolicy.CanCreate(actor.Permissions.Permissions));
+        else
+        {
+            var grants = actor.Grants(request.Kind);
+            // Creation returns a pending version; a create grant alone must not expose it.
+            Require(grants.Create && grants.ReadPending);
+        }
         await EnsureScopeAsync(actor, request.ClientId, request.ProjectId, ct);
 
         var now = DateTime.UtcNow;
@@ -56,12 +110,15 @@ public sealed class KnowledgeSourceService(
         return Summary(source, version);
     }
 
-    public async Task<KnowledgeSourceSummary> AddVersionAsync(Guid id, AddKnowledgeVersionRequest request,
+    public Task<KnowledgeSourceSummary> AddVersionAsync(Guid id, AddKnowledgeVersionRequest request,
+        KnowledgeContent content, CancellationToken ct) =>
+        RunAuthorizedAsync<KnowledgeSourceSummary>(() => AddVersionCoreAsync(id, request, content, ct), ct);
+
+    private async Task<KnowledgeSourceSummary> AddVersionCoreAsync(Guid id, AddKnowledgeVersionRequest request,
         KnowledgeContent content, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
-        if (!access.CanEdit)
-            throw Forbidden();
+        RequireCurrentWrite(access, access.Grants.Edit);
         var source = access.Source;
         if (source.CurrentVersion != request.ExpectedVersion)
             throw Conflict();
@@ -71,13 +128,19 @@ public sealed class KnowledgeSourceService(
         Touch(source);
         Versions.Add(version);
         await SaveAsync(ct);
-        return Summary(source, version);
+        return Summary(source, version, access.Grants.ReadApproved);
     }
 
-    public async Task<IReadOnlyList<KnowledgeSourceSummary>> ListAsync(string? clientId, string? projectId,
+    public Task<IReadOnlyList<KnowledgeSourceSummary>> ListAsync(string? clientId, string? projectId,
         int skip, int take, CancellationToken ct, KnowledgeSourceKind? kind = null,
         KnowledgeSourceStatus? status = null, DateTimeOffset? meetingFrom = null, DateTimeOffset? meetingTo = null,
-        KnowledgeMeetingMode? meetingMode = null, KnowledgeMeetingSourceType? meetingSourceType = null)
+        KnowledgeMeetingMode? meetingMode = null, KnowledgeMeetingSourceType? meetingSourceType = null) =>
+        RunAuthorizedAsync<IReadOnlyList<KnowledgeSourceSummary>>(() => ListCoreAsync(clientId, projectId, skip, take, ct, kind, status, meetingFrom, meetingTo, meetingMode, meetingSourceType), ct);
+
+    private async Task<IReadOnlyList<KnowledgeSourceSummary>> ListCoreAsync(string? clientId, string? projectId,
+        int skip, int take, CancellationToken ct, KnowledgeSourceKind? kind,
+        KnowledgeSourceStatus? status, DateTimeOffset? meetingFrom, DateTimeOffset? meetingTo,
+        KnowledgeMeetingMode? meetingMode, KnowledgeMeetingSourceType? meetingSourceType)
     {
         var actor = await GetActorAsync(ct);
         if ((kind.HasValue && !Enum.IsDefined(kind.Value)) || (status.HasValue && !Enum.IsDefined(status.Value)) ||
@@ -88,13 +151,43 @@ public sealed class KnowledgeSourceService(
         var toUtc = meetingTo?.ToUniversalTime();
         if (fromUtc.HasValue && toUtc.HasValue && fromUtc.Value >= toUtc.Value)
             throw Invalid("meetingFrom must be earlier than meetingTo.");
+        var meeting = actor.Grants(KnowledgeSourceKind.MeetingNotes);
+        var documentation = actor.Grants(KnowledgeSourceKind.Documentation);
+        var requirements = actor.Grants(KnowledgeSourceKind.Requirements);
+
+        bool CanList(KindGrants grants) => status switch
+        {
+            KnowledgeSourceStatus.Published => grants.ReadApproved,
+            null => grants.ReadPending || grants.ReadApproved,
+            _ => grants.ReadPending
+        };
+        if (kind is { } requestedKind)
+            Require(CanList(actor.Grants(requestedKind)));
+        else
+            Require(CanList(meeting) || CanList(documentation) || CanList(requirements));
+
         var memberships = db.EmployeeProjects.AsNoTracking()
             .Where(x => x.CompanyId == actor.Company && x.EmployeeId == actor.Employee);
-        var reviewerProjects = memberships.Where(x => x.Role.ToUpper() == "PO" || x.Role.ToUpper() == "PM" ||
-            x.Role.ToUpper() == "PRODUCTOWNER" || x.Role.ToUpper() == "PROJECTMANAGER").Select(x => x.ProjectId);
+        var clients = db.Clients.AsNoTracking().Where(c => c.CompanyId == actor.Company);
+        var scopedProjects = db.Projects.AsNoTracking().Where(p => p.CompanyId == actor.Company &&
+            (actor.AllProjects || memberships.Any(m => m.ProjectId == p.ProjectId)));
+
+        // Choose exactly one visible version per source before pagination. An explicit
+        // Published filter selects the approved version even when a newer draft exists.
+        // Without a status filter, prefer the current draft when its read grant is present.
+        // Pending-only readers never see a published version or its publication pointer.
         return await (from s in Sources.AsNoTracking()
                   join v in Versions.AsNoTracking() on s.Id equals v.SourceId
+                  let readPending = s.Kind == KnowledgeSourceKind.MeetingNotes ? meeting.ReadPending
+                    : s.Kind == KnowledgeSourceKind.Documentation ? documentation.ReadPending
+                    : s.Kind == KnowledgeSourceKind.Requirements && requirements.ReadPending
+                  let readApproved = s.Kind == KnowledgeSourceKind.MeetingNotes ? meeting.ReadApproved
+                    : s.Kind == KnowledgeSourceKind.Documentation ? documentation.ReadApproved
+                    : s.Kind == KnowledgeSourceKind.Requirements && requirements.ReadApproved
                   where s.CompanyId == actor.Company && !s.Withdrawn
+                    && clients.Any(c => c.ClientId == s.ClientId)
+                    && (s.ProjectId == null ? actor.CanAccessUnlinkedKnowledge :
+                        scopedProjects.Any(p => p.ProjectId == s.ProjectId && p.ClientId == s.ClientId))
                     && (clientId == null || s.ClientId == clientId)
                     && (projectId == null || s.ProjectId == projectId)
                     && (!kind.HasValue || s.Kind == kind.Value)
@@ -103,49 +196,83 @@ public sealed class KnowledgeSourceService(
                     && (!meetingSourceType.HasValue || v.MeetingSourceType == meetingSourceType.Value)
                     && (!fromUtc.HasValue || v.MeetingAtUtc >= fromUtc.Value)
                     && (!toUtc.HasValue || v.MeetingAtUtc < toUtc.Value)
-                    && (actor.Admin || (actor.CanReviewClient && s.ProjectId == null)
-                        || (s.ProjectId != null && memberships.Any(m => m.ProjectId == s.ProjectId)))
-                    && v.Number == (actor.Admin || (actor.CanReviewClient && s.ProjectId == null) || s.CreatedByEmployeeId == actor.Employee ||
-                        (s.ProjectId != null && reviewerProjects.Contains(s.ProjectId))
-                            ? s.CurrentVersion : s.PublishedVersion)
-                  orderby s.UpdatedAtUtc descending, s.Id
+                    && ((readPending && v.Number == s.CurrentVersion &&
+                            (s.PublishedVersion == null || v.Number != s.PublishedVersion) &&
+                            v.Status != KnowledgeSourceStatus.Published)
+                        || (readApproved && v.Number == s.PublishedVersion &&
+                            v.Status == KnowledgeSourceStatus.Published &&
+                            (!readPending || s.CurrentVersion == s.PublishedVersion ||
+                                status == KnowledgeSourceStatus.Published)))
+                  orderby (v.Status == KnowledgeSourceStatus.Published
+                      ? (v.ReviewedAtUtc ?? v.CreatedAtUtc) : s.UpdatedAtUtc) descending, s.Id
                   select new KnowledgeSourceSummary(s.Id, s.ClientId, s.ProjectId, s.Kind, v.Title, v.Number,
-                      s.PublishedVersion, v.Status, v.MeetingMode, v.MeetingAtUtc, v.MeetingSourceType))
+                      readApproved ? s.PublishedVersion : null, v.Status,
+                      v.MeetingMode, v.MeetingAtUtc, v.MeetingSourceType))
                   .Skip(skip).Take(take).ToListAsync(ct);
     }
 
-    public async Task<KnowledgeSourceView> ReadAsync(Guid id, int? version, CancellationToken ct)
+    public Task<KnowledgeSourceView> ReadAsync(Guid id, int? version, CancellationToken ct) =>
+        RunAuthorizedAsync<KnowledgeSourceView>(() => ReadCoreAsync(id, version, ct), ct);
+
+    private async Task<KnowledgeSourceView> ReadCoreAsync(Guid id, int? version, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
         var source = access.Source;
-        var number = version ?? (access.CanEdit ? source.CurrentVersion : source.PublishedVersion);
-        if (number is null || (!access.CanEdit && number != source.PublishedVersion))
+        var grants = access.Grants;
+        Require(grants.ReadPending || grants.ReadApproved);
+
+        var number = version ?? (grants.ReadPending && source.CurrentVersion != source.PublishedVersion
+            ? source.CurrentVersion : source.PublishedVersion);
+        if (number is null)
             throw Missing();
+
+        // Only the current unpublished version and the currently published version are user-readable.
+        // Historic versions cannot be fetched by guessing a version number.
+        var published = number == source.PublishedVersion;
+        if (published)
+            Require(grants.ReadApproved);
+        else if (number == source.CurrentVersion)
+            Require(grants.ReadPending);
+        else
+            throw Missing();
+
         var entity = await VersionAsync(source.Id, number.Value, ct);
-        return View(source, entity, access.CanEdit);
+        if (published != (entity.Status == KnowledgeSourceStatus.Published))
+            throw Missing();
+        return View(source, entity, canEdit: !published, canReadApproved: grants.ReadApproved);
     }
 
-    public async Task SubmitManualExtractionAsync(Guid id, int version, KnowledgeExtractionRequest request, CancellationToken ct)
+    public Task SubmitManualExtractionAsync(Guid id, int version, KnowledgeExtractionRequest request, CancellationToken ct) =>
+        RunAuthorizedAsync(() => SubmitManualExtractionCoreAsync(id, version, request, ct), ct);
+
+    private async Task SubmitManualExtractionCoreAsync(Guid id, int version, KnowledgeExtractionRequest request, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
-        if (!access.CanEdit)
-            throw Forbidden();
+        RequireCurrentWrite(access, access.Grants.Edit);
         await SubmitExtractionAsync(access.Source, version, request, ct, isInternal: false);
     }
 
     public async Task SubmitInternalExtractionAsync(string companyId, Guid id, int version,
         KnowledgeExtractionRequest request, CancellationToken ct)
     {
+        // After a lifecycle transition, do not accept legacy unclaimed results.
+        if (!request.AttemptId.HasValue && await db.Companies.IgnoreQueryFilters().AnyAsync(c =>
+            c.CompanyId == companyId && c.LifecycleRevision != null, ct))
+            throw Conflict();
         var source = await Sources.SingleOrDefaultAsync(x => x.CompanyId == companyId && x.Id == id && !x.Withdrawn, ct)
             ?? throw Missing();
         await SubmitExtractionAsync(source, version, request, ct, isInternal: true);
     }
 
-    public async Task ReviewAsync(Guid id, int version, KnowledgeReviewRequest request, CancellationToken ct)
+    public Task ReviewAsync(Guid id, int version, KnowledgeReviewRequest request, CancellationToken ct) =>
+        RunAuthorizedAsync(() => ReviewCoreAsync(id, version, request, ct), ct);
+
+    private async Task ReviewCoreAsync(Guid id, int version, KnowledgeReviewRequest request, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
-        if (!access.CanReview)
-            throw Forbidden();
+        if (access.Source.Kind == KnowledgeSourceKind.MeetingNotes)
+            Require(MeetingOperationPolicy.CanReview(access.Actor.Permissions.Permissions));
+        RequireCurrentWrite(access, access.Grants.Approve);
         var source = access.Source;
         var entity = await VersionAsync(id, version, ct);
         if (version != source.CurrentVersion || entity.Status != KnowledgeSourceStatus.AwaitingReview)
@@ -159,11 +286,49 @@ public sealed class KnowledgeSourceService(
         if (request.Publish && (decisions.Count == 0 || decisions.All(d => !d.Approve)))
             throw Invalid("Approve at least one item before publishing.");
 
+        // Assign lineage only during an authorized publication. Similar wording
+        // is not proof of identity; reviewers must explicitly confirm continuity.
+        var continuations = decisions.Where(d => d.PreviousEvidenceId.HasValue).ToArray();
+        if (continuations.Length > 0)
+        {
+            if (!request.Publish || source.ProjectId is null ||
+                source.Kind is not (KnowledgeSourceKind.Requirements or KnowledgeSourceKind.MeetingNotes) ||
+                continuations.Any(d => !d.Approve || d.PreviousEvidenceId == Guid.Empty ||
+                    entity.Evidence.Single(e => e.Id == d.Id).Kind != KnowledgeEvidenceKind.Requirement) ||
+                continuations.Select(d => d.PreviousEvidenceId).Distinct().Count() != continuations.Length)
+                throw Invalid("Only approved requirement items may continue a distinct published requirement.");
+
+            Require(access.Grants.ReadApproved);
+            if (source.PublishedVersion is not int previousVersion || previousVersion >= version)
+                throw Conflict();
+            var previous = await VersionAsync(id, previousVersion, ct);
+            if (previous.Status != KnowledgeSourceStatus.Published)
+                throw Conflict();
+
+            var previousRequirements = previous.Evidence.Where(e =>
+                e.Kind == KnowledgeEvidenceKind.Requirement && e.Decision == KnowledgeEvidenceDecision.Approved)
+                .ToDictionary(e => e.Id);
+            foreach (var link in continuations)
+            {
+                if (!previousRequirements.TryGetValue(link.PreviousEvidenceId!.Value, out var prior))
+                    throw Invalid("The previous evidence must belong to this source's current approved version.");
+                entity.Evidence.Single(e => e.Id == link.Id).RequirementIdentityId =
+                    prior.RequirementIdentityId ?? prior.Id;
+            }
+        }
+
         var byId = decisions.ToDictionary(d => d.Id, d => d.Approve);
         foreach (var evidence in entity.Evidence)
         {
             evidence.Decision = request.Publish && byId[evidence.Id]
                 ? KnowledgeEvidenceDecision.Approved : KnowledgeEvidenceDecision.Rejected;
+            if (source.ProjectId is not null &&
+                (source.Kind is KnowledgeSourceKind.Requirements or KnowledgeSourceKind.MeetingNotes) &&
+                evidence.Kind == KnowledgeEvidenceKind.Requirement &&
+                evidence.Decision == KnowledgeEvidenceDecision.Approved)
+                evidence.RequirementIdentityId ??= evidence.Id;
+            else
+                evidence.RequirementIdentityId = null;
         }
 
         entity.Status = request.Publish ? KnowledgeSourceStatus.Published : KnowledgeSourceStatus.Rejected;
@@ -178,11 +343,13 @@ public sealed class KnowledgeSourceService(
         await SaveAsync(ct);
     }
 
-    public async Task RetryAsync(Guid id, int version, CancellationToken ct)
+    public Task RetryAsync(Guid id, int version, CancellationToken ct) =>
+        RunAuthorizedAsync(() => RetryCoreAsync(id, version, ct), ct);
+
+    private async Task RetryCoreAsync(Guid id, int version, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
-        if (!access.CanEdit)
-            throw Forbidden();
+        RequireCurrentWrite(access, access.Grants.Edit);
         var entity = await VersionAsync(id, version, ct);
         if (version != access.Source.CurrentVersion || entity.Status != KnowledgeSourceStatus.ExtractionFailed)
             throw Conflict();
@@ -196,46 +363,84 @@ public sealed class KnowledgeSourceService(
 
     public async Task LinkProjectAsync(Guid id, string projectId, CancellationToken ct)
     {
-        var access = await AccessAsync(id, ct);
-        if (!access.CanEdit)
-            throw Forbidden();
-        var source = access.Source;
-        if (source.ProjectId == projectId)
-            return;
-        if (source.ProjectId is not null)
-            throw Invalid("This source already belongs to a project.");
-        await EnsureScopeAsync(access.Actor, source.ClientId, projectId, ct);
+        if (string.IsNullOrWhiteSpace(projectId) || projectId.Length > 450)
+            throw Invalid("A target project is required.");
 
-        // Client-level approval doesn't make material public to a newly linked project.
-        if (source.PublishedVersion is int published && published == source.CurrentVersion)
+        try
         {
-            var reviewed = await VersionAsync(id, published, ct);
-            reviewed.Status = KnowledgeSourceStatus.AwaitingReview;
-            reviewed.ReviewedAtUtc = null;
-            reviewed.ReviewedByEmployeeId = null;
-            foreach (var evidence in reviewed.Evidence)
-                evidence.Decision = KnowledgeEvidenceDecision.Pending;
+            // Keep the scope checks, source revision change and review invalidation in
+            // one transaction. Concurrent membership changes or approval cannot silently
+            // race the link. No AI/network calls run in this transaction.
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var access = await AccessAsync(id, ct);
+            RequireCurrentWrite(access, access.Grants.Edit, readsPublished: true);
+            var source = access.Source;
+            if (string.Equals(source.ProjectId, projectId, StringComparison.Ordinal))
+            {
+                await transaction.CommitAsync(ct);
+                return;
+            }
+            if (source.ProjectId is not null)
+                throw Invalid("This source already belongs to a project.");
+
+            // An editor must also be allowed to withdraw a prior approval before
+            // changing its visibility boundary. The new project must be accessible,
+            // belong to the same tenant and be associated with the source's client.
+            if (source.PublishedVersion.HasValue)
+                Require(access.Grants.Approve);
+            await EnsureScopeAsync(access.Actor, source.ClientId, projectId, ct);
+
+            var current = await VersionAsync(id, source.CurrentVersion, ct);
+
+            // A client-level publication is never a project-level approval.
+            // Keep the old historical version if a newer revision exists, but clear the
+            // published pointer so neither old evidence nor an older approval can be served.
+            if (current.Status == KnowledgeSourceStatus.Published)
+            {
+                current.Status = KnowledgeSourceStatus.AwaitingReview;
+                current.ReviewedAtUtc = null;
+                current.ReviewedByEmployeeId = null;
+                foreach (var evidence in current.Evidence)
+                    evidence.Decision = KnowledgeEvidenceDecision.Pending;
+            }
+
+            // A claimed extraction used the previous scope. Fence that result and let
+            // the worker claim the source again with the target project context.
+            if (current.Status == KnowledgeSourceStatus.Processing)
+            {
+                current.Status = KnowledgeSourceStatus.PendingExtraction;
+                current.ExtractionLeaseUntilUtc = null;
+                current.ExtractionNotBeforeUtc = null;
+            }
+
+            source.PublishedVersion = null;
+            source.ProjectId = projectId;
+            Touch(source);
+            await SaveAsync(ct);
+            await transaction.CommitAsync(ct);
         }
-        // A claimed extraction used the previous project context. Fence its result.
-        var current = await VersionAsync(id, source.CurrentVersion, ct);
-        if (current.Status == KnowledgeSourceStatus.Processing)
+        catch (DbUpdateException ex) when (ex.GetBaseException() is SqlException { Number: 1205 })
         {
-            current.Status = KnowledgeSourceStatus.PendingExtraction;
-            current.ExtractionLeaseUntilUtc = null;
-            current.ExtractionNotBeforeUtc = null;
+            throw Conflict();
         }
-        source.PublishedVersion = null;
-        source.ProjectId = projectId;
-        Touch(source);
-        await SaveAsync(ct);
+        catch (SqlException ex) when (ex.Number == 1205)
+        {
+            throw Conflict();
+        }
     }
 
-    public async Task WithdrawAsync(Guid id, CancellationToken ct)
+    public Task WithdrawAsync(Guid id, CancellationToken ct) =>
+        RunAuthorizedAsync(() => WithdrawCoreAsync(id, ct), ct);
+
+    private async Task WithdrawCoreAsync(Guid id, CancellationToken ct)
     {
         var access = await AccessAsync(id, ct);
         var source = access.Source;
-        if (!access.CanEdit || (source.PublishedVersion.HasValue && !access.CanReview))
-            throw Forbidden();
+        Require(access.Grants.Delete);
+        if (source.CurrentVersion != source.PublishedVersion)
+            Require(access.Grants.ReadPending);
+        if (source.PublishedVersion.HasValue)
+            Require(access.Grants.ReadApproved && access.Grants.Approve);
         if (source.PublishedVersion is int published)
             RecordPublication(source, published, removed: true);
         source.Withdrawn = true;
@@ -310,6 +515,8 @@ public sealed class KnowledgeSourceService(
             && x.ProjectId == projectId && x.Id == id && !x.Withdrawn && x.PublishedVersion == version, ct)
             ?? throw Missing();
         var entity = await VersionAsync(id, version, ct);
+        if (entity.Status != KnowledgeSourceStatus.Published)
+            throw Missing();
         return View(source, entity, canEdit: false);
     }
 
@@ -404,15 +611,18 @@ public sealed class KnowledgeSourceService(
     {
         var company = tenant.CompanyId;
         var actor = employee.EmployeeId;
-        if (!await db.Employees.AnyAsync(e => e.Id == actor && e.CompanyId == company, ct))
+        var snapshot = await permissions.ResolveCurrentAsync(ct);
+        if (snapshot is null ||
+            !string.Equals(snapshot.CompanyId, company, StringComparison.Ordinal) ||
+            !string.Equals(snapshot.EmployeeId, actor, StringComparison.Ordinal))
             throw Forbidden();
-        var admin = await projects.IsCompanyAdminAsync(company, actor, ct);
-        var canReviewClient = admin || await (from membership in db.UserRoles
-            join role in db.Roles on membership.RoleId equals role.Id
-            where membership.UserId == actor && role.CompanyId == company
-                && (role.NormalizedName == "PRODUCT OWNER" || role.NormalizedName == "PROJECT MANAGER")
-            select role.Id).AnyAsync(ct);
-        return new Actor(company, actor, admin, canReviewClient);
+
+        // The client model has company ownership, not per-employee client assignments.
+        // This explicit tenant-wide scope grant replaces the former PO/PM-name rule.
+        // Scope alone grants no ability to create, read, edit, approve or withdraw a source.
+        var canAccessUnlinkedKnowledge = snapshot.Allows(PermissionKeys.Clients.AccessUnlinkedKnowledge);
+        return new Actor(company, actor, snapshot.Allows(PermissionKeys.Projects.AccessAll),
+            canAccessUnlinkedKnowledge, snapshot);
     }
 
     private async Task EnsureScopeAsync(Actor actor, string clientId, string? projectId, CancellationToken ct)
@@ -421,13 +631,15 @@ public sealed class KnowledgeSourceService(
             throw Missing();
         if (projectId is null)
         {
-            if (!actor.CanReviewClient)
+            if (!actor.CanAccessUnlinkedKnowledge)
                 throw Forbidden();
             return;
         }
 
         var project = await projects.ReadProjectAsync(actor.Company, actor.Employee, projectId, ct);
-        if (project is null || project.ClientId != clientId)
+        if (project is null ||
+            !string.Equals(project.ProjectId, projectId, StringComparison.Ordinal) ||
+            !string.Equals(project.ClientId, clientId, StringComparison.Ordinal))
             throw Missing();
     }
 
@@ -436,14 +648,22 @@ public sealed class KnowledgeSourceService(
         var actor = await GetActorAsync(ct);
         var source = await Sources.SingleOrDefaultAsync(s => s.Id == id && s.CompanyId == actor.Company && !s.Withdrawn, ct)
             ?? throw Missing();
-        if (actor.Admin)
-            return new SourceAccess(source, actor, true);
+        // A feature grant alone is not resource access. Check the actual company/client/project
+        // relation, even for the creator and current administrator.
+        if (!await db.Clients.AnyAsync(c => c.ClientId == source.ClientId && c.CompanyId == actor.Company, ct))
+            throw Missing();
         if (source.ProjectId is null)
-            return actor.CanReviewClient ? new SourceAccess(source, actor, true) : throw Missing();
-        var role = await db.EmployeeProjects.AsNoTracking().Where(x => x.CompanyId == actor.Company
-                && x.ProjectId == source.ProjectId && x.EmployeeId == actor.Employee)
-            .Select(x => x.Role).SingleOrDefaultAsync(ct) ?? throw Missing();
-        return new SourceAccess(source, actor, role.ToUpperInvariant() is "PO" or "PM" or "PRODUCTOWNER" or "PROJECTMANAGER");
+        {
+            if (!actor.CanAccessUnlinkedKnowledge)
+                throw Missing();
+        }
+        else
+        {
+            var project = await projects.ReadProjectAsync(actor.Company, actor.Employee, source.ProjectId, ct);
+            if (project is null || project.ClientId != source.ClientId)
+                throw Missing();
+        }
+        return new SourceAccess(source, actor);
     }
 
     private async Task<KnowledgeSourceVersion> VersionAsync(Guid id, int number, CancellationToken ct) =>
@@ -501,6 +721,37 @@ public sealed class KnowledgeSourceService(
         source.UpdatedAtUtc = DateTime.UtcNow;
     }
 
+    private async Task RunAuthorizedAsync(Func<Task> operation, CancellationToken ct) =>
+        await RunAuthorizedAsync(async () =>
+        {
+            await operation();
+            return true;
+        }, ct);
+
+    private async Task<T> RunAuthorizedAsync<T>(Func<Task<T>> operation, CancellationToken ct)
+    {
+        try
+        {
+            // The user controller is authenticated without a cached permission policy.
+            // ResolveCurrentAsync is first called inside this transaction. No network
+            // or AI calls occur here, and the request-scoped snapshot is not reused
+            // across requests. This orders local reads/writes against permission and
+            // project membership changes instead of authorizing against a stale row.
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var result = await operation();
+            await transaction.CommitAsync(ct);
+            return result;
+        }
+        catch (DbUpdateException ex) when (ex.GetBaseException() is SqlException { Number: 1205 })
+        {
+            throw Conflict();
+        }
+        catch (SqlException ex) when (ex.Number == 1205)
+        {
+            throw Conflict();
+        }
+    }
+
     private async Task SaveAsync(CancellationToken ct)
     {
         try
@@ -509,7 +760,10 @@ public sealed class KnowledgeSourceService(
                 .Any(change => change.State == EntityState.Added))
             {
                 // A cursor may advance only past committed changes. Hold the lock before the ID is allocated.
-                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+                // User operations already own a serializable transaction. Internal callers
+                // keep the previous local transaction behavior when no outer transaction exists.
+                await using var transaction = db.Database.CurrentTransaction is null
+                    ? await db.Database.BeginTransactionAsync(ct) : null;
                 await db.Database.ExecuteSqlRawAsync("""
                     DECLARE @result int;
                     EXEC @result = sp_getapplock @Resource = 'SynTrace.KnowledgePublication',
@@ -517,7 +771,8 @@ public sealed class KnowledgeSourceService(
                     IF @result < 0 THROW 51000, 'Knowledge publication is busy.', 1;
                     """, ct);
                 await db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
+                if (transaction is not null)
+                    await transaction.CommitAsync(ct);
                 return;
             }
             await db.SaveChangesAsync(ct);
@@ -530,15 +785,20 @@ public sealed class KnowledgeSourceService(
         catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 51000) { throw Conflict(); }
     }
 
-    private static KnowledgeSourceSummary Summary(KnowledgeSource s, KnowledgeSourceVersion v) =>
-        new(s.Id, s.ClientId, s.ProjectId, s.Kind, v.Title, v.Number, s.PublishedVersion, v.Status,
+    private static KnowledgeSourceSummary Summary(KnowledgeSource s, KnowledgeSourceVersion v,
+        bool canReadApproved = true) =>
+        new(s.Id, s.ClientId, s.ProjectId, s.Kind, v.Title, v.Number,
+            canReadApproved ? s.PublishedVersion : null, v.Status,
             v.MeetingMode, v.MeetingAtUtc, v.MeetingSourceType);
 
-    private static KnowledgeSourceView View(KnowledgeSource s, KnowledgeSourceVersion v, bool canEdit) =>
-        new(Summary(s, v), v.MeetingMode, v.MeetingAtUtc, v.FileName, canEdit ? v.Text : null,
+    private static KnowledgeSourceView View(KnowledgeSource s, KnowledgeSourceVersion v, bool canEdit,
+        bool canReadApproved = true) =>
+        new(Summary(s, v, canReadApproved), v.MeetingMode, v.MeetingAtUtc, v.FileName, canEdit ? v.Text : null,
             v.Evidence.Where(e => canEdit || e.Decision == KnowledgeEvidenceDecision.Approved)
                 .OrderBy(e => e.QuoteOffset).ThenBy(e => e.Id)
-                .Select(e => new KnowledgeEvidenceView(e.Id, e.Kind, e.Text, e.Quote, e.QuoteOffset, e.Decision)).ToArray(),
+                .Select(e => new KnowledgeEvidenceView(e.Id, e.Kind, e.Text, e.Quote, e.QuoteOffset, e.Decision,
+                    e.Kind == KnowledgeEvidenceKind.Requirement && e.Decision == KnowledgeEvidenceDecision.Approved &&
+                        s.ProjectId is not null ? e.RequirementIdentityId ?? e.Id : null)).ToArray(),
             canEdit ? v.FailureCode : null, v.MeetingSourceType);
 
     private static KnowledgeSourceException Conflict() => new(StatusCodes.Status409Conflict,
@@ -547,5 +807,5 @@ public sealed class KnowledgeSourceService(
     private static KnowledgeSourceException Missing() => new(StatusCodes.Status404NotFound,
         "The source, client, or project was not found.");
     private static KnowledgeSourceException Forbidden() => new(StatusCodes.Status403Forbidden,
-        "Your current permissions do not allow this change.");
+        "Your current permissions do not allow this operation.");
 }

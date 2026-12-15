@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:syntrace/core/permissions/permission_cubit.dart';
 
 import 'package:syntrace/core/models/user_model.dart';
 import 'package:syntrace/core/router/routes.dart';
@@ -75,6 +77,14 @@ class _AppMobileTopBarState extends State<AppMobileTopBar> {
             ),
           ),
 
+          if (context.watch<PermissionCubit>().allows('Notifications.Read'))
+            IconButton(
+              tooltip: 'Notifications',
+              onPressed: _isNavigating || path == AppRoutes.notifications
+                  ? null
+                  : () => _openPage(AppRoutes.notifications),
+              icon: const Icon(Icons.notifications_outlined),
+            ),
           AppIconButton(
             icon: AppPremiumIcons.activity,
             tooltip: 'Activity',

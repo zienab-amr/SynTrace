@@ -17,6 +17,7 @@ KEEP_SECONDS = 600
 MAX_IDS = 5000
 
 _lock = threading.RLock()
+_providers = {}
 _cancelled = {}   # correlation id -> when it was cancelled
 _latest = {}  # conversation scope -> (correlation, started_at)
 _scope = contextvars.ContextVar("syntrace_conversation_scope", default=None)
@@ -40,14 +41,20 @@ def cancel(correlation_id):
         if len(_cancelled) >= MAX_IDS:
             _cancelled.pop(next(iter(_cancelled)))
         _cancelled[correlation_id] = now
+        close = _providers.get(correlation_id)
+    if close:
+        try:
+            close()
+        except Exception:
+            pass
 
 
 _deadline = contextvars.ContextVar("syntrace_deadline", default=None)
 
 
-def start(correlation_id, seconds=None, scope=None):
+def start(correlation_id, seconds=None, scope=None, register=True):
     """Latest request wins for one tenant/employee/conversation in this process."""
-    if scope is not None:
+    if scope is not None and register:
         now = time.monotonic()
         with _lock:
             for key, (_, ts) in list(_latest.items()):
@@ -60,7 +67,19 @@ def start(correlation_id, seconds=None, scope=None):
                 _latest[scope] = (correlation_id, now)
     return (_current.set(correlation_id),
             _deadline.set(time.monotonic() + seconds if seconds else None),
-            _scope.set(scope))
+            _scope.set(scope), _partial.set(None))
+
+
+_partial = contextvars.ContextVar("syntrace_partial", default=None)
+
+
+def offer_partial(result):
+    """What the question found before its time ran out, to answer with instead of nothing."""
+    _partial.set(result)
+
+
+def partial():
+    return _partial.get()
 
 
 def left():
@@ -69,11 +88,44 @@ def left():
     return None if deadline is None else deadline - time.monotonic()
 
 
+# A question with this much time left (a background question, SYNT-1227) waits out rate limits instead of
+# giving up on a model: nobody is waiting on the line, and the answer comes back when it is ready.
+PATIENT_SECONDS = 120
+
+
+def patient():
+    remaining = left()
+    return remaining is not None and remaining > PATIENT_SECONDS
+
+
 def finish(token):
-    current, deadline, scope = token
+    current, deadline, scope, found = token
+    _partial.reset(found)
     _scope.reset(scope)
     _deadline.reset(deadline)
     _current.reset(current)
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def provider(stream):
+    correlation = _current.get()
+    with _lock:
+        check()
+        _providers[correlation] = stream.close
+    try:
+        yield
+    finally:
+        with _lock:
+            _providers.pop(correlation, None)
+
+
+def current(correlation, scope):
+    with _lock:
+        latest = _latest.get(scope)
+        return correlation not in _cancelled and (latest is None or latest[0] == correlation)
 
 
 def check_cancelled():
@@ -91,6 +143,8 @@ def check_cancelled():
 
 def commit_if_current(work):
     """Serialize a short process-memory/cache mutation with local cancellation."""
+    from syntrace_ai import lifecycle
+    lifecycle.checkpoint()
     with _lock:
         check()
         return work()

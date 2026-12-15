@@ -10,16 +10,22 @@ void main() {
       'Failed': JiraHistoricalSyncStatus.failed,
     };
     for (final entry in cases.entries) {
-      expect(JiraSyncSnapshot.fromJson({'syncStatus': entry.key}).syncStatus,
-          entry.value);
+      expect(
+        JiraSyncSnapshot.fromJson({'syncStatus': entry.key}).syncStatus,
+        entry.value,
+      );
     }
   });
 
   test('unknown and missing states are not reported as completed', () {
-    expect(JiraSyncSnapshot.fromJson({}).syncStatus,
-        JiraHistoricalSyncStatus.unknown);
-    expect(JiraSyncSnapshot.fromJson({'syncStatus': 'FutureState'}).syncStatus,
-        JiraHistoricalSyncStatus.unknown);
+    expect(
+      JiraSyncSnapshot.fromJson({}).syncStatus,
+      JiraHistoricalSyncStatus.unknown,
+    );
+    expect(
+      JiraSyncSnapshot.fromJson({'syncStatus': 'FutureState'}).syncStatus,
+      JiraHistoricalSyncStatus.unknown,
+    );
   });
 
   test('historical sync completion does not imply AI publication', () {

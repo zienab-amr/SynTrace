@@ -24,10 +24,13 @@ class AppRoutes {
   static const String jiraCallback = '/jira/callback';
   static const String githubCallback = '/github/callback';
 
+  static const String notifications = '/notifications';
   static const String jiraActivity = '/jira-activity';
 
   // Roles
   static const String roles = '/roles';
+  static const String knowledgeLibrary = '/knowledge-library';
+  static const String audit = '/audit';
 
   static const String employees = '/employees';
   static const String addEmployee = '/employees/add';

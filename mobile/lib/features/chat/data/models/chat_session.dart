@@ -5,12 +5,14 @@ class ChatSession extends Equatable {
   final String title;
   final DateTime lastMessageAt;
   final String? preview;
+  final bool isPinned;
 
   const ChatSession({
     required this.id,
     required this.title,
     required this.lastMessageAt,
     this.preview,
+    this.isPinned = false,
   });
 
   factory ChatSession.fromJson(Map<String, dynamic> json) {
@@ -23,6 +25,9 @@ class ChatSession extends Equatable {
                 ? DateTime.parse(json['lastMessageAt'].toString())
                 : DateTime.now()),
       preview: json['preview']?.toString(),
+      isPinned:
+          json['isPinned'] == true ||
+          (json['isPinned'] == null && json['pinnedAt'] != null),
     );
   }
 
@@ -32,9 +37,10 @@ class ChatSession extends Equatable {
       'title': title,
       'lastMessageAt': lastMessageAt.toIso8601String(),
       'preview': preview,
+      'isPinned': isPinned,
     };
   }
 
   @override
-  List<Object?> get props => [id, title, lastMessageAt, preview];
+  List<Object?> get props => [id, title, lastMessageAt, preview, isPinned];
 }

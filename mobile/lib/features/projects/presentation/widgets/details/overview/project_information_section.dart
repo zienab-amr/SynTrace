@@ -9,7 +9,11 @@ class ProjectInformationSection extends StatelessWidget {
 
   final VoidCallback? onChangeStatus;
 
-  const ProjectInformationSection({super.key, required this.project, this.onChangeStatus});
+  const ProjectInformationSection({
+    super.key,
+    required this.project,
+    this.onChangeStatus,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -17,7 +21,7 @@ class ProjectInformationSection extends StatelessWidget {
     final description = project.description?.trim();
 
     return AppCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -38,11 +42,16 @@ class ProjectInformationSection extends StatelessWidget {
                 InkWell(
                   borderRadius: BorderRadius.circular(20),
                   onTap: onChangeStatus,
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    AppStatusBadge(label: project.status?.label ?? 'Unknown',
-                        tone: _statusTone(project.status)),
-                    const Icon(Icons.expand_more_rounded, size: 18),
-                  ]),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AppStatusBadge(
+                        label: project.status?.label ?? 'Unknown',
+                        tone: _statusTone(project.status),
+                      ),
+                      const Icon(Icons.expand_more_rounded, size: 18),
+                    ],
+                  ),
                 ),
             ],
           ),
@@ -52,9 +61,9 @@ class ProjectInformationSection extends StatelessWidget {
             Text(description, style: theme.textTheme.bodySmall),
           ],
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           const Divider(height: 1),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
 
           Row(
             children: [

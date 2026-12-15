@@ -31,7 +31,7 @@ public sealed record KnowledgeSourceSummary(Guid Id, string ClientId, string? Pr
     KnowledgeMeetingMode? MeetingMode = null, DateTimeOffset? MeetingAt = null,
     KnowledgeMeetingSourceType? MeetingSourceType = null);
 public sealed record KnowledgeEvidenceView(Guid Id, KnowledgeEvidenceKind Kind, string Text, string Quote,
-    int QuoteOffset, KnowledgeEvidenceDecision Decision);
+    int QuoteOffset, KnowledgeEvidenceDecision Decision, Guid? RequirementId = null);
 public sealed record KnowledgeSourceView(KnowledgeSourceSummary Source, KnowledgeMeetingMode? MeetingMode,
     DateTimeOffset? MeetingAt, string? FileName, string? SourceText, IReadOnlyList<KnowledgeEvidenceView> Evidence,
     string? FailureCode, KnowledgeMeetingSourceType? MeetingSourceType = null);
@@ -47,7 +47,8 @@ public sealed record KnowledgeExtractionRequest(
     [StringLength(256_000)] string? ExtractedText,
     [StringLength(30)] string? FailureCode, Guid? AttemptId = null,
     [Range(1, 3600)] int? RetryAfterSeconds = null);
-public sealed record KnowledgeEvidenceReview(Guid Id, bool Approve);
+// Optional explicit continuation of one approved item in the currently published version.
+public sealed record KnowledgeEvidenceReview(Guid Id, bool Approve, Guid? PreviousEvidenceId = null);
 public sealed record KnowledgeReviewRequest([Required, MaxLength(100)] IReadOnlyList<KnowledgeEvidenceReview> Decisions, bool Publish);
 public sealed record KnowledgeProjectLinkRequest([Required, StringLength(450)] string ProjectId);
 public sealed record KnowledgeChange(long Cursor, Guid SourceId, int Version, string ProjectId, bool Removed);

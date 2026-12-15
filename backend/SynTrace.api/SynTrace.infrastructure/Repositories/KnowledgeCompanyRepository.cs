@@ -9,7 +9,8 @@ public sealed class KnowledgeCompanyRepository(SynTraceDbContext db) : IKnowledg
 {
     public async Task<IReadOnlyList<string>> GetCompaniesWithSourcesAsync(CancellationToken ct)
         => await db.Set<KnowledgeSource>().AsNoTracking()
-            .Where(s => !s.Withdrawn)
+            .Where(s => !s.Withdrawn && db.Companies.IgnoreQueryFilters().Any(c =>
+                c.CompanyId == s.CompanyId && c.SuspendedAtUtc == null))
             .Select(s => s.CompanyId).Distinct().OrderBy(id => id)
             .ToListAsync(ct);
 }

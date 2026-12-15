@@ -1,4 +1,7 @@
 using System.Security.Cryptography;
+using System.Data;
+using Microsoft.EntityFrameworkCore;
+using SynTrace.Infrastructure.Persistence.Context;
 using System.Text;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
@@ -17,7 +20,7 @@ namespace SynTrace.Api.Controllers;
 [AllowAnonymous] // Authenticated with the internal AI service key, not with a user JWT.
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Route("api/internal/identities")]
-public sealed class InternalIdentitiesController(IMediator mediator, IOptions<AiServiceOptions> options)
+public sealed class InternalIdentitiesController(IMediator mediator, IOptions<AiServiceOptions> options, SynTraceDbContext db)
     : ControllerBase
 {
     [HttpGet]
@@ -28,7 +31,15 @@ public sealed class InternalIdentitiesController(IMediator mediator, IOptions<Ai
         if (string.IsNullOrWhiteSpace(companyId) || companyId.Length > 450)
             return BadRequest(new { message = "A valid companyId is required." });
 
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var company = await db.Companies.IgnoreQueryFilters().AsNoTracking()
+            .Where(c => c.CompanyId == companyId)
+            .Select(c => new { c.CompanyId, c.SuspendedAtUtc }).SingleOrDefaultAsync(ct);
+        if (company is null || company.CompanyId != companyId) return NotFound();
+        if (company.SuspendedAtUtc is not null)
+            return StatusCode(403, new { code = "organization_suspended" });
         var identities = await mediator.Send(new GetInternalEmployeeIdentitiesQuery(companyId), ct);
+        await tx.CommitAsync(ct);
         return Ok(new { items = identities });
     }
 

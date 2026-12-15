@@ -45,7 +45,7 @@ internal sealed class GitHubSyncWorkStep(GitHubSyncStore store, GitHubSyncSource
         try
         {
             var job = await store.LoadAsync(work, ct);
-            if (job is null)
+            if (job is null || !await store.CompanyActiveAsync(job.Binding.CompanyId, ct))
                 return false;
             if (!job.Binding.IsActive || job.Connection is not { IsActive: true })
             {
@@ -221,15 +221,16 @@ internal sealed class GitHubDataOutboxWorker(IServiceScopeFactory scopes, IOptio
                 {
                     try
                     {
-                        if (await store.MayPublishAsync(row, stoppingToken))
-                        {
-                            using var payload = JsonDocument.Parse(row.PayloadJson);
-                            using var limit = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                            limit.CancelAfter(TimeSpan.FromSeconds(12));
-                            await publisher.PublishAsync(new GitHubAiEvent($"{row.BindingId}:{row.SourceVersion}", row.EventType,
-                                row.CompanyId, row.ProjectId, row.BindingId, row.InstallationId, row.RepositoryId, row.EntityId,
-                                row.SourceVersion, row.OccurredAtUtc, payload.RootElement.Clone()), limit.Token);
-                        }
+                        // Revocation owns deletion of superseded rows. A temporary
+                        // loss of admission must never silently consume an outbox event.
+                        if (!await store.MayPublishAsync(row, stoppingToken))
+                            continue;
+                        using var payload = JsonDocument.Parse(row.PayloadJson);
+                        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                        limit.CancelAfter(TimeSpan.FromSeconds(12));
+                        await publisher.PublishAsync(new GitHubAiEvent($"{row.BindingId}:{row.SourceVersion}", row.EventType,
+                            row.CompanyId, row.ProjectId, row.BindingId, row.InstallationId, row.RepositoryId, row.EntityId,
+                            row.SourceVersion, row.OccurredAtUtc, payload.RootElement.Clone()), limit.Token);
                         await store.AckAsync(row, stoppingToken);
                         progressed = true;
                     }

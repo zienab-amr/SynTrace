@@ -1,5 +1,19 @@
+import '../../data/repositories/meeting_publication_repository.dart';
+import 'meeting_publication_screen.dart';
+
+import 'package:dio/dio.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+
+import '../../data/models/meeting_draft_review_policy.dart';
+import '../../data/models/meeting_draft_review_request.dart';
+import 'meeting_draft_editor_screen.dart';
+
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
+import 'package:syntrace/core/permissions/permission_state.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
+
 import '../../data/models/knowledge_source_model.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -9,7 +23,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
-import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/features/projects/data/models/project_api_model.dart';
 import 'package:syntrace/features/projects/data/projects_repository.dart';
 
@@ -32,6 +45,7 @@ class MeetingContractScreen extends StatefulWidget {
     this.savedNote,
     this.repository,
     this.loadProjects,
+    this.access,
   }) : _page = _MeetingPage.projects,
        _initialProject = null;
 
@@ -39,6 +53,7 @@ class MeetingContractScreen extends StatefulWidget {
     this._page, {
     required this.repository,
     required this.loadProjects,
+    required this.access,
     this.initialMeetingId,
     String? project,
   }) : _initialProject = project,
@@ -52,6 +67,7 @@ class MeetingContractScreen extends StatefulWidget {
   final KnowledgeSourceDetails? savedNote;
   final MeetingContractRepository? repository;
   final Future<List<ProjectApiModel>> Function()? loadProjects;
+  final PermissionState? access;
 
   @override
   State<MeetingContractScreen> createState() => _MeetingContractScreenState();
@@ -80,6 +96,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   DateTime _date = DateTime.now();
   Timer? _poll;
   bool _busy = false;
+  CancelToken? _draftReviewToken;
   String _section = 'Overview';
   final _recent = <String, String>{};
   String? _listProject;
@@ -118,6 +135,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
 
   @override
   void dispose() {
+    _draftReviewToken?.cancel();
     _poll?.cancel();
     _title.dispose();
     _text.dispose();
@@ -126,8 +144,19 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     super.dispose();
   }
 
+  Widget _protected(Widget child) {
+    final access = widget.access;
+    return access == null
+        ? child
+        : PermissionDetailBoundary(access: access, child: child);
+  }
+
   Future<void> _load() => _perform(() async {
-    final permissions = await _api.permissions();
+    final permissions = (await _api.permissions()).toSet();
+    final access = widget.access;
+    if (access != null) {
+      permissions.removeWhere((key) => !access.allows(key));
+    }
     final needsProjects = {
       'Meetings.Create',
       'Meetings.ReadPending',
@@ -158,8 +187,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                           p.id == note.source.projectId),
                 )
                 .toList();
-      if (_projects.any((p) => p.id == widget._initialProject))
+      if (_projects.any((p) => p.id == widget._initialProject)) {
         _project = widget._initialProject;
+      }
       if (note != null && _projects.length == 1) _project = _projects.single.id;
     });
     if (_page == _MeetingPage.projects && _canRead && _projects.isNotEmpty) {
@@ -177,7 +207,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   });
 
   Future<void> _perform(Future<void> Function() action) async {
-    if (_busy) return;
+    if (_busy || (widget.access != null && widget.access!.snapshot == null)) {
+      return;
+    }
     _poll?.cancel();
     setState(() {
       _busy = true;
@@ -268,12 +300,15 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     final result = await Navigator.push<Map<String, dynamic>>(
       context,
       MaterialPageRoute(
-        builder: (_) => MeetingDocumentScreen(
-          repository: _api,
-          meetingId: id,
-          canEdit: canEdit,
-          canRewrite:
-              canEdit && (_permissions?.contains('Meetings.UseAgent') ?? false),
+        builder: (_) => _protected(
+          MeetingDocumentScreen(
+            repository: _api,
+            meetingId: id,
+            canEdit: canEdit,
+            canRewrite:
+                canEdit &&
+                (_permissions?.contains('Meetings.UseAgent') ?? false),
+          ),
         ),
       ),
     );
@@ -352,12 +387,15 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   Future<void> _navigate(_MeetingPage page, {String? meetingId}) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => MeetingContractScreen._page(
-          page,
-          repository: _api,
-          loadProjects: widget.loadProjects,
-          initialMeetingId: meetingId,
-          project: _listProject ?? _project,
+        builder: (_) => _protected(
+          MeetingContractScreen._page(
+            page,
+            repository: _api,
+            loadProjects: widget.loadProjects,
+            initialMeetingId: meetingId,
+            project: _listProject ?? _project,
+            access: widget.access,
+          ),
         ),
       ),
     );
@@ -519,12 +557,16 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       const Text(
-                        'To analyze a transcript, ask your company administrator for Create and Read pending meetings on your role.',
+                        'To analyze a transcript, ask your organization manager for Create and Read pending meetings on your role.',
                       ),
                       Wrap(
                         spacing: 8,
                         children: [
-                          if (CurrentUserService.instance.user?.isAdmin == true)
+                          if (widget.access?.allows('Roles.Read') == true &&
+                              widget.access?.allows(
+                                    'Roles.ManagePermissions',
+                                  ) ==
+                                  true)
                             TextButton(
                               onPressed: _busy
                                   ? null
@@ -670,18 +712,21 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) => requirements
-            ? ProjectRequirementsScreen(
-                repository: _api,
-                projectKey: project,
-                projectName: _projectName(project),
-                canEdit: _can('Meetings.Edit'),
-              )
-            : OpenQuestionsScreen(
-                repository: _api,
-                projectKey: project,
-                projectName: _projectName(project),
-              ),
+        builder: (_) => _protected(
+          requirements
+              ? ProjectRequirementsScreen(
+                  repository: _api,
+                  projectKey: project,
+                  projectName: _projectName(project),
+                  canEdit: _can('Meetings.Edit'),
+                  access: widget.access,
+                )
+              : OpenQuestionsScreen(
+                  repository: _api,
+                  projectKey: project,
+                  projectName: _projectName(project),
+                ),
+        ),
       ),
     );
   }
@@ -690,16 +735,18 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     final sourceId = await Navigator.push<String>(
       context,
       MaterialPageRoute(
-        builder: (_) => LiveMeetingScreen(
-          repository: _api,
-          projects: [
-            for (final p in _projects)
-              if (_page != _MeetingPage.projects ||
-                  _listProject == null ||
-                  p.id == _listProject)
-                (key: p.id, name: p.name),
-          ],
-          canSendForReview: _canCreate,
+        builder: (_) => _protected(
+          LiveMeetingScreen(
+            repository: _api,
+            projects: [
+              for (final p in _projects)
+                if (_page != _MeetingPage.projects ||
+                    _listProject == null ||
+                    p.id == _listProject)
+                  (key: p.id, name: p.name),
+            ],
+            canSendForReview: _canCreate,
+          ),
         ),
       ),
     );
@@ -902,26 +949,226 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     });
   }
 
-  void _publish(String meetingId, Map<String, dynamic> draft) => unawaited(
-    _perform(() async {
-      final result = await _api.publishDraft(meetingId, draft['id'] as String);
-      if (!mounted) return;
-      final key = result['jiraKey'];
-      if (key is String && key.isNotEmpty) {
-        setState(() => _publishedKeys[draft['id'] as String] = key);
-      }
-      final failed = (result['failedSubtasks'] as List? ?? const []).length;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(
-          content: Text(
-            'Created ${result['jiraKey']}'
-            '${failed > 0 ? '; $failed subtask(s) could not be created' : ''}.',
+  bool _canReviewDraft(
+    Map<String, dynamic> meeting,
+    Map<String, dynamic> item,
+    Map<String, dynamic> draft,
+  ) {
+    if (_busy || _publishedKeys.containsKey(draft['id'])) {
+      return false;
+    }
+
+    bool allows(String key) =>
+        _can(key) && PermissionRuntime.instance.cubit.allows(key);
+
+    return MeetingDraftReviewPolicy.isReviewable(
+          meeting: meeting,
+          item: item,
+          draft: draft,
+        ) &&
+        (MeetingDraftReviewPolicy.canSave(allows) ||
+            MeetingDraftReviewPolicy.canApprove(allows));
+  }
+
+  Future<void> _reviewDraft(
+    Map<String, dynamic> meeting,
+    Map<String, dynamic> item,
+    Map<String, dynamic> draft,
+  ) async {
+    if (!_canReviewDraft(meeting, item, draft)) return;
+
+    final id = meeting['sourceId'];
+    final project = meeting['projectKey'];
+    final draftId = draft['id'];
+    final revision = MeetingDraftReviewPolicy.revisionOf(draft);
+
+    if (id is! String ||
+        project is! String ||
+        draftId is! String ||
+        revision == null) {
+      return;
+    }
+
+    final access = PermissionRuntime.instance.cubit.state;
+
+    bool allows(String key) => _can(key) && access.allows(key);
+
+    bool isAllowed() =>
+        mounted &&
+        identical(access, PermissionRuntime.instance.cubit.state) &&
+        identical(meeting, _meeting) &&
+        _canReviewDraft(meeting, item, draft);
+
+    final request = await Navigator.push<MeetingDraftReviewRequest>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PermissionDetailBoundary(
+          access: access,
+          child: MeetingDraftEditorScreen(
+            draft: draft,
+            revision: revision,
+            canEdit: MeetingDraftReviewPolicy.canSave(allows),
+            canApprove: MeetingDraftReviewPolicy.canApprove(allows),
+            isAllowed: isAllowed,
           ),
         ),
-      );
-      _show(await _api.get(meetingId), reset: false);
-    }),
-  );
+      ),
+    );
+
+    if (!mounted ||
+        request == null ||
+        !isAllowed() ||
+        !MeetingDraftReviewPolicy.allowsRequest(request, allows)) {
+      return;
+    }
+
+    final token = CancelToken();
+    _draftReviewToken?.cancel();
+    _draftReviewToken = token;
+
+    final runtime = PermissionRuntime.instance.cubit;
+    final subscription = runtime.stream.listen((_) {
+      if (!identical(access, runtime.state)) {
+        token.cancel('Meeting review access changed.');
+      }
+    });
+
+    try {
+      await _perform(() async {
+        try {
+          final updated = await _api.reviewDraft(
+            id,
+            draftId,
+            projectKey: project,
+            request: request,
+            cancelToken: token,
+          );
+
+          if (!mounted ||
+              !identical(access, PermissionRuntime.instance.cubit.state)) {
+            return;
+          }
+
+          _show(updated, reset: false);
+
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: Text(
+                request.action == MeetingDraftAction.approve
+                    ? 'Draft approved. It has not been published to Jira.'
+                    : 'Draft changes saved.',
+              ),
+            ),
+          );
+        } on DioException catch (error) {
+          final status = error.response?.statusCode;
+
+          final uncertain =
+              status == null ||
+              status == 408 ||
+              (status >= 500 && status <= 599);
+
+          if (token.isCancelled) return;
+
+          if (status != 409 && !uncertain) rethrow;
+
+          // Reload only. Never replay the review mutation.
+          if (!mounted ||
+              !identical(access, PermissionRuntime.instance.cubit.state)) {
+            return;
+          }
+
+          setState(() => _meeting = null);
+
+          final latest = await _api.get(id);
+
+          if (!mounted ||
+              !identical(access, PermissionRuntime.instance.cubit.state)) {
+            return;
+          }
+
+          if (latest['sourceId'] != id || latest['projectKey'] != project) {
+            throw const FormatException('Unexpected refreshed meeting scope.');
+          }
+
+          _show(latest, reset: true);
+
+          setState(() {
+            _section = 'Jira drafts';
+            _error =
+                'The review outcome required verification. The meeting was refreshed. '
+                'Review the latest revision before submitting again.';
+          });
+        }
+      });
+    } finally {
+      await subscription.cancel();
+      if (identical(_draftReviewToken, token)) {
+        _draftReviewToken = null;
+      }
+    }
+  }
+
+  Future<void> _openPublication(
+    Map<String, dynamic> meeting,
+    Map<String, dynamic> item,
+    Map<String, dynamic> draft,
+  ) async {
+    final runtime = PermissionRuntime.instance.cubit;
+    final access = runtime.state;
+    bool allowed() =>
+        mounted &&
+        identical(access, runtime.state) &&
+        access.snapshot != null &&
+        _can('Meetings.ReadApproved') &&
+        _can('Meetings.PublishJiraTasks') &&
+        MeetingPublicationRepository.canAccess(access.allows);
+    if (_busy ||
+        !allowed() ||
+        !identical(meeting, _meeting) ||
+        meeting['status'] != 'approved' ||
+        draft['status'] != 'approved') {
+      return;
+    }
+
+    final id = meeting['sourceId'];
+    final draftId = draft['id'];
+    final projectKey = meeting['projectKey'];
+    if (id is! String || draftId is! String || projectKey is! String) return;
+    final revision = MeetingDraftReviewPolicy.revisionOf(draft);
+    final key = draft['jiraKey'];
+    final canPrepare =
+        revision != null &&
+        item['status'] == 'approved' &&
+        item['needsReview'] == false &&
+        draft['stale'] == false &&
+        (key == null || (key is String && key.trim().isEmpty));
+
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PermissionDetailBoundary(
+          access: access,
+          child: MeetingPublicationScreen(
+            meetingId: id,
+            draftId: draftId,
+            meetingProjectKey: projectKey,
+            revision: revision,
+            canPrepare: canPrepare,
+            isAllowed: allowed,
+            onMeetingReloaded: (latest) {
+              if (!allowed() ||
+                  latest['sourceId'] != id ||
+                  latest['projectKey'] != projectKey) {
+                return;
+              }
+              _show(latest, reset: false);
+            },
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _createForm(BuildContext context) => Form(
     key: _form,
@@ -1233,8 +1480,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                     ),
                   ),
                 );
-                if (constraints.maxWidth < 760)
+                if (constraints.maxWidth < 760) {
                   return Column(children: [overview, cards]);
+                }
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1297,56 +1545,46 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                                   final id = draft['id'] as String;
                                   _approve.remove(id);
                                   _remove.remove(id);
-                                  if (selected)
+                                  if (selected) {
                                     (approve ? _approve : _remove).add(id);
+                                  }
                                 }),
                         ),
                     ],
                   )
-                else if (status == 'approved' &&
-                    draft['status'] == 'pending' &&
-                    draft['id'] is String &&
-                    draft['stale'] != true &&
-                    item['needsReview'] != true &&
-                    _can('Meetings.ReadApproved') &&
-                    _can('Meetings.Approve'))
-                  OutlinedButton(
-                    onPressed: _busy
-                        ? null
-                        : () => _perform(() async {
-                            _show(
-                              await _api.approveDraft(
-                                id,
-                                draft['id'] as String,
-                              ),
-                              reset: true,
-                            );
-                          }),
-                    child: Text('Approve draft: ${draft['title']}'),
-                  )
-                else if (_publishedKeys[draft['id']] case final key?)
-                  SelectableText('Published to Jira: $key')
-                else if (draft['jiraKey'] == null && status == 'approved')
+                else if (_canReviewDraft(meeting, item, draft))
                   Align(
                     alignment: AlignmentDirectional.centerStart,
-                    child: draft['status'] != 'approved'
-                        ? const Text(
-                            'This meeting is closed. The draft was not approved for publication.',
-                          )
-                        : draft['stale'] == true || item['needsReview'] == true
-                        ? const Text(
-                            'This draft needs review before publication.',
-                          )
-                        : !_can('Meetings.PublishJiraTasks') ||
-                              !_can('Meetings.ReadApproved')
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.rate_review_outlined),
+                      label: const Text('Review draft'),
+                      onPressed: () => _reviewDraft(meeting, item, draft),
+                    ),
+                  )
+                else if (status == 'approved' && draft['status'] == 'approved')
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child:
+                        !_can('Meetings.PublishJiraTasks') ||
+                            !_can('Meetings.ReadApproved')
                         ? const Text(
                             'Publishing requires permission to read approved meetings and publish Jira tasks.',
                           )
-                        : FilledButton.icon(
-                            icon: const Icon(Icons.upload_outlined),
-                            label: Text('Publish "${draft['title']}" to Jira'),
-                            onPressed: _busy ? null : () => _publish(id, draft),
+                        : OutlinedButton.icon(
+                            icon: const Icon(Icons.fact_check_outlined),
+                            label: const Text('Review publication'),
+                            onPressed:
+                                _busy ||
+                                    !MeetingPublicationRepository.canAccess(
+                                      PermissionRuntime.instance.cubit.allows,
+                                    )
+                                ? null
+                                : () => _openPublication(meeting, item, draft),
                           ),
+                  )
+                else if (draft['jiraKey'] == null && status == 'approved')
+                  const Text(
+                    'This draft is not currently available for review or publication.',
                   ),
             ],
           ],

@@ -7,6 +7,7 @@ import os
 
 from dotenv import load_dotenv
 from neo4j import GraphDatabase
+from syntrace_ai.graph.traceability import schema_statements
 
 load_dotenv()
 
@@ -85,7 +86,7 @@ def main():
                 print(f"✓ {q}")
             session.run(WORKITEM_IDENTITY_CONSTRAINT)
             print(f"✓ {WORKITEM_IDENTITY_CONSTRAINT}")
-            for q in INDEXES:
+            for q in (*schema_statements(), *INDEXES):
                 session.run(q)
                 print(f"✓ {q}")
         print("\nAll constraints and indexes are in place.")

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Auth;
+using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Exceptions;
 using SynTrace.Domain.Entities;
 using SynTrace.Infrastructure.Integrations.GitHub;
@@ -18,7 +19,8 @@ public sealed class RoleService(RoleManager<Role> roles, ICurrentTenant tenant, 
     public async Task<IdentityResult> CreateRoleAsync(string name)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        await RequireAdminAsync();
+        await access.RequirePermissionAsync(tenant.CompanyId, actor.EmployeeId, PermissionKeys.Roles.Create, CancellationToken.None);
+        RequireCustomRoleName(name);
         if (await GetRoleByNameAsync(name) is not null)
             throw new RequestFailureException(409, "A role with this name already exists.");
 
@@ -41,7 +43,7 @@ public sealed class RoleService(RoleManager<Role> roles, ICurrentTenant tenant, 
     public async Task DeleteRoleAsync(string? roleId, string? legacyName)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        await RequireAdminAsync();
+        await access.RequirePermissionAsync(tenant.CompanyId, actor.EmployeeId, PermissionKeys.Roles.Delete, CancellationToken.None);
         var role = await GetModifiableRoleAsync(roleId, legacyName);
         if (await db.UserRoles.AnyAsync(x => x.RoleId == role.Id))
             throw new RequestFailureException(409, "Reassign employees before deleting this role.");
@@ -53,8 +55,9 @@ public sealed class RoleService(RoleManager<Role> roles, ICurrentTenant tenant, 
     public async Task UpdateRoleAsync(string? roleId, string? legacyName, string newName)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        await RequireAdminAsync();
+        await access.RequirePermissionAsync(tenant.CompanyId, actor.EmployeeId, PermissionKeys.Roles.Update, CancellationToken.None);
         var role = await GetModifiableRoleAsync(roleId, legacyName);
+        RequireCustomRoleName(newName);
         var existing = await GetRoleByNameAsync(newName);
         if (existing is not null && existing.Id != role.Id)
             throw new RequestFailureException(409, "A role with this name already exists.");
@@ -76,16 +79,19 @@ public sealed class RoleService(RoleManager<Role> roles, ICurrentTenant tenant, 
         if (role is null)
             throw new RequestFailureException(404, "Role was not found in this company.");
 
-        if (role.NormalizedName == "ADMIN")
-            throw new RequestFailureException(409, "The company administrator role is reserved.");
+        if (role.NormalizedName == "MANAGER")
+            throw new RequestFailureException(409, "The company manager role is reserved.");
 
         return role;
     }
 
-    private async Task RequireAdminAsync()
+    private void RequireCustomRoleName(string name)
     {
-        if (!await access.IsCompanyAdminAsync(tenant.CompanyId, actor.EmployeeId, CancellationToken.None))
-            throw new RequestFailureException(403, "A current company administrator is required.");
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 256)
+            throw new RequestFailureException(400, "A valid role name is required.");
+        var normalized = roles.NormalizeKey(name.Trim());
+        if (normalized == "MANAGER" || TenantRoleValidator.IsPlatformReserved(normalized))
+            throw new RequestFailureException(409, "This role name is reserved.");
     }
 
     private static void EnsureSuccess(IdentityResult result)

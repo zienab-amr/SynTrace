@@ -24,9 +24,9 @@ class MeetingsList extends StatelessWidget {
 
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.only(top: 4, bottom: 90),
+        padding: const EdgeInsets.only(top: 4, bottom: 80),
         itemCount: meetings.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 12),
+        separatorBuilder: (_, _) => const SizedBox(height: 7),
         itemBuilder: (context, index) {
           final meeting = meetings[index];
           String? clientName;

@@ -13,6 +13,8 @@ public sealed class ApiAuditEntryConfiguration : IEntityTypeConfiguration<ApiAud
         builder.Property(x => x.CompanyId).HasMaxLength(450);
         builder.Property(x => x.EmployeeId).HasMaxLength(450);
         builder.Property(x => x.Operation).HasMaxLength(220);
+        builder.Property(x => x.TargetType).HasMaxLength(32);
+        builder.Property(x => x.TargetId).HasMaxLength(450);
         builder.HasIndex(x => new { x.CompanyId, x.Id });
     }
 }

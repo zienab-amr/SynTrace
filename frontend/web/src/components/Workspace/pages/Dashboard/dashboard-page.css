@@ -83,3 +83,26 @@
 :root[data-theme='light'] .st-overview-page .st-section-label,
 :root[data-theme='light'] .st-overview-page .st-overview-metric small { color: #36516f; }
 @media (max-width: 580px) { .st-project-health-card__content { grid-template-columns: 92px minmax(0,1fr); gap: 11px; }.st-project-health-donut { width: 90px; }.st-project-health-donut::before { inset: 10px; } }
+
+
+/* Operations row: meeting review pipeline and integration state. */
+.st-overview-ops { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px; margin-top: 12px; }
+.st-ops-card { display: grid; align-content: start; gap: 12px; }
+.st-ops-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.st-ops-stats > div { display: grid; gap: 2px; padding: 10px 11px; border: 1px solid var(--st-ws-line); border-radius: 10px; background: var(--st-ws-panel-raised); }
+.st-ops-stats strong { color: var(--st-ws-text); font-size: 22px; font-weight: 780; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.st-ops-stats span { color: var(--st-ws-muted); font-size: 10px; }
+.st-ops-stats .is-attention { border-color: color-mix(in srgb, #f0ad55 55%, var(--st-ws-line)); }
+.st-ops-stats .is-danger { border-color: color-mix(in srgb, #ef7180 55%, var(--st-ws-line)); }
+.st-ops-recent { display: grid; gap: 6px; }
+.st-ops-recent h3 { margin: 0 0 2px; color: var(--st-ws-muted); font-size: 10px; font-weight: 720; letter-spacing: .06em; text-transform: uppercase; }
+.st-ops-recent__row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 8px 10px; border: 1px solid var(--st-ws-line); border-radius: 9px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.st-ops-recent__row:hover { border-color: var(--st-ws-line-strong); background: var(--st-ws-panel-raised); }
+.st-ops-recent__row strong { display: block; color: var(--st-ws-text); font-size: 11px; font-weight: 700; overflow-wrap: anywhere; }
+.st-ops-recent__row small { color: var(--st-ws-muted); font-size: 10px; }
+.st-ops-empty { margin: 0; color: var(--st-ws-muted); font-size: 10px; line-height: 1.5; }
+.st-ops-integrations { display: grid; gap: 8px; }
+.st-ops-integrations__row { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--st-ws-line); border-radius: 10px; }
+.st-ops-integrations__row strong { color: var(--st-ws-text); font-size: 12px; }
+@media (max-width: 960px) { .st-overview-ops { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 580px) { .st-ops-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

@@ -10,8 +10,7 @@ import 'package:syntrace/features/auth/presentation/cubit/signup_cubit.dart';
 import 'package:syntrace/features/auth/presentation/cubit/signup_state.dart';
 import 'package:syntrace/features/auth/presentation/widgets/auth_button.dart';
 import 'package:syntrace/features/auth/presentation/widgets/auth_screen_layout.dart';
-import 'package:syntrace/features/auth/presentation/widgets/auth_text_field.dart';
-import 'package:syntrace/features/auth/presentation/validators/auth_validators.dart';
+import 'package:syntrace/features/auth/presentation/widgets/auth_otp_field.dart';
 
 class OtpScreen extends StatefulWidget {
   final String email;
@@ -104,14 +103,13 @@ class _OtpScreenState extends State<OtpScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                AuthTextField(
-                  label: 'OTP Code',
-                  hint: '123456',
-                  icon: Icons.lock_clock_outlined,
-                  controller: _otpController,
-                  keyboardType: TextInputType.number,
-                  textInputAction: TextInputAction.done,
-                  validator: AuthValidators.otp,
+                BlocBuilder<SignupCubit, SignupState>(
+                  builder: (context, state) => AuthOtpField(
+                    label: 'OTP Code',
+                    controller: _otpController,
+                    enabled: state is! SignupLoading && !_isNavigating,
+                    onSubmitted: _onVerify,
+                  ),
                 ),
               ],
             ),

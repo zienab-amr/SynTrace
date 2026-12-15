@@ -11,6 +11,7 @@ import re
 import time
 
 from syntrace_ai.assistant import answer_generator as ag
+from syntrace_ai.assistant import cancel
 from syntrace_ai.graph.query_engine import (
     find_comments,
     my_tasks,
@@ -22,6 +23,7 @@ from syntrace_ai.graph.query_engine import (
     get_everything,
     get_workitem_card,
     get_worklogs,
+    ticket_lines,
 )
 
 log = logging.getLogger(__name__)
@@ -69,6 +71,8 @@ HISTORY_VALUE_CHARS = 60
 HISTORY_FETCH = 100
 HISTORY_SHOWN = 20
 LISTED_TICKETS = 25
+
+from syntrace_ai.graph.traceability import EVIDENCE_RULES
 
 SYSTEM = """You answer questions about Jira tickets, approved meeting notes and the team's GitHub repositories from a
 knowledge graph, using the tools.
@@ -187,7 +191,11 @@ Rules:
   write "Martina Sameh", never "مارتينا سامه" or "مارتينا سامح"."""
 
 KEY_ONLY = {"type": "object", "required": ["key"], "properties": {"key": {"type": "string"}}}
-TEXT = {"type": "string"}
+# Nullable: the model sends "project": null for "all projects", and Groq refused the whole call (400
+# tool_use_failed) because null is not a string, twice, until the question ran out of time (lab, SYNT-1240).
+TEXT = {"type": ["string", "null"]}
+SYSTEM += "\n" + EVIDENCE_RULES
+
 TOOLS = [
     {"type": "function", "function": {
         "name": "ask_user", "description": "Ask the user one short question back when the question is unclear and "
@@ -195,7 +203,7 @@ TOOLS = [
                                            "which of several matches). Give up to four short choices the user can "
                                            "tap, taken from the tools when you have them. This ends the turn.",
         "parameters": {"type": "object", "required": ["question"], "properties": {
-            "question": TEXT, "choices": {"type": "array", "items": TEXT}}}}},
+            "question": TEXT, "choices": {"type": ["array", "null"], "items": {"type": "string"}}}}}},
     {"type": "function", "function": {
         "name": "change_request", "description": "The user asks to change Jira: assign, move, close, reopen, create, "
                                                  "edit, delete, comment or log time. The assistant is read-only, so this "
@@ -212,7 +220,7 @@ TOOLS = [
         "name": "get_comments", "description": "One ticket's comments with full text, author and date. Optional author "
                                                "and words filters, and oldest_first for the first comment.",
         "parameters": {"type": "object", "required": ["key"], "properties": {
-            "key": TEXT, "author": TEXT, "contains": TEXT, "oldest_first": {"type": "boolean"}}}}},
+            "key": TEXT, "author": TEXT, "contains": TEXT, "oldest_first": {"type": ["boolean", "null"]}}}}},
     {"type": "function", "function": {
         "name": "get_history", "description": "One ticket's changes, oldest first, with who and when. Optional field filter, such as status or assignee.",
         "parameters": {"type": "object", "required": ["key"], "properties": {"key": TEXT, "field": TEXT}}}},
@@ -250,7 +258,7 @@ TOOLS = [
         "name": "find_stuck", "description": "Open tickets whose status has not changed for at least min_days (default 7), "
                                              "longest first, with status, assignee and days. Optional project, sprint and issue type.",
         "parameters": {"type": "object", "properties": {"project": TEXT, "sprint": TEXT, "issuetype": TEXT,
-                                                        "min_days": {"type": "integer"}}}}},
+                                                        "min_days": {"type": ["integer", "null"]}}}}},
     {"type": "function", "function": {
         "name": "summarize_sprint", "description": "One sprint (its name, or active): state, dates, goal, total, counts by "
                                                    "status, completion percent, blocked, overdue and unassigned tickets, then "
@@ -309,10 +317,10 @@ TOOLS = [
                                                   "(open pull requests untouched for "
                                                   "that many days: stuck reviews). To learn about the ticket a pull request or "
                                                   "commit mentions, then call get_ticket with that key.",
-        "parameters": {"type": "object", "properties": {"key": TEXT, "number": {"type": "integer"}, "sha": TEXT,
-                                                        "repository": TEXT, "author": TEXT, "mine": {"type": "boolean"}, "state": TEXT, "kind": TEXT,
-                                                        "text": TEXT, "since_days": {"type": "integer"},
-                                                        "idle_days": {"type": "integer"}, "from_date": TEXT,
+        "parameters": {"type": "object", "properties": {"key": TEXT, "number": {"type": ["integer", "null"]}, "sha": TEXT,
+                                                        "repository": TEXT, "author": TEXT, "mine": {"type": ["boolean", "null"]}, "state": TEXT, "kind": TEXT,
+                                                        "text": TEXT, "since_days": {"type": ["integer", "null"]},
+                                                        "idle_days": {"type": ["integer", "null"]}, "from_date": TEXT,
                                                         "to_date": TEXT}}}},
     {"type": "function", "function": {
         "name": "code_progress", "description": "The code of an epic or story: the ticket and every ticket under it "
@@ -328,8 +336,9 @@ TOOLS = [
         "name": "jira_vs_github", "description": "Tickets whose Jira status and GitHub disagree: done in Jira with no "
                                                  "merged pull request and no commit, a merged pull request while the "
                                                  "ticket is still open in Jira, or done with a pull request still open. "
-                                                 "Optional project key.",
-        "parameters": {"type": "object", "properties": {"project": TEXT}}}},
+                                                 "Optional project key, and an optional Jira status the tickets must have "
+                                                 "(\"in progress\" means every in-progress status).",
+        "parameters": {"type": "object", "properties": {"project": TEXT, "status": TEXT}}}},
     {"type": "function", "function": {
         "name": "search_code", "description": "Code of the default branch, pull requests and commits closest to the query "
                                               "(what the code does, a feature, a function or file name): file path, lines, "
@@ -365,6 +374,8 @@ class Walk:
         self.ctx = ctx
         self.question = question or ""
         self.urls = {}
+        self.knowledge_links = {}
+        self.github_links = {}
         self.empty_searches = 0
         self.searches = {}   # search text -> whether it found anything
         self.meetings = set()   # titles of meeting sources the model read
@@ -564,16 +575,19 @@ class Walk:
         from syntrace_ai.meetings import meeting_notes
         query = str(arguments.get("query") or "")[:300]
         hits, knowledge, failed = [], [], 0
-        meetings = getattr(self.ctx, "can_read_meetings", True)
-        tried = meetings + bool(getattr(self.ctx, "syntrace_projects", ()))   # knowledge needs allowed SynTrace projects
+        meetings = getattr(self.ctx, "can_read_meetings", False)
+        from syntrace_ai.graph.query_engine import knowledge_scopes
+        # knowledge needs a project where the asker may read at least one kind (documents, requirements, notes)
+        knowledge_allowed = any(knowledge_scopes(self.ctx).values())
+        tried = int(meetings) + int(knowledge_allowed)
         if not tried:
             return NO_MEETINGS
         try:
-            hits = meeting_notes.search_meetings(query, self.ctx) if meetings else []
+            hits = meeting_notes.search_meetings(query, meeting_notes.meeting_ctx(self.ctx)) if meetings else []
         except Exception as error:
             log.warning("meeting search failed: %s", type(error).__name__)
             failed += 1
-        if tried == 2:
+        if knowledge_allowed:
             try:
                 knowledge = knowledge_worker.search_knowledge(query, self.ctx)
             except Exception as error:
@@ -587,6 +601,9 @@ class Walk:
                 for link in (item or {}).get("links", []):
                     self._saw(link["key"], link.get("url"))
         for hit in knowledge:
+            link = knowledge_worker.citation(hit)
+            if link:
+                self.knowledge_links[link["url"]] = link
             self.meetings.add(hit["title"] or "untitled")
         parts = ([meeting_notes.meetings_context(hits)] if hits else []) + \
             ([knowledge_worker.knowledge_context(knowledge)] if knowledge else [])
@@ -763,12 +780,13 @@ class Walk:
         return "\n".join(lines)
 
     def open_questions(self, arguments):
-        if not getattr(self.ctx, "can_read_meetings", True):
+        if not getattr(self.ctx, "can_read_meetings", False):
             return NO_MEETINGS
         from syntrace_ai.meetings import meeting_notes
         project = (arguments.get("project") or "").upper() or None
+        scope = meeting_notes.meeting_ctx(self.ctx)
         try:
-            found = meeting_notes.open_questions(self.ctx, project if project in self.ctx.allowed_projects else None)
+            found = meeting_notes.open_questions(scope, project if project in scope.allowed_projects else None)
         except Exception as error:
             log.warning("open questions failed: %s", type(error).__name__)
             return "Open questions are unavailable."
@@ -879,28 +897,32 @@ class Walk:
 
     def _task_meeting(self, arguments):
         """What the client said about this ticket in approved meetings (items that name or were matched to it)."""
-        if not getattr(self.ctx, "can_read_meetings", True):
+        if not getattr(self.ctx, "can_read_meetings", False):
             return NO_MEETINGS
         from syntrace_ai.graph.query_engine import run_query as _rq
+        from syntrace_ai.meetings import meeting_notes
+        # the link test in brackets: before, AND bound tighter than OR, so the status and project checks
+        # only applied to published drafts and a pending meeting's item could be read
         rows = _rq("MATCH (s:Source {tenant_id: $tenant})-[:HAS_ITEM]->(i:MeetingItem) "
                    "MATCH (w:WorkItem {tenant_id: $tenant, key: $key}) "
-                   "WHERE (i)-[:MENTIONS|SUGGESTS]->(w) OR (i)-[:HAS_DRAFT]->(:DraftTask)-[:PUBLISHED_AS]->(w) "
-                   "AND s.status = 'approved' AND s.project_key IN $allowed AND w.project_key IN $allowed "
+                   "WHERE ((i)-[:MENTIONS|SUGGESTS]->(w) OR (i)-[:HAS_DRAFT]->(:DraftTask)-[:PUBLISHED_AS]->(w)) "
+                   "AND s.status = 'approved' AND s.project_key IN $meetings AND w.project_key IN $allowed "
                    "RETURN i.type AS type, i.text AS text, i.evidence AS said, s.title AS title, s.meeting_date AS date "
                    "ORDER BY s.meeting_date DESC LIMIT 3",
-                   tenant=self.ctx.tenant_id, key=arguments["key"], allowed=list(self.ctx.allowed_projects))
+                   tenant=self.ctx.tenant_id, key=arguments["key"], allowed=list(self.ctx.allowed_projects),
+                   meetings=list(meeting_notes.meeting_ctx(self.ctx).allowed_projects))
         for r in rows:
             self.meetings.add(r["title"] or "untitled")
         return "\n".join(f"{r['date']} {r['title']}: [{r['type']}] {r['text']} (said: \"{r['said']}\")" for r in rows) \
             or "No approved meeting names this ticket."
 
     def requirement_history(self, arguments):
-        if not getattr(self.ctx, "can_read_meetings", True):
+        if not getattr(self.ctx, "can_read_meetings", False):
             return NO_MEETINGS
         from syntrace_ai.meetings import meeting_notes
         from syntrace_ai.meetings import memory as requirement_memory
         try:
-            found = meeting_notes.requirement_history(self.ctx, question=arguments.get("query"),
+            found = meeting_notes.requirement_history(meeting_notes.meeting_ctx(self.ctx), question=arguments.get("query"),
                                                       project=(arguments.get("project") or "").upper() or None)
         except Exception as error:
             log.warning("requirement history failed: %s", type(error).__name__)
@@ -912,10 +934,11 @@ class Walk:
         return requirement_memory.history_context(found)
 
     def uncovered_requirements(self, arguments):
-        if not getattr(self.ctx, "can_read_meetings", True):
+        if not getattr(self.ctx, "can_read_meetings", False):
             return NO_MEETINGS
         from syntrace_ai.assistant import insights
-        result = insights.uncovered_requirements(self.ctx, **self._filters(arguments, ("project",)))
+        from syntrace_ai.meetings import meeting_notes
+        result = insights.uncovered_requirements(meeting_notes.meeting_ctx(self.ctx), **self._filters(arguments, ("project",)))
         if not result["total"]:
             return "Every approved requirement and action item from meetings is linked to a Jira ticket."
         for i in result["items"]:
@@ -928,8 +951,7 @@ class Walk:
     def github_activity(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if (not getattr(self.ctx, "syntrace_projects", ()) or
-                not getattr(self.ctx, "allowed_github_binding_ids", ())):
+        if not github_graph.available(self.ctx, "activity"):
             return "No GitHub repository is available to this user."
         key = arguments.get("key")
         if key and not _key(arguments):
@@ -943,9 +965,10 @@ class Walk:
                 arguments = dict(arguments, repository=named[0])
         mine = arguments.get("mine") is True
         own_id = github_graph.github_identity_id(getattr(self.ctx, "github_user_id", None)) if mine else None
-        if mine and own_id is None:
+        own_login = getattr(self.ctx, "github_login", None) if mine and own_id is None else None
+        if mine and own_id is None and not own_login:
             return "No GitHub account is linked to this user. Link it in SynTrace first."
-        identity_filter = {"author_id": own_id} if mine else {}
+        identity_filter = {"author_id": own_id} if own_id is not None else ({"own_login": own_login} if own_login else {})
         result = github_graph.activity(
             self.ctx, run_query, key=_key(arguments) if key else None,
             author=None if mine else arguments.get("author"), **identity_filter,
@@ -954,7 +977,10 @@ class Walk:
             sha=arguments.get("sha"), repository=arguments.get("repository"),
             idle_days=arguments.get("idle_days") if isinstance(arguments.get("idle_days"), int) and arguments["idle_days"] > 0 else None,
             from_date=arguments.get("from_date"), to_date=arguments.get("to_date"))
+        for item in result["commits"]:
+            self._github_link(item, "github_commit")
         for p in result["pull_requests"]:
+            self._github_link(p, "github_pull_request")
             self.prs_by.setdefault(str(p.get("author") or ""), set()).add(p["number"])
         if not result["pull_requests"] and not result["commits"]:
             what = f" mention {_key(arguments)}" if key else " match"
@@ -975,8 +1001,7 @@ class Walk:
     def code_progress(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if (not getattr(self.ctx, "syntrace_projects", ()) or
-                not getattr(self.ctx, "allowed_github_binding_ids", ())):
+        if not github_graph.available(self.ctx, "activity"):
             return "No GitHub repository is available to this user."
         key = _key(arguments)
         result = github_graph.code_progress(self.ctx, run_query, key) if key else None
@@ -990,8 +1015,7 @@ class Walk:
     def github_status(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if (not getattr(self.ctx, "syntrace_projects", ()) or
-                not getattr(self.ctx, "allowed_github_binding_ids", ())):
+        if not github_graph.available(self.ctx, "activity"):
             return "No GitHub repository is available to this user."
         self.github = True
         return github_graph.indexing_status_context(github_graph.indexing_status(self.ctx, run_query))
@@ -999,10 +1023,10 @@ class Walk:
     def jira_vs_github(self, arguments):
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.query_engine import run_query
-        if (not getattr(self.ctx, "syntrace_projects", ()) or
-                not getattr(self.ctx, "allowed_github_binding_ids", ())):
+        if not github_graph.available(self.ctx, "activity"):
             return "No GitHub repository is available to this user."
-        result = github_graph.jira_vs_github(self.ctx, run_query, project=arguments.get("project"))
+        result = github_graph.jira_vs_github(self.ctx, run_query, project=arguments.get("project"),
+                                             status=arguments.get("status"))
         self.github = True
         if not any(result["counts"].values()):
             return "No Jira/GitHub discrepancies were found in the authorized evidence."
@@ -1012,8 +1036,7 @@ class Walk:
         from syntrace_ai.github import github_graph
         from syntrace_ai.graph.embeddings import embed_texts
         from syntrace_ai.graph.query_engine import run_query
-        if (not getattr(self.ctx, "syntrace_projects", ()) or
-                not getattr(self.ctx, "allowed_github_binding_ids", ())):
+        if not github_graph.available(self.ctx, None):
             return "No GitHub repository is available to this user."
         query = str(arguments.get("query") or "")[:300]
         try:
@@ -1024,7 +1047,25 @@ class Walk:
         if not hits:
             return "No code, pull request or commit matches."
         self.github = True
+        for hit in hits:
+            kind = {"code": "github_file", "pull_request": "github_pull_request", "commit": "github_commit"}.get(hit["kind"])
+            if kind:
+                self._github_link(hit, kind)
         return github_graph.code_context(hits)
+
+    def _github_link(self, item, kind):
+        from urllib.parse import urlsplit
+        url = item.get("url") or ""
+        parts = urlsplit(url)
+        path = parts.path.strip("/").split("/")
+        if parts.scheme != "https" or parts.netloc.lower() != "github.com" or len(path) < 4:
+            return
+        title = item.get("path") or item.get("title") or path[-1]
+        self.github_links[url] = {"key": str(item.get("number") or item.get("sha") or title),
+                                  "url": url, "sourceType": kind, "title": title, "repository": "/".join(path[:2]),
+                                  "commitSha": path[3] if path[2] in ("commit", "blob") else None,
+                                  "filePath": item.get("path"), "startLine": item.get("start_line"),
+                                  "endLine": item.get("end_line")}
 
     def _select(self, result):
         """The lines of a long result that the question needs, picked by the helper model; the first line
@@ -1084,7 +1125,7 @@ class Walk:
 
 
 FINAL_NUDGE = ("Answer now from the tool results above, without calling any tool. If they do not hold the "
-               "answer, say what is missing.")
+               "answer, say what is missing, in the user's words: never name a tool or say you would call one.")
 REPAIR_NUDGE = ("Your last tool call could not be read. Call one tool again with its name and arguments as plain "
                 "JSON that matches the tool's parameters, or answer if you can.")
 
@@ -1113,17 +1154,20 @@ def _fit(result, limit=None):
 
 
 RATE_WAIT_MAX = float(os.getenv("AGENT_RATE_WAIT_MAX", "20"))
+# A background question (cancel.patient) waits out a tokens-per-minute limit, several times if needed.
+PATIENT_RATE_WAIT_MAX = float(os.getenv("AGENT_PATIENT_RATE_WAIT_MAX", "65"))
+PATIENT_LIMIT_RETRIES = 4
 _TRY_AGAIN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)s")
 
 
-def _short_wait(error):
+def _short_wait(error, longest=None):
     """Seconds to wait when a rate limit says "try again in 6.5s" and that is short (a tokens-per-minute
     limit); None for a long wait (the day's limit), which moves on to the fallback model instead."""
     found = _TRY_AGAIN.search(str(error))
     if not found:
         return None
     seconds = int(found.group(1) or 0) * 60 + float(found.group(2))
-    return seconds + 0.5 if seconds <= RATE_WAIT_MAX else None
+    return seconds + 0.5 if seconds <= (longest or RATE_WAIT_MAX) else None
 
 
 def _ask(messages, last_step):
@@ -1133,9 +1177,18 @@ def _ask(messages, last_step):
     tool_use_failed and changes the cached prefix; a tool call then counts as no answer."""
     from syntrace_ai.assistant import cancel
     from syntrace_ai.assistant import timing
+    from syntrace_ai.assistant.streaming import sink
+    stream_plan = sink.get() is not None
+    tools = TOOLS
+    if stream_plan:
+        tools = [*TOOLS, {"type": "function", "function": {"name": "finish_answer",
+                 "description": "Finish gathering evidence. Write the final answer in the next step.",
+                 "parameters": {"type": "object", "properties": {}}}}]
+        messages = messages + [{"role": "user", "content": "Choose a tool. Call finish_answer when ready to answer."}]
     models = ag.routes()
-    retried = waited = False
-    retried_limits = set()
+    retried = False
+    waits = 0
+    limit_retries = {}
     if last_step:   # asked in words: tool_choice stays "auto", so Groq's cached prefix still matches
         messages = messages + [{"role": "user", "content": FINAL_NUDGE}]
     while models:
@@ -1147,10 +1200,10 @@ def _ask(messages, last_step):
         cancel.check()   # a cancelled or timed-out question must not spend more tokens
         try:
             client, model = ag.client_for(models[0])
-            with timing.stage("agent", llm=True):
+            with timing.groq_call("agent", model):
                 completion = client.chat.completions.create(
-                    model=model, messages=messages, temperature=0, tools=TOOLS,
-                    tool_choice="auto", timeout=ag.call_timeout())
+                    model=model, messages=messages, temperature=0, tools=tools,
+                    tool_choice="auto", timeout=ag.call_timeout(len(models) > 1))
             ag.count_tokens(completion, "agent")
             message = completion.choices[0].message
             if last_step and message.tool_calls:
@@ -1163,36 +1216,34 @@ def _ask(messages, last_step):
             if type(error).__name__ == "RateLimitError":
                 ag.note_limit(error, models[0])
                 route = models[0]
+                patient = cancel.patient()
                 if ag.cooldown_remaining(route) > 0:
-                    if route in retried_limits:
+                    if limit_retries.get(route, 0) >= (PATIENT_LIMIT_RETRIES if patient else 1):
                         models.pop(0)
                     else:
-                        retried_limits.add(route)
+                        limit_retries[route] = limit_retries.get(route, 0) + 1
                     continue
 
-
-                wait = _short_wait(error)
+                wait = _short_wait(error, PATIENT_RATE_WAIT_MAX if patient else RATE_WAIT_MAX)
                 remaining = cancel.left()
                 if (
                     wait is not None
-                    and not waited
+                    and waits < (PATIENT_LIMIT_RETRIES if patient else 1)
                     and (remaining is None or wait + 2 < remaining)
                 ):
-                    waited = True
+                    waits += 1
                     time.sleep(wait)
                     cancel.check()
                     continue
                 models.pop(0)
                 if models:
                     log.warning("rate limited: moving to the fallback %s", models[0])
+            elif type(error).__name__ in ("APITimeoutError", "APIConnectionError"):
+                models.pop(0)
             elif retried:
                 return None
             else:
                 retried = True
-                if "tool_use_failed" in label and os.getenv("DEBUG_TOOL_CALLS") == "1":   # lab only: model text
-                    body = getattr(error, "body", None) or {}
-                    inner = body.get("error", body) if isinstance(body, dict) else {}
-                    log.warning("failed generation: %s", str(inner.get("failed_generation"))[:400])
                 if "tool_use_failed" in label:
                     # The same prompt at temperature 0 gives the same broken call, so say what went wrong.
                     messages = messages + [{"role": "user", "content": REPAIR_NUDGE}]
@@ -1215,7 +1266,32 @@ def answer(question, ctx):
     try:
         messages += _github_first_step(question, walk)
         for step in range(MAX_STEPS):
-            message = _ask(messages, step == MAX_STEPS - 1)
+            # Little time left after a tool answered: answer now from what it returned, not one more tool.
+            short = step > 0 and _seconds_left() < FINAL_SECONDS
+            from syntrace_ai.assistant import streaming
+            terminal = step == MAX_STEPS - 1 or short
+            live = streaming.sink.get() is not None
+            message = None if live and terminal else _ask(messages, terminal)
+            ready = message and (not message.tool_calls or any(c.function.name == "finish_answer" for c in message.tool_calls))
+            if live and (terminal or ready) and (walk.urls or walk.github or walk.meetings or walk.read or walk.searches):
+                def validate(text):
+                    if not set(ag.KEY_RE.findall(text.upper())) <= set(walk.urls):
+                        raise ValueError("unverified issue reference")
+                    if "</think>" in text or "<think>" in text:
+                        raise ValueError("private reasoning in final answer")
+                    candidate = {"answer": text, "links": [], "status": "ok"}
+                    if ag._github_checked(candidate, question, ctx) is not candidate:
+                        raise ValueError("unverified GitHub reference")
+                    if not walk.github and GITHUB_CLAIM.search(text):
+                        raise ValueError("unverified GitHub activity")
+                text = streaming.generate(messages + [{"role": "user", "content": FINAL_NUDGE}], validate)
+                result = _checked(text, walk)
+                if result:
+                    result["answer"] = text
+                    return result
+                return None
+            if live and ready:
+                return _not_found(question)
             if message is None:
                 return None
             if not message.tool_calls:
@@ -1244,10 +1320,55 @@ def answer(question, ctx):
                 return _not_found(question)
         if walk.searches:   # it searched and found no answer, and the normal path would only repeat that
             return _not_found(question)
+    except cancel.TimeUp:
+        # The time ran out (often waiting on a rate limit): the tickets the tools found go back instead
+        # of nothing. TimeUp goes on, so nothing after this spends more time or tokens.
+        found = _found_so_far(question, walk)
+        if found and not cancel.partial():   # the answered parts of a compound question come first
+            cancel.offer_partial(found)
+        raise
     except Exception as error:   # the normal path still answers if the graph or a tool fails
         # The Neo4j or tool error text (no question text, no secrets), so a broken query can be found.
-        log.warning("graph agent failed: %s: %s", type(error).__name__, str(error)[:300])
+        log.warning("graph agent failed: %s", type(error).__name__)
     return None
+
+
+# Below this many seconds, the agent answers from the tool results it has instead of calling another tool:
+# the answer still has to be written, and a rate-limit wait can take 20 s.
+FINAL_SECONDS = float(os.getenv("AGENT_FINAL_SECONDS", "25"))
+PARTIAL_TICKETS = 8
+
+
+def _seconds_left():
+    left = cancel.left()
+    return float("inf") if left is None else left
+
+
+def _found_so_far(question, walk):
+    """-> a short answer naming the tickets the tools opened, or None when they found none.
+    Only tickets a tool opened (with a URL), read again in one query within the asker's scope."""
+    keys = [key for key, url in walk.urls.items() if url][:PARTIAL_TICKETS]
+    if not keys:
+        return None
+    try:
+        tickets = ticket_lines(keys, walk.ctx)
+    except Exception as error:
+        log.warning("partial answer failed: %s", type(error).__name__)
+        return None
+    if not tickets:
+        return None
+    arabic = ag._is_arabic(question)
+    # Not an answer: the tickets were not yet checked against the question (the lab's "open bugs whose code
+    # changed this week" listed open bugs whose code had not changed), and the words say so.
+    lines = ["الوقت خلص قبل ما أتأكد من التذاكر دي على سؤالك، فدي مش الإجابة. دي التذاكر اللي كنت بشوفها:" if arabic else
+             "I ran out of time before I could check these tickets against your question, so this is not the "
+             "answer yet. These are the tickets I was looking at:"]
+    for t in tickets:
+        lines.append(f"- {t['key']}: {' '.join((t['summary'] or '').split())[:120]} ({t['status']}, {t['assignee']})")
+    lines.append("اسأل عن واحدة منهم، أو حدد السؤال أكتر (sprint أو شخص أو حالة)." if arabic else
+                 "Ask about one of them, or narrow the question (a sprint, a person or a status).")
+    return {"status": "ok", "answer": "\n".join(lines), "source": "partial",
+            "links": [{"key": t["key"], "url": t["url"]} for t in tickets if t.get("url")]}
 
 
 def _github_first_step(question, walk):
@@ -1258,7 +1379,16 @@ def _github_first_step(question, walk):
     keys = ag.KEY_RE.findall(question.upper())
     pr = re.search(r"(?:pull request|PR)\s*#?\s*(\d+)", question, re.I)
     sha = re.search(r"\bcommit\s+([0-9a-f]{7,40})\b", question, re.I)
-    if pr or sha:   # the question starts from GitHub and may lead to a ticket
+    # Strip the source hint so "(Meetings + GitHub)" alone cannot select a tool.
+    asked = ag._SOURCE_HINT.sub("", question).strip()
+    meeting_dependency = re.search(
+        r"\b(?:agreed|requested|decided|proposed|discussed)\b[^?!.]{0,80}"
+        r"\b(?:in|at|during|from)\s+(?:the\s+)?(?:last\s+|latest\s+)?meeting\b",
+        asked, re.I,
+    )
+    if meeting_dependency and not (pr or sha or keys):
+        name, arguments = "search_meetings", {"query": asked}
+    elif pr or sha:   # the question starts from GitHub and may lead to a ticket
         name = "github_activity"
         arguments = {"number": int(pr.group(1))} if pr else {"sha": sha.group(1).lower()}
         repo = re.search(r"\b(?:in|of|from)\s+(?:the\s+)?([\w.-]+/[\w.-]+|[\w.-]*-[\w.-]+)\s+(?:repo|repository)", question, re.I)
@@ -1331,11 +1461,11 @@ def _checked(text, walk):
     if answer_text and walk.meetings and named <= set(walk.urls):
         # An answer from meeting notes may name no ticket; any key it names must still be one it read.
         return {"status": "ok", "answer": answer_text, "source": "meeting",
-                "links": [{"key": key, "url": url} for key, url in walk.urls.items() if key in named and url]}
+                "links": list(walk.knowledge_links.values()) + list(walk.github_links.values()) + [{"key": key, "url": url} for key, url in walk.urls.items() if key in named and url]}
     if answer_text and walk.github and named <= set(walk.urls):
         # From pull requests, commits or code: any ticket key it names came from a tool.
         return {"status": "ok", "answer": answer_text, "source": "github",
-                "links": [{"key": key, "url": url} for key, url in walk.urls.items() if key in named and url]}
+                "links": list(walk.github_links.values()) + [{"key": key, "url": url} for key, url in walk.urls.items() if key in named and url]}
     if answer_text and not named and walk.searches:
         # It searched and says it found nothing that fits. Naming no ticket, it can't name a wrong one.
         return {"status": "no_results", "answer": answer_text, "source": "agent", "links": []}

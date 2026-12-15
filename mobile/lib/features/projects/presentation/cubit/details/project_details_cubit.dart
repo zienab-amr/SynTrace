@@ -1,3 +1,4 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -270,51 +271,85 @@ class ProjectDetailsCubit extends Cubit<ProjectDetailsState> {
     return 'Unable to load project details.';
   }
 
-  bool get canChangeStatus => !isClosed && !_running &&
-      _guard?.isValid == true && _session.user?.isAdmin == true &&
-      state.hasData && !state.isFromCache && !state.isRefreshing;
+  bool get canChangeStatus =>
+      !isClosed &&
+      !_running &&
+      _guard?.isValid == true &&
+      PermissionRuntime.instance.cubit.allows('Projects.Update') &&
+      state.hasData &&
+      !state.isFromCache &&
+      !state.isRefreshing;
 
-  Future<String?> changeStatus(ProjectApiModel expected, ProjectApiStatus status) =>
-      editProject(expected, status: status, name: expected.name,
-          description: expected.description);
+  Future<String?> changeStatus(
+    ProjectApiModel expected,
+    ProjectApiStatus status,
+  ) => editProject(
+    expected,
+    status: status,
+    name: expected.name,
+    description: expected.description,
+  );
 
-  Future<String?> editProject(ProjectApiModel expected, {
+  Future<String?> editProject(
+    ProjectApiModel expected, {
     required ProjectApiStatus status,
     required String name,
     required String? description,
   }) async {
     final nextName = name.trim();
     final nextDescription = description?.trim();
-    if (nextName.isEmpty || nextName.length > 200 ||
+    if (nextName.isEmpty ||
+        nextName.length > 200 ||
         (nextDescription?.length ?? 0) > 4000) {
       return 'Enter a valid project name and description.';
     }
     final guard = _guard;
-    if (!canChangeStatus || guard == null || expected.id != projectId ||
-        state.project != expected || status == ProjectApiStatus.unknown) {
+    if (!canChangeStatus ||
+        guard == null ||
+        expected.id != projectId ||
+        state.project != expected ||
+        status == ProjectApiStatus.unknown) {
       return 'Refresh the project before changing its status.';
     }
-    if (expected.status == status && expected.name == nextName &&
-        (expected.description ?? '') == (nextDescription ?? '')) return null;
+    if (expected.status == status &&
+        expected.name == nextName &&
+        (expected.description ?? '') == (nextDescription ?? '')) {
+      return null;
+    }
     _running = true;
-    emit(ProjectDetailsState(project: expected, isRefreshing: true,
-        lastSyncedAt: state.lastSyncedAt));
+    emit(
+      ProjectDetailsState(
+        project: expected,
+        isRefreshing: true,
+        lastSyncedAt: state.lastSyncedAt,
+      ),
+    );
     String? failure;
     bool mutationStarted = false;
     try {
       final repository = ProjectsRepository();
-      final fresh = await repository.getProjectById(projectId,
-          authGeneration: guard.generation);
+      final fresh = await repository.getProjectById(
+        projectId,
+        authGeneration: guard.generation,
+      );
       guard.ensureValid();
-      if (isClosed || _session.user?.isAdmin != true) return 'Access changed.';
+      if (isClosed ||
+          !PermissionRuntime.instance.cubit.allows('Projects.Update')) {
+        return 'Access changed.';
+      }
       // PUT updates name/description too; refuse to overwrite a changed snapshot.
       if (fresh != expected) {
-        failure = 'Project details changed. Review the refreshed project first.';
+        failure =
+            'Project details changed. Review the refreshed project first.';
       } else {
         mutationStarted = true;
-        await repository.updateProject(projectId: fresh.id, name: nextName,
-            description: nextDescription, status: status,
-            authGeneration: guard.generation);
+        await repository.updateProject(
+          projectId: fresh.id,
+          name: nextName,
+          description: nextDescription,
+          status: status,
+          authGeneration: guard.generation,
+        );
         guard.ensureValid();
       }
     } catch (error) {
@@ -325,9 +360,13 @@ class ProjectDetailsCubit extends Cubit<ProjectDetailsState> {
       if (!isClosed && identical(_guard, guard) && guard.isValid) {
         if (mutationStarted) {
           try {
-            await _service.local.invalidateProjectDetails(scope: guard.scope, projectId: projectId);
+            await _service.local.invalidateProjectDetails(
+              scope: guard.scope,
+              projectId: projectId,
+            );
           } catch (_) {
-            failure ??= 'Could not refresh saved data. Check the server status.';
+            failure ??=
+                'Could not refresh saved data. Check the server status.';
           }
         }
         if (!isClosed && identical(_guard, guard) && guard.isValid) {
@@ -337,10 +376,12 @@ class ProjectDetailsCubit extends Cubit<ProjectDetailsState> {
       }
     }
     if (isClosed || !guard.isValid) return 'Access changed.';
-    if (state.isFromCache || state.project?.status != status ||
+    if (state.isFromCache ||
+        state.project?.status != status ||
         state.project?.name != nextName ||
         (state.project?.description ?? '') != (nextDescription ?? '')) {
-      return failure ?? 'Project update could not be verified. Refresh to check.';
+      return failure ??
+          'Project update could not be verified. Refresh to check.';
     }
     return failure;
   }

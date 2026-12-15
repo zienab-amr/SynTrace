@@ -4,8 +4,8 @@ import '../../../cubit/github/project_github_state.dart';
 
 class GitHubManagementActions extends StatelessWidget {
   final ProjectGitHubState state;
-  final VoidCallback onSync;
-  final VoidCallback onUnlink;
+  final VoidCallback? onSync;
+  final VoidCallback? onUnlink;
   const GitHubManagementActions({
     super.key,
     required this.state,
@@ -23,46 +23,48 @@ class GitHubManagementActions extends StatelessWidget {
 
     return Column(
       children: [
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: state.canRequestSync && hasFreshStatus ? onSync : null,
+        if (onSync != null)
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: state.canRequestSync && hasFreshStatus ? onSync : null,
 
-            icon: state.isSyncing
-                ? _buildButtonLoader()
-                : const Icon(Icons.sync_rounded),
+              icon: state.isSyncing
+                  ? _buildButtonLoader()
+                  : const Icon(Icons.sync_rounded),
 
-            label: Text(
-              state.isSyncing
-                  ? 'Requesting synchronization...'
-                  : isRetry
-                  ? 'Retry Synchronization'
-                  : 'Resync Repository',
+              label: Text(
+                state.isSyncing
+                    ? 'Requesting synchronization...'
+                    : isRetry
+                    ? 'Retry Synchronization'
+                    : 'Resync Repository',
+              ),
             ),
           ),
-        ),
 
-        const SizedBox(height: 12),
+        if (onSync != null && onUnlink != null) const SizedBox(height: 12),
 
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: colors.error,
-              side: BorderSide(color: colors.error.withValues(alpha: 0.5)),
-            ),
+        if (onUnlink != null)
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: colors.error,
+                side: BorderSide(color: colors.error.withValues(alpha: 0.5)),
+              ),
 
-            onPressed: state.canUnlink && hasFreshStatus ? onUnlink : null,
+              onPressed: state.canUnlink && hasFreshStatus ? onUnlink : null,
 
-            icon: state.isUnlinking
-                ? _buildButtonLoader()
-                : const Icon(Icons.link_off_rounded),
+              icon: state.isUnlinking
+                  ? _buildButtonLoader()
+                  : const Icon(Icons.link_off_rounded),
 
-            label: Text(
-              state.isUnlinking ? 'Unlinking...' : 'Unlink Repository',
+              label: Text(
+                state.isUnlinking ? 'Unlinking...' : 'Unlink Repository',
+              ),
             ),
           ),
-        ),
       ],
     );
   }

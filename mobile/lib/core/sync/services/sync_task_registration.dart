@@ -1,6 +1,5 @@
 import 'package:syntrace/features/projects/data/project_clients_repository.dart';
 import 'package:syntrace/features/employees/data/employees_repository.dart';
-import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/sync/models/sync_task.dart';
 import 'package:syntrace/core/sync/services/sync_runtime.dart';
 
@@ -29,7 +28,6 @@ class SyncTaskRegistration {
         priority: 15,
         refreshInterval: const Duration(minutes: 10),
         execute: (scope, cancelToken) async {
-          if (CurrentUserService.instance.user?.isAdmin != true) return;
           final result = await EmployeesRepository().getAllEmployees(
             allowCache: false,
             cancelToken: cancelToken,
@@ -59,10 +57,6 @@ class SyncTaskRegistration {
         priority: 20,
         refreshInterval: const Duration(minutes: 10),
         execute: (scope, cancelToken) async {
-          final user = CurrentUserService.instance.user;
-
-          if (user?.isAdmin != true) return;
-
           await DashboardSyncService.instance.refreshTeamCount(
             scope: scope,
             cancelToken: cancelToken,

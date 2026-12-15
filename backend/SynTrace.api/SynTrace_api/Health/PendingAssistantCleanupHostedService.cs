@@ -25,7 +25,8 @@ public sealed class PendingAssistantCleanupHostedService(
                     // Background jobs have no JWT; limit updates strictly to stale pending rows.
                     var cutoff = DateTime.UtcNow.AddMinutes(-15);
                     var count = await db.ConversationMessages
-                        .Where(m => m.Status == "pending" && m.CreatedAt < cutoff)
+                        .Where(m => m.Status == "pending" && m.CreatedAt < cutoff &&
+                            (m.LinksJson == null || !m.LinksJson.Contains("\"BackgroundDeadlineUtc\"")))
                         .ExecuteUpdateAsync(updates => updates.SetProperty(m => m.Status, "failed"), stoppingToken);
                     if (count > 0) logger.LogInformation("Expired {Count} abandoned assistant turns.", count);
                 }
