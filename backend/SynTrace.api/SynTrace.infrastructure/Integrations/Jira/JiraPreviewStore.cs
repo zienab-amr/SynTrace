@@ -263,8 +263,8 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
     private sealed record StoredConfirmation(int ContractVersion, int ReviewedRevision, string ReviewFingerprint,
         JiraPreviewReviewToken.ResolvedAction[] ResolvedActions, string? ExplicitConfirmationText = null);
 
-    // Read-only execution preflight. A future durable execution ledger must claim
-    // the confirmed plan before any external mutation is allowed.
+    // Read-only execution preflight. It reports whether this confirmed project
+    // is eligible for Staging dispatch; it never claims or sends a step.
     public async Task<object> PrepareExecutionAsync(string company, string employee, Guid id,
         JiraExecutionPrepareRequest input, CancellationToken ct)
     {
@@ -389,7 +389,8 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
     }
 
     // Staging is a separate explicit request; /prepare remains read-only.
-    // No Jira request is sent here. The existing mutation transport stays locked.
+    // No Jira request is sent here. A later per-step request must pass the
+    // Staging/Cloud ID/project allowlist and all live authorization checks.
     public async Task<object> StageExecutionAsync(string company, string employee, Guid id,
         JiraExecutionPrepareRequest input, CancellationToken ct)
     {
