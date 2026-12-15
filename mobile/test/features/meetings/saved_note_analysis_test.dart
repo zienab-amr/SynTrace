@@ -21,6 +21,7 @@ class _Repository extends Fake implements MeetingContractRepository {
     required DateTime date,
     String? text,
     String? pdfBase64,
+    String? pdfKind,
     List<String> glossary = const [],
     String? linkedSourceId,
   }) async {
