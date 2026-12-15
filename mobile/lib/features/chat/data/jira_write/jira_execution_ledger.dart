@@ -103,6 +103,7 @@ class JiraExecutionLedger {
     required this.steps,
     this.planFingerprint,
     required this.historicalOnly,
+    required this.executionEnabled,
   });
 
   final String previewId;
@@ -114,11 +115,10 @@ class JiraExecutionLedger {
   final bool executed;
   final String? planFingerprint;
   final bool historicalOnly;
+  final bool executionEnabled;
   final List<JiraExecutionLedgerStep> steps;
 
   bool get isStaged => state == 'staged';
-
-  bool get executionEnabled => false;
 
   bool get requiresReconciliation => executionState == 'requiresReconciliation';
 
@@ -143,6 +143,7 @@ class JiraExecutionLedger {
     final fingerprint = json['planFingerprint'];
     final projectKey = json['projectKey'];
     final historical = json['historicalOnly'];
+    final dispatchEnabled = json['executionEnabled'];
 
     if (json.containsKey('historicalOnly') && historical is! bool) {
       throw const FormatException('Invalid historical ledger flag.');
@@ -156,7 +157,8 @@ class JiraExecutionLedger {
         json['previewId'] != expectedPreviewId ||
         json['projectId'] != expectedProjectId ||
         json['revision'] != expectedRevision ||
-        json['executionEnabled'] != false ||
+        dispatchEnabled is! bool ||
+        (historicalOnly && dispatchEnabled) ||
         json['executed'] is! bool ||
         !JiraExecutionState.executionStates.contains(executionState) ||
         projectKey is! String ||
@@ -230,6 +232,7 @@ class JiraExecutionLedger {
       executed: json['executed'] as bool,
       planFingerprint: fingerprint as String?,
       historicalOnly: historicalOnly,
+      executionEnabled: dispatchEnabled,
       steps: List.unmodifiable(steps),
     );
   }
