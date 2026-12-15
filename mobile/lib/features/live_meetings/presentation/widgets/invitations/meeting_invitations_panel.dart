@@ -268,14 +268,17 @@ class _MeetingInvitationsPanelState extends State<MeetingInvitationsPanel> {
         const Text('Create a limited-use invitation for your client.'),
         const SizedBox(height: 20),
         if (_guestBase == null)
-          const Text('The public guest website is not configured.'),
+          const Card(child: Padding(
+            padding: EdgeInsets.all(12),
+            child: Text('Guest invitations are unavailable until the public guest website is deployed and the app is built with PUBLIC_REACT_URL. Contact your workspace administrator.'),
+          )),
         Text('Expires in $_minutes minutes'),
         Slider(
           min: 5,
           max: 1440,
           divisions: 287,
           value: _minutes.toDouble(),
-          onChanged: _busy
+          onChanged: _busy || _guestBase == null
               ? null
               : (value) => setState(() => _minutes = value.round()),
         ),
@@ -285,7 +288,7 @@ class _MeetingInvitationsPanelState extends State<MeetingInvitationsPanel> {
           max: 50,
           divisions: 49,
           value: _uses.toDouble(),
-          onChanged: _busy
+          onChanged: _busy || _guestBase == null
               ? null
               : (value) => setState(() => _uses = value.round()),
         ),
