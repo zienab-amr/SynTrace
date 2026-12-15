@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter/services.dart';
 import 'package:syntrace/core/cache/cache_authorization_fence.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
@@ -103,6 +104,7 @@ class _GraphBodyState extends State<_GraphBody> {
       setState(() {
         _data = data;
         _selected = root;
+        _browseRecords = root == null && data.records.length > 40;
         _loading = false;
         _needsFit = true;
       });
@@ -123,15 +125,29 @@ class _GraphBodyState extends State<_GraphBody> {
     super.dispose();
   }
 
-  static const _width = 1000.0;
-  Offset _point(WorkspaceGraphRecord r) =>
-      Offset(166 + 334.0 * r.kind.index, 82 + r.row * 96.0);
+  Map<String, Offset> _positions = {};
+  Size _scene = Size.zero;
+  Set<String> _neighbors = {};
+  Offset _point(WorkspaceGraphRecord r) => _positions[r.id]!;
   void _fit(Size size) {
-    final scale = (size.width / _width).clamp(.25, 1.0).toDouble();
+    if (_scene.isEmpty || size.isEmpty) return;
+    final scale = math
+        .min(size.width / _scene.width, size.height / _scene.height)
+        .clamp(.08, 1.0)
+        .toDouble();
     _transform.value = Matrix4.identity()
       ..setEntry(0, 0, scale)
       ..setEntry(1, 1, scale)
-      ..setEntry(2, 2, scale);
+      ..setEntry(2, 2, scale)
+      ..setEntry(0, 3, (size.width - _scene.width * scale) / 2)
+      ..setEntry(1, 3, (size.height - _scene.height * scale) / 2);
+  }
+
+  void _pan(double x, double y) {
+    final m = _transform.value.clone();
+    _transform.value = m
+      ..setEntry(0, 3, m.entry(0, 3) + x)
+      ..setEntry(1, 3, m.entry(1, 3) + y);
   }
 
   void _zoom(double factor) {
@@ -140,7 +156,7 @@ class _GraphBodyState extends State<_GraphBody> {
     final center = size.center(Offset.zero);
     final scene = _transform.toScene(center);
     final scale = (_transform.value.getMaxScaleOnAxis() * factor)
-        .clamp(.25, 2.5)
+        .clamp(.08, 2.5)
         .toDouble();
     _transform.value = Matrix4.identity()
       ..setEntry(0, 0, scale)
@@ -150,10 +166,22 @@ class _GraphBodyState extends State<_GraphBody> {
       ..setEntry(1, 3, center.dy - scene.dy * scale);
   }
 
+  void _explore(WorkspaceGraphRecord record) {
+    _search.clear();
+    _query = '';
+    _kind = null;
+    _load(root: record.id);
+  }
+
   void _select(WorkspaceGraphRecord record, {bool focus = false}) {
     setState(() => _selected = record.id);
     final size = _viewport;
-    if (!focus || size == null) return;
+    if (!focus ||
+        size == null ||
+        _browseRecords ||
+        !_positions.containsKey(record.id)) {
+      return;
+    }
     final scale = math.max(.9, _transform.value.getMaxScaleOnAxis());
     final p = _point(record);
     _transform.value = Matrix4.identity()
@@ -186,6 +214,11 @@ class _GraphBodyState extends State<_GraphBody> {
     final links = (data?.links ?? const <WorkspaceGraphLink>[])
         .where((l) => ids.contains(l.from) && ids.contains(l.to))
         .toList();
+    final anchor = visible
+        .where(
+          (r) => r.nodeType == 'project' || r.nodeType == 'github_repository',
+        )
+        .firstOrNull;
     final selected = ids.contains(_selected) ? byId[_selected] : null;
     return AppPageScaffold(
       title: 'Knowledge Graph',
@@ -221,6 +254,7 @@ class _GraphBodyState extends State<_GraphBody> {
                 _load();
               },
               decoration: const InputDecoration(
+                counterText: '',
                 isDense: true,
                 hintText: 'Search graph · press Enter',
                 prefixIcon: Icon(Icons.search, size: 18),
@@ -245,6 +279,7 @@ class _GraphBodyState extends State<_GraphBody> {
                     selected: _kind == null,
                     onSelected: (_) => setState(() {
                       _kind = null;
+                      _needsFit = true;
                       _selected = null;
                     }),
                   ),
@@ -256,6 +291,7 @@ class _GraphBodyState extends State<_GraphBody> {
                         selected: _kind == kind,
                         onSelected: (_) => setState(() {
                           _kind = kind;
+                          _needsFit = true;
                           _selected = null;
                         }),
                       ),
@@ -268,34 +304,54 @@ class _GraphBodyState extends State<_GraphBody> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 6),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: () => setState(() {
-                  _browseRecords = !_browseRecords;
-                  _needsFit = true;
-                }),
-                icon: Icon(
-                  _browseRecords
-                      ? Icons.account_tree_outlined
-                      : Icons.view_list_outlined,
+            if (visible.isEmpty)
+              const SizedBox.shrink()
+            else if (links.isEmpty)
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      'No links returned. Explore neighbors to check a record.',
+                    ),
+                  ),
+                  if (anchor != null && _root == null)
+                    TextButton.icon(
+                      icon: const Icon(Icons.hub_outlined),
+                      onPressed: () => _explore(anchor),
+                      label: Text(
+                        'Explore ${anchor.title}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+              )
+            else
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => setState(() {
+                    _browseRecords = !_browseRecords;
+                    _needsFit = true;
+                  }),
+                  icon: Icon(
+                    _browseRecords
+                        ? Icons.account_tree_outlined
+                        : Icons.view_list_outlined,
+                  ),
+                  label: Text(_browseRecords ? 'Show graph' : 'Browse records'),
                 ),
-                label: Text(_browseRecords ? 'Show graph' : 'Browse records'),
               ),
-            ),
             Expanded(
               child: LayoutBuilder(
                 builder: (context, bounds) {
                   final wide = bounds.maxWidth >= 850;
-                  final canvas = _browseRecords
+                  final canvas = (_browseRecords || links.isEmpty)
                       ? _recordList(context, visible)
                       : _canvas(context, visible, links);
-                  final inspector = _inspector(
-                    context,
-                    selected,
-                    data.links,
-                    byId,
-                  );
+                  final inspector = _inspector(context, selected, links, byId);
                   return wide
                       ? Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -311,7 +367,7 @@ class _GraphBodyState extends State<_GraphBody> {
                             if (selected != null && bounds.maxHeight > 180) ...[
                               const SizedBox(height: 6),
                               SizedBox(
-                                height: math.min(116.0, bounds.maxHeight * .36),
+                                height: math.min(190.0, bounds.maxHeight * .43),
                                 child: inspector,
                               ),
                             ],
@@ -321,10 +377,11 @@ class _GraphBodyState extends State<_GraphBody> {
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              'Authorized AI graph · Only returned relationships are shown',
-              style: Theme.of(context).textTheme.labelSmall,
-            ),
+            if (links.isNotEmpty && !_browseRecords)
+              Text(
+                'Only returned links are shown · Arrow keys to pan · + / − to zoom',
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
           ],
         ],
       ),
@@ -358,9 +415,13 @@ class _GraphBodyState extends State<_GraphBody> {
             ),
             title: Text(record.title),
             subtitle: Text(
-              '${record.nodeType ?? _label(record.kind)} Â· ${record.subtitle}',
+              '${record.nodeType ?? _label(record.kind)} · ${record.subtitle}',
             ),
-            trailing: const Icon(Icons.chevron_right),
+            trailing: IconButton(
+              tooltip: 'Explore neighbors',
+              icon: const Icon(Icons.hub_outlined),
+              onPressed: () => _explore(record),
+            ),
             onTap: () => _select(record),
           ),
         );
@@ -374,10 +435,15 @@ class _GraphBodyState extends State<_GraphBody> {
     List<WorkspaceGraphLink> links,
   ) {
     final colors = context.appColors;
-    final height = records.fold<double>(
-      260,
-      (h, r) => math.max(h, _point(r).dy + 60),
+    _positions = graphPositions(records, links);
+    _scene = Size(
+      _positions.values.fold(0.0, (v, p) => math.max(v, p.dx + 164)),
+      _positions.values.fold(0.0, (v, p) => math.max(v, p.dy + 64)),
     );
+    _neighbors = {
+      for (final l in links)
+        if (l.from == _selected) l.to else if (l.to == _selected) l.from,
+    };
     return DecoratedBox(
       decoration: BoxDecoration(
         color: colors.surface,
@@ -407,49 +473,67 @@ class _GraphBodyState extends State<_GraphBody> {
             return Stack(
               children: [
                 Positioned.fill(
-                  child: InteractiveViewer(
-                    transformationController: _transform,
-                    constrained: false,
-                    minScale: .25,
-                    maxScale: 2.5,
-                    boundaryMargin: const EdgeInsets.all(double.infinity),
-                    child: SizedBox(
-                      width: _width,
-                      height: height,
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: RepaintBoundary(
-                              child: CustomPaint(
-                                painter: _LinksPainter(
-                                  links,
-                                  {for (final r in records) r.id: _point(r)},
-                                  colors.borderStrong,
-                                  Theme.of(context).colorScheme.primary,
-                                  _selected,
+                  child: CallbackShortcuts(
+                    bindings: {
+                      const SingleActivator(
+                        LogicalKeyboardKey.arrowRight,
+                      ): () =>
+                          _pan(-48, 0),
+                      const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+                          _pan(48, 0),
+                      const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+                          _pan(0, 48),
+                      const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+                          _pan(0, -48),
+                      const SingleActivator(
+                        LogicalKeyboardKey.equal,
+                        shift: true,
+                      ): () =>
+                          _zoom(1.25),
+                      const SingleActivator(LogicalKeyboardKey.minus): () =>
+                          _zoom(.8),
+                      const SingleActivator(LogicalKeyboardKey.digit0): () =>
+                          _fit(size),
+                    },
+                    child: Focus(
+                      child: InteractiveViewer(
+                        transformationController: _transform,
+                        constrained: false,
+                        minScale: .08,
+                        maxScale: 2.5,
+                        boundaryMargin: const EdgeInsets.all(double.infinity),
+                        child: SizedBox(
+                          width: _scene.width,
+                          height: _scene.height,
+                          child: Stack(
+                            children: [
+                              Positioned.fill(
+                                child: RepaintBoundary(
+                                  child: CustomPaint(
+                                    painter: _LinksPainter(
+                                      links,
+                                      {
+                                        for (final r in records)
+                                          r.id: _point(r),
+                                      },
+                                      colors.borderStrong,
+                                      Theme.of(context).colorScheme.primary,
+                                      _selected,
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
+                              for (final record in records)
+                                Positioned(
+                                  left: _point(record).dx - 124,
+                                  top: _point(record).dy - 34,
+                                  width: 248,
+                                  height: 68,
+                                  child: _recordCard(context, record),
+                                ),
+                            ],
                           ),
-                          for (final kind in WorkspaceRecordKind.values)
-                            Positioned(
-                              left: 166 + 334.0 * kind.index - 124,
-                              top: 12,
-                              width: 248,
-                              child: Text(
-                                _label(kind).toUpperCase(),
-                                style: Theme.of(context).textTheme.labelMedium,
-                              ),
-                            ),
-                          for (final record in records)
-                            Positioned(
-                              left: _point(record).dx - 124,
-                              top: _point(record).dy - 34,
-                              width: 248,
-                              height: 68,
-                              child: _recordCard(context, record),
-                            ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
@@ -474,7 +558,7 @@ class _GraphBodyState extends State<_GraphBody> {
                           icon: const Icon(Icons.remove, size: 18),
                         ),
                         IconButton(
-                          tooltip: 'Fit width',
+                          tooltip: 'Fit graph',
                           onPressed: () => _fit(size),
                           icon: const Icon(Icons.fit_screen, size: 18),
                         ),
@@ -504,12 +588,15 @@ class _GraphBodyState extends State<_GraphBody> {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
           side: BorderSide(
-            color: record.id == _selected ? tone : colors.borderStrong,
+            color: record.id == _selected || _neighbors.contains(record.id)
+                ? tone
+                : colors.borderStrong,
+            width: record.id == _selected ? 2 : 1,
           ),
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
-          onTap: () => _select(record),
+          onTap: () => _select(record, focus: true),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             child: Column(
@@ -578,10 +665,7 @@ class _GraphBodyState extends State<_GraphBody> {
               Text('${selected.connections} connections in returned graph'),
             TextButton(
               onPressed: () {
-                _search.clear();
-                _query = '';
-                _kind = null;
-                _load(root: selected.id);
+                _explore(selected);
               },
               child: const Text('Explore neighbors'),
             ),
@@ -628,9 +712,11 @@ class _LinksPainter extends CustomPainter {
     for (final link in links) {
       final a = positions[link.from], b = positions[link.to];
       if (a == null || b == null) continue;
-      final from = a.dx < b.dx ? a : b, to = a.dx < b.dx ? b : a;
-      final start = from + const Offset(124, 0),
-          end = to - const Offset(124, 0);
+      final vertical = a.dx == b.dx;
+      final from = vertical ? (a.dy < b.dy ? a : b) : (a.dx < b.dx ? a : b),
+          to = from == a ? b : a;
+      final offset = vertical ? const Offset(0, 34) : const Offset(124, 0);
+      final start = from + offset, end = to - offset;
       final middle = (start.dx + end.dx) / 2;
       final active = selected == link.from || selected == link.to;
       canvas.drawPath(
@@ -652,4 +738,43 @@ class _LinksPainter extends CustomPainter {
       oldDelegate.line != line ||
       oldDelegate.accent != accent ||
       oldDelegate.selected != selected;
+}
+
+// Group each connected component in breadth-first order, then fill a
+// serpentine grid so adjacent rows meet. Positions never imply new edges.
+Map<String, Offset> graphPositions(
+  List<WorkspaceGraphRecord> records,
+  List<WorkspaceGraphLink> links,
+) {
+  final adjacent = {for (final record in records) record.id: <String>{}};
+  for (final link in links) {
+    if (!adjacent.containsKey(link.from) || !adjacent.containsKey(link.to)) {
+      continue;
+    }
+    adjacent[link.from]!.add(link.to);
+    adjacent[link.to]!.add(link.from);
+  }
+  final roots = adjacent.keys.toList()
+    ..sort((a, b) => adjacent[b]!.length.compareTo(adjacent[a]!.length));
+  final seen = <String>{};
+  final order = <String>[];
+  for (final id in roots) {
+    if (!seen.add(id)) continue;
+    final queue = [id];
+    for (var i = 0; i < queue.length; i++) {
+      final next = queue[i];
+      order.add(next);
+      for (final child in adjacent[next]!) {
+        if (seen.add(child)) queue.add(child);
+      }
+    }
+  }
+  final cols = math.max(1, math.sqrt(records.length * .72).ceil());
+  final points = <String, Offset>{};
+  for (var i = 0; i < order.length; i++) {
+    final row = i ~/ cols;
+    final col = row.isEven ? i % cols : cols - 1 - i % cols;
+    points[order[i]] = Offset(164 + col * 304.0, 64 + row * 112.0);
+  }
+  return points;
 }
