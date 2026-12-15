@@ -17,7 +17,7 @@ export default function ExecutionLedger({ publication, busyStep, disabledReason,
   const locked = !executionEnabled || publication.dispatchLocked;
   return (
     <section className="st-ledger" aria-label="Execution ledger">
-      {locked && <div className="st-wf-banner st-wf-banner--locked" role="status"><strong>Execution unavailable</strong><span>{!executionEnabled ? 'Execution is disabled until the backend security release approval.' : 'The backend has not approved dispatch for this plan yet. Your staged plan is saved; nothing has been sent to Jira.'}</span></div>}
+      {locked && <div className="st-wf-banner st-wf-banner--locked" role="status"><strong>Execution unavailable</strong><span>{!executionEnabled ? 'The Staging dispatch gate is off for this environment or project. Your staged plan is saved; nothing has been sent to Jira.' : 'The backend has not approved dispatch for this plan yet. Your staged plan is saved; nothing has been sent to Jira.'}</span></div>}
       {summary.partial && <div className="st-wf-banner" role="status"><strong>Partially executed</strong><span>{summary.parentSucceeded ? 'The parent issue already exists in Jira and will not be created again.' : 'Some steps succeeded.'} Remaining steps run one at a time.</span></div>}
       <ol className="st-ledger__steps">
         {[...publication.steps].sort((a, b) => a.index - b.index).map((step) => {
