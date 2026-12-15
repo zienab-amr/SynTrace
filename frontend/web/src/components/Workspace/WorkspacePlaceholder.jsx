@@ -15,6 +15,7 @@ import IntegrationHub from '../../integrations/IntegrationHub.jsx';
 import './workspace-dashboard.css';
 import './pages/workspace-pages.css';
 import './workspace-motion.css';
+import './workspace-responsive.css';
 import WorkspaceIcon from './common/WorkspaceIcon.jsx';
 import KnowledgeGraphGatewayPage from './pages/KnowledgeGraph/KnowledgeGraphGatewayPage.jsx';
 import NotificationBell from '../../features/notifications/NotificationBell.jsx';
@@ -38,6 +39,7 @@ import ClientsPage from './pages/Clients/ClientsPage.jsx';
 import TeamPage from './pages/Team/TeamPage.jsx';
 import KnowledgePage from './pages/Knowledge/KnowledgePage.jsx';
 import KnowledgeSourceDetailDialog from './pages/Knowledge/Details/KnowledgeSourceDetailDialog.jsx';
+import { ProfilePage, SettingsPage } from './pages/Account/AccountPages.jsx';
 const Icon = WorkspaceIcon;
 
 
@@ -83,6 +85,7 @@ export default function WorkspacePlaceholder() {
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileError, setProfileError] = useState('');
   const [profileDraft, setProfileDraft] = useState({ firstName: '', lastName: '', phoneNumber: '' });
+  const [profileAvatar, setProfileAvatar] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState('');
   const [editingRecord, setEditingRecord] = useState(null);
@@ -158,6 +161,16 @@ export default function WorkspacePlaceholder() {
   }, [knowledgeSources]);
 
   const displayName = user?.name || user?.email?.split('@')[0] || 'Workspace member';
+  const profileAvatarKey = `st-profile-photo:${encodeURIComponent(String(user?.id || user?.email || 'current'))}`;
+  const accountMotionKey = `st-account-motion:${encodeURIComponent(String(user?.id || user?.email || 'current'))}`;
+  useEffect(() => {
+    try { setProfileAvatar(localStorage.getItem(profileAvatarKey) || ''); }
+    catch { setProfileAvatar(''); }
+  }, [profileAvatarKey]);
+  useEffect(() => {
+    try { document.documentElement.dataset.reducedMotion = localStorage.getItem(accountMotionKey) === 'true' ? 'true' : 'false'; }
+    catch { document.documentElement.dataset.reducedMotion = 'false'; }
+  }, [accountMotionKey]);
   const initials = initialsFor(user);
   // Display only: access decisions never use role names.
   const roleNames = permissions0.roles?.length ? permissions0.roles.map((role) => role.name) : (user?.roles || []);
@@ -316,6 +329,34 @@ export default function WorkspacePlaceholder() {
     } finally { setProfileSaving(false); }
   };
 
+  const handleProfilePhotoChange = async (file) => {
+    if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('Choose a JPG, PNG or WebP image.');
+    if (file.size > 5 * 1024 * 1024) throw new Error('Choose an image smaller than 5 MB.');
+    if (typeof createImageBitmap !== 'function') throw new Error('This browser cannot resize profile photos. Try a modern browser.');
+    const bitmap = await createImageBitmap(file);
+    try {
+      const maxSide = 640;
+      const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Your browser could not process this image.');
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const photo = canvas.toDataURL('image/jpeg', 0.82);
+      if (photo.length > 900_000) throw new Error('This image is still too large after compression. Choose a smaller image.');
+      try { localStorage.setItem(profileAvatarKey, photo); }
+      catch { throw new Error('Browser storage is full, so the photo could not be saved. Remove some site data and try again.'); }
+      setProfileAvatar(photo);
+      setToast('Profile photo saved in this browser.');
+    } finally { bitmap.close?.(); }
+  };
+  const handleProfilePhotoRemove = () => {
+    try { localStorage.removeItem(profileAvatarKey); }
+    catch { setToast('The profile photo could not be removed from browser storage.'); return; }
+    setProfileAvatar('');
+    setToast('Profile photo removed.');
+  };
   const handleSignOut = async () => { try { await logout(); } catch { /* Local credentials are cleared even when the API cannot confirm revocation. */ } finally { navigate('/login', { replace: true }); } };
   const allNavItems = [
     { id: 'overview', icon: 'grid', label: 'Dashboard', group: 'WORKSPACE', visible: can(PK.Dashboard.Read) },
@@ -335,6 +376,8 @@ export default function WorkspacePlaceholder() {
     { id: 'integrations', icon: 'plug', label: 'Integrations', group: 'MANAGE', visible: canAny(PK.Jira.Read, PK.Jira.ManageCompanyConnection, PK.Jira.ConnectPersonal, PK.GitHub.ReadActivity, PK.GitHub.ManageCompanyConnection, PK.GitHub.ConnectPersonal) },
     { id: 'roles', icon: 'users', label: 'Roles & permissions', group: 'MANAGE', visible: can(PK.Roles.Read) },
     { id: 'audit', icon: 'book', label: 'Audit log', group: 'MANAGE', visible: can(PK.Audit.Read) },
+    { id: 'profile', icon: 'users', label: 'My profile', group: 'ACCOUNT', visible: true },
+    { id: 'settings', icon: 'settings', label: 'Settings', group: 'ACCOUNT', visible: true },
   ];
   const navItems = allNavItems.filter((item) => item.visible);
   const openNav = (item) => {
@@ -360,6 +403,8 @@ export default function WorkspacePlaceholder() {
     integrations: canAny(PK.Jira.Read, PK.Jira.ManageCompanyConnection, PK.Jira.ConnectPersonal, PK.GitHub.ReadActivity, PK.GitHub.ManageCompanyConnection, PK.GitHub.ConnectPersonal),
     roles: can(PK.Roles.Read),
     audit: can(PK.Audit.Read),
+    profile: true,
+    settings: true,
   };
   const openOAuthUrl = (response, provider) => {
     // Throws unless the URL is HTTPS on the provider's own host (see lib/oauth.js).
@@ -799,8 +844,8 @@ export default function WorkspacePlaceholder() {
           <div className="st-topbar__tools">
             {can(PK.Notifications.Read) && <NotificationBell onOpenInbox={() => openNav({ id: 'notifications' })} onToast={setToast}/>}
             <ThemeToggle className="st-theme-toggle"/>
-            <div className="st-dropdown-anchor"><button type="button" className="st-profile-button" onClick={() => setProfileOpen((open) => !open)} aria-label="Open profile menu" aria-expanded={profileOpen}><span>{initials}</span></button>
-              {profileMounted && <div className={`st-popover st-profile-popover ${profileClosing ? 'is-closing' : ''}`} aria-hidden={profileClosing} inert={profileClosing}><strong>{displayName}</strong><small>{user?.email}</small><span className="st-profile-role">{roleNames.join(', ') || 'Workspace member'}</span><button type="button" onClick={openProfileEditor}>Edit profile</button><button type="button" onClick={handleSignOut}><Icon name="logout" size={15}/>Sign out</button></div>}
+            <div className="st-dropdown-anchor"><button type="button" className="st-profile-button" onClick={() => setProfileOpen((open) => !open)} aria-label="Open profile menu" aria-expanded={profileOpen}>{profileAvatar ? <img src={profileAvatar} alt=""/> : <span>{initials}</span>}</button>
+              {profileMounted && <div className={`st-popover st-profile-popover ${profileClosing ? 'is-closing' : ''}`} aria-hidden={profileClosing} inert={profileClosing}><strong>{displayName}</strong><small>{user?.email}</small><span className="st-profile-role">{roleNames.join(', ') || 'Workspace member'}</span><button type="button" onClick={() => openNav({ id: 'profile' })}>View profile</button><button type="button" onClick={() => openNav({ id: 'settings' })}>Settings</button><button type="button" onClick={openProfileEditor}>Edit profile</button><button type="button" onClick={handleSignOut}><Icon name="logout" size={15}/>Sign out</button></div>}
             </div>
           </div>
         </header>
@@ -808,7 +853,7 @@ export default function WorkspacePlaceholder() {
         <div className={`st-frame__body ${sidebarVisible ? '' : 'is-sidebar-hidden'}`}>
           <aside id="st-workspace-navigation" className="st-rail" aria-label="Workspace navigation" aria-hidden={!sidebarVisible} inert={!sidebarVisible}>
             <div className="st-rail__primary">
-              {['WORKSPACE', 'AI TOOLS', 'MANAGE'].map((group) => <div className="st-rail__group" key={group}>
+              {['WORKSPACE', 'AI TOOLS', 'MANAGE', 'ACCOUNT'].map((group) => <div className="st-rail__group" key={group}>
                 <span className="st-rail__group-label">{group}</span>
                 {navItems.filter((item) => item.group === group).map((item) => <button key={item.id} type="button" title={item.label} aria-label={item.label} aria-current={activeNav === item.id ? 'page' : undefined} className={`st-rail__item ${activeNav === item.id ? 'is-active' : ''}`} onClick={() => openNav(item)}><Icon name={item.icon} size={18}/><span>{item.label}</span><Icon name="arrow" size={13} className="st-rail__item-arrow"/></button>)}
               </div>)}
@@ -818,7 +863,7 @@ export default function WorkspacePlaceholder() {
 
           <section className="st-workspace" aria-label="SynTrace workspace">
             <div className="st-workspace__scroll" ref={workspaceScrollRef} key={activeView}>
-              {permissions.loading ? <LoadingState label="Verifying effective permissions…"/> : permissions.failed ? <ForbiddenState title="Permissions could not be verified" message="Private workspace data stays hidden until the backend permissions endpoint is available." onRetry={permissions.refresh}/> : !viewAllowed[activeView] ? <ForbiddenState title="Access restricted" message="Your current backend permissions do not allow this workspace view."/> : activeView === 'notifications' ? <NotificationCenterPage onToast={setToast}/> : activeView === 'tasks' ? <TasksPage projects={projects} canReadProject={can(PK.Tasks.Read)} canReadOwn={can(PK.Tasks.ReadOwn)} canReadJira={can(PK.Jira.Read)}/> : activeView === 'traceability' ? <TraceabilityPage projects={projects} permissions={{ canEdit: can(PK.Requirements.Edit) && can(PK.Requirements.Approve), canDecide: can(PK.Requirements.Edit) && can(PK.Requirements.Approve), canReadJira: can(PK.Jira.Read) && can(PK.Tasks.Read), canReadGitHub: can(PK.GitHub.ReadActivity) && can(PK.GitHub.ReadCode) }}/> : activeView === 'jira-write' ? <JiraWritePage projects={projects} permissions={{ canCreateIssues: can(PK.Jira.CreateIssues), canEditIssues: can(PK.Jira.EditIssues), canAssignIssues: can(PK.Jira.AssignIssues), canAddComments: can(PK.Jira.AddComments), canTransitionIssues: can(PK.Jira.TransitionIssues), canDeleteIssues: can(PK.Jira.DeleteIssues), canBulkOperations: can(PK.Jira.BulkOperations) }} canReauthorize={can(PK.Jira.ConnectPersonal) || can(PK.Jira.ManageCompanyConnection)}/> : activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'meeting-notes' ? (
+              {permissions.loading && !['profile', 'settings'].includes(activeView) ? <LoadingState label="Verifying effective permissions…"/> : permissions.failed && !['profile', 'settings'].includes(activeView) ? <ForbiddenState title="Permissions could not be verified" message="Private workspace data stays hidden until the backend permissions endpoint is available." onRetry={permissions.refresh}/> : !viewAllowed[activeView] ? <ForbiddenState title="Access restricted" message="Your current backend permissions do not allow this workspace view."/> : activeView === 'notifications' ? <NotificationCenterPage onToast={setToast}/> : activeView === 'tasks' ? <TasksPage projects={projects} canReadProject={can(PK.Tasks.Read)} canReadOwn={can(PK.Tasks.ReadOwn)} canReadJira={can(PK.Jira.Read)}/> : activeView === 'traceability' ? <TraceabilityPage projects={projects} permissions={{ canEdit: can(PK.Requirements.Edit) && can(PK.Requirements.Approve), canDecide: can(PK.Requirements.Edit) && can(PK.Requirements.Approve), canReadJira: can(PK.Jira.Read) && can(PK.Tasks.Read), canReadGitHub: can(PK.GitHub.ReadActivity) && can(PK.GitHub.ReadCode) }}/> : activeView === 'jira-write' ? <JiraWritePage projects={projects} permissions={{ canCreateIssues: can(PK.Jira.CreateIssues), canEditIssues: can(PK.Jira.EditIssues), canAssignIssues: can(PK.Jira.AssignIssues), canAddComments: can(PK.Jira.AddComments), canTransitionIssues: can(PK.Jira.TransitionIssues), canDeleteIssues: can(PK.Jira.DeleteIssues), canBulkOperations: can(PK.Jira.BulkOperations) }} canReauthorize={can(PK.Jira.ConnectPersonal) || can(PK.Jira.ManageCompanyConnection)}/> : activeView === 'profile' ? <ProfilePage user={user} roleNames={roleNames} avatar={profileAvatar} onPhotoChange={handleProfilePhotoChange} onPhotoRemove={handleProfilePhotoRemove} onEditProfile={openProfileEditor} onOpenSettings={() => openNav({ id: 'settings' })}/> : activeView === 'settings' ? <SettingsPage user={user} roleNames={roleNames} onOpenProfile={() => openNav({ id: 'profile' })} onSignOut={handleSignOut}/> : activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'meeting-notes' ? (
                 <MeetingNotesPage sources={meetingNoteSources} projects={projects} clients={clients} loading={meetingNotesLoading} error={meetingNotesError} query={query} canCreate={meetingCaps.canCreate} onCreate={() => { setEditingRecord(null); setCreateMode('meeting'); }} onRefresh={loadAllMeetingNotes} onOpenSource={handleOpenMeetingNote}/>
               ) : activeView === 'clients' ? (
                 <ClientsPage clients={clients} projects={projects} loading={loading} error={resourceErrors.clients} query={query} canCreate={can(PK.Clients.Create)} canUpdate={can(PK.Clients.Update)} onCreate={() => { setEditingRecord(null); setCreateMode('client'); }} onEdit={(client) => { setEditingRecord(client); setCreateMode('clientEdit'); }} onRefresh={reloadWorkspace}/>
