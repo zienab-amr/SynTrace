@@ -4,14 +4,14 @@ class JiraExecutionRecovery {
     required this.revision,
     required this.stepIndex,
     required this.observation,
+    required this.executionEnabled,
   });
 
   final String previewId;
   final int revision;
   final int stepIndex;
   final String observation;
-
-  bool get executionEnabled => false;
+  final bool executionEnabled;
 
   static const observations = {
     'attemptStillActive',
@@ -44,7 +44,7 @@ class JiraExecutionRecovery {
         json['previewId'] != expectedPreviewId ||
         json['revision'] != expectedRevision ||
         json['stepIndex'] != expectedStepIndex ||
-        json['executionEnabled'] != false ||
+        json['executionEnabled'] is! bool ||
         !observations.contains(observation)) {
       throw const FormatException('Unexpected Jira recovery response.');
     }
@@ -54,6 +54,7 @@ class JiraExecutionRecovery {
       revision: expectedRevision,
       stepIndex: expectedStepIndex,
       observation: observation as String,
+      executionEnabled: json['executionEnabled'] as bool,
     );
   }
 
