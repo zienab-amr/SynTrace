@@ -13,7 +13,7 @@ public sealed class JiraWriteDispatchOptions
     {
         if (string.IsNullOrWhiteSpace(cloudId) ||
             string.IsNullOrWhiteSpace(projectKey) ||
-            cloudId.Contains(':', StringComparison.Ordinal))
+            cloudId.Contains(':'))
             return false;
 
         var key = projectKey.Trim();
