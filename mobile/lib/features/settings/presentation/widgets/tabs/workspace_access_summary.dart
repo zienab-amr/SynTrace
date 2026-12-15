@@ -73,6 +73,11 @@ class WorkspaceAccessSummary extends StatelessWidget {
           const Text(
             'Project and provider access are independently checked by the server.',
           ),
+          AppExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('View effective permissions'),
+            subtitle: Text('${modules.length} modules'),
+            children: [
           for (final module in modules.entries)
             AppExpansionTile(
               tilePadding: EdgeInsets.zero,
@@ -82,6 +87,8 @@ class WorkspaceAccessSummary extends StatelessWidget {
                 for (final key in module.value) _AccessRow(_label(key)),
               ],
             ),
+            ],
+          ),
         ],
       ],
     );

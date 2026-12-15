@@ -105,6 +105,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             return const AppPageScaffold(
               title: 'Integrations',
               subtitle: 'Manage personal and organization connections',
+              maxContentWidth: 1080,
               scrollable: false,
               child: IntegrationsTab(),
             );
@@ -118,6 +119,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           return AppPageScaffold(
             title: 'Settings',
             subtitle: 'Manage your account and workspace',
+            maxContentWidth: 1120,
             scrollable: false,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -161,7 +163,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
 
       case _SettingsSection.security:
-        return const _ComingSoon(title: 'Security');
+        return const _SecurityOverview();
 
       case _SettingsSection.organization:
         return BlocProvider(
@@ -286,35 +288,72 @@ class _SettingsTabData {
   });
 }
 
-class _ComingSoon extends StatelessWidget {
-  final String title;
-
-  const _ComingSoon({required this.title});
+class _SecurityOverview extends StatelessWidget {
+  const _SecurityOverview();
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
-
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.xxl),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(AppIcons.settings, size: 40, color: colors.textSecondary),
-
-            const SizedBox(height: AppSpacing.lg),
-
-            Text(
-              '$title — Coming soon',
-              style: context.appText.bodyMedium?.copyWith(
-                color: colors.textSecondary,
-              ),
-              textAlign: TextAlign.center,
+    final access = context.watch<PermissionCubit>().state;
+    final verified = access.snapshot != null;
+    return ListView(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      children: [
+        Card(
+          child: ListTile(
+            leading: Icon(
+              verified ? Icons.verified_user_outlined : Icons.security_outlined,
             ),
-          ],
+            title: const Text('Workspace access'),
+            subtitle: Text(
+              verified
+                  ? '${access.snapshot!.roles.length} roles · ${access.snapshot!.permissions.length} permissions. The server checks each protected action.'
+                  : 'Access could not be verified.',
+            ),
+          ),
         ),
-      ),
+        if (access.allows('Audit.Read'))
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.history_rounded),
+              title: const Text('Audit logs'),
+              subtitle: const Text(
+                'Inspect authorized workspace operations and changes.',
+              ),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () {
+                if (context.read<PermissionCubit>().state.allows(
+                  'Audit.Read',
+                )) {
+                  context.push(AppRoutes.audit);
+                }
+              },
+            ),
+          ),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.lock_reset),
+            title: const Text('Recover password'),
+            subtitle: const Text('Use the existing email verification flow.'),
+            onTap: () => context.push(AppRoutes.forgotPassword),
+          ),
+        ),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.logout),
+            title: const Text('Log out'),
+            onTap: () => confirmAccountLogout(context),
+          ),
+        ),
+        const Card(
+          child: ListTile(
+            leading: Icon(Icons.info_outline_rounded),
+            title: Text('Account security'),
+            subtitle: Text(
+              'Password recovery verifies your email. Active session management is not available here.',
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
