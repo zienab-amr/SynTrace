@@ -8,11 +8,22 @@ public sealed class MeetingPublicationOptions
 
     // External Jira writes must be explicitly enabled for a Staging deployment.
     public bool EnableJiraDispatch { get; set; }
+
+    // Comma-separated Jira project keys permitted for controlled publication tests.
+    public string AllowedJiraProjectKeys { get; set; } = string.Empty;
+
+    public bool AllowsProject(string? projectKey)
+    {
+        if (string.IsNullOrWhiteSpace(projectKey)) return false;
+        return AllowedJiraProjectKeys.Split(',', StringSplitOptions.RemoveEmptyEntries |
+                StringSplitOptions.TrimEntries)
+            .Contains(projectKey, StringComparer.OrdinalIgnoreCase);
+    }
 }
 
 public static class MeetingPublicationDispatchGate
 {
-    public static bool IsEnabled(
+    public static bool IsConfigured(
         AiServiceOptions ai,
         MeetingPublicationOptions publication,
         IHostEnvironment environment)
@@ -20,7 +31,9 @@ public static class MeetingPublicationDispatchGate
         if (!string.Equals(environment.EnvironmentName, Environments.Staging, StringComparison.OrdinalIgnoreCase))
             return false;
 
-        if (!publication.EnableJiraDispatch || !ai.EnableMeetingContract ||
+        if (!publication.EnableJiraDispatch ||
+            string.IsNullOrWhiteSpace(publication.AllowedJiraProjectKeys) ||
+            !ai.EnableMeetingContract ||
             string.IsNullOrWhiteSpace(ai.ApiKey) ||
             !Uri.TryCreate(ai.BaseUrl, UriKind.Absolute, out var aiEndpoint) ||
             aiEndpoint.Scheme is not ("http" or "https"))
@@ -28,4 +41,11 @@ public static class MeetingPublicationDispatchGate
 
         return true;
     }
+
+    public static bool IsEnabled(
+        AiServiceOptions ai,
+        MeetingPublicationOptions publication,
+        IHostEnvironment environment,
+        string? jiraProjectKey) =>
+        IsConfigured(ai, publication, environment) && publication.AllowsProject(jiraProjectKey);
 }
