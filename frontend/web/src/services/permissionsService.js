@@ -75,17 +75,8 @@ export function saveRolePermissions(roleId, { mode = 'Module', module, permissio
 }
 
 // GET /api/roles/{roleId}/permission-defaults — optional: suggested additions an admin may accept.
-export async function getRolePermissionDefaults(roleId) {
-  const data = unwrap(await request(`/api/roles/${encodeURIComponent(roleId)}/permission-defaults`)) || {};
-  return {
-    currentPermissions: (pick(data, 'currentPermissions', 'CurrentPermissions') || []).map(keyOf).filter(Boolean),
-    suggestedAdditions: (pick(data, 'suggestedAdditions', 'SuggestedAdditions') || []).map(keyOf).filter(Boolean),
-    revision: String(pick(data, 'revision', 'Revision') ?? ''),
-    requiresExplicitApproval: Boolean(pick(data, 'requiresExplicitApproval', 'RequiresExplicitApproval')),
-  };
-}
+export async function getRolePermissionDefaults(roleId) { return unwrap(await request(`/api/roles/${encodeURIComponent(roleId)}/permission-defaults`)); }
 
-// GET /api/audit — newest first; `nextBeforeId` continues the listing. New fields are null on older records.
 export async function getAuditPage({ beforeId = null, limit = 30 } = {}) {
   const query = new URLSearchParams({ limit: String(limit) });
   if (beforeId !== null && beforeId !== undefined) query.set('beforeId', String(beforeId));

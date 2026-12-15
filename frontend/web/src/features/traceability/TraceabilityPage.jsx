@@ -1,202 +1,362 @@
-import { useMemo, useState } from 'react';
-import useResource from './useResource.js';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, ErrorState, ForbiddenState, LoadingState } from '../../components/common/StateViews.jsx';
-import { classifyError, errorMessage, isSilentError } from '../../lib/errors.js';
-import { isJiraKey } from '../shared/executionModel.js';
-import { normalizeGraph, layoutGraph } from '../../components/Workspace/pages/KnowledgeGraph/knowledgeGraphService.js';
+import { layoutGraph } from '../../components/Workspace/pages/KnowledgeGraph/knowledgeGraphService.js';
 import * as api from './traceabilityService.js';
+import useResource from './useResource.js';
+import { clearStableRequestId, getStableRequestId } from '../../lib/requestIdempotency.js';
 import './traceability.css';
 
-const TABS = [['overview', 'Overview'], ['history', 'History'], ['jira', 'Jira'], ['github', 'GitHub evidence'], ['tests', 'Tests & defects'], ['coverage', 'Coverage'], ['impact', 'Impact'], ['delivery', 'Delivery'], ['graph', 'Graph']];
-const DELIVERY_FILTERS = ['', 'delivered', 'in_progress', 'at_risk', 'not_started'];
+const projectIdOf = (project) => String(project?.projectId ?? project?.ProjectId ?? project?.id ?? project?.Id ?? '');
+const projectNameOf = (project) => String(project?.projectName ?? project?.ProjectName ?? project?.name ?? project?.Name ?? projectIdOf(project));
+const showDate = (value) => value ? new Date(value).toLocaleString() : '—';
+const display = (value) => value === null || value === undefined || value === '' ? '—' : String(value);
+const percent = (value) => value === null || value === undefined ? 'Not reported' : `${value}%`;
 
-function Pill({ value, tone }) {
-  if (!value) return <span className="st-tr-pill is-none">—</span>;
-  return <span className={`st-tr-pill ${tone ? `is-${tone}` : ''}`}>{String(value).replace(/_/g, ' ')}</span>;
-}
-const toneFor = (value) => { const v = String(value || '').toLowerCase(); if (/deliver|pass|covered|done|verified/.test(v)) return 'ok'; if (/fail|risk|reject|revok|block/.test(v)) return 'bad'; if (/partial|progress|unknown|pending|stale/.test(v)) return 'warn'; return ''; };
-
-function Pager({ page, pageSize, total, onPage }) {
-  const pages = Math.max(1, Math.ceil(total / pageSize));
-  return <nav className="st-tr-pager" aria-label="Pagination"><button type="button" className="st-state__button" onClick={() => onPage(page - 1)} disabled={page <= 1}>Previous</button><span>Page {page} of {pages} · {total} total</span><button type="button" className="st-state__button" onClick={() => onPage(page + 1)} disabled={page >= pages}>Next</button></nav>;
-}
-
-function Section({ resource, children, emptyTitle, isEmpty }) {
-  if (resource.status === 'loading') return <LoadingState/>;
-  if (resource.status === 'forbidden') return <ForbiddenState title="Restricted" message="You do not have access to this part of the requirement." onRetry={resource.reload}/>;
-  if (resource.status === 'notFound') return <EmptyState title="Not available" message="This data was not found or is outside your access."/>;
+function Resource({ resource, emptyTitle, emptyDescription, children }) {
+  if (resource.status === 'loading') return <LoadingState label="Loading traceability data…"/>;
+  if (resource.status === 'forbidden') return <ForbiddenState title="Restricted evidence" message="The backend did not authorize this project evidence. No cached result is shown."/>;
+  if (resource.status === 'notFound') return <EmptyState title={emptyTitle || 'Evidence not found'} description={emptyDescription || 'The requested records are no longer available in this project.'}/>;
   if (resource.status === 'error') return <ErrorState error={resource.error} onRetry={resource.reload}/>;
-  if (isEmpty) return <EmptyState title={emptyTitle}/>;
+  if (resource.data?.items && resource.data.items.length === 0) return <EmptyState title={emptyTitle || 'No evidence yet'} description={emptyDescription || 'The backend has not returned any records for this section.'}/>;
   return children;
 }
 
-/** Runs a mutation; on 409 reloads and tells the user. Never retries. */
-function useMutation(reload, setNote) {
-  return async (fn, okMessage) => {
-    try { await fn(); setNote({ kind: 'ok', text: okMessage }); await reload(); }
-    catch (error) {
-      if (isSilentError(error)) return;
-      if (classifyError(error) === 'conflict') { setNote({ kind: 'error', text: 'The requirement changed on the server (stale revision). It was reloaded; review it and try again.' }); await reload(); return; }
-      setNote({ kind: 'error', text: errorMessage(error) });
-    }
-  };
+function Count({ label, value }) {
+  return <div className="st-tr-count"><span>{label}</span><strong>{display(value)}</strong></div>;
 }
 
-function Overview({ requirement, delivery }) {
-  const jiraDoneNotDelivered = /done|closed|resolved/i.test(requirement.jiraStatus || delivery.data?.jiraStatus || '') && delivery.data && !/deliver/i.test(delivery.data.status);
-  return (
-    <div className="st-tr-grid">
-      {requirement.stale && <div className="st-wf-banner" role="status"><strong>Stale requirement version</strong><span>A newer approved version exists. Evidence linked to older versions may not apply.</span></div>}
-      {jiraDoneNotDelivered && <div className="st-wf-banner" role="status"><strong>Jira Done is not Delivered</strong><span>Jira reports this work as done, but the delivery assessment is “{delivery.data.status || 'not delivered'}”. Delivery requires passing tests and valid evidence.</span></div>}
-      {requirement.failedTests > 0 && <div className="st-wf-banner st-wf-banner--error" role="alert"><strong>{requirement.failedTests} failing test(s)</strong><span>Failing tests are reported even when Jira work is marked done.</span></div>}
-      <dl className="st-tr-facts"><div><dt>Key</dt><dd dir="ltr">{requirement.stableKey || requirement.id}</dd></div><div><dt>Version</dt><dd>{requirement.version || '—'}</dd></div><div><dt>Delivery</dt><dd><Pill value={requirement.deliveryStatus} tone={toneFor(requirement.deliveryStatus)}/></dd></div><div><dt>Coverage</dt><dd>{requirement.coveragePercent != null ? `${requirement.coveragePercent}%` : '—'}</dd></div><div><dt>Jira status</dt><dd><Pill value={requirement.jiraStatus}/></dd></div></dl>
-      {requirement.description && <p dir="auto" className="st-tr-desc">{requirement.description}</p>}
-    </div>
-  );
+function Pager({ page, pageSize, total, onPage }) {
+  const pages = Math.max(1, Math.ceil((total || 0) / Math.max(1, pageSize || 1)));
+  return <div className="st-tr-pager"><span>Page {page} of {pages} · {total} records</span><div><button type="button" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button><button type="button" disabled={page >= pages} onClick={() => onPage(page + 1)}>Next</button></div></div>;
 }
 
-function History({ id }) {
-  const r = useResource(() => api.getList(api.TRACE_PATHS.history(id), api.normalizers.history), [id]);
-  return <Section resource={r} isEmpty={!r.data?.length} emptyTitle="No version history"><ol className="st-tr-list">{r.data?.map((h) => <li key={h.id || h.version}><strong>v{h.version}</strong><span dir="auto">{h.summary}</span><small>{h.actor} {h.at && `· ${new Date(h.at).toLocaleString()}`}</small></li>)}</ol></Section>;
-}
-
-function JiraTab({ id, revision, canEdit, setNote }) {
-  const links = useResource(() => api.getList(api.TRACE_PATHS.jiraLinks(id), api.normalizers.jiraLink), [id]);
-  const tree = useResource(() => api.getList(api.TRACE_PATHS.jiraHierarchy(id), api.normalizers.jiraLink), [id]);
-  const [key, setKey] = useState('');
-  const run = useMutation(links.reload, setNote);
-  const valid = isJiraKey(key.trim().toUpperCase());
-  return (
-    <div className="st-tr-grid">
-      {canEdit && <form className="st-tr-form" onSubmit={(e) => { e.preventDefault(); if (valid) run(() => api.addJiraLink(id, { issueKey: key.trim().toUpperCase(), revision }), 'Jira link added.').then(() => setKey('')); }}><label className="st-wf-field">Link a Jira issue<input type="text" dir="ltr" value={key} onChange={(e) => setKey(e.target.value)} placeholder="ERP-142"/></label><button type="submit" className="st-wf-button st-wf-button--primary" disabled={!valid}>Add link</button></form>}
-      <Section resource={links} isEmpty={!links.data?.length} emptyTitle="No Jira links"><ul className="st-tr-list">{links.data?.map((l) => <li key={l.id || l.key}><strong dir="ltr">{l.url ? <a href={l.url} target="_blank" rel="noopener noreferrer">{l.key}</a> : l.key}</strong><span dir="auto">{l.missing ? 'Issue not found in Jira (link may be broken)' : l.summary}</span><Pill value={l.missing ? 'missing' : l.status} tone={l.missing ? 'bad' : ''}/>{canEdit && <button type="button" className="st-wf-button st-wf-button--danger" onClick={() => run(() => api.removeJiraLink(id, l.id, revision), 'Link removed.')}>Remove</button>}</li>)}</ul></Section>
-      <h4>Hierarchy</h4>
-      <Section resource={tree} isEmpty={!tree.data?.length} emptyTitle="No hierarchy returned"><ul className="st-tr-list">{tree.data?.map((n) => <li key={n.key}><strong dir="ltr">{n.key}</strong><span dir="auto">{n.summary}</span><small>{n.type}{n.parentKey ? ` · child of ${n.parentKey}` : ''}</small></li>)}</ul></Section>
-    </div>
-  );
-}
-
-function GithubTab({ id, revision, canEdit, setNote }) {
-  const links = useResource(() => api.getList(api.TRACE_PATHS.githubLinks(id), api.normalizers.githubLink), [id]);
-  const [picker, setPicker] = useState({ open: false, kind: 'pull_request', q: '', items: [], next: null, busy: false, error: '' });
-  const run = useMutation(links.reload, setNote);
-  const search = async (cursor = '') => {
-    setPicker((p) => ({ ...p, busy: true, error: '' }));
-    try { const r = await api.searchGithubCandidates(id, { q: picker.q, kind: picker.kind, cursor }); setPicker((p) => ({ ...p, items: cursor ? [...p.items, ...r.items] : r.items, next: r.nextCursor, busy: false })); }
-    catch (error) { if (!isSilentError(error)) setPicker((p) => ({ ...p, busy: false, error: errorMessage(error) })); }
-  };
-  return (
-    <div className="st-tr-grid">
-      {links.data?.some((l) => l.revoked) && <div className="st-wf-banner st-wf-banner--error" role="alert"><strong>Evidence access revoked</strong><span>Some linked repository evidence is no longer accessible. It does not count toward delivery.</span></div>}
-      <Section resource={links} isEmpty={!links.data?.length} emptyTitle="No GitHub evidence linked"><ul className="st-tr-list">{links.data?.map((l) => <li key={l.id || l.ref}><strong dir="ltr">{l.revoked ? `${l.kind} ${l.ref}` : (l.url ? <a href={l.url} target="_blank" rel="noopener noreferrer">{l.kind} {l.ref}</a> : `${l.kind} ${l.ref}`)}</strong><span dir="auto">{l.revoked ? 'Access revoked' : l.title}</span><small dir="ltr">{l.repository}</small><Pill value={l.revoked ? 'revoked' : l.state} tone={l.revoked ? 'bad' : ''}/>{canEdit && <button type="button" className="st-wf-button st-wf-button--danger" onClick={() => run(() => api.removeGithubLink(id, l.id, revision), 'Evidence unlinked.')}>Unlink</button>}</li>)}</ul></Section>
-      {canEdit && <section className="st-wf-section"><h3>Evidence picker</h3>
-        <div className="st-wf-row"><select value={picker.kind} onChange={(e) => setPicker({ ...picker, kind: e.target.value, items: [] })} aria-label="Evidence type"><option value="pull_request">Pull requests</option><option value="commit">Commits</option></select><input type="search" value={picker.q} onChange={(e) => setPicker({ ...picker, q: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); search(); } }} placeholder="Search…" aria-label="Search evidence"/><button type="button" className="st-wf-button" onClick={() => search()} disabled={picker.busy}>{picker.busy ? 'Searching…' : 'Search'}</button></div>
-        {picker.error && <p className="st-ledger__error" role="alert">{picker.error}</p>}
-        <ul className="st-tr-list">{picker.items.map((c) => <li key={c.id || c.ref}><strong dir="ltr">{c.ref}</strong><span dir="auto">{c.title}</span><small dir="ltr">{c.repository}</small><button type="button" className="st-wf-button" onClick={() => run(() => api.addGithubLink(id, { candidateId: c.id, kind: c.kind, ref: c.ref, revision }), 'Evidence linked.')}>Link</button></li>)}</ul>
-        {picker.next && <button type="button" className="st-wf-button" onClick={() => search(picker.next)} disabled={picker.busy}>Load more</button>}</section>}
-    </div>
-  );
-}
-
-function TestsTab({ id, revision, canEdit, setNote }) {
-  const tests = useResource(() => api.getList(api.TRACE_PATHS.testCases(id), api.normalizers.testCase), [id]);
-  const defects = useResource(() => api.getList(api.TRACE_PATHS.defects(id), api.normalizers.defect), [id]);
-  const [title, setTitle] = useState('');
-  const [defectKey, setDefectKey] = useState('');
-  const run = useMutation(async () => { await Promise.all([tests.reload(), defects.reload()]); }, setNote);
-  return (
-    <div className="st-tr-grid">
-      <Section resource={tests} isEmpty={!tests.data?.length} emptyTitle="No test cases"><ul className="st-tr-list">{tests.data?.map((t) => <li key={t.id}><strong dir="auto">{t.title}</strong><Pill value={t.lastResult} tone={toneFor(t.lastResult)}/><small>Retest: {t.retest || '—'}</small>{canEdit && <span className="st-wf-row">{['passed', 'failed'].map((result) => <button key={result} type="button" className="st-wf-button" onClick={() => run(() => api.recordExecution(id, t.id, { result }), `Execution recorded: ${result}.`)}>Record {result}</button>)}</span>}</li>)}</ul></Section>
-      {canEdit && <form className="st-tr-form" onSubmit={(e) => { e.preventDefault(); if (title.trim()) run(() => api.createTestCase(id, { title: title.trim(), revision }), 'Test case created.').then(() => setTitle('')); }}><label className="st-wf-field">New test case<input type="text" dir="auto" maxLength={300} value={title} onChange={(e) => setTitle(e.target.value)}/></label><button type="submit" className="st-wf-button st-wf-button--primary" disabled={!title.trim()}>Add</button></form>}
-      <h4>Defects</h4>
-      <Section resource={defects} isEmpty={!defects.data?.length} emptyTitle="No linked defects"><ul className="st-tr-list">{defects.data?.map((d) => <li key={d.id || d.key}><strong dir="ltr">{d.url ? <a href={d.url} target="_blank" rel="noopener noreferrer">{d.key}</a> : d.key}</strong><span dir="auto">{d.summary}</span><Pill value={d.status}/><small>Retest: {d.retest || '—'}</small></li>)}</ul></Section>
-      {canEdit && <form className="st-tr-form" onSubmit={(e) => { e.preventDefault(); const k = defectKey.trim().toUpperCase(); if (isJiraKey(k)) run(() => api.linkDefect(id, { issueKey: k, revision }), 'Defect linked.').then(() => setDefectKey('')); }}><label className="st-wf-field">Link defect<input type="text" dir="ltr" value={defectKey} onChange={(e) => setDefectKey(e.target.value)} placeholder="BUG-88"/></label><button type="submit" className="st-wf-button" disabled={!isJiraKey(defectKey.trim().toUpperCase())}>Link</button></form>}
-    </div>
-  );
-}
-
-function CoverageTab({ id }) {
-  const r = useResource(() => api.getCoverage(id), [id]);
-  return <Section resource={r}>{r.data && <div className="st-tr-grid">{r.data.partial && <div className="st-wf-banner" role="status"><strong>Partial or restricted coverage</strong><span>Some evidence is hidden from your account or unavailable, so this number may understate coverage.</span></div>}<dl className="st-tr-facts"><div><dt>Coverage</dt><dd>{r.data.percent != null ? `${r.data.percent}%` : 'Not reported'}</dd></div><div><dt>Status</dt><dd><Pill value={r.data.status} tone={toneFor(r.data.status)}/></dd></div><div><dt>Covered</dt><dd>{r.data.covered} / {r.data.total}</dd></div></dl>{r.data.notes.length > 0 && <ul className="st-tr-list">{r.data.notes.map((n) => <li key={n} dir="auto">{n}</li>)}</ul>}</div>}</Section>;
-}
-function ImpactTab({ id }) {
-  const r = useResource(() => api.getImpact(id), [id]);
-  return <Section resource={r} isEmpty={r.data && !r.data.items.length && !r.data.summary} emptyTitle="No change impact">{r.data && <div className="st-tr-grid">{r.data.partial && <div className="st-wf-banner" role="status">Impact analysis is partial for your access level.</div>}<p dir="auto">{r.data.summary} {r.data.level && <Pill value={r.data.level} tone={toneFor(r.data.level)}/>}</p><ul className="st-tr-list">{r.data.items.map((i) => <li key={`${i.kind}-${i.ref}`}><strong dir="ltr">{i.kind} {i.ref}</strong><span dir="auto">{i.reason}</span></li>)}</ul></div>}</Section>;
-}
-
-function DeliveryTab({ id, canDecide, setNote }) {
-  const r = useResource(() => api.getDelivery(id), [id]);
-  const [note, setLocalNote] = useState('');
-  const run = useMutation(r.reload, setNote);
-  const d = r.data;
-  return <Section resource={r}>{d && <div className="st-tr-grid">
-    <dl className="st-tr-facts"><div><dt>Delivery (backend)</dt><dd><Pill value={d.status} tone={toneFor(d.status)}/></dd></div><div><dt>Jira status</dt><dd><Pill value={d.jiraStatus}/></dd></div></dl>
-    {d.assessment && <p dir="auto">{d.assessment}</p>}
-    {d.reasons.length > 0 && <ul className="st-wf-blockers">{d.reasons.map((x) => <li key={x} dir="auto">{x}</li>)}</ul>}
-    <h4>Reviewer decisions</h4>
-    <ul className="st-tr-list">{d.decisions.map((x) => <li key={x.id} className={x.invalidated ? 'is-invalid' : ''}><strong>{x.decision}</strong><span dir="auto">{x.note}</span><small>{x.reviewer} {x.at && `· ${new Date(x.at).toLocaleString()}`}</small>{x.invalidated && <Pill value="invalidated: evidence changed" tone="warn"/>}</li>)}{!d.decisions.length && <li>No decisions yet.</li>}</ul>
-    {canDecide && d.canDecide && <section className="st-wf-section"><h3>Record a decision</h3><p>A decision applies to the evidence as it is now. If evidence changes later, the decision is invalidated automatically.</p><label className="st-wf-field">Note<textarea dir="auto" rows={2} maxLength={1000} value={note} onChange={(e) => setLocalNote(e.target.value)}/></label><div className="st-wf-row">{['approved', 'rejected', 'needs_changes'].map((decision) => <button key={decision} type="button" className={`st-wf-button ${decision === 'approved' ? 'st-wf-button--primary' : ''}`} onClick={() => run(() => api.submitDecision(id, { decision, note, evidenceRevision: d.revision }), 'Decision recorded.').then(() => setLocalNote(''))}>{decision.replace('_', ' ')}</button>)}</div></section>}
-  </div>}</Section>;
-}
-
-function GraphTab({ id }) {
-  const r = useResource(async () => layoutGraph(normalizeGraph(await api.getGraph(id))), [id]);
-  const [selected, setSelected] = useState('');
-  const view = r.data;
-  const node = view?.nodes.find((n) => n.id === selected);
-  return <Section resource={r} isEmpty={view && !view.nodes.length} emptyTitle="No graph data">{view && <div className="st-tr-graph"><div className="st-tr-graph__canvas"><svg viewBox={`0 0 1040 ${view.graphHeight}`} role="img" aria-label="Traceability graph" preserveAspectRatio="xMidYMin meet">{view.edges.map((e) => <path key={`${e.from}-${e.to}-${e.label}`} d={e.d} fill="none" stroke="currentColor" strokeOpacity=".35" strokeWidth="1.5"/>)}{view.nodes.map((n) => <g key={n.id} transform={`translate(${n.x - 86},${n.y - 26})`} className={`st-tr-node ${selected === n.id ? 'is-selected' : ''}`} tabIndex={0} role="button" aria-label={`${n.type}: ${n.title}`} onClick={() => setSelected(n.id)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelected(n.id); } }}><rect width="172" height="52" rx="10"/><text x="10" y="21" className="t">{n.title.slice(0, 22)}</text><text x="10" y="39" className="s">{n.type}</text></g>)}</svg></div>
-    <aside className="st-tr-graph__details" aria-live="polite">{node ? <><h4 dir="auto">{node.title}</h4><p>{node.type}</p><p dir="auto">{node.description}</p>{node.url && <a href={node.url} target="_blank" rel="noopener noreferrer">Open source</a>}</> : <p>Select a node to see its details.</p>}</aside></div>}</Section>;
-}
-
-function Detail({ id, perms, onBack }) {
-  const req = useResource(() => api.getRequirement(id), [id]);
-  const delivery = useResource(() => api.getDelivery(id), [id]);
-  const [tab, setTab] = useState('overview');
-  const [note, setNote] = useState(null);
-  const r = req.data;
-  if (req.status === 'loading') return <LoadingState label="Loading requirement…"/>;
-  if (req.status === 'forbidden') return <ForbiddenState message="You do not have access to this requirement."/>;
-  if (req.status === 'notFound') return <EmptyState title="Requirement not found" message="It may have been removed or is outside your access." action={<button type="button" className="st-state__button" onClick={onBack}>Back</button>}/>;
-  if (req.status === 'error') return <ErrorState error={req.error} onRetry={req.reload}/>;
-  const panel = { overview: <Overview requirement={r} delivery={delivery}/>, history: <History id={id}/>, jira: <JiraTab id={id} revision={r.revision} canEdit={perms.edit} setNote={setNote}/>, github: <GithubTab id={id} revision={r.revision} canEdit={perms.edit} setNote={setNote}/>, tests: <TestsTab id={id} revision={r.revision} canEdit={perms.edit} setNote={setNote}/>, coverage: <CoverageTab id={id}/>, impact: <ImpactTab id={id}/>, delivery: <DeliveryTab id={id} canDecide={perms.decide} setNote={setNote}/>, graph: <GraphTab id={id}/> }[tab];
-  return (
-    <div className="st-tr-detail">
-      <button type="button" className="st-state__button" onClick={onBack}>← Requirements</button>
-      <h2 dir="auto">{r.title}</h2>
-      <div role="tablist" aria-label="Requirement sections" className="st-notif-tabs st-tr-tabs">{TABS.map(([k, label]) => <button key={k} role="tab" type="button" aria-selected={tab === k} className={tab === k ? 'is-active' : ''} onClick={() => { setTab(k); setNote(null); }}>{label}</button>)}</div>
-      {note && <div className={`st-wf-banner ${note.kind === 'error' ? 'st-wf-banner--error' : ''}`} role={note.kind === 'error' ? 'alert' : 'status'}>{note.text}</div>}
-      <div role="tabpanel">{panel}</div>
-    </div>
-  );
-}
-
-function Matrix({ onOpen }) {
+function Matrix({ projectId, onOpen }) {
   const [state, setState] = useState({ page: 1, q: '' });
-  const r = useResource(() => api.getMatrix({ page: state.page, q: state.q }), [state.page, state.q]);
-  return <div className="st-tr-grid"><label className="st-wf-field">Filter<input type="search" value={state.q} onChange={(e) => setState({ page: 1, q: e.target.value })} placeholder="Search the matrix…"/></label>
-    <Section resource={r} isEmpty={!r.data?.items.length} emptyTitle="No matrix rows"><div className="st-tr-scroll"><table className="st-tr-table"><thead><tr><th>Requirement</th><th>Jira</th><th>GitHub</th><th>Tests</th><th>Defects</th><th>Delivery</th></tr></thead><tbody>{r.data?.items.map((m) => <tr key={m.id}><td><button type="button" className="st-bell__link" onClick={() => onOpen(m.id)} dir="auto">{m.stableKey || m.title}</button></td><td>{m.jiraLinks}</td><td>{m.githubLinks}</td><td>{m.tests}{m.failedTests ? ` (${m.failedTests} failing)` : ''}</td><td>{m.defects}</td><td><Pill value={m.deliveryStatus} tone={toneFor(m.deliveryStatus)}/></td></tr>)}</tbody></table></div>{r.data && <Pager page={state.page} pageSize={r.data.pageSize || 25} total={r.data.total} onPage={(p) => setState({ ...state, page: p })}/>}</Section></div>;
+  const resource = useResource(() => api.getMatrix({ projectId, page: state.page, q: state.q }), [projectId, state.page, state.q]);
+  return <section className="st-tr-grid">
+    <div className="st-wf-row"><label className="st-wf-field">Search matrix<input type="search" value={state.q} onChange={(event) => setState({ ...state, q: event.target.value, page: 1 })} placeholder="Requirement text or identity"/></label></div>
+    <Resource resource={resource} emptyTitle="No traceability matrix rows" emptyDescription="Approved requirements will appear here when the backend has indexed them.">
+      <div className="st-tr-matrix">{resource.data.items.map((row) => (
+        <button type="button" className="st-tr-matrix-row" key={row.id} onClick={() => onOpen(row.id)}>
+          <div className="st-tr-matrix-main"><span className="st-tr-key">{row.stableKey}</span><strong dir="auto">{row.title}</strong><small>{row.sourceTitle} · source v{row.sourceVersion}</small></div>
+          <div className="st-tr-matrix-metrics">
+            <div><small>Jira</small><strong>{row.jira.linkedWorkItems ?? '—'} linked</strong><span>{row.jira.doneWorkItems ?? '—'} done · {row.jira.openWorkItems ?? '—'} open</span></div>
+            <div><small>GitHub</small><strong>{row.github.state || 'Not reported'}</strong><span>{row.github.confirmedCommits ?? '—'} commits · {row.github.confirmedPullRequests ?? '—'} PRs</span></div>
+            <div><small>Testing</small><strong>{row.testing.state || 'Not reported'}</strong><span>{row.testing.reportedPassed} passed · {row.testing.reportedFailed} failed</span></div>
+            <div><small>Delivery evaluation</small><strong>{row.deliveryEvaluationState || 'Not evaluated'}</strong><span>{row.latestDecision ? `${row.latestDecision.decision} · ${row.latestDecision.matchesCurrent ? 'current evidence' : 'prior evidence'}` : 'No recorded decision'}</span></div>
+          </div>
+        </button>
+      ))}</div>
+      <Pager page={resource.data.page} pageSize={resource.data.pageSize} total={resource.data.total} onPage={(page) => setState({ ...state, page })}/>
+    </Resource>
+  </section>;
 }
 
-export default function TraceabilityPage({ permissions }) {
-  const perms = useMemo(() => ({ edit: permissions.canEdit, decide: permissions.canDecide }), [permissions.canEdit, permissions.canDecide]);
+function HistoryTab({ id, projectId }) {
+  const resource = useResource(() => api.getHistory(id, projectId), [id, projectId]);
+  return <Resource resource={resource} emptyTitle="No version history"><div className="st-tr-list">{resource.data.items.map((item) => <article className="st-tr-card" key={`${item.sourceVersion}-${item.evidenceId}`}><div className="st-tr-card-head"><strong>Source version {item.sourceVersion}</strong><span>{showDate(item.approvedAt)}</span></div><p dir="auto">{item.title}</p><blockquote dir="auto">{item.description}</blockquote><small>Evidence: {item.evidenceId}</small></article>)}</div></Resource>;
+}
+
+function JiraTab({ id, projectId, evidenceId, canEdit }) {
+  const links = useResource(() => api.getJiraLinks(id, projectId), [id, projectId]);
+  const hierarchy = useResource(() => api.getJiraHierarchy(id, projectId), [id, projectId]);
+  const [issueKey, setIssueKey] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const add = async () => {
+    if (!evidenceId || !/^[A-Z][A-Z0-9_]+-\d+$/i.test(issueKey.trim())) return;
+    setBusy('add'); setError('');
+    try { await api.addJiraLink(id, projectId, { issueKey: issueKey.trim().toUpperCase(), evidenceId }); setIssueKey(''); await links.reload(); await hierarchy.reload(); }
+    catch (err) { setError(err?.status === 409 ? 'The requirement evidence changed. Refresh the requirement before linking again.' : err?.message || 'Jira link could not be saved.'); await links.reload(); }
+    finally { setBusy(''); }
+  };
+  const remove = async (link) => {
+    if (!window.confirm(`Remove Jira link ${link.key}?`)) return;
+    setBusy(link.id); setError('');
+    try { await api.removeJiraLink(id, projectId, link.id, evidenceId); await links.reload(); await hierarchy.reload(); }
+    catch (err) { setError(err?.status === 409 ? 'The requirement evidence changed. Latest links were reloaded.' : err?.message || 'Jira link could not be removed.'); await links.reload(); }
+    finally { setBusy(''); }
+  };
+  return <div className="st-tr-grid">
+    {canEdit && <div className="st-wf-row"><label className="st-wf-field">Jira issue key<input dir="ltr" value={issueKey} onChange={(event) => setIssueKey(event.target.value.toUpperCase())} placeholder="SYN-142" maxLength={64}/></label><button type="button" className="st-wf-button st-wf-button--primary" onClick={add} disabled={!evidenceId || !issueKey.trim() || Boolean(busy)}>Link issue</button></div>}
+    {error && <div className="st-wf-banner st-wf-banner--error" role="alert">{error}</div>}
+    <section className="st-tr-section"><h3>Linked Jira work items</h3><Resource resource={links} emptyTitle="No Jira links"><div className="st-tr-list">{links.data.items.map((link) => <article className="st-tr-card" key={link.id}><div className="st-tr-card-head"><strong dir="ltr">{link.key}</strong><span>{link.state || link.status}</span></div><p>{link.summary || link.type}</p>{link.url && <a href={link.url} target="_blank" rel="noreferrer">Open in Jira</a>}{canEdit && <button type="button" className="st-wf-button st-wf-button--danger" onClick={() => remove(link)} disabled={Boolean(busy)}>{busy === link.id ? 'Removing…' : 'Remove link'}</button>}</article>)}</div></Resource></section>
+    <section className="st-tr-section"><h3>Jira hierarchy</h3><Resource resource={hierarchy} emptyTitle="No hierarchy data"><div className="st-tr-list">{hierarchy.data.nodes.map((node, index) => <article className="st-tr-card" key={node.key || node.id || index}><strong dir="ltr">{node.key || node.issueKey || node.id}</strong><p>{node.summary || node.title}</p><small>{node.type || node.issueType} · {node.status}</small></article>)}</div>{hierarchy.data.limited && <small>The backend limited the returned hierarchy depth.</small>}</Resource></section>
+  </div>;
+}
+
+function GitHubTab({ id, projectId, evidenceId, canEdit }) {
+  const links = useResource(() => api.getGitHubLinks(id, projectId), [id, projectId]);
+  const [kind, setKind] = useState('pull_request');
+  const [offset, setOffset] = useState(0);
+  const [candidates, setCandidates] = useState({ status: 'idle', data: null, error: null });
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const loadCandidates = async (nextOffset = 0) => {
+    setCandidates((current) => ({ ...current, status: 'loading', error: null }));
+    try {
+      const data = await api.searchGithubCandidates(id, projectId, { kind, offset: nextOffset });
+      setCandidates({ status: 'ready', data, error: null }); setOffset(nextOffset);
+    } catch (err) { setCandidates({ status: err?.status === 403 ? 'forbidden' : 'error', data: null, error: err }); }
+  };
+  const link = async (candidate) => {
+    setBusy(candidate.entityId); setError('');
+    try { await api.addGithubLink(id, projectId, { candidate, evidenceId }); await links.reload(); await loadCandidates(offset); }
+    catch (err) { setError(err?.status === 409 ? 'The GitHub source version changed. Reload candidates before linking.' : err?.message || 'GitHub evidence could not be linked.'); await links.reload(); }
+    finally { setBusy(''); }
+  };
+  const remove = async (item) => {
+    if (!window.confirm(`Remove ${item.title || item.ref}?`)) return;
+    setBusy(item.id); setError('');
+    try { await api.removeGithubLink(id, projectId, item.id, evidenceId); await links.reload(); }
+    catch (err) { setError(err?.status === 409 ? 'The requirement evidence changed. Latest links were reloaded.' : err?.message || 'GitHub link could not be removed.'); await links.reload(); }
+    finally { setBusy(''); }
+  };
+  return <div className="st-tr-grid">
+    <section className="st-tr-section"><h3>Linked GitHub evidence</h3><Resource resource={links} emptyTitle="No GitHub evidence linked"><div className="st-tr-list">{links.data.items.map((item) => <article className="st-tr-card" key={item.id}><div className="st-tr-card-head"><strong>{item.title || item.ref}</strong><span>{item.kind} · {item.repository}</span></div><small>{item.state} · confirmed source v{item.confirmedSourceVersion} · current source v{item.currentSourceVersion}{item.activityState ? ` · ${item.activityState}` : ''}</small>{item.url && <a href={item.url} target="_blank" rel="noreferrer">Open GitHub evidence</a>}{canEdit && <button type="button" className="st-wf-button st-wf-button--danger" onClick={() => remove(item)} disabled={Boolean(busy)}>Remove link</button>}</article>)}</div></Resource></section>
+    {canEdit && <section className="st-tr-section"><h3>Authorized GitHub evidence picker</h3><div className="st-wf-row"><label className="st-wf-field">Evidence type<select value={kind} onChange={(event) => { setKind(event.target.value); setOffset(0); setCandidates({ status: 'idle', data: null, error: null }); }}><option value="pull_request">Pull requests</option><option value="commit">Commits</option><option value="file">Files</option></select></label><button type="button" className="st-wf-button" onClick={() => loadCandidates(0)} disabled={candidates.status === 'loading'}>Load candidates</button></div>
+      {candidates.status === 'loading' && <LoadingState label="Loading authorized candidates…"/>}
+      {candidates.status === 'forbidden' && <ForbiddenState title="GitHub evidence restricted" message="The backend did not authorize these repository candidates."/>}
+      {candidates.status === 'error' && <ErrorState error={candidates.error} onRetry={() => loadCandidates(offset)}/>}
+      {candidates.data && <><div className="st-tr-list">{candidates.data.items.map((candidate) => <article className="st-tr-card" key={`${candidate.bindingId}-${candidate.entityId}`}><strong>{candidate.label || candidate.entityId}</strong><small>{candidate.repository} · {candidate.kind} · source v{candidate.gitHubSourceVersion}</small><button type="button" className="st-wf-button st-wf-button--primary" onClick={() => link(candidate)} disabled={Boolean(busy)}>{busy === candidate.entityId ? 'Linking…' : 'Link evidence'}</button></article>)}</div>{candidates.data.nextOffset != null && <button type="button" className="st-wf-button" onClick={() => loadCandidates(candidates.data.nextOffset)} disabled={candidates.status === 'loading'}>Load more candidates</button>}</>}
+    </section>}
+    {error && <div className="st-wf-banner st-wf-banner--error" role="alert">{error}</div>}
+  </div>;
+}
+
+function TestsTab({ id, projectId, evidenceId, canEdit, canLinkDefect }) {
+  const cases = useResource(() => api.getTestCases(id, projectId), [id, projectId]);
+  const defects = useResource(() => api.getDefects(id, projectId), [id, projectId]);
+  const [form, setForm] = useState({ title: '', steps: '', expectedResult: '' });
+  const [execution, setExecution] = useState({ caseId: '', outcome: 'passed', observedResult: '', evidenceNote: '' });
+  const [defectKey, setDefectKey] = useState('');
+  const [defectExecutionId, setDefectExecutionId] = useState('');
+  const [selectedCase, setSelectedCase] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [uncertain, setUncertain] = useState({ create: null, record: null });
+  const pendingIds = useRef(new Map());
+  const executions = useResource(() => selectedCase ? api.getTestExecutions(id, selectedCase, projectId) : Promise.resolve({ items: [] }), [id, selectedCase, projectId]);
+  const create = async () => {
+    if (!evidenceId || !form.title.trim() || !form.steps.trim() || !form.expectedResult.trim()) return;
+    const currentPayload = { evidenceId, title: form.title.trim(), steps: form.steps.trim(), expectedResult: form.expectedResult.trim() };
+    const payload = uncertain.create?.payload || currentPayload;
+    const idempotency = uncertain.create?.idempotency || getStableRequestId(pendingIds.current, 'create-test-case', payload, api.createRequestId);
+    setBusy('create'); setError('');
+    try {
+      await api.createTestCase(id, projectId, { ...payload, requestId: idempotency.requestId });
+      clearStableRequestId(pendingIds.current, idempotency);
+      setUncertain((current) => ({ ...current, create: null }));
+      setForm({ title: '', steps: '', expectedResult: '' }); await cases.reload();
+    } catch (err) {
+      if (err?.status === 409) {
+        clearStableRequestId(pendingIds.current, idempotency);
+        setUncertain((current) => ({ ...current, create: null }));
+      } else setUncertain((current) => ({ ...current, create: { idempotency, payload } }));
+      setError(err?.status === 409 ? 'The requirement evidence changed. Latest test cases were reloaded; review before creating a new attempt.' : 'The test-case outcome may be unknown. Retry the same request, or inspect the refreshed list before unlocking a different request.'); await cases.reload();
+    } finally { setBusy(''); }
+  };
+  const record = async () => {
+    if (!execution.caseId || !execution.observedResult.trim() || !execution.evidenceNote.trim()) return;
+    const currentPayload = { evidenceId, caseId: execution.caseId, outcome: execution.outcome, observedResult: execution.observedResult.trim(), evidenceNote: execution.evidenceNote.trim() };
+    const payload = uncertain.record?.payload || currentPayload;
+    const idempotency = uncertain.record?.idempotency || getStableRequestId(pendingIds.current, 'record-test-execution', payload, api.createRequestId);
+    setBusy('record'); setError('');
+    try {
+      await api.recordExecution(id, payload.caseId, projectId, { ...payload, requestId: idempotency.requestId });
+      clearStableRequestId(pendingIds.current, idempotency);
+      setUncertain((current) => ({ ...current, record: null }));
+      setExecution({ caseId: '', outcome: 'passed', observedResult: '', evidenceNote: '' }); await cases.reload();
+    } catch (err) {
+      if (err?.status === 409) {
+        clearStableRequestId(pendingIds.current, idempotency);
+        setUncertain((current) => ({ ...current, record: null }));
+      } else setUncertain((current) => ({ ...current, record: { idempotency, payload } }));
+      setError(err?.status === 409 ? 'The requirement evidence changed. Latest test cases were reloaded; review before creating a new attempt.' : 'The execution outcome may be unknown. Retry the same request, or inspect refreshed history before unlocking a different request.'); await cases.reload();
+    } finally { setBusy(''); }
+  };
+  const linkDefect = async () => {
+    if (!defectKey.trim() || !evidenceId) return;
+    setBusy('defect'); setError('');
+    try { await api.linkDefect(id, projectId, { evidenceId, issueKey: defectKey.trim().toUpperCase(), testExecutionId: defectExecutionId || null }); setDefectKey(''); setDefectExecutionId(''); await defects.reload(); }
+    catch (err) { setError(err?.status === 409 ? 'The requirement evidence changed. Latest defects were reloaded; review before trying again.' : 'The defect-link outcome may be unknown. Latest defects were reloaded; confirm whether it was linked before retrying.'); await defects.reload(); }
+    finally { setBusy(''); }
+  };
+  return <div className="st-tr-grid">
+    {error && <div className="st-wf-banner st-wf-banner--error" role="alert">{error}</div>}
+    {canEdit && <section className="st-tr-section"><h3>Create test case</h3>
+      <label className="st-wf-field">Title<input value={form.title} disabled={Boolean(uncertain.create)} onChange={(event) => setForm({ ...form, title: event.target.value })} maxLength={300}/></label>
+      <label className="st-wf-field">Steps<textarea rows={3} value={form.steps} disabled={Boolean(uncertain.create)} onChange={(event) => setForm({ ...form, steps: event.target.value })} maxLength={8000}/></label>
+      <label className="st-wf-field">Expected result<textarea rows={2} value={form.expectedResult} disabled={Boolean(uncertain.create)} onChange={(event) => setForm({ ...form, expectedResult: event.target.value })} maxLength={4000}/></label>
+      <button type="button" className="st-wf-button st-wf-button--primary" onClick={create} disabled={Boolean(busy) || !form.title.trim() || !form.steps.trim() || !form.expectedResult.trim()}>{uncertain.create ? 'Retry same request' : 'Create test case'}</button>
+      {uncertain.create && <button type="button" className="st-wf-button" onClick={() => { clearStableRequestId(pendingIds.current, uncertain.create.idempotency); setUncertain((current) => ({ ...current, create: null })); }}>I checked the refreshed list — start a new attempt</button>}
+    </section>}
+    <section className="st-tr-section"><h3>Test cases</h3><Resource resource={cases} emptyTitle="No test cases"><div className="st-tr-list">{cases.data.items.map((item) => <article className="st-tr-card" key={item.id}><div className="st-tr-card-head"><strong>{item.title}</strong><span>{item.state}</span></div><p>{item.steps}</p><small>Expected: {item.expectedResult}</small><small>Latest reported outcome: {item.lastResult || 'Not executed'}</small><button type="button" className="st-wf-button" onClick={() => setSelectedCase(item.id)}>View execution history</button>{canEdit && <button type="button" className="st-wf-button" onClick={() => setExecution((current) => ({ ...current, caseId: item.id }))} disabled={Boolean(uncertain.record)}>Record result</button>}</article>)}</div></Resource></section>
+    {selectedCase && <section className="st-tr-section"><h3>Execution history</h3><Resource resource={executions} emptyTitle="No executions recorded"><div className="st-tr-list">{executions.data.items.map((item) => <article className="st-tr-card" key={item.id}><strong>{item.outcome}</strong><p>{item.observedResult}</p><small>{item.evidenceNote} · {showDate(item.at)}</small></article>)}</div></Resource></section>}
+    {canEdit && execution.caseId && <section className="st-tr-section"><h3>Record test execution</h3><label className="st-wf-field">Outcome<select value={execution.outcome} disabled={Boolean(uncertain.record)} onChange={(event) => setExecution({ ...execution, outcome: event.target.value })}><option value="passed">Passed</option><option value="failed">Failed</option><option value="blocked">Blocked</option></select></label><label className="st-wf-field">Observed result<textarea value={execution.observedResult} disabled={Boolean(uncertain.record)} onChange={(event) => setExecution({ ...execution, observedResult: event.target.value })} rows={2}/></label><label className="st-wf-field">Evidence note<textarea value={execution.evidenceNote} disabled={Boolean(uncertain.record)} onChange={(event) => setExecution({ ...execution, evidenceNote: event.target.value })} rows={2}/></label><button type="button" className="st-wf-button st-wf-button--primary" onClick={record} disabled={Boolean(busy) || !execution.observedResult.trim() || !execution.evidenceNote.trim()}>{uncertain.record ? 'Retry same request' : 'Save execution'}</button>{uncertain.record && <button type="button" className="st-wf-button" onClick={() => { clearStableRequestId(pendingIds.current, uncertain.record.idempotency); setUncertain((current) => ({ ...current, record: null })); }}>I checked the refreshed history — start a new attempt</button>}<button type="button" className="st-wf-button" onClick={() => { if (!uncertain.record) setExecution({ caseId: '', outcome: 'passed', observedResult: '', evidenceNote: '' }); }} disabled={Boolean(uncertain.record)}>Cancel</button></section>}
+    {canLinkDefect && <section className="st-tr-section"><h3>Link defect</h3><label className="st-wf-field">Jira defect key<input dir="ltr" value={defectKey} onChange={(event) => setDefectKey(event.target.value.toUpperCase())} placeholder="SYN-220"/></label><label className="st-wf-field">Related test execution (optional)<select value={defectExecutionId} onChange={(event) => setDefectExecutionId(event.target.value)}><option value="">No specific execution</option>{cases.data?.items?.map((item) => item.latestExecution?.id && <option key={item.latestExecution.id} value={item.latestExecution.id}>{item.title} · {item.lastResult}</option>)}</select></label><button type="button" className="st-wf-button" onClick={linkDefect} disabled={Boolean(busy) || !defectKey.trim()}>Link defect</button></section>}
+    <section className="st-tr-section"><h3>Linked defects</h3><Resource resource={defects} emptyTitle="No defects linked"><div className="st-tr-list">{defects.data.items.map((item) => <article className="st-tr-card" key={item.id}><strong dir="ltr">{item.key}</strong><p>{item.summary}</p><small>{item.defectState || item.status} · Retest: {item.retest || 'Not reported'} · Latest outcome: {item.latestOutcome || 'Not reported'}</small>{item.url && <a href={item.url} target="_blank" rel="noreferrer">Open Jira defect</a>}</article>)}</div></Resource></section>
+  </div>;
+}
+
+function CoverageTab({ id, projectId }) {
+  const resource = useResource(() => api.getCoverage(id, projectId), [id, projectId]);
+  if (resource.status === 'loading') return <LoadingState label="Loading coverage…"/>;
+  if (resource.status === 'forbidden') return <ForbiddenState title="Coverage restricted" message="The backend did not authorize this evidence."/>;
+  if (resource.status === 'error') return <ErrorState error={resource.error} onRetry={resource.reload}/>;
+  if (!resource.data) return <EmptyState title="Coverage unavailable"/>;
+  const { jira, github, testing } = resource.data;
+  return <div className="st-tr-coverage">
+    <section className="st-tr-section"><h3>Jira coverage · {jira.state}</h3><div className="st-tr-counts"><Count label="Linked work items" value={jira.linkedWorkItems}/><Count label="Done work items" value={jira.doneWorkItems}/><Count label="Open work items" value={jira.openWorkItems}/><Count label="Unknown work item status" value={jira.unknownWorkItemStatus}/><Count label="Unclassified issues" value={jira.unclassifiedIssues}/><Count label="Linked defects" value={jira.linkedDefects}/><Count label="Open defects" value={jira.openDefects}/><Count label="Closed in Jira" value={jira.closedInJiraDefects}/><Count label="Unknown defect status" value={jira.unknownDefectStatus}/></div></section>
+    <section className="st-tr-section"><h3>GitHub evidence · {github.state}</h3>{(!github.canReadActivity || !github.canReadCode) && <div className="st-wf-banner">Partial evidence: one or more GitHub read capabilities are unavailable.</div>}<div className="st-tr-counts"><Count label="Confirmed commits" value={github.confirmedCommits}/><Count label="Confirmed pull requests" value={github.confirmedPullRequests}/><Count label="Confirmed files" value={github.confirmedFiles}/><Count label="Needs review" value={github.needsReviewLinks}/></div></section>
+    <section className="st-tr-section"><h3>Testing coverage · {testing.state}</h3><div className="st-tr-counts"><Count label="Current test cases" value={testing.currentCases}/><Count label="Prior revision cases" value={testing.priorRevisionCases}/><Count label="Executed cases" value={testing.executedCases}/><Count label="Reported passed" value={testing.reportedPassed}/><Count label="Reported failed" value={testing.reportedFailed}/><Count label="Blocked" value={testing.blocked}/><Count label="Not executed" value={testing.notExecuted}/><Count label="Unknown outcome" value={testing.unknownOutcome}/></div><p>Execution coverage: {percent(testing.executionCoveragePercent)} · Reported pass coverage: {percent(testing.reportedPassCoveragePercent)}</p><small>Coverage values are supplied by the backend; Jira status alone does not determine delivery.</small></section>
+  </div>;
+}
+
+function ImpactTab({ id, projectId }) {
+  const resource = useResource(() => api.getImpact(id, projectId), [id, projectId]);
+  if (resource.status === 'loading') return <LoadingState label="Analyzing change impact…"/>;
+  if (resource.status === 'forbidden') return <ForbiddenState title="Impact analysis restricted" message="The backend did not authorize this project evidence."/>;
+  if (resource.status === 'error') return <ErrorState error={resource.error} onRetry={resource.reload}/>;
+  if (!resource.data) return <EmptyState title="Impact analysis unavailable"/>;
+  const data = resource.data;
+  return <div className="st-tr-grid"><div className="st-wf-banner">Backend impact state: <strong>{data.state}</strong></div>
+    <section className="st-tr-section"><h3>Requirement change</h3><p>Previous source version: {display(data.change.previousSourceVersion)}</p><p>Text changed: {display(data.change.textChanged)} · Quote changed: {display(data.change.quoteChanged)}</p><div><strong>Previous</strong><p dir="auto">{data.change.previousRequirement || 'No previous version'}</p><strong>Current</strong><p dir="auto">{data.change.currentRequirement}</p></div></section>
+    {['jira', 'github', 'testing'].map((key) => <section className="st-tr-section" key={key}><h3>{key.toUpperCase()} · {data[key].state || 'Not reported'}</h3><div className="st-tr-list">{data[key].items.map((item, index) => <article className="st-tr-card" key={index}><strong dir="auto">{item.key || item.repository || item.title || item.entityId}</strong><p>{item.summary || item.reason || item.latestOutcome}</p></article>)}</div></section>)}
+  </div>;
+}
+
+function DeliveryTab({ id, projectId, canDecide }) {
+  const resource = useResource(() => api.getDelivery(id, projectId), [id, projectId]);
+  const [decision, setDecision] = useState('accepted');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [uncertain, setUncertain] = useState(null);
+  const pendingIds = useRef(new Map());
+  if (resource.status === 'loading') return <LoadingState label="Loading delivery assessment…"/>;
+  if (resource.status === 'forbidden') return <ForbiddenState title="Delivery assessment restricted" message="The backend did not authorize this project evidence."/>;
+  if (resource.status === 'error') return <ErrorState error={resource.error} onRetry={resource.reload}/>;
+  if (!resource.data) return <EmptyState title="Delivery assessment unavailable"/>;
+  const data = resource.data;
+  const decide = async () => {
+    const currentPayload = {
+      evidenceId: data.evidenceId,
+      decisionId: data.latestDecision?.id || null,
+      decision,
+      fingerprint: data.fingerprint,
+      note: note.trim(),
+    };
+    const payload = uncertain?.payload || currentPayload;
+    if (!payload.note.trim() || !payload.fingerprint) return;
+    const idempotency = uncertain?.idempotency || getStableRequestId(pendingIds.current, 'delivery-decision', payload, api.createRequestId);
+    setBusy(true); setMessage('');
+    try {
+      await api.submitDecision(id, projectId, { ...payload, requestId: idempotency.requestId });
+      clearStableRequestId(pendingIds.current, idempotency);
+      setUncertain(null);
+      setNote(''); setMessage('Decision recorded against the current evidence fingerprint.'); await resource.reload();
+    } catch (error) {
+      if (error?.status === 409) {
+        clearStableRequestId(pendingIds.current, idempotency);
+        setUncertain(null);
+      } else setUncertain({ idempotency, payload });
+      setMessage(error?.status === 409 ? 'The evidence changed (409). The latest assessment was reloaded; review it before making a new decision.' : 'The result may be unknown. Retry the same decision, or inspect the refreshed assessment before unlocking a different decision.');
+      await resource.reload();
+    } finally { setBusy(false); }
+  };
+  return <div className="st-tr-grid"><section className="st-tr-section"><h3>Delivery assessment · {data.status}</h3><p>Verification type: {data.verificationType || 'Not reported'}</p><p>Evidence fingerprint: <code>{data.fingerprint || 'Unavailable'}</code></p>
+    {data.reasons.length > 0 && <><strong>Backend blockers</strong><ul>{data.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul></>}
+    {data.latestDecision && <div className="st-tr-card"><strong>Latest decision: {data.latestDecision.decision}</strong><p>{data.latestDecision.note}</p><small>{data.latestDecision.reviewer} · {showDate(data.latestDecision.reviewedAt)} · evidence v{data.latestDecision.sourceVersion}</small></div>}
+  </section>
+  {canDecide && <section className="st-tr-section"><h3>Record delivery review decision</h3><label className="st-wf-field">Decision<select value={decision} disabled={Boolean(uncertain)} onChange={(event) => setDecision(event.target.value)}><option value="accepted">Accept</option><option value="withdrawn">Withdraw prior decision</option></select></label><label className="st-wf-field">Decision note<textarea rows={3} value={note} disabled={Boolean(uncertain)} onChange={(event) => setNote(event.target.value)} maxLength={4000}/></label><button type="button" className="st-wf-button st-wf-button--primary" onClick={decide} disabled={busy || (!uncertain && (!note.trim() || !data.fingerprint))}>{busy ? 'Saving…' : uncertain ? 'Retry same decision' : 'Record decision'}</button>{uncertain && <button type="button" className="st-wf-button" onClick={() => { clearStableRequestId(pendingIds.current, uncertain.idempotency); setUncertain(null); }}>I checked the refreshed assessment — start a new decision</button>}{message && <div className="st-wf-banner" role="status">{message}</div>}</section>}
+  </div>;
+}
+
+function GraphTab({ id, projectId }) {
+  const [section, setSection] = useState('all');
+  const [offset, setOffset] = useState(0);
+  const [graphRevision, setGraphRevision] = useState('');
+  const resource = useResource(() => api.getGraph(id, projectId, {
+    section, offset, limit: 30, depth: 2, expectedGraphRevision: offset > 0 ? graphRevision : '',
+  }), [id, projectId, section, offset, offset > 0 ? graphRevision : '']);
+  useEffect(() => { if (resource.data?.graphRevision) setGraphRevision(resource.data.graphRevision); }, [resource.data?.graphRevision]);
+  const [selected, setSelected] = useState('');
+  if (resource.status === 'loading') return <LoadingState label="Loading traceability graph…"/>;
+  if (resource.status === 'forbidden') return <ForbiddenState title="Graph restricted" message="Only authorized evidence is returned by the backend."/>;
+  if (resource.status === 'error') return resource.error?.status === 409
+    ? <div className="st-wf-banner st-wf-banner--error">The graph changed while loading another page. <button type="button" onClick={() => { setOffset(0); setGraphRevision(''); }}>Reload graph</button></div>
+    : <ErrorState error={resource.error} onRetry={resource.reload}/>;
+  if (!resource.data) return <EmptyState title="Graph unavailable"/>;
+  const layout = layoutGraph({ nodes: resource.data.nodes, edges: resource.data.edges });
+  const node = resource.data.nodes.find((item) => item.id === selected);
+  const sectionInfo = resource.data.sections.find((item) => item.section === section);
+  return <div className="st-tr-grid"><div className="st-wf-row"><label className="st-wf-field">Graph section<select value={section} onChange={(event) => { setSection(event.target.value); setOffset(0); setGraphRevision(''); setSelected(''); }}><option value="all">All evidence</option><option value="versions">Version history</option><option value="jira">Jira</option><option value="github">GitHub</option><option value="testing">Testing</option><option value="defects">Defects</option><option value="delivery">Delivery</option><option value="hierarchy">Jira hierarchy</option></select></label><small>Graph revision: {resource.data.graphRevision || '—'} · Source version: {resource.data.sourceVersion}</small></div>
+    {layout.nodes.length === 0 ? <EmptyState title="No graph nodes"/> : <div className="st-tr-graph-canvas" style={{ minHeight: layout.graphHeight }}><svg viewBox={`0 0 ${layout.width} ${layout.graphHeight}`} role="img" aria-label="Interactive requirement traceability graph">
+      {layout.edges.map((edge) => <line key={edge.id} x1={edge.x1} y1={edge.y1} x2={edge.x2} y2={edge.y2} className="st-tr-graph-edge"/>)}
+      {layout.nodes.map((item) => <g key={item.id} className={`st-tr-graph-node ${selected === item.id ? 'is-selected' : ''}`} onClick={() => setSelected(item.id)} role="button" tabIndex="0" onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setSelected(item.id); }}>
+        <rect x={item.x} y={item.y} width={item.width} height={item.height} rx="8"/><text x={item.x + 12} y={item.y + 24}>{item.title.slice(0, 30)}</text><text x={item.x + 12} y={item.y + 43} className="st-tr-graph-type">{item.type}</text>
+      </g>)}
+    </svg></div>}
+    {node && <section className="st-tr-section"><h3>{node.title}</h3><p>{node.type}</p>{node.description && <p dir="auto">{node.description}</p>}{node.url && <a href={node.url} target="_blank" rel="noreferrer">Open authorized source</a>}{Object.entries(node.data || {}).filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value)).slice(0, 8).map(([key, value]) => <small key={key}>{key}: {String(value)}</small>)}</section>}
+     {section !== 'all' && section !== 'hierarchy' && sectionInfo?.nextOffset != null && <button type="button" className="st-wf-button" onClick={() => setOffset(sectionInfo.nextOffset)}>Load more graph evidence</button>}
+  </div>;
+}
+
+function Detail({ id, projectId, perms, onBack }) {
+  const [tab, setTab] = useState('overview');
+  const detail = useResource(() => api.getRequirement(id, projectId), [id, projectId]);
+  if (detail.status === 'loading') return <LoadingState label="Loading requirement…"/>;
+  if (detail.status === 'forbidden') return <ForbiddenState title="Requirement restricted" message="The backend did not authorize this requirement in the selected project."/>;
+  if (detail.status === 'error') return <ErrorState error={detail.error} onRetry={detail.reload}/>;
+  if (!detail.data) return <EmptyState title="Requirement unavailable"/>;
+  const requirement = detail.data;
+  const tabs = ['overview', 'history', 'jira', 'github', 'tests', 'coverage', 'impact', 'delivery', 'graph'];
+  return <div className="st-tr-detail">
+    <button type="button" className="st-wf-button" onClick={onBack}>← Back to catalog</button>
+    <header className="st-tr-detail-head"><span className="st-tr-key">{requirement.stableKey}</span><h2 dir="auto">{requirement.title}</h2><p>{requirement.sourceTitle} · {requirement.sourceKind} · source version {requirement.sourceVersion}</p><blockquote dir="auto">{requirement.description}</blockquote><small>Evidence ID: {requirement.evidenceId} · Approved {showDate(requirement.approvedAt)}</small></header>
+    <nav className="st-tr-tabs" aria-label="Requirement traceability sections">{tabs.map((value) => <button type="button" key={value} className={tab === value ? 'is-active' : ''} onClick={() => setTab(value)}>{value === 'github' ? 'GitHub' : value[0].toUpperCase() + value.slice(1)}</button>)}</nav>
+    {tab === 'overview' && <section className="st-tr-section"><h3>Approved requirement</h3><p dir="auto">{requirement.title}</p><p dir="auto">{requirement.description}</p><div className="st-tr-counts"><Count label="Source version" value={requirement.sourceVersion}/><Count label="Source kind" value={requirement.sourceKind}/><Count label="Approved by" value={requirement.approvedBy}/></div></section>}
+    {tab === 'history' && <HistoryTab id={id} projectId={projectId}/>}
+    {tab === 'jira' && <JiraTab id={id} projectId={projectId} evidenceId={requirement.evidenceId} canEdit={perms.canEdit && perms.canReadJira}/>}
+    {tab === 'github' && <GitHubTab id={id} projectId={projectId} evidenceId={requirement.evidenceId} canEdit={perms.canEdit && perms.canReadGitHub}/>}
+    {tab === 'tests' && <TestsTab id={id} projectId={projectId} evidenceId={requirement.evidenceId} canEdit={perms.canEdit} canLinkDefect={perms.canEdit && perms.canReadJira}/>}
+    {tab === 'coverage' && <CoverageTab id={id} projectId={projectId}/>}
+    {tab === 'impact' && <ImpactTab id={id} projectId={projectId}/>}
+    {tab === 'delivery' && <DeliveryTab id={id} projectId={projectId} canDecide={perms.canDecide}/>}
+    {tab === 'graph' && <GraphTab id={id} projectId={projectId}/>}
+  </div>;
+}
+
+export default function TraceabilityPage({ permissions = {}, projects = [] }) {
   const [mode, setMode] = useState('catalog');
   const [openId, setOpenId] = useState('');
-  const [filters, setFilters] = useState({ q: '', status: '', page: 1 });
-  const list = useResource(() => api.listRequirements({ ...filters }), [filters.q, filters.status, filters.page]);
-  const open = (id) => { setOpenId(id); setMode('detail'); };
-  return (
-    <div className="st-tr st-view-enter">
-      <header className="st-tr-head"><div><span className="st-eyebrow">TRACEABILITY ENGINE</span><h1>Requirements traceability</h1><p>Approved requirements, their Jira work, GitHub evidence, tests and delivery assessment. Every status comes from the backend.</p></div>
-        <div className="st-notif-tabs" role="tablist" aria-label="View">{[['catalog', 'Catalog'], ['matrix', 'Matrix']].map(([k, label]) => <button key={k} type="button" role="tab" aria-selected={mode === k} className={mode === k ? 'is-active' : ''} onClick={() => setMode(k)}>{label}</button>)}</div></header>
-      {mode === 'detail' && <Detail id={openId} perms={perms} onBack={() => setMode('catalog')}/>}
-      {mode === 'matrix' && <Matrix onOpen={open}/>}
-      {mode === 'catalog' && <div className="st-tr-grid">
-        <div className="st-wf-row"><label className="st-wf-field">Search<input type="search" value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value, page: 1 })} placeholder="Requirement key or title"/></label>
-          <label className="st-wf-field">Delivery<select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value, page: 1 })}>{DELIVERY_FILTERS.map((v) => <option key={v} value={v}>{v ? v.replace('_', ' ') : 'All'}</option>)}</select></label></div>
-        <Section resource={list} isEmpty={!list.data?.items.length} emptyTitle="No approved requirements" >
-          <ul className="st-tr-list st-tr-catalog">{list.data?.items.map((item) => <li key={item.id}><button type="button" className="st-tr-row" onClick={() => open(item.id)}><strong dir="ltr">{item.stableKey || item.id}</strong><span dir="auto">{item.title}</span><Pill value={item.deliveryStatus} tone={toneFor(item.deliveryStatus)}/>{item.stale && <Pill value="stale" tone="warn"/>}{item.failedTests > 0 && <Pill value={`${item.failedTests} failing`} tone="bad"/>}{item.restricted && <Pill value="partial" tone="warn"/>}</button></li>)}</ul>
-          {list.data && <Pager page={filters.page} pageSize={list.data.pageSize || 25} total={list.data.total} onPage={(p) => setFilters({ ...filters, page: p })}/>}
-        </Section></div>}
-    </div>
-  );
+  const firstProjectId = String(projectIdOf(projects[0] || ''));
+  const [filters, setFilters] = useState({ q: '', page: 1, projectId: firstProjectId });
+  useEffect(() => {
+    if (!filters.projectId && firstProjectId) setFilters((current) => ({ ...current, projectId: firstProjectId, page: 1 }));
+  }, [filters.projectId, firstProjectId]);
+  const perms = useMemo(() => ({
+    canEdit: Boolean(permissions.canEdit),
+    canDecide: Boolean(permissions.canDecide),
+    canReadJira: Boolean(permissions.canReadJira),
+    canReadGitHub: Boolean(permissions.canReadGitHub),
+  }), [permissions.canEdit, permissions.canDecide]);
+  const list = useResource(() => filters.projectId
+    ? api.listRequirements({ q: filters.q, projectId: filters.projectId, page: filters.page })
+    : Promise.resolve({ items: [], total: 0, pageSize: 30, page: 1 }), [filters.projectId, filters.q, filters.page]);
+  return <div className="st-tr st-view-enter">
+    <header className="st-tr-head"><span className="st-eyebrow">PROJECT KNOWLEDGE</span><h1>Requirements Traceability</h1><p>Evidence-backed requirement history, Jira links, GitHub proof, tests, defects, delivery decisions and graph relationships. Metrics and states are read from the backend.</p></header>
+    <div className="st-wf-row"><label className="st-wf-field">Project<select value={filters.projectId} onChange={(event) => { setFilters({ ...filters, projectId: event.target.value, page: 1 }); setOpenId(''); }}><option value="">Select project…</option>{projects.map((project) => <option key={projectIdOf(project)} value={projectIdOf(project)}>{projectNameOf(project)}</option>)}</select></label>
+      {!openId && <div className="st-tr-mode"><button type="button" className={mode === 'catalog' ? 'is-active' : ''} onClick={() => setMode('catalog')}>Approved catalog</button><button type="button" className={mode === 'matrix' ? 'is-active' : ''} onClick={() => setMode('matrix')}>Traceability matrix</button></div>}</div>
+    {!filters.projectId ? <EmptyState title="Select a project" description="Traceability is scoped to a project. Choose one to load its approved requirements."/>
+      : openId ? <Detail id={openId} projectId={filters.projectId} perms={perms} onBack={() => setOpenId('')}/>
+        : mode === 'matrix' ? <Matrix projectId={filters.projectId} onOpen={(id) => setOpenId(id)}/>
+          : <section className="st-tr-grid"><label className="st-wf-field">Search requirements<input type="search" value={filters.q} onChange={(event) => setFilters({ ...filters, q: event.target.value, page: 1 })} placeholder="Requirement text or stable identity"/></label>
+            <Resource resource={list} emptyTitle="No approved requirements" emptyDescription="Approved requirements will appear here when the backend has indexed them.">
+              <div className="st-tr-list">{list.data.items.map((item) => <button type="button" className="st-tr-row" key={item.id} onClick={() => setOpenId(item.id)}><span className="st-tr-key">{item.stableKey}</span><strong dir="auto">{item.title}</strong><small>{item.sourceTitle} · {item.sourceKind} · v{item.sourceVersion}</small><span className="st-tr-row-arrow">View traceability →</span></button>)}</div>
+              <Pager page={list.data.page} pageSize={list.data.pageSize} total={list.data.total} onPage={(page) => setFilters({ ...filters, page })}/>
+            </Resource>
+          </section>}
+  </div>;
 }

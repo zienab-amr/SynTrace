@@ -2,68 +2,141 @@ import { request } from '../../services/apiClient.js';
 import { bool, listOf, num, pick, safeHttpsUrl, str, unwrap } from '../../lib/unwrap.js';
 import { isJiraKey, normalizeStepState } from '../shared/executionModel.js';
 
-// Durable Publication Workflow (replaces the old POST .../publish):
-//   review -> prepare -> stage -> publication (GET) -> steps/{n}/execute -> steps/{n}/recover -> complete
-// "stage" only SAVES the plan. No Jira issue exists until an individual step is executed.
 const base = (meetingId, draftId) => `/api/meetings/${encodeURIComponent(meetingId)}/drafts/${encodeURIComponent(draftId)}`;
+
+const normalizeIssueType = (raw = {}) => ({
+  id: str(pick(raw, 'id', 'Id')),
+  name: str(pick(raw, 'name', 'Name')),
+});
+
+const normalizeBlocker = (raw) => typeof raw === 'string'
+  ? { code: raw, field: '', detail: '' }
+  : { code: str(pick(raw, 'code', 'Code')), field: str(pick(raw, 'field', 'Field')), detail: str(pick(raw, 'detail', 'Detail')) };
 
 export function normalizePublication(payload) {
   const data = unwrap(payload);
   if (!data || typeof data !== 'object') return null;
-  const steps = (pick(data, 'steps', 'Steps') || []).map((raw, position) => {
-    const key = str(pick(raw, 'jiraKey', 'JiraKey', 'issueKey', 'IssueKey'));
+  const state = str(pick(data, 'state', 'State'), 'staged');
+  const publicationEnabled = bool(pick(data, 'publicationEnabled', 'PublicationEnabled'));
+  const steps = listOf(data, 'steps').map((raw, position) => {
+    const key = str(pick(raw, 'resultIssueKey', 'ResultIssueKey'));
+    const parentStepIndex = pick(raw, 'parentStepIndex', 'ParentStepIndex');
+    const stepIndex = num(pick(raw, 'stepIndex', 'StepIndex'), position);
     return {
-      index: num(pick(raw, 'stepIndex', 'StepIndex', 'index', 'Index'), position),
-      kind: String(pick(raw, 'kind', 'Kind', 'type', 'Type') || (position === 0 ? 'parent' : 'subtask')).toLowerCase().includes('sub') ? 'subtask' : 'parent',
-      ordinal: num(pick(raw, 'ordinal', 'Ordinal'), position),
-      title: str(pick(raw, 'title', 'Title', 'summary', 'Summary'), `Step ${position + 1}`),
-      assigneeName: str(pick(raw, 'assigneeDisplayName', 'AssigneeDisplayName', 'assigneeName', 'AssigneeName')),
-      state: normalizeStepState(pick(raw, 'state', 'State', 'status', 'Status', 'outcome', 'Outcome')),
+      index: stepIndex,
+      kind: parentStepIndex === null || parentStepIndex === undefined ? 'parent' : 'subtask',
+      ordinal: num(pick(raw, 'ordinal', 'Ordinal'), Math.max(0, stepIndex - 1)),
+      title: str(pick(raw, 'operation', 'Operation'), stepIndex === 0 ? 'Parent issue' : `Subtask ${stepIndex}`),
+      assigneeName: str(pick(raw, 'assigneeDisplayName', 'AssigneeDisplayName')),
+      state: normalizeStepState(pick(raw, 'state', 'State')),
       jiraKey: isJiraKey(key) ? key : '',
-      jiraUrl: isJiraKey(key) ? safeHttpsUrl(pick(raw, 'jiraUrl', 'JiraUrl', 'url', 'Url', 'browseUrl', 'BrowseUrl')) : '',
-      error: str(pick(raw, 'error', 'Error', 'message', 'Message')),
+      jiraUrl: safeHttpsUrl(pick(raw, 'url', 'Url', 'jiraUrl', 'JiraUrl')),
+      error: pick(raw, 'httpStatus', 'HttpStatus') ? `HTTP ${pick(raw, 'httpStatus', 'HttpStatus')}` : '',
+      recoveryEligible: bool(pick(raw, 'recoveryEligible', 'RecoveryEligible')),
+      parentStepIndex,
     };
   });
   return {
+    publicationId: str(pick(data, 'publicationId', 'PublicationId')),
+    meetingId: str(pick(data, 'meetingId', 'MeetingId')),
+    draftId: str(pick(data, 'draftId', 'DraftId')),
+    approvedRevision: num(pick(data, 'approvedRevision', 'ApprovedRevision')),
     requestId: str(pick(data, 'requestId', 'RequestId')),
     payloadFingerprint: str(pick(data, 'payloadFingerprint', 'PayloadFingerprint')),
-    draftRevision: str(pick(data, 'draftRevision', 'DraftRevision', 'revision', 'Revision')),
-    status: str(pick(data, 'status', 'Status'), 'staged'),
-    // Dispatch not approved / execution disabled by the backend release gate.
-    dispatchLocked: bool(pick(data, 'dispatchLocked', 'DispatchLocked')) || pick(data, 'dispatchApproved', 'DispatchApproved') === false,
-    completed: bool(pick(data, 'completed', 'Completed', 'isCompleted', 'IsCompleted')),
-    aiCompletionSynced: pick(data, 'aiCompletionSynced', 'AiCompletionSynced') === undefined ? null : bool(pick(data, 'aiCompletionSynced', 'AiCompletionSynced')),
+    status: state,
+    publicationEnabled,
+    dispatchLocked: !publicationEnabled,
+    published: bool(pick(data, 'published', 'Published')),
+    completed: state === 'completed',
+    jiraKey: str(pick(data, 'jiraKey', 'JiraKey')),
+    subtaskKeys: listOf(data, 'subtaskKeys').map((value) => String(value)),
+    aiCompletionSynced: pick(data, 'aiCompletionSynced', 'AiCompletionSynced') === undefined
+      ? null : bool(pick(data, 'aiCompletionSynced', 'AiCompletionSynced')),
     steps,
   };
 }
 
 export function normalizePreparation(payload) {
   const data = unwrap(payload) || {};
-  const meta = pick(data, 'jiraMetadata', 'JiraMetadata', 'metadata', 'Metadata') || {};
-  const assignees = pick(data, 'assignees', 'Assignees') || {};
+  const subtasks = listOf(data, 'subtasks').map((raw, position) => ({
+    ordinal: num(pick(raw, 'ordinal', 'Ordinal'), position),
+    title: str(pick(raw, 'title', 'Title')),
+    tag: str(pick(raw, 'tag', 'Tag')),
+    assignee: str(pick(raw, 'assignee', 'Assignee')),
+  }));
+  const subtaskAssignees = listOf(data, 'subtaskAssignees').map((raw) => ({
+    ordinal: num(pick(raw, 'ordinal', 'Ordinal')),
+    suggestedName: str(pick(raw, 'suggestedName', 'SuggestedName')),
+    selectedAccountId: str(pick(raw, 'selectedAccountId', 'SelectedAccountId')),
+    options: listOf(raw, 'options').map((option) => ({
+      accountId: str(pick(option, 'accountId', 'AccountId')),
+      displayName: str(pick(option, 'displayName', 'DisplayName')),
+    })).filter((option) => option.accountId),
+    nextStartAt: pick(raw, 'nextStartAt', 'NextStartAt') ?? null,
+    searchLimited: bool(pick(raw, 'searchLimited', 'SearchLimited')),
+  }));
   return {
+    contractVersion: num(pick(data, 'contractVersion', 'ContractVersion')),
+    meetingId: str(pick(data, 'meetingId', 'MeetingId')),
+    draftId: str(pick(data, 'draftId', 'DraftId')),
+    expectedRevision: num(pick(data, 'expectedRevision', 'ExpectedRevision')),
     requestId: str(pick(data, 'requestId', 'RequestId')),
+    projectKey: str(pick(data, 'projectKey', 'ProjectKey')),
+    title: str(pick(data, 'title', 'Title')),
+    description: str(pick(data, 'description', 'Description')),
+    acceptance: listOf(data, 'acceptance').map((value) => String(value)),
+    subtasks,
+    parentIssueTypeId: str(pick(data, 'parentIssueTypeId', 'ParentIssueTypeId')),
+    subtaskIssueTypeId: str(pick(data, 'subtaskIssueTypeId', 'SubtaskIssueTypeId')),
+    parentIssueTypes: listOf(data, 'parentIssueTypes').map(normalizeIssueType),
+    subtaskIssueTypes: listOf(data, 'subtaskIssueTypes').map(normalizeIssueType),
+    blockers: listOf(data, 'blockers').map(normalizeBlocker).filter((item) => item.code),
     payloadFingerprint: str(pick(data, 'payloadFingerprint', 'PayloadFingerprint')),
-    draftRevision: str(pick(data, 'draftRevision', 'DraftRevision', 'revision', 'Revision')),
-    parent: { title: str(pick(data.parent || data.Parent || {}, 'title', 'Title', 'summary', 'Summary')), description: str(pick(data.parent || data.Parent || {}, 'description', 'Description')) },
-    subtasks: (pick(data, 'subtasks', 'Subtasks') || []).map((raw, position) => ({ ordinal: num(pick(raw, 'ordinal', 'Ordinal'), position), title: str(pick(raw, 'title', 'Title', 'summary', 'Summary')), assigneeAccountId: str(pick(raw, 'assigneeAccountId', 'AssigneeAccountId')) })),
-    issueTypes: listOf(meta, 'issueTypes').map((raw) => ({ id: str(pick(raw, 'id', 'Id')), name: str(pick(raw, 'name', 'Name')), subtask: bool(pick(raw, 'subtask', 'Subtask')) })).filter((item) => item.id),
-    blockers: (pick(data, 'blockers', 'Blockers', 'validationBlockers', 'ValidationBlockers') || []).map((item) => (typeof item === 'string' ? item : str(pick(item, 'message', 'Message', 'code', 'Code')))).filter(Boolean),
-    assignees: {
-      items: listOf(assignees, 'users').map((raw) => ({ accountId: str(pick(raw, 'accountId', 'AccountId')), name: str(pick(raw, 'displayName', 'DisplayName', 'name', 'Name')), verified: pick(raw, 'verified', 'Verified') === undefined ? true : bool(pick(raw, 'verified', 'Verified')) })).filter((item) => item.accountId && item.verified),
-      nextCursor: str(pick(assignees, 'nextCursor', 'NextCursor')) || null,
-    },
+    readyForStaging: bool(pick(data, 'readyForStaging', 'ReadyForStaging')),
+    publicationEnabled: bool(pick(data, 'publicationEnabled', 'PublicationEnabled')),
+    published: bool(pick(data, 'published', 'Published')),
+    subtaskAssignees,
   };
 }
 
-export const reviewDraft = (meetingId, draftId, body) => request(`${base(meetingId, draftId)}/review`, { method: 'POST', body, timeoutMs: 60000 });
-export async function prepareDraftPublication(meetingId, draftId, body = {}) { return normalizePreparation(await request(`${base(meetingId, draftId)}/publish/prepare`, { method: 'POST', body, timeoutMs: 60000 })); }
-export async function stageDraftPublication(meetingId, draftId, body) { return normalizePublication(await request(`${base(meetingId, draftId)}/publish/stage`, { method: 'POST', body, timeoutMs: 60000, retryOn401: false })); }
-export async function getDraftPublication(meetingId, draftId) {
-  try { return normalizePublication(await request(`${base(meetingId, draftId)}/publication`)); }
-  catch (error) { if (error?.status === 404) return null; throw error; } // 404 = nothing staged yet
+export const reviewDraft = (meetingId, draftId, body) =>
+  request(`${base(meetingId, draftId)}/review`, { method: 'POST', body, retryOn401: false });
+
+export async function prepareDraftPublication(meetingId, draftId, body) {
+  return normalizePreparation(await request(`${base(meetingId, draftId)}/publish/prepare`, {
+    method: 'POST', body, timeoutMs: 120000, retryOn401: false,
+  }));
 }
-// Execution calls are NEVER retried automatically: a timeout leaves the outcome "unknown" and the UI must reconcile.
-export const executeDraftStep = (meetingId, draftId, stepIndex, body) => request(`${base(meetingId, draftId)}/publication/steps/${encodeURIComponent(stepIndex)}/execute`, { method: 'POST', body, timeoutMs: 120000, retryOn401: false });
-export const recoverDraftStep = (meetingId, draftId, stepIndex, body) => request(`${base(meetingId, draftId)}/publication/steps/${encodeURIComponent(stepIndex)}/recover`, { method: 'POST', body, timeoutMs: 120000, retryOn401: false });
-export const completeDraftPublication = (meetingId, draftId, body) => request(`${base(meetingId, draftId)}/publication/complete`, { method: 'POST', body, timeoutMs: 60000, retryOn401: false });
+
+export async function stageDraftPublication(meetingId, draftId, body) {
+  return normalizePublication(await request(`${base(meetingId, draftId)}/publish/stage`, {
+    method: 'POST', body, timeoutMs: 120000, retryOn401: false,
+  }));
+}
+
+export async function getDraftPublication(meetingId, draftId) {
+  try { return normalizePublication(await request(`${base(meetingId, draftId)}/publication`, { retryOn401: false })); }
+  catch (error) { if (error?.status === 404) return null; throw error; }
+}
+
+// Mutations are never automatically retried. Every continuation uses the same expectedRevision,
+// requestId and payloadFingerprint from the staged publication.
+export const executeDraftStep = (meetingId, draftId, stepIndex, body) =>
+  request(`${base(meetingId, draftId)}/publication/steps/${encodeURIComponent(stepIndex)}/execute`, {
+    method: 'POST', body, timeoutMs: 120000, retryOn401: false,
+  }).then(normalizePublication);
+
+export async function recoverDraftStep(meetingId, draftId, stepIndex, body) {
+  const response = unwrap(await request(`${base(meetingId, draftId)}/publication/steps/${encodeURIComponent(stepIndex)}/recover`, {
+    method: 'POST', body, timeoutMs: 120000, retryOn401: false,
+  })) || {};
+  return {
+    observation: str(pick(response, 'observation', 'Observation')),
+    publication: normalizePublication(pick(response, 'publication', 'Publication') || response),
+  };
+}
+
+export const completeDraftPublication = (meetingId, draftId, body) =>
+  request(`${base(meetingId, draftId)}/publication/complete`, {
+    method: 'POST', body, timeoutMs: 120000, retryOn401: false,
+  }).then(normalizePublication);

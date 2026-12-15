@@ -27,7 +27,7 @@ FROM nginx:stable-alpine AS runtime
 RUN apk upgrade --no-cache
 
 # nginx renders templates with envsubst at start-up (only variables that are defined are substituted).
-ENV API_CONNECT_SRC=""
+ENV API_CONNECT_SRC="" LIVEKIT_CONNECT_SRC=""
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY docker/security-headers.conf /etc/nginx/snippets/security-headers.conf.template
 RUN mkdir -p /etc/nginx/snippets

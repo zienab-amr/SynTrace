@@ -33,8 +33,8 @@ export default function ExecutionLedger({ publication, busyStep, disabledReason,
                 {step.error && <small className="st-ledger__error" dir="auto">{step.error}</small>}
               </div>
               <div className="st-ledger__actions">
-                {isAmbiguous(step) && <button type="button" className="st-wf-button" onClick={() => onRecover(step)} disabled={busyStep !== null}>{busyStep === step.index ? 'Reconciling…' : 'Reconcile with Jira'}</button>}
-                {isNext && <button type="button" className="st-wf-button st-wf-button--primary" onClick={() => onExecute(step, next.rearm)} disabled={locked || busyStep !== null || Boolean(disabledReason)} title={disabledReason || undefined}>{busyStep === step.index ? 'Sending…' : next.rearm ? 'Re-arm and send' : 'Send this step to Jira'}</button>}
+                {isAmbiguous(step) && <button type="button" className="st-wf-button" onClick={() => onRecover(step)} disabled={busyStep !== null || !step.recoveryEligible} title={!step.recoveryEligible ? 'The backend recovery grace period or reconciliation condition has not been met yet.' : undefined}>{busyStep === step.index ? 'Reconciling…' : step.recoveryEligible ? 'Reconcile with Jira' : 'Recovery not yet available'}</button>}
+                {isNext && <button type="button" className="st-wf-button st-wf-button--primary" onClick={() => onExecute(step, next.rearm)} disabled={locked || busyStep !== null || Boolean(disabledReason)} title={disabledReason || undefined}>{busyStep === step.index ? 'Processing…' : next.rearm ? 'Re-arm unsent step' : 'Send this step to Jira'}</button>}
               </div>
             </li>
           );

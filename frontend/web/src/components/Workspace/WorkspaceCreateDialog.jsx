@@ -7,7 +7,7 @@ const initialValues = {
   name: '', clientId: '', description: '',
   title: '', text: '', projectId: '', meetingMode: 'Online', meetingSourceType: 'ManualNotes', meetingAt: '', expectedVersion: 1,
   participants: '', draftPoint: '', draftPointType: 'note', discussionPoints: [], file: null,
-  firstName: '', lastName: '', employeeEmail: '', employeePhone: '', password: '', roleId: '',
+  firstName: '', lastName: '', employeeEmail: '', employeePhone: '', password: '', roleIds: [],
   clientStatus: '0', projectStatus: '0',
   team: [], teamDraftEmployee: '', teamDraftRole: 'Member', jiraProjectId: '', githubRepositoryId: '',
 };
@@ -110,6 +110,7 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
   const submit = async (event) => {
     event.preventDefault();
     setError('');
+    if (mode === 'employee' && (!values.roleIds.length || new Set(values.roleIds).size !== values.roleIds.length)) { setError('Select at least one distinct company role.'); return; }
     if (mode === 'meeting' && values.file) {
       const name = String(values.file.name || '').toLowerCase();
       if (!/\.(pdf|txt|md)$/.test(name)) { setError('Upload a PDF, TXT or Markdown file.'); return; }
@@ -151,8 +152,8 @@ export default function WorkspaceCreateDialog({ mode, clients = [], projects = [
             <div className="st-dialog__row"><label>First name<input required maxLength={100} value={values.firstName} onChange={(event) => set('firstName', event.target.value)} autoFocus/></label><label>Last name<input required maxLength={100} value={values.lastName} onChange={(event) => set('lastName', event.target.value)}/></label></div>
             <label>Work email<input required type="email" maxLength={256} value={values.employeeEmail} onChange={(event) => set('employeeEmail', event.target.value)} placeholder="name@company.com"/></label>
             <div className="st-dialog__row"><label>Phone <span>Optional</span><input type="tel" maxLength={40} value={values.employeePhone} onChange={(event) => set('employeePhone', event.target.value)} /></label><label>Initial password<input required type="password" minLength={8} maxLength={128} value={values.password} onChange={(event) => set('password', event.target.value)} autoComplete="new-password"/></label></div>
-            <label>Role<select required value={values.roleId} onChange={(event) => set('roleId', event.target.value)}><option value="">Select a role</option>{roles.map((role) => { const id = role.id ?? role.Id; const name = role.name ?? role.Name ?? id; return <option key={id} value={id}>{name}</option>; })}</select></label>
-            {!roles.length && <p className="st-dialog__hint">No roles are available. Refresh the workspace or check your Admin permissions.</p>}
+            <fieldset className="st-dialog__role-picker"><legend>Assign one or more roles</legend>{roles.map((role) => { const id = String(role.id ?? role.Id); const name = role.name ?? role.Name ?? id; return <label key={id}><input type="checkbox" checked={values.roleIds.includes(id)} onChange={(event) => set('roleIds', event.target.checked ? [...values.roleIds, id] : values.roleIds.filter((value) => value !== id))}/>{name}</label>; })}</fieldset>
+            {!roles.length && <p className="st-dialog__hint">No company roles are available. Create a role before adding an employee.</p>}
           </>}
           {(mode === 'client' || mode === 'clientEdit') && <>
             <label>Client name<input required maxLength={200} value={values.clientName} onChange={(event) => set('clientName', event.target.value)} placeholder="e.g. Atlas Software" autoFocus/></label>

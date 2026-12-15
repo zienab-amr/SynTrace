@@ -34,16 +34,18 @@ export function PermissionsProvider({ children }) {
   const lastSnapshot = useRef(null); // { revision, employeeId, companyId }
   const inflight = useRef(null);
   const lastStaleRefresh = useRef(0);
+  const forceBroadcastAfterReverify = useRef(false);
   const retryTimer = useRef(null);
   const retryCount = useRef(0);
 
-  const clearRetry = () => { if (retryTimer.current) { window.clearTimeout(retryTimer.current); retryTimer.current = null; } };
+  const clearRetry = useCallback(() => { if (retryTimer.current) { window.clearTimeout(retryTimer.current); retryTimer.current = null; } }, []);
 
   const refresh = useCallback(() => {
     if (inflight.current) return inflight.current;
     const epoch = sessionScope.epoch();
     setState((current) => (current.status === 'idle' ? { ...current, status: 'loading' } : current));
-    inflight.current = (async () => {
+    let pending;
+    pending = (async () => {
       try {
         const me = await getMyPermissions();
         if (!sessionScope.isCurrent(epoch)) return;
@@ -53,6 +55,8 @@ export function PermissionsProvider({ children }) {
         const previous = lastSnapshot.current;
         const identityChanged = previous && (previous.employeeId !== me.employeeId || previous.companyId !== me.companyId);
         const revisionChanged = previous && previous.revision !== me.revision;
+        const reverified = forceBroadcastAfterReverify.current;
+        forceBroadcastAfterReverify.current = false;
         lastSnapshot.current = { revision: me.revision, employeeId: me.employeeId, companyId: me.companyId };
 
         if (identityChanged) sessionScope.reset('account-switched');
@@ -61,15 +65,21 @@ export function PermissionsProvider({ children }) {
         setState((current) => ({
           status: 'ready',
           keys: new Set(me.permissions.map((key) => key.toLowerCase())),
-          delegatable: new Set(me.delegatable.map((key) => key.toLowerCase())),
+          // Backend PermissionGrantRules.CanDelegate allows either Roles.DelegateAll or
+          // a permission already held by the caller. The current /me DTO exposes Permissions
+          // (not a separate Delegatable list), so derive this exact rule from those server grants.
+          delegatable: me.delegatable.length
+            ? new Set(me.delegatable.map((key) => key.toLowerCase()))
+            : new Set(me.permissions.some((key) => key.toLowerCase() === 'roles.delegateall')
+              ? ['*'] : me.permissions.map((key) => key.toLowerCase())),
           roles: me.roles, revision: me.revision, employeeId: me.employeeId, companyId: me.companyId,
           isOrganizationManager: me.isOrganizationManager,
-          version: current.version + (revisionChanged || identityChanged ? 1 : 0),
+          version: current.version + (revisionChanged || identityChanged || reverified ? 1 : 0),
           error: null,
         }));
-        if (revisionChanged || identityChanged) window.dispatchEvent(new CustomEvent('st:permissions-changed', { detail: { revision: me.revision } }));
+        if (revisionChanged || identityChanged || reverified) window.dispatchEvent(new CustomEvent('st:permissions-changed', { detail: { revision: me.revision, reverified } }));
       } catch (error) {
-        if (isSilentError(error) || error?.status === 401) return; // 401 is handled by the auth layer
+        if (!sessionScope.isCurrent(epoch) || isSilentError(error) || error?.status === 401) return; // stale responses and auth failures never grant permissions
         // FAIL CLOSED: an unverifiable permission set grants nothing. Keep retrying with backoff.
         if (lastSnapshot.current) sessionScope.invalidate('permissions-unverifiable');
         setState({ ...EMPTY, status: 'error', error: { status: error?.status ?? null } });
@@ -77,21 +87,38 @@ export function PermissionsProvider({ children }) {
         retryCount.current += 1;
         clearRetry();
         retryTimer.current = window.setTimeout(() => { retryTimer.current = null; refresh(); }, delay);
-      } finally { inflight.current = null; }
+      } finally {
+        // A superseded request must not clear a newer permission refresh single-flight promise.
+        if (inflight.current === pending) inflight.current = null;
+      }
     })();
-    return inflight.current;
-  }, []);
+    inflight.current = pending;
+    return pending;
+  }, [clearRetry]);
+
+  const forceReverify = useCallback(() => {
+    // A 403 or an authorization hint means the current snapshot is no longer trusted.
+    // Clear private caches and close every permission gate before asking the backend again.
+    clearRetry();
+    retryCount.current = 0;
+    sessionScope.invalidate('permissions-unverified');
+    forceBroadcastAfterReverify.current = true;
+    inflight.current = null;
+    setState((current) => ({ ...EMPTY, status: 'loading', version: current.version + 1 }));
+    return refresh();
+  }, [refresh, clearRetry]);
 
   useEffect(() => {
     if (authStatus === 'authenticated') { refresh(); return undefined; }
     clearRetry();
     lastSnapshot.current = null;
+    forceBroadcastAfterReverify.current = false;
     retryCount.current = 0;
     setState(EMPTY);
     return undefined;
-  }, [authStatus, refresh]);
+  }, [authStatus, refresh, clearRetry]);
 
-  useEffect(() => () => clearRetry(), []);
+  useEffect(() => () => clearRetry(), [clearRetry]);
 
   // Any 403 means the permissions may have moved since the last snapshot.
   useEffect(() => {
@@ -99,17 +126,17 @@ export function PermissionsProvider({ children }) {
       const now = Date.now();
       if (now - lastStaleRefresh.current < 3000) return;
       lastStaleRefresh.current = now;
-      refresh();
+      forceReverify();
     };
     // SignalR / notification authorization events (role assigned, permission revoked, ...).
-    const onAuthorizationEvent = () => refresh();
+    const onAuthorizationEvent = () => forceReverify();
     window.addEventListener('st:permissions-stale', onStale);
     window.addEventListener('st:authorization-event', onAuthorizationEvent);
     return () => {
       window.removeEventListener('st:permissions-stale', onStale);
       window.removeEventListener('st:authorization-event', onAuthorizationEvent);
     };
-  }, [refresh]);
+  }, [refresh, forceReverify]);
 
   const value = useMemo(() => {
     const ready = state.status === 'ready';
@@ -122,7 +149,7 @@ export function PermissionsProvider({ children }) {
       can,
       canAll: (...keys) => ready && keys.flat().length > 0 && keys.flat().every(can),
       canAny: (...keys) => ready && keys.flat().some(can),
-      canDelegate: (key) => ready && state.delegatable.has(String(key || '').toLowerCase()),
+      canDelegate: (key) => ready && (state.delegatable.has('*') || state.delegatable.has(String(key || '').toLowerCase())),
       refresh,
     };
   }, [state, refresh]);

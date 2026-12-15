@@ -22,6 +22,7 @@ SERVICES=(
     ai-service
     ai-consumer
     ai-knowledge-worker
+    ai-traceability-worker
     react-web
     flutter-web
     gateway
@@ -36,6 +37,11 @@ for SERVICE in "${SERVICES[@]}"; do
         ps -q "$SERVICE")
 
     if [[ -z "$CONTAINER_ID" ]]; then
+        if [[ "$SERVICE" == "ai-traceability-worker" ]]; then
+            printf "%s\t%s\t%s\n" "$SERVICE" "ABSENT" "-" >> "$MANIFEST"
+            echo "INFO: $SERVICE did not exist before this release; absence recorded for rollback."
+            continue
+        fi
         echo "ERROR: Container not found for $SERVICE"
         exit 1
     fi

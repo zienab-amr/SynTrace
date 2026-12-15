@@ -16,11 +16,11 @@ public sealed record MeetingSubtaskAssigneeOptions(int Ordinal, string? Suggeste
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record MeetingPublicationRequest(
-    [property: Required, Range(0, int.MaxValue)] int? ExpectedRevision,
-    [property: Required] Guid? RequestId,
-    [property: StringLength(64)] string? ParentIssueTypeId = null,
-    [property: StringLength(64)] string? SubtaskIssueTypeId = null,
-    [property: StringLength(64, MinimumLength = 64)] string? PayloadFingerprint = null,
+    [param: Required, Range(0, int.MaxValue)] int? ExpectedRevision,
+    [param: Required] Guid? RequestId,
+    [param: StringLength(64)] string? ParentIssueTypeId = null,
+    [param: StringLength(64)] string? SubtaskIssueTypeId = null,
+    [param: StringLength(64, MinimumLength = 64)] string? PayloadFingerprint = null,
     IReadOnlyList<MeetingSubtaskAssigneeChoice>? AssigneeChoices = null);
 
 public sealed record MeetingPublicationIssueType(string Id, string Name);
@@ -39,9 +39,9 @@ public sealed record MeetingPublicationPreparation(
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record MeetingPublicationRecoveryRequest(
-    [property: Required, Range(0, int.MaxValue)] int? ExpectedRevision,
-    [property: Required] Guid? RequestId,
-    [property: Required, StringLength(64, MinimumLength = 64)] string PayloadFingerprint,
+    [param: Required, Range(0, int.MaxValue)] int? ExpectedRevision,
+    [param: Required] Guid? RequestId,
+    [param: Required, StringLength(64, MinimumLength = 64)] string PayloadFingerprint,
     bool RearmNotSent = false);
 public sealed record MeetingPublicationRecoveryResult(string Observation, MeetingPublicationStatus Publication);
 

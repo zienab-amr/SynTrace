@@ -24,8 +24,27 @@ export function normalizeIssue(raw = {}) {
     description: str(pick(raw, 'description', 'Description')), url: safeHttpsUrl(pick(raw, 'url', 'Url', 'browseUrl', 'BrowseUrl')),
   };
 }
-const pageOf = (payload) => { const data = unwrap(payload) || {}; const items = listOf(payload, 'issues', 'tasks', 'bugs').map(normalizeIssue).filter((i) => i.key); return { items, total: num(pick(data, 'total', 'Total', 'totalCount', 'TotalCount'), items.length), pageSize: num(pick(data, 'pageSize', 'PageSize'), items.length || 25) }; };
-const query = ({ status, priority, assignee, q, page = 1, pageSize = 25 }) => { const p = new URLSearchParams({ page: String(page), pageSize: String(pageSize) }); if (status) p.set('status', status); if (priority) p.set('priority', priority); if (assignee) p.set('assignee', assignee); if (q?.trim()) p.set('q', q.trim()); return p; };
+const pageOf = (payload) => {
+  const data = unwrap(payload) || {};
+  const items = listOf(payload, 'items', 'issues', 'tasks', 'bugs').map(normalizeIssue).filter((i) => i.key);
+  return {
+    items,
+    total: num(pick(data, 'totalCount', 'TotalCount', 'total', 'Total'), items.length),
+    pageSize: num(pick(data, 'limit', 'Limit', 'pageSize', 'PageSize'), items.length || 25),
+    offset: num(pick(data, 'offset', 'Offset'), 0),
+  };
+};
+// Match JiraTasksQuery exactly: Offset, Limit, Search, Status, Priority and AssigneeAccountId.
+const query = ({ status, priority, assigneeAccountId, q, page = 1, pageSize = 25 }) => {
+  const limit = Math.min(100, Math.max(1, Number(pageSize) || 25));
+  const offset = Math.max(0, ((Number(page) || 1) - 1) * limit);
+  const p = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (status) p.set('status', status);
+  if (priority) p.set('priority', priority);
+  if (assigneeAccountId?.trim()) p.set('assigneeAccountId', assigneeAccountId.trim());
+  if (q?.trim()) p.set('search', q.trim());
+  return p;
+};
 
 // Filtering and pagination are SERVER-SIDE.
 export const listTasks = (filters, options) => request(`/api/tasks?${query(filters)}`, options).then(pageOf);

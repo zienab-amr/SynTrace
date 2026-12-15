@@ -5,7 +5,7 @@ import {
   downloadAIMeetingPdf, editProjectRequirement, endLiveMeeting, getAIMeeting,
   getAIMeetingDocument, getMeetingPermissions, getProjectOpenQuestions,
   getProjectRequirementHistory, listAIMeetings, 
-  retryAIMeeting, reviewAIMeeting, rewriteAIMeetingDocument, saveAIMeetingDocument,
+  retryAIMeeting, reviewAIMeeting, reviewMeetingDraft, rewriteAIMeetingDocument, saveAIMeetingDocument,
   startLiveMeeting, wrapUpLiveMeeting,
 } from '../../services/meetingAIService.js';
 import PageLink from './MeetingPdfPageLink.jsx';
@@ -42,10 +42,35 @@ const statusOptions = [
   ['approved', 'Approved'], ['failed', 'Failed'],
 ];
 
-async function hasPdfSignature(file) {
-  if (!file || file.size < 5) return false;
-  const header = new Uint8Array(await file.slice(0, 5).arrayBuffer());
-  return String.fromCharCode(...header) === '%PDF-';
+const PDF_MAX_BYTES = 10 * 1024 * 1024;
+const PDF_MAX_PAGES = 100;
+
+async function inspectPdf(file) {
+  if (!file || file.size < 8) throw new Error('The selected file is empty or too small to be a valid PDF.');
+  if (file.size > PDF_MAX_BYTES) throw new Error('PDF_TOO_LARGE');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const header = new TextDecoder('latin1').decode(bytes.slice(0, 8));
+  if (!header.startsWith('%PDF-')) throw new Error('PDF_INVALID');
+  const raw = new TextDecoder('latin1').decode(bytes);
+  if (/\/Encrypt\b/.test(raw)) throw new Error('PDF_ENCRYPTED');
+  if (!raw.includes('%%EOF')) throw new Error('PDF_CORRUPT');
+  // Best-effort page count for ordinary PDFs. The AI service remains authoritative
+  // for PDFs using compressed object streams and for scanned-page classification.
+  const pageMatches = raw.match(/\/Type\s*\/Page\b/g);
+  const pageCount = pageMatches?.length || null;
+  if (pageCount && pageCount > PDF_MAX_PAGES) throw new Error('PDF_TOO_MANY_PAGES');
+  return { pageCount };
+}
+
+function pdfErrorMessage(error) {
+  const code = String(error?.message || error || '').toUpperCase();
+  if (code.includes('PDF_TOO_LARGE')) return 'The PDF exceeds the 10 MiB upload limit.';
+  if (code.includes('PDF_TOO_MANY_PAGES') || code.includes('PAGE LIMIT')) return 'The PDF exceeds the 100-page limit.';
+  if (code.includes('SCANNED') && (code.includes('LIMIT') || code.includes('12'))) return 'The PDF exceeds the limit of 12 scanned pages. Reduce the number of scanned pages and try again.';
+  if (code.includes('PDF_ENCRYPTED') || code.includes('PASSWORD')) return 'This PDF is password-protected or encrypted. Remove its protection and choose it again.';
+  if (code.includes('PDF_CORRUPT') || code.includes('INVALIDPDF') || code.includes('PDF_INVALID')) return 'This PDF appears to be corrupt or invalid. Please export or save a new copy and try again.';
+  if (code.includes('NO_READABLE_TEXT') || code.includes('NO_TEXT') || code.includes('NO TEXT') || code.includes('UNREADABLE')) return 'No readable content was found in this PDF. Check that its pages are clear and try again.';
+  return error?.message || 'The PDF could not be processed. Please choose another PDF.';
 }
 
 function fileToBase64(file) {
@@ -71,6 +96,47 @@ function TextList({ values, empty = 'None recorded.' }) {
   return <ul>{values.map((value, index) => <li key={index}>{typeof value === 'string' ? value : (value?.criterion || value?.text || value?.title || JSON.stringify(value))}{value?.quote && <small> · Evidence: {value.quote}</small>}{value?.lines?.length > 0 && <small> · Lines {value.lines.join(', ')}</small>}</li>)}</ul>;
 }
 
+function DraftEditor({ draft, busy, canEdit, canApprove, onClose, onSave, onApprove }) {
+  const [title, setTitle] = useState(draft.title || '');
+  const [description, setDescription] = useState(draft.description || '');
+  const [acceptance, setAcceptance] = useState((draft.acceptance || []).map((item) => typeof item === 'string' ? item : item?.text || item?.criterion || '').join('\n'));
+  const [subtasks, setSubtasks] = useState((draft.subtasks || []).map((item) => typeof item === 'string'
+    ? { title: item, tag: '', assignee: '' }
+    : { title: item?.title || '', tag: item?.tag || '', assignee: item?.assignee || '' }));
+  const fields = () => ({
+    title: title.trim(),
+    description,
+    acceptance: acceptance.split('\n').map((item) => item.trim()).filter(Boolean),
+    subtasks: subtasks.filter((item) => item.title.trim()).map((item) => ({
+      title: item.title.trim(), tag: item.tag.trim() || null, assignee: item.assignee.trim() || null,
+    })),
+  });
+  const acceptanceItems = acceptance.split('\n').map((item) => item.trim()).filter(Boolean);
+  const valid = Boolean(title.trim()) && description.length <= 4000 && acceptanceItems.length <= 50 && acceptanceItems.every((item) => item.length <= 255) && subtasks.length <= 50 && subtasks.every((item) => item.title.length <= 255 && item.tag.length <= 255 && item.assignee.length <= 255);
+  return (
+    <div className="mai-draft-editor-overlay" role="presentation">
+      <form className="mai-draft-editor" role="dialog" aria-modal="true" aria-labelledby="mai-draft-editor-title" onSubmit={(event) => { event.preventDefault(); if (valid && canEdit) onSave(fields()); }}>
+        <header><div><span className="mai-step">REVISIONED DRAFT REVIEW</span><h2 id="mai-draft-editor-title">Edit Jira draft</h2><p>Every save or approval is checked against the current server revision.</p></div><button type="button" className="mai-secondary" onClick={onClose} aria-label="Close editor">×</button></header>
+        <label>Title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={255} required/></label>
+        <label>Description<textarea rows={5} maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)}/></label>
+        <label>Acceptance criteria <small>One criterion per line</small><textarea rows={4} maxLength={12750} value={acceptance} onChange={(event) => setAcceptance(event.target.value)}/></label>
+        <section className="mai-draft-editor-subtasks"><div><strong>Subtasks</strong><small>Empty tag/assignee keeps the existing value; blank subtask titles remove that subtask.</small><button type="button" className="mai-secondary" onClick={() => setSubtasks((current) => current.length < 50 ? [...current, { title: '', tag: '', assignee: '' }] : current)} disabled={subtasks.length >= 50}>Add subtask</button></div>
+          {subtasks.map((item, index) => <div className="mai-draft-editor-subtask" key={index}>
+            <label>Title<input maxLength={255} value={item.title} onChange={(event) => setSubtasks((current) => current.map((row, i) => i === index ? { ...row, title: event.target.value } : row))}/></label>
+            <label>Tag<input maxLength={255} value={item.tag} onChange={(event) => setSubtasks((current) => current.map((row, i) => i === index ? { ...row, tag: event.target.value } : row))}/></label>
+            <label>Suggested assignee<input maxLength={255} value={item.assignee} onChange={(event) => setSubtasks((current) => current.map((row, i) => i === index ? { ...row, assignee: event.target.value } : row))}/></label>
+            <button type="button" className="mai-danger" onClick={() => setSubtasks((current) => current.filter((_, i) => i !== index))}>Remove</button>
+          </div>)}
+        </section>
+        <footer>
+          {canEdit && <button type="submit" className="mai-secondary" disabled={busy || !valid}>Save draft</button>}
+          {canApprove && <button type="button" className="mai-primary" disabled={busy || !valid} onClick={() => onApprove(fields())}>Save & approve draft</button>}
+        </footer>
+      </form>
+    </div>
+  );
+}
+
 export default function MeetingAI({ projects = [], onBack }) {
   const projectOptions = useMemo(() => projects.map((project) => ({
     key: projectKeyOf(project), name: projectNameOf(project),
@@ -86,7 +152,11 @@ export default function MeetingAI({ projects = [], onBack }) {
   const [meetingDate, setMeetingDate] = useState(localDateTime());
   const [text, setText] = useState('');
   const [pdf, setPdf] = useState(null);
-  const [pdfKind, setPdfKind] = useState('client_document');
+  const [pdfKind, setPdfKind] = useState('transcript');
+  const [pdfPageCount, setPdfPageCount] = useState(null);
+  const [pdfInputKey, setPdfInputKey] = useState(0);
+  const pdfInputRef = useRef(null);
+  const [inspectingPdf, setInspectingPdf] = useState(false);
   const [glossary, setGlossary] = useState('');
   const [linkedSourceId, setLinkedSourceId] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -101,8 +171,7 @@ export default function MeetingAI({ projects = [], onBack }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [decisions, setDecisions] = useState({});
-  const [draftApprovals, setDraftApprovals] = useState({});
-  const [draftRemovals, setDraftRemovals] = useState({});
+  const [editingDraft, setEditingDraft] = useState(null);
   const [jiraLinks, setJiraLinks] = useState({});
 
   const [meetingRows, setMeetingRows] = useState([]);
@@ -147,6 +216,8 @@ export default function MeetingAI({ projects = [], onBack }) {
   const canApprove = has('Meetings.Approve') && canReadPending;
   const canEdit = has('Meetings.Edit') && canReadPending;
   const canEditRequirement = has('Meetings.Edit') && canReadApproved;
+  const canEditDraft = has('Meetings.Edit') && canReadApproved;
+  const canApproveDraft = has('Meetings.Approve') && canReadApproved;
   const canRewrite = canEdit && has('Meetings.UseAgent');
   const canExport = canReadApproved && has('Meetings.ExportPdf');
   const canDelete = has('Meetings.Delete');
@@ -210,8 +281,8 @@ export default function MeetingAI({ projects = [], onBack }) {
   }, [view, refreshProjectMemory]);
 
   const resetMeeting = () => {
-    setMeeting(null); setDocumentText(''); setDocumentDirty(false); setRewritePrompt(''); setRewritePart(''); setRewriteWarnings([]); setDecisions({}); setDraftApprovals({}); setDraftRemovals({});
-    setJiraLinks({}); setLinkedSourceId(''); setText(''); setPdf(null); setTitle(''); setGlossary('');
+    setMeeting(null); setDocumentText(''); setDocumentDirty(false); setRewritePrompt(''); setRewritePart(''); setRewriteWarnings([]); setDecisions({}); setEditingDraft(null);
+    setJiraLinks({}); setLinkedSourceId(''); setText(''); setPdf(null); setPdfKind('transcript'); setPdfPageCount(null); setPdfInputKey((value) => value + 1); setTitle(''); setGlossary('');
     setSourceType('online'); setMeetingDate(localDateTime());
     setNextMeetingPrompts([]); setWrapSuggestions([]);
     setError(''); setNotice('');
@@ -223,29 +294,33 @@ export default function MeetingAI({ projects = [], onBack }) {
     if (!canCreate) return setError('Your role needs Meetings.Create and Meetings.ReadPending to submit a meeting.');
     if (!projectKey) return setError('Choose one of your accessible SynTrace projects.');
     if (sourceType === 'pdf' && !pdf) return setError('Choose a PDF file to analyze.');
-    if (sourceType === 'pdf' && (pdf.size <= 0 || pdf.size > 10 * 1024 * 1024)) return setError('Choose a PDF larger than 0 bytes and smaller than 10 MB so the encoded payload stays within the Gateway limit.');
+    if (sourceType === 'pdf' && pdf.size > PDF_MAX_BYTES) return setError('The PDF exceeds the 10 MiB upload limit.');
     if (sourceType !== 'pdf' && !text.trim()) return setError('Paste the transcript or meeting notes before starting analysis.');
     const terms = glossary.split(/[\n,،]/).map((part) => part.trim()).filter(Boolean);
     if (terms.length > 200 || terms.some((term) => term.length > 60)) return setError('The glossary supports up to 200 terms, each up to 60 characters.');
     setSubmitting(true);
     try {
-      if (sourceType === 'pdf' && !(await hasPdfSignature(pdf))) return setError('The selected file does not have a valid PDF signature. Choose a real PDF file.');
+      if (sourceType === 'pdf') await inspectPdf(pdf);
       const payload = {
         projectKey, sourceType, title: title.trim() || null,
         meetingDate: meetingDate ? meetingDate.slice(0, 10) : null,
         text: sourceType === 'pdf' ? null : text,
-        pdfKind: sourceType === 'pdf' ? pdfKind : null,
         pdfBase64: sourceType === 'pdf' ? await fileToBase64(pdf) : null,
+        ...(sourceType === 'pdf' ? { pdfKind, sourceType: 'pdf' } : {}),
         glossary: terms, linkedSourceId: linkedSourceId || null,
       };
       const created = await createAIMeeting(payload);
-      setMeeting(created); setDecisions({}); setDraftApprovals({}); setDraftRemovals({}); setJiraLinks({});
+      setMeeting(created); setDecisions({}); setEditingDraft(null); setJiraLinks({});
       setDocumentText(''); setDocumentDirty(false); setRewriteWarnings([]); setView('analyze');
       setNotice(linkedSourceId ? 'Correction submitted and linked to the approved meeting.' : 'Meeting submitted. SynTrace is analyzing it now.');
       if (created?.sourceId) await refreshMeeting(created.sourceId);
     } catch (err) {
       const detail = messageOf(err, 'The meeting could not be submitted.');
       const normalized = String(detail).toLowerCase();
+      if (sourceType === 'pdf' && /encrypt|password|corrupt|invalid pdf|no readable text|no text|unreadable|page limit|scanned page|10 mib|10 mb|too large/.test(normalized)) {
+        setError(pdfErrorMessage(detail));
+        return;
+      }
       setError(err?.status === 503 && (normalized.includes('meeting contract') || normalized.includes('ai service'))
         ? `${detail} The backend Meeting AI contract is disabled or its matching AI service is not ready. The backend team must deploy the matching AI service and set SYNTRACE_ENABLE_MEETING_CONTRACT=true; the flag defaults to false. Do not enable it against an older AI service.`
         : detail);
@@ -255,49 +330,68 @@ export default function MeetingAI({ projects = [], onBack }) {
 
   const handleReview = async () => {
     if (!meeting?.sourceId) return;
-    const approveItems = Object.entries(decisions).filter(([, value]) => value === 'approve').map(([id]) => id);
+    const approve = Object.entries(decisions).filter(([, value]) => value === 'approve').map(([id]) => id);
     const remove = Object.entries(decisions).filter(([, value]) => value === 'delete').map(([id]) => id);
-    const approveDrafts = Object.entries(draftApprovals).filter(([, value]) => value).map(([id]) => id);
-    const removeDrafts = Object.entries(draftRemovals).filter(([, value]) => value).map(([id]) => id);
-    const approve = [...new Set([...approveItems, ...approveDrafts])];
-    const removeAll = [...new Set([...remove, ...removeDrafts])];
     const hasConfirmedLinks = Object.values(jiraLinks).some((values) => Array.isArray(values) && values.some(Boolean));
-    const remainingItems = items.filter((item) => item.status !== 'approved' && !remove.includes(item.id) && !approveItems.includes(item.id));
+    const remainingItems = items.filter((item) => item.status !== 'approved' && !remove.includes(item.id) && !approve.includes(item.id));
     const finalizingSource = remainingItems.length === 0;
-    const unresolvedDrafts = items.flatMap((item) => (item.drafts || []).map((draft) => ({ item, draft })))
-      .filter(({ item, draft }) => !remove.includes(item.id) && !approve.includes(draft.id) && !removeDrafts.includes(draft.id) && draft.status !== 'approved' && !draft.jiraKey);
-    if (finalizingSource && unresolvedDrafts.length) {
-      return setError('Before approving the whole meeting, approve or decline every Jira draft. Draft approval is a separate decision.');
-    }
     const finalProposalWithoutDraft = finalizingSource && items.some((item) => {
       const isProposal = item.needsReview || String(item.text || '').startsWith('Proposed:');
       const draftEligible = item.type === 'requirement' && (!item.relation || ['new', 'change'].includes(item.relation)) && item.clarity !== 'unclear';
       return isProposal && draftEligible && decisions[item.id] === 'approve' && !(item.drafts || []).length;
     });
     if (finalProposalWithoutDraft) {
-      return setError('The current AI backend generates a Jira draft after accepting a proposal. It cannot review that new draft once the meeting is fully approved. Keep another item pending during proposal approval, or delete this proposal for now.');
+      return setError('An accepted proposal needs its Jira draft generated before the meeting is approved. Approve the meeting first, then review the draft in its own revisioned workflow.');
     }
-    if (!approve.length && !removeAll.length && !hasConfirmedLinks && items.length > 0) return setError('Choose an item decision, confirm a Jira link, or explicitly approve or decline a Jira draft.');
+    if (!approve.length && !remove.length && !hasConfirmedLinks && items.length > 0) {
+      return setError('Choose an evidence item decision or confirm a Jira link before saving the meeting review.');
+    }
     if (!items.length && !window.confirm('The AI returned no review items. Approve this empty analysis and finish the meeting review?')) return;
     setBusy('review'); setError('');
     try {
       const links = Object.fromEntries(Object.entries(jiraLinks)
         .map(([id, values]) => [id, (Array.isArray(values) ? values : []).filter(Boolean)])
         .filter(([, values]) => values.length));
-      const result = await reviewAIMeeting(meeting.sourceId, { approve, remove: removeAll, links });
-      setDecisions({}); setDraftApprovals({}); setDraftRemovals({}); setJiraLinks({});
+      const result = await reviewAIMeeting(meeting.sourceId, { approve, remove, links });
+      setDecisions({}); setJiraLinks({});
       setMeeting(result);
-      setNotice(result?.status === 'approved' ? 'Meeting approved and its accepted evidence was sent to project memory.' : 'Review decisions were saved. Items not decided remain pending.');
+      setNotice(result?.status === 'approved' ? 'Meeting approved and its accepted evidence was sent to project memory.' : 'Evidence review decisions were saved. Jira draft approval remains a separate revisioned action.');
       if (result?.sourceId) await refreshMeeting(result.sourceId);
     } catch (err) { setError(messageOf(err, 'Meeting review could not be saved.')); }
     finally { setBusy(''); }
+  };
+
+  const handleDraftReview = async (draft, action, fields = null) => {
+    if (!meeting?.sourceId || !draft?.id) return;
+    const expectedRevision = Number(draft.revision ?? draft.Revision);
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 0) {
+      return setError('This draft has no valid server revision. Refresh the meeting before reviewing it.');
+    }
+    setBusy(`draft:${draft.id}`); setError('');
+    try {
+      await reviewMeetingDraft(meeting.sourceId, draft.id, {
+        expectedRevision,
+        action,
+        ...(fields || {}),
+      });
+      setEditingDraft(null);
+      await refreshMeeting(meeting.sourceId);
+      setNotice(action === 'approve' ? 'Jira draft approved at its current revision.' : 'Jira draft saved with a new server revision.');
+    } catch (err) {
+      if (err?.status === 409) {
+        await refreshMeeting(meeting.sourceId);
+        setError('The draft changed on the server (409). The latest meeting was reloaded; review the new revision before trying again.');
+      } else {
+        setError(messageOf(err, 'The Jira draft review could not be saved.'));
+      }
+    } finally { setBusy(''); }
   };
 
   const handleRetry = async (sourceId) => {
     setBusy(`retry:${sourceId}`); setError('');
     try {
       const result = await retryAIMeeting(sourceId);
-      setMeeting(result); setDecisions({}); setDraftApprovals({}); setDraftRemovals({}); setView('analyze'); setNotice('Retry started using the meeting source already stored by the AI service.');
+      setMeeting(result); setDecisions({}); setEditingDraft(null); setView('analyze'); setNotice('Retry started using the meeting source already stored by the AI service.');
       await refreshMeeting(sourceId);
       setView('analyze');
     } catch (err) { setError(messageOf(err, 'This meeting could not be retried. Only failed meetings can be retried.')); }
@@ -349,7 +443,7 @@ export default function MeetingAI({ projects = [], onBack }) {
 
   const openMeeting = async (sourceId) => {
     setBusy(`open:${sourceId}`); setError('');
-    try { await refreshMeeting(sourceId); setDecisions({}); setDraftApprovals({}); setDraftRemovals({}); setJiraLinks({}); setRewritePrompt(''); setRewritePart(''); setRewriteWarnings([]); setView('analyze'); }
+    try { await refreshMeeting(sourceId); setDecisions({}); setEditingDraft(null); setJiraLinks({}); setRewritePrompt(''); setRewritePart(''); setRewriteWarnings([]); setView('analyze'); }
     catch (err) { setError(messageOf(err, 'Meeting details could not be loaded.')); }
     finally { setBusy(''); }
   };
@@ -512,7 +606,7 @@ export default function MeetingAI({ projects = [], onBack }) {
         <div className="mai-layout">
           <section className="mai-main-card">
             {!meeting ? <>
-              <div className="mai-card-heading"><div><span className="mai-step">01 / INPUT</span><h2>{linkedSourceId ? 'Add a meeting correction' : 'Start with a meeting'}</h2><p>{linkedSourceId ? 'This correction is a new source linked to an approved meeting. The original record stays intact.' : 'Submit a transcript, written notes or a text-based PDF. Access is checked against your selected SynTrace project.'}</p></div><span className="mai-orb">✳</span></div>
+              <div className="mai-card-heading"><div><span className="mai-step">01 / INPUT</span><h2>{linkedSourceId ? 'Add a meeting correction' : 'Start with a meeting'}</h2><p>{linkedSourceId ? 'This correction is a new source linked to an approved meeting. The original record stays intact.' : 'Submit a transcript, written notes or a PDF document. Scanned Arabic and English pages are supported through the AI processing service.'}</p></div><span className="mai-orb">✳</span></div>
               {linkedSourceId && <div className="mai-link-banner">Linked to approved meeting <code>{linkedSourceId}</code><button type="button" onClick={() => setLinkedSourceId('')}>Remove link</button></div>}
               <form className="mai-form" onSubmit={handleSubmit}>
                 <div className="mai-source-tabs" role="group" aria-label="Meeting source type">
@@ -527,16 +621,32 @@ export default function MeetingAI({ projects = [], onBack }) {
                   </label>
                   <label>Meeting date<input type="datetime-local" value={meetingDate} onChange={(event) => setMeetingDate(event.target.value)}/></label>
                   <label className="mai-full">Meeting title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={300} placeholder="e.g. Checkout flow requirements review"/></label>
-                  {sourceType === 'pdf' && <label>PDF content<select value={pdfKind} onChange={e => setPdfKind(e.target.value)}>
-                    <option value="client_document">Client document</option><option value="transcript">Meeting transcript</option>
-                  </select></label>}
-                  {sourceType === 'pdf' ? <label className="mai-full mai-file-drop"><input type="file" accept="application/pdf,.pdf" onChange={(event) => setPdf(event.target.files?.[0] || null)}/><span className="mai-file-icon">↥</span><strong>{pdf?.name || 'Choose a PDF file'}</strong><small>Text-based PDF · up to 10 MB source size</small></label> : <label className="mai-full">Transcript or meeting notes<textarea rows={11} value={text} onChange={(event) => setText(event.target.value)} maxLength={400000} placeholder="Paste the transcript or notes here. Arabic and English can be mixed…"/></label>}
+                  {sourceType === 'pdf' ? <div className="mai-full mai-pdf-upload">
+                    <label>PDF type
+                      <select value={pdfKind} onChange={(event) => setPdfKind(event.target.value)}>
+                        <option value="transcript">Meeting Transcript</option>
+                        <option value="client_document">Client Document (BRD, SRS, Requirements)</option>
+                      </select>
+                    </label>
+                    <label className="mai-file-drop"><input ref={pdfInputRef} key={pdfInputKey} type="file" accept="application/pdf,.pdf" onChange={async (event) => {
+                      const selected = event.target.files?.[0];
+                      if (!selected) return;
+                      setError(''); setPdf(null); setPdfPageCount(null); setInspectingPdf(true);
+                      try {
+                        const metadata = await inspectPdf(selected);
+                        setPdf(selected); setPdfPageCount(metadata.pageCount);
+                      } catch (validationError) { setError(pdfErrorMessage(validationError)); event.target.value = ''; }
+                      finally { setInspectingPdf(false); }
+                    }}/><span className="mai-file-icon">↥</span><strong>{inspectingPdf ? 'Checking PDF…' : (pdf?.name || 'Choose a PDF file')}</strong><small>PDF only · maximum 10 MiB · maximum 100 pages · maximum 12 scanned pages</small></label>
+                    {pdf && <div className="mai-pdf-file-row"><span>{pdfPageCount ? `${pdfPageCount} pages detected` : 'Page count will be verified during processing'} · {(pdf.size / (1024 * 1024)).toFixed(2)} MiB</span><div><button type="button" className="mai-secondary" onClick={() => { if (pdfInputRef.current) pdfInputRef.current.value = ''; pdfInputRef.current?.click(); }}>Replace</button><button type="button" className="mai-secondary" onClick={() => { setPdf(null); setPdfPageCount(null); setPdfInputKey((value) => value + 1); }}>Remove</button></div></div>}
+                    <p className="mai-inline-hint">Scanned Arabic and English PDFs are supported. The AI service verifies the 12-scanned-page limit and extracts the text.</p>
+                  </div> : <label className="mai-full">Transcript or meeting notes<textarea rows={11} value={text} onChange={(event) => setText(event.target.value)} maxLength={400000} placeholder="Paste the transcript or notes here. Arabic and English can be mixed…"/></label>}
                   <label className="mai-full">Project glossary <small className="mai-inline-hint">Optional · up to 200 terms, comma or line separated</small><input value={glossary} onChange={(event) => setGlossary(event.target.value)} placeholder="Product names, acronyms, client terminology…"/></label>
                 </div>
                 {!projectOptions.length && <p className="mai-inline-warning">No accessible SynTrace ProjectId values were returned for this account. Ask an administrator to assign you to a project.</p>}
                 {loadingPermissions && <p className="mai-inline-hint">Checking meeting permissions…</p>}
                 {permissions && !canCreate && <p className="mai-inline-warning">Your role needs both Meetings.Create and Meetings.ReadPending to submit a meeting.</p>}
-                <div className="mai-form-footer"><span><i/> Company and project permissions are enforced by the backend.</span><button className="mai-primary" type="submit" disabled={submitting || loadingPermissions || !canCreate || !projectKey}>{submitting ? 'Submitting…' : linkedSourceId ? 'Submit correction' : 'Analyze meeting'} <b>→</b></button></div>
+                <div className="mai-form-footer"><span><i/> Company and project permissions are enforced by the backend.</span><button className="mai-primary" type="submit" disabled={submitting || inspectingPdf || loadingPermissions || !canCreate || !projectKey}>{submitting ? 'Submitting…' : linkedSourceId ? 'Submit correction' : 'Analyze meeting'} <b>→</b></button></div>
               </form>
             </> : <>
               <div className="mai-card-heading"><div><span className="mai-step">02 / ANALYSIS</span><h2>{meeting.title || 'Meeting analysis'}</h2><p>{currentProject?.name || meeting.projectKey} · {meeting.meetingDate ? new Date(meeting.meetingDate).toLocaleString() : 'Date not supplied'}</p><small className="mai-source-id">Source ID: {meeting.sourceId}{meeting.linkedSourceId ? ` · Correction of ${meeting.linkedSourceId}` : ''}</small></div><StatePill value={meeting.status}/></div>
@@ -548,6 +658,14 @@ export default function MeetingAI({ projects = [], onBack }) {
           {meeting.status === 'processing' && <div className="mai-processing"><span className="mai-spinner"/><div><strong>Analyzing the conversation</strong><p>Extracting requirements, decisions, risks and evidence. This view refreshes automatically.</p></div></div>}
               {meeting.status === 'failed' && <div className="mai-inline-warning">{meeting.error || meeting.analysisError || 'Analysis failed.'}{canCreate ? ' Use Retry to process the stored source again.' : ' Check the service and ask an administrator for retry permission.'}<button type="button" className="mai-secondary" onClick={() => handleRetry(meeting.sourceId)} disabled={!canCreate || busy === `retry:${meeting.sourceId}`}>{busy === `retry:${meeting.sourceId}` ? 'Retrying…' : 'Retry same meeting'}</button></div>}
               {meeting.analysisError && <div className="mai-alert mai-alert--warning"><strong>Analysis note</strong><span>{meeting.analysisError}</span></div>}
+              {meeting.sourceType === 'pdf' && <section className="mai-pdf-processing" aria-label="PDF extraction details">
+                <div><span>PDF type</span><strong>{(meeting.pdfKind || pdfKind) === 'client_document' ? 'Client Document' : (meeting.pdfKind || pdfKind) === 'transcript' ? 'Meeting Transcript' : pretty(meeting.pdfKind || pdfKind || 'PDF')}</strong></div>
+                {Number.isFinite(meeting.pageCount) && <div><span>Pages</span><strong>{meeting.pageCount}</strong></div>}
+                {Number.isFinite(meeting.ocrPages) && <div><span>OCR pages</span><strong>{meeting.ocrPages}</strong></div>}
+                {Number.isFinite(meeting.unreadablePages) && <div><span>Unreadable pages</span><strong>{meeting.unreadablePages}</strong></div>}
+                {(meeting.ocrPages > 0 || meeting.unreadablePages > 0) && <p className="mai-alert mai-alert--warning"><strong>Review OCR-extracted content before relying on it.</strong><span>OCR may misread text, especially in scanned pages. Verify the extracted evidence against the original PDF.</span></p>}
+                {meeting.unreadablePageNumbers?.length > 0 && <small>Pages needing review: {meeting.unreadablePageNumbers.join(', ')}</small>}
+              </section>}
               {meeting.rejectedItems > 0 && <div className="mai-alert mai-alert--warning"><strong>{meeting.rejectedItems} item(s) rejected by evidence validation.</strong><span>The AI service did not find the supplied quote in the source transcript, so those items were not added to review.</span></div>}
               {meeting.unresolvedReferences?.length > 0 && <div className="mai-alert mai-alert--warning"><strong>Unresolved references</strong><span>{meeting.unresolvedReferences.join(' · ')}</span></div>}
               {meeting.summary && <section className="mai-summary"><span>AI SUMMARY</span><p>{meeting.summary}</p></section>}
@@ -567,9 +685,9 @@ export default function MeetingAI({ projects = [], onBack }) {
                   <div className="mai-item-top"><span className={`mai-kind mai-kind--${item.type}`}>{pretty(item.type)}</span><span className="mai-item-state">{pretty(item.status)}{isProposal ? ' · Proposal to review' : ''}</span></div>
                   <h4>{item.text}</h4>
                   {item.userStory && <p className="mai-user-story">{item.userStory}</p>}
+                  {(item.evidence || item.evidenceLines?.length > 0 || item.evidencePages?.length > 0) && <blockquote>{item.evidence}{item.evidenceLines?.length > 0 && <small> · Lines {item.evidenceLines.join(', ')}</small>}{item.evidencePages?.length > 0 && <small> · Pages {item.evidencePages.join(', ')}</small>}</blockquote>}
                   {meeting.hasOriginalPdf === true && item.evidencePages?.map(n =>
                     <PageLink key={n} meeting={meeting} initial={n}>View page {n}</PageLink>)}
-                  {item.evidence && <blockquote>{item.evidence}{item.evidenceLines?.length > 0 && <small> · Lines {item.evidenceLines.join(', ')}</small>}</blockquote>}
                   <div className="mai-item-meta">
                     {item.speaker && <span>Speaker · {item.speaker}</span>}{item.owner && <span>Owner · {item.owner}</span>}{item.due && <span>Due · {item.due}</span>}
                     {item.priority && <span>Priority · {pretty(item.priority)}</span>}{item.category && <span>Scope · {pretty(item.category)}</span>}{item.clarity && <span>Clarity · {pretty(item.clarity)}</span>}
@@ -592,7 +710,11 @@ export default function MeetingAI({ projects = [], onBack }) {
                     {draft.subtasks?.length > 0 && <div><small>Suggested subtasks</small><TextList values={draft.subtasks.map((subtask) => typeof subtask === 'string' ? subtask : [subtask.title, subtask.tag, subtask.assignee || subtask.suggestedAssignee, subtask.storyPoints != null ? `${subtask.storyPoints} points` : '', subtask.estimateHours != null ? `${subtask.estimateHours} hours` : ''].filter(Boolean).join(' · '))}/></div>}
                     {draft.estimateBasedOn?.length > 0 && <div><small>Estimate based on similar Jira tickets</small><TextList values={draft.estimateBasedOn}/></div>}
                     <div className="mai-draft-meta">{draft.storyPoints != null && <small>{draft.storyPoints} story points</small>}{draft.estimateHours != null && <small>{draft.estimateHours} hours</small>}{draft.jiraLabel && <small>Link label: {draft.jiraLabel}</small>}{draft.stale && <small>Draft needs refresh after document edits</small>}</div>
-                    {meeting.status === 'pending_review' && canApprove && draft.status !== 'approved' && <div className="mai-draft-review-controls"><label className="mai-draft-approve"><input type="checkbox" checked={Boolean(draftApprovals[draft.id])} disabled={Boolean(draftRemovals[draft.id])} onChange={(event) => setDraftApprovals((current) => ({ ...current, [draft.id]: event.target.checked }))}/> Approve this Jira draft separately</label><label className="mai-draft-decline"><input type="checkbox" checked={Boolean(draftRemovals[draft.id])} disabled={Boolean(draftApprovals[draft.id])} onChange={(event) => setDraftRemovals((current) => ({ ...current, [draft.id]: event.target.checked }))}/> Decline this draft (keep the requirement)</label></div>}
+                    {meeting.status === 'approved' && draft.status === 'pending' && <div className="mai-draft-review-controls">
+                      {canEditDraft && <button type="button" className="mai-secondary" onClick={() => setEditingDraft(draft)}>Edit draft</button>}
+                      {canApproveDraft && <button type="button" className="mai-primary" onClick={() => handleDraftReview(draft, 'approve')} disabled={busy === `draft:${draft.id}`}>{busy === `draft:${draft.id}` ? 'Approving…' : 'Approve draft'}</button>}
+                    </div>}
+                    {meeting.status === 'approved' && draft.status === 'pending' && <small className="mai-draft-wait">Draft approval is independent from evidence approval and Jira publication. Revision: {draft.revision}</small>}
                     {draft.jiraKey && <p className="mai-published">Published as {draft.jiraKey}</p>}
                     {!draft.jiraKey && meeting.status === 'approved' && draft.status === 'approved' && !draft.stale && !item.needsReview && canPublish && <button type="button" className="mai-secondary mai-publish" onClick={() => handlePublishDraft(draft)} disabled={busy === `publish:${draft.id}`}>Open Jira publication</button>}
                     {!draft.jiraKey && draft.stale && <small className="mai-draft-wait">This draft is stale after a document edit and cannot be published safely. Regenerate or review it in the backend before publishing.</small>}
@@ -616,7 +738,7 @@ export default function MeetingAI({ projects = [], onBack }) {
               </section>}
               <footer className="mai-analysis-footer">
                 <button type="button" className="mai-secondary" onClick={resetMeeting}>Start another meeting</button>
-                {meeting.status === 'pending_review' && canApprove && <button type="button" className="mai-primary" onClick={handleReview} disabled={busy === 'review'}>{busy === 'review' ? 'Saving review…' : items.length ? 'Submit selected review decisions' : 'Approve empty analysis'} <b>→</b></button>}
+                {meeting.status === 'pending_review' && canApprove && <button type="button" className="mai-primary" onClick={handleReview} disabled={busy === 'review'}>{busy === 'review' ? 'Saving review…' : items.length ? 'Save evidence review decisions' : 'Approve empty analysis'} <b>→</b></button>}
                 {meeting.status === 'approved' && canExport && <button type="button" className="mai-primary" onClick={handlePdf} disabled={busy === 'pdf'}>{busy === 'pdf' ? 'Preparing PDF…' : 'Export approved requirements PDF'} <b>↓</b></button>}
               </footer>
             </>}
@@ -689,6 +811,15 @@ export default function MeetingAI({ projects = [], onBack }) {
         </>}
         {!liveSession && nextMeetingPrompts.length > 0 && <section className="mai-wrap-up"><strong>Carry forward to the next meeting</strong><div className="mai-live-suggestions">{nextMeetingPrompts.map((prompt) => <article key={prompt.id}><StatePill value={prompt.kind}/><p>{prompt.text}</p>{prompt.quote && <blockquote>{prompt.quote}</blockquote>}</article>)}</div></section>}
       </section>}
+      {editingDraft && <DraftEditor
+        draft={editingDraft}
+        busy={busy === `draft:${editingDraft.id}`}
+        canEdit={canEditDraft}
+        canApprove={canApproveDraft}
+        onClose={() => setEditingDraft(null)}
+        onSave={(fields) => handleDraftReview(editingDraft, 'save', fields)}
+        onApprove={(fields) => handleDraftReview(editingDraft, 'approve', fields)}
+      />}
     </main>
   );
 }

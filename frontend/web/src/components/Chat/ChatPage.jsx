@@ -6,11 +6,12 @@ import MessageThread from './components/MessageThread.jsx';
 import ChatComposer from './components/ChatComposer.jsx';
 import ContextPanel from './components/ContextPanel.jsx';
 import { chatService, interpretStreamEvent } from '../../services/chatService.js';
-import { useHubEvent } from '../../realtime/RealtimeProvider.jsx';
-import { HUB_EVENTS } from '../../realtime/hubContract.js';
+import { useHubEvent, useProjectStatusEvent } from '../../realtime/RealtimeProvider.jsx';
+import { PROJECT_HUB_EVENTS } from '../../realtime/hubContract.js';
 import { sessionScope } from '../../lib/sessionScope.js';
 import { classifyError, isSilentError } from '../../lib/errors.js';
 import { consumePendingDeepLink } from '../../lib/deepLink.js';
+import { secureUuid } from '../../lib/secureUuid.js';
 import { usePermissions } from '../../context/PermissionsContext.jsx';
 import { PK } from '../../config/permissionKeys.js';
 import { getMeetingPermissions } from '../../services/meetingAIService.js';
@@ -32,13 +33,7 @@ function initialsFor(user) {
   return value.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
 }
 
-function uuid() {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (char) => {
-    const random = Math.floor(Math.random() * 16);
-    return (char === 'x' ? random : (random & 0x3) | 0x8).toString(16);
-  });
-}
+const uuid = () => secureUuid();
 
 function read(value, camel, pascal) { return value?.[camel] ?? value?.[pascal]; }
 function unwrapPayload(value) {
@@ -304,7 +299,7 @@ export default function ChatPage({ currentUser }) {
   };
 
   const reloadActiveMessages = async () => {
-    if (!activeId || activeConversation?.isDraft) return;
+    if (!can(PK.Assistant.ReadHistory) || !activeId || activeConversation?.isDraft) return;
     const id = activeId;
     try {
       const mapped = mapServerMessages(await getConversationMessages(id));
@@ -312,16 +307,20 @@ export default function ChatPage({ currentUser }) {
       setConversations((current) => current.map((item) => (item.id === id ? { ...item, messages: mapped.messages } : item)));
     } catch (error) { if (!isSilentError(error)) setLoadError(errorText(error)); }
   };
-  // Background answers: the backend tells us when a generation finished (even if this tab was not reading the stream).
-  useHubEvent(HUB_EVENTS.assistantCompleted, (payload) => {
+  // NotificationHub only reports notification changes. Assistant completion is a separate,
+  // ID-only hint on ProjectStatusHub; always reload protected conversation data over REST.
+  useProjectStatusEvent(PROJECT_HUB_EVENTS.assistantAnswerReady, (notice) => {
     refreshHistory().catch(() => {});
-    const completedId = read(payload, 'conversationId', 'ConversationId');
-    if (!completedId || completedId === activeId) reloadActiveMessages();
+    if (!notice?.conversationId || notice.conversationId === activeId) reloadActiveMessages();
   });
   useEffect(() => {
     const onReconnected = () => { refreshHistory().catch(() => {}); reloadActiveMessages(); };
     window.addEventListener('st:realtime-reconnected', onReconnected);
-    return () => window.removeEventListener('st:realtime-reconnected', onReconnected);
+    window.addEventListener('st:project-status-reconnected', onReconnected);
+    return () => {
+      window.removeEventListener('st:realtime-reconnected', onReconnected);
+      window.removeEventListener('st:project-status-reconnected', onReconnected);
+    };
   }); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Effective permissions changed: drop every cached answer and source, then reload what the account may still read.
@@ -675,8 +674,8 @@ export default function ChatPage({ currentUser }) {
   };
   const removeReplyTarget = (id) => setReplyTargets((current) => current.filter((item) => item.id !== id));
 
-  // The current assistant API has no message-update endpoint. Editing resends the revised
-  // prompt as a new turn in the same conversation, preserving server history.
+  // There is no standalone message PUT route. The Backend ask contract accepts editedMessageId
+  // and rebuilds the assistant context from that point without trusting client-supplied history.
   const editAndResendMessage = (message, revisedText) => {
     if (message?.role !== 'user' || !revisedText?.trim() || !message.persistedMessageId) return;
     sendMessage(revisedText.trim(), message.replyTo || [], { editedMessageId: message.persistedMessageId });

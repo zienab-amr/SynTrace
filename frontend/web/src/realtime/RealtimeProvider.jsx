@@ -2,23 +2,47 @@ import { useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { usePermissions } from '../context/PermissionsContext.jsx';
 import { startRealtime, stopRealtime, onHubEvent } from './realtimeClient.js';
+import {
+  startProjectStatusRealtime,
+  stopProjectStatusRealtime,
+  onProjectStatusEvent,
+} from './projectStatusRealtimeClient.js';
 
-/** Hook: subscribe to a hub event for the lifetime of the component. The handler may change between renders. */
+/** Subscribe to a notifications-hub event for the lifetime of the component. */
 export function useHubEvent(event, handler) {
   const latest = useRef(handler);
   useEffect(() => { latest.current = handler; });
-  // One subscription per mounted component, regardless of how often the handler identity changes.
   useEffect(() => onHubEvent(event, (...args) => latest.current?.(...args)), [event]);
 }
 
-/** Opens the hub once the user is authenticated AND the permission snapshot verified; closes it on logout. */
+/** Subscribe to a project-status-hub event for the lifetime of the component. */
+export function useProjectStatusEvent(event, handler) {
+  const latest = useRef(handler);
+  useEffect(() => { latest.current = handler; });
+  useEffect(() => onProjectStatusEvent(event, (...args) => latest.current?.(...args)), [event]);
+}
+
+/** Both authenticated hubs are opened only after the employee permission snapshot is verified. */
 export default function RealtimeProvider({ children }) {
   const { status } = useAuth();
   const { ready } = usePermissions();
+
   useEffect(() => {
-    if (status === 'authenticated' && ready) startRealtime();
-    else if (status !== 'authenticated') stopRealtime();
+    if (status === 'authenticated' && ready) {
+      startRealtime();
+      startProjectStatusRealtime();
+    } else {
+      // Permission state can temporarily become unverified during refresh/revocation.
+      // Fail closed: stop both authenticated hubs and discard old subscriptions.
+      stopRealtime();
+      stopProjectStatusRealtime({ clearWatches: true });
+    }
   }, [status, ready]);
-  useEffect(() => () => { stopRealtime(); }, []);
+
+  useEffect(() => () => {
+    stopRealtime();
+    stopProjectStatusRealtime();
+  }, []);
+
   return children;
 }

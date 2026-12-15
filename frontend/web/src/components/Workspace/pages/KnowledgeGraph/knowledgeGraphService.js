@@ -58,8 +58,8 @@ export function normalizeGraph(payload) {
 
 export async function fetchKnowledgeGraph({ query = '', types = [], projectId = '', limit = 150, signal } = {}) {
   const params = new URLSearchParams({ limit: String(limit) });
-  if (query.trim()) params.set('q', query.trim());
-  if (types.length) params.set('types', types.join(','));
+  if (query.trim()) params.set('search', query.trim());
+  if (types.length === 1) params.set('nodeType', types[0]);
   if (projectId) params.set('projectId', projectId);
   return normalizeGraph(await request(`/api/knowledge-graph?${params}`, { signal, timeoutMs: 30000 }));
 }

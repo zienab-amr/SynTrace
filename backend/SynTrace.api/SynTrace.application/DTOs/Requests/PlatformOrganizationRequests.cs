@@ -10,7 +10,7 @@ public sealed class PlatformOrganizationQuery
     [StringLength(16)] public string? Status { get; set; }
 }
 public sealed record SetOrganizationStatusRequest(
-    [property: Required, StringLength(16)] string Status,
-    [property: Required, StringLength(64)] string Revision,
-    [property: Required, StringLength(450)] string ConfirmCompanyId,
-    [property: Required, StringLength(500)] string Reason);
+    [param: Required, StringLength(16)] string Status,
+    [param: Required, StringLength(64)] string Revision,
+    [param: Required, StringLength(450)] string ConfirmCompanyId,
+    [param: Required, StringLength(500)] string Reason);

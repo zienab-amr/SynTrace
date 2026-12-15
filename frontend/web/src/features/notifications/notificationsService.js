@@ -7,34 +7,46 @@ export function normalizeNotification(raw = {}) {
   const readAt = pick(raw, 'readAtUtc', 'ReadAtUtc', 'readAt', 'ReadAt');
   const isRead = pick(raw, 'isRead', 'IsRead', 'read', 'Read');
   const target = pick(raw, 'target', 'Target', 'link', 'Link') || {};
+  const source = str(pick(raw, 'source', 'Source')).toLowerCase();
+  const eventType = str(pick(raw, 'eventType', 'EventType', 'type', 'Type')).toLowerCase();
+  const targetKind = source === 'jira' ? 'task'
+    : source === 'github' ? 'project'
+      : eventType.startsWith('assistant.') ? 'assistant'
+        : eventType.startsWith('authorization.') ? 'authorization'
+          : eventType.startsWith('membership.') ? 'overview' : '';
   return {
     id: str(pick(raw, 'id', 'Id', 'notificationId', 'NotificationId')),
-    type: str(pick(raw, 'type', 'Type', 'category', 'Category'), 'general'),
+    type: str(pick(raw, 'eventType', 'EventType', 'type', 'Type', 'source', 'Source'), 'general'),
+    source,
     title: str(pick(raw, 'title', 'Title'), 'Notification'),
-    body: str(pick(raw, 'body', 'Body', 'message', 'Message', 'text', 'Text')),
+    body: str(pick(raw, 'description', 'Description', 'body', 'Body', 'message', 'Message', 'text', 'Text')),
     createdAt: str(pick(raw, 'createdAtUtc', 'CreatedAtUtc', 'createdAt', 'CreatedAt')),
     read: isRead !== undefined ? bool(isRead) : Boolean(readAt),
     // Deep-link target is DATA: it is resolved against an allow-list in deepLink.js, never navigated to blindly.
     target: {
-      kind: str(pick(target, 'kind', 'Kind', 'type', 'Type', 'entityType', 'EntityType')),
-      id: str(pick(target, 'id', 'Id', 'entityId', 'EntityId')),
+      kind: str(pick(target, 'kind', 'Kind', 'type', 'Type', 'entityType', 'EntityType')) || targetKind,
+      id: str(pick(target, 'id', 'Id', 'entityId', 'EntityId') || pick(raw, 'resourceId', 'ResourceId')),
       conversationId: str(pick(target, 'conversationId', 'ConversationId')),
-      projectId: str(pick(target, 'projectId', 'ProjectId')),
+      projectId: str(pick(target, 'projectId', 'ProjectId') || pick(raw, 'projectId', 'ProjectId')),
       path: str(pick(target, 'path', 'Path', 'url', 'Url') || (typeof target === 'string' ? target : '')),
     },
   };
 }
 
 export async function listNotifications({ limit = 30, cursor = '', unreadOnly = false, signal } = {}) {
-  const query = new URLSearchParams({ limit: String(limit) });
-  if (cursor) query.set('cursor', cursor);
-  if (unreadOnly) query.set('unreadOnly', 'true');
+  const offset = Math.max(0, Number(cursor) || 0);
+  const query = new URLSearchParams({ offset: String(offset), limit: String(Math.min(100, Math.max(1, limit))) });
+  if (unreadOnly) query.set('isRead', 'false');
   const payload = await request(`${BASE}?${query}`, { signal });
-  const data = unwrap(payload);
+  const data = unwrap(payload) || {};
+  const nextOffset = pick(data, 'nextOffset', 'NextOffset');
   return {
-    items: listOf(payload, 'notifications').map(normalizeNotification).filter((item) => item.id),
-    nextCursor: str(pick(data, 'nextCursor', 'NextCursor', 'cursor', 'Cursor')) || null,
-    unreadCount: pick(data, 'unreadCount', 'UnreadCount') === undefined ? null : num(pick(data, 'unreadCount', 'UnreadCount')),
+    items: listOf(payload, 'items').map(normalizeNotification).filter((item) => item.id),
+    nextCursor: nextOffset === undefined || nextOffset === null ? null : String(nextOffset),
+    unreadCount: num(pick(data, 'unreadCount', 'UnreadCount'), 0),
+    total: num(pick(data, 'totalCount', 'TotalCount'), 0),
+    offset: num(pick(data, 'offset', 'Offset'), offset),
+    limit: num(pick(data, 'limit', 'Limit'), limit),
   };
 }
 
@@ -44,25 +56,31 @@ export async function getUnreadCount(options = {}) {
   return typeof data === 'number' ? data : num(pick(data, 'count', 'Count', 'unreadCount', 'UnreadCount', 'unread', 'Unread'));
 }
 
-export const markNotificationRead = (id) => request(`${BASE}/${encodeURIComponent(id)}/read`, { method: 'PUT' });
+export const markNotificationRead = (id, isRead = true) => request(`${BASE}/${encodeURIComponent(id)}/read`, { method: 'PUT', body: { isRead } });
 export const markAllNotificationsRead = () => request(`${BASE}/read-all`, { method: 'POST' });
 
 export async function getNotificationPreferences() {
   const data = unwrap(await request(`${BASE}/preferences`)) || {};
-  const rows = pick(data, 'preferences', 'Preferences', 'items', 'Items') || (Array.isArray(data) ? data : []);
+  const definitions = [
+    ['jira', 'Jira activity', 'jiraEnabled', 'JiraEnabled'],
+    ['github', 'GitHub activity', 'gitHubEnabled', 'GitHubEnabled'],
+    ['internal', 'SynTrace updates', 'internalEnabled', 'InternalEnabled'],
+  ];
   return {
-    revision: str(pick(data, 'revision', 'Revision')),
-    items: rows.map((row) => ({
-      type: str(pick(row, 'type', 'Type', 'key', 'Key', 'category', 'Category')),
-      label: str(pick(row, 'label', 'Label', 'displayName', 'DisplayName', 'description', 'Description') || pick(row, 'type', 'Type', 'key', 'Key')),
-      inApp: pick(row, 'inApp', 'InApp', 'enabled', 'Enabled') === undefined ? true : bool(pick(row, 'inApp', 'InApp', 'enabled', 'Enabled')),
-      // Mandatory security notifications (permission / session changes) cannot be switched off by the user.
-      locked: bool(pick(row, 'locked', 'Locked', 'mandatory', 'Mandatory', 'required', 'Required')),
-    })).filter((row) => row.type),
+    items: definitions.map(([type, label, camel, pascal]) => ({
+      type, label, inApp: pick(data, camel, pascal) === undefined ? true : bool(pick(data, camel, pascal)), locked: false,
+    })),
   };
 }
 
-export const saveNotificationPreferences = ({ items, revision }) => request(`${BASE}/preferences`, {
-  method: 'PUT',
-  body: { revision: revision || undefined, preferences: items.map((item) => ({ type: item.type, inApp: item.inApp })) },
-});
+export const saveNotificationPreferences = ({ items = [] }) => {
+  const values = new Map(items.map((item) => [item.type, Boolean(item.inApp)]));
+  return request(`${BASE}/preferences`, {
+    method: 'PUT',
+    body: {
+      jiraEnabled: values.get('jira') ?? true,
+      gitHubEnabled: values.get('github') ?? true,
+      internalEnabled: values.get('internal') ?? true,
+    },
+  });
+};
