@@ -15,7 +15,13 @@ void main() {
       status: ProjectApiStatus.inProgress,
     ),
   );
-  for (final size in [const Size(320, 640), const Size(1440, 900)]) {
+  for (final size in const [
+    Size(320, 640),
+    Size(360, 800),
+    Size(768, 800),
+    Size(1024, 800),
+    Size(1440, 900),
+  ]) {
     testWidgets('Project list is responsive at $size', (tester) async {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -32,7 +38,12 @@ void main() {
       );
       final first = tester.getTopLeft(find.byKey(const ValueKey('0')));
       final second = tester.getTopLeft(find.byKey(const ValueKey('1')));
-      if (size.width >= 1100) {
+      if (size.width >= 680) {
+        final third = tester.getTopLeft(find.byKey(const ValueKey('2')));
+        expect(
+          third.dy,
+          size.width >= 1020 ? equals(first.dy) : greaterThan(first.dy),
+        );
         expect(second.dy, first.dy);
         expect(second.dx, greaterThan(first.dx));
       } else {

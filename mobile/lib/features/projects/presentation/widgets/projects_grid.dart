@@ -17,9 +17,12 @@ class ProjectsGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final columns = constraints.maxWidth >= 1100
+      final usable =
+          constraints.maxWidth /
+          MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
+      final columns = usable >= 1020
           ? 3
-          : constraints.maxWidth >= 700
+          : usable >= 680
           ? 2
           : 1;
       final rows = (projects.length / columns).ceil();

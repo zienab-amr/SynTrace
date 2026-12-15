@@ -58,6 +58,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
             return AppPageScaffold(
               title: 'Projects',
               subtitle: 'Your engineering workspace',
+              maxContentWidth: 1200,
               scrollable: false,
               actions: [
                 if (ProjectPermissionPolicy.canReadClients(
@@ -70,13 +71,29 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                   ),
                 if (canCreate) const CreateButton(),
               ],
-              searchBar: _buildSearchBar(),
-              filterBar: state is ProjectsLoaded
-                  ? ProjectStatusFilter(
-                      selectedStatus: state.selectedStatus,
-                      onChanged: context.read<ProjectsCubit>().filterByStatus,
-                    )
-                  : null,
+              searchBar: LayoutBuilder(
+                builder: (context, bounds) {
+                  final search = _buildSearchBar();
+                  if (state is! ProjectsLoaded) return search;
+                  final filters = ProjectStatusFilter(
+                    selectedStatus: state.selectedStatus,
+                    onChanged: context.read<ProjectsCubit>().filterByStatus,
+                  );
+                  if (bounds.maxWidth >= 940 &&
+                      MediaQuery.textScalerOf(context).scale(1) <= 1.2) {
+                    return Row(
+                      children: [
+                        SizedBox(width: 310, child: search),
+                        const SizedBox(width: 20),
+                        Expanded(child: filters),
+                      ],
+                    );
+                  }
+                  return Column(
+                    children: [search, const SizedBox(height: 8), filters],
+                  );
+                },
+              ),
               child: _buildContent(state, canCreate),
             );
           },
