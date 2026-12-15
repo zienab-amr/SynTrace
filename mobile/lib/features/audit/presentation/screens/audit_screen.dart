@@ -7,8 +7,14 @@ import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import '../cubit/audit_cubit.dart';
 import '../widgets/audit_entry_card.dart';
 
-class AuditScreen extends StatelessWidget {
+class AuditScreen extends StatefulWidget {
   const AuditScreen({super.key});
+  @override
+  State<AuditScreen> createState() => _AuditScreenState();
+}
+
+class _AuditScreenState extends State<AuditScreen> {
+  bool _failedOnly = false;
 
   @override
   Widget build(BuildContext context) {
@@ -16,7 +22,22 @@ class AuditScreen extends StatelessWidget {
     final cubit = context.read<AuditCubit>();
     return BlocBuilder<AuditCubit, AuditState>(
       builder: (context, state) {
+        final items = _failedOnly
+            ? state.items
+                  .where((e) => e.statusCode < 200 || e.statusCode >= 300)
+                  .toList()
+            : state.items;
         return AppPageScaffold(
+          filterBar: allowed && state.status == AuditStatus.ready
+              ? Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilterChip(
+                    label: const Text('Non-2xx in loaded records'),
+                    selected: _failedOnly,
+                    onSelected: (value) => setState(() => _failedOnly = value),
+                  ),
+                )
+              : null,
           title: 'Audit logs',
           subtitle: 'Workspace operations and authorization changes',
           showBackButton: true,
@@ -50,15 +71,19 @@ class AuditScreen extends StatelessWidget {
                   onRefresh: cubit.refresh,
                   child: ListView.builder(
                     physics: const AlwaysScrollableScrollPhysics(),
-                    itemCount: state.items.length + 1,
+                    itemCount: items.length + 1,
                     itemBuilder: (context, index) {
-                      if (index < state.items.length) {
-                        return AuditEntryCard(entry: state.items[index]);
+                      if (index < items.length) {
+                        return AuditEntryCard(entry: items[index]);
                       }
                       return Padding(
                         padding: const EdgeInsets.symmetric(vertical: 16),
                         child: Column(
                           children: [
+                            if (items.isEmpty && state.items.isNotEmpty)
+                              const Text(
+                                'No matching records in loaded pages.',
+                              ),
                             if (state.error != null)
                               Text(state.error!, textAlign: TextAlign.center),
                             if (state.status == AuditStatus.failure)
