@@ -3,7 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_state.dart';
 import 'package:syntrace/shared/widgets/empty_state_view.dart';
-import 'package:syntrace/shared/widgets/error_state_view.dart';
+import 'package:syntrace/shared/widgets/workspace_status_view.dart';
 import '../../data/repositories/tasks_repository.dart';
 import '../cubit/tasks_cubit.dart';
 import '../cubit/tasks_state.dart';
@@ -84,6 +84,11 @@ class _TasksBrowserState extends State<TasksBrowser> {
             ];
             if (!modes.contains(cubit.scope)) {
               return const Center(child: Text('Task access is restricted.'));
+            }
+            if (state is TasksError &&
+                cubit.projectId != null &&
+                state.isMissingJiraMapping) {
+              return _body(context, cubit, state);
             }
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -168,7 +173,24 @@ class _TasksBrowserState extends State<TasksBrowser> {
 
   Widget _body(BuildContext context, TasksCubit cubit, TasksState state) {
     if (state is TasksError) {
-      return ErrorStateView(message: state.message, onRetry: cubit.loadTasks);
+      final missingMapping =
+          cubit.projectId != null && state.isMissingJiraMapping;
+
+      return WorkspaceStatusView(
+        title: missingMapping
+            ? 'No Jira project linked'
+            : 'Unable to load issues',
+        message: missingMapping
+            ? 'Link and synchronize a Jira project to see its tasks and bugs here.'
+            : 'We could not retrieve your issues. Please try again.',
+        details: state.traceId == null ? null : 'Reference: ${state.traceId}',
+        icon: missingMapping
+            ? Icons.link_off_rounded
+            : Icons.cloud_off_outlined,
+        isError: !missingMapping,
+        actionLabel: missingMapping ? 'Check again' : 'Try again',
+        onRetry: cubit.loadTasks,
+      );
     }
     if (state is TasksUnavailable) {
       return const Center(

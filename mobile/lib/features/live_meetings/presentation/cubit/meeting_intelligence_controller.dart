@@ -36,6 +36,19 @@ class MeetingIntelligenceController extends ChangeNotifier {
   List<Map<String, dynamic>> suggestions = [];
   Map<String, dynamic>? answer;
   String? _evidenceScopeId;
+  String? _lastAskedQuestion;
+  String? _lastAskStatus;
+  bool _lastAskResponseReceived = false;
+
+  String? get lastAskedQuestion => canUseCopilot ? _lastAskedQuestion : null;
+  String? get lastAskStatus => canUseCopilot ? _lastAskStatus : null;
+  bool get lastAskResponseReceived => canUseCopilot && _lastAskResponseReceived;
+
+  void _clearQuestionState() {
+    _lastAskedQuestion = null;
+    _lastAskStatus = null;
+    _lastAskResponseReceived = false;
+  }
 
   int _after = 0;
 
@@ -79,6 +92,9 @@ class MeetingIntelligenceController extends ChangeNotifier {
   }
 
   void _clearProtectedData() {
+    _clearQuestionState();
+    _evidenceScopeId = null;
+    // Keep consumed IDs across transient refresh errors to prevent replay.
     _segments.clear();
     _after = 0;
     transcriptSequence = 0;
@@ -224,6 +240,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
         }
 
         if (!access.canUseCopilot) {
+          _clearQuestionState();
           suggestions = [];
           answer = null;
           isBusy = false;
@@ -338,6 +355,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
   void _checkEvidenceScope(Map response) {
     final scope = response['evidenceScopeId'] as String?;
     if (_evidenceScopeId != scope) {
+      _clearQuestionState();
       answer = null;
       suggestions = [];
       _evidenceScopeId = scope;
@@ -406,18 +424,26 @@ class MeetingIntelligenceController extends ChangeNotifier {
   }
 
   Future<void> ask(String question) =>
-      _action(() => _repository.ask(meetingId, question));
+      _action(() => _repository.ask(meetingId, question), question: question);
 
   Future<void> dismiss(String suggestionId) =>
       _action(() => _repository.dismiss(meetingId, suggestionId));
 
   Future<void> wrapUp() => _action(() => _repository.wrapUp(meetingId));
 
-  Future<void> _action(Future<Map> Function() request) async {
+  Future<void> _action(
+    Future<Map> Function() request, {
+    String? question,
+  }) async {
     if (!canUseCopilot || _acting || _refreshing || isBusy) {
       return;
     }
 
+    if (question != null) {
+      _lastAskedQuestion = question;
+      _lastAskStatus = 'Sending question...';
+      _lastAskResponseReceived = false;
+    }
     _acting = true;
     error = null;
 
@@ -442,6 +468,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
       if (!canUseCopilot) return;
 
       _checkEvidenceScope(result);
+      if (question != null) _lastAskedQuestion = question;
       suggestions = _parseSuggestions(result['suggestions']);
 
       final rawAnswer = result['answer'];
@@ -453,7 +480,23 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
         answer = Map<String, dynamic>.from(rawAnswer);
       }
+      if (question != null) {
+        _lastAskResponseReceived = true;
+        debugPrint(
+          '[COPILOT-QA] ask response received; hasAnswer=${rawAnswer != null}',
+        );
+        _lastAskStatus = rawAnswer != null
+            ? 'Answer received.'
+            : 'Server returned no immediate answer. Refresh to check for updates.';
+      }
     } catch (failure) {
+      if (question != null && canUseCopilot) {
+        _lastAskStatus =
+            'Request could not be confirmed. Your draft is retained.';
+        debugPrint(
+          '[COPILOT-QA] ask failed; status=${failure is LiveMeetingException ? failure.status : null}',
+        );
+      }
       if (isCurrent) {
         actionError = failure is LiveMeetingException
             ? failure.message

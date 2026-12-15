@@ -207,9 +207,12 @@ class WebDashboardOverview extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        final columns = width >= 730
+        final largeText = MediaQuery.textScalerOf(context).scale(14) > 19;
+        final columns = largeText
+            ? (width >= 660 ? 2 : 1)
+            : width >= 730
             ? 4
-            : width >= 270
+            : width >= 300
             ? 2
             : 1;
         return Column(
@@ -219,8 +222,7 @@ class WebDashboardOverview extends StatelessWidget {
               columns: columns,
               gap: width < 600 ? 8 : OverviewTokens.gap,
               children: [
-                for (var i = 0; i < metrics.length; i++)
-                  _MetricCard(metric: metrics[i], index: i, maxCount: maxCount),
+                for (final metric in metrics) _MetricCard(metric: metric),
               ],
             ),
             SizedBox(height: width < 600 ? 10 : 16),
@@ -368,9 +370,6 @@ class _Metric {
   });
   String get displayValue =>
       value == null ? '—' : '$value${limited ? '+' : ''}';
-  double fraction(int maxCount) => value == null || value == 0
-      ? 0
-      : (value! / maxCount).clamp(.07, 1.0).toDouble();
 }
 
 class _Panel extends StatelessWidget {
@@ -411,69 +410,43 @@ class _Panel extends StatelessWidget {
 
 class _MetricCard extends StatelessWidget {
   final _Metric metric;
-  final int index, maxCount;
-  const _MetricCard({
-    required this.metric,
-    required this.index,
-    required this.maxCount,
-  });
+  const _MetricCard({required this.metric});
+
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     final compact = MediaQuery.sizeOf(context).width <= 760;
     return _Panel(
       gradient: true,
-      padding: compact
-          ? const EdgeInsets.all(9)
-          : const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      padding: EdgeInsets.all(compact ? 12 : 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              _ToneIcon(icon: metric.icon, color: metric.color),
-              const Spacer(),
-              Text(
-                '0${index + 1}',
-                style: context.appText.labelSmall?.copyWith(
-                  color: context.appColors.textSecondary,
-                  fontSize: 10,
-                ),
-              ),
-            ],
-          ),
-          SizedBox(height: compact ? 5 : 9),
+          _ToneIcon(icon: metric.icon, color: metric.color),
+          const SizedBox(height: 12),
           Text(
             metric.label,
-            maxLines: 2,
             style: context.appText.labelSmall?.copyWith(
-              fontSize: compact ? 10 : 11,
               fontWeight: FontWeight.w600,
-              letterSpacing: .45,
-              color: context.appColors.textSecondary,
+              color: colors.textSecondary,
             ),
           ),
+          const SizedBox(height: 5),
           Text(
             metric.displayValue,
             style: context.appText.headlineSmall?.copyWith(
-              fontSize: compact ? 25 : 32,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -.8,
+              fontSize: compact ? 26 : 32,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -.7,
+              color: colors.textPrimary,
             ),
           ),
+          const SizedBox(height: 6),
           Text(
             metric.caption,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
             style: context.appText.bodySmall?.copyWith(
-              fontSize: compact ? 11 : 12,
-              color: context.appColors.textSecondary,
+              color: colors.textSecondary,
             ),
-          ),
-          SizedBox(height: compact ? 7 : 12),
-          _Track(
-            value: metric.fraction(maxCount),
-            color: metric.color,
-            height: 3,
           ),
         ],
       ),
@@ -507,7 +480,7 @@ class _ToneIcon extends StatelessWidget {
 class _Track extends StatelessWidget {
   final double value, height;
   final Color color;
-  const _Track({required this.value, required this.color, this.height = 7});
+  const _Track({required this.value, required this.color}) : height = 7;
   @override
   Widget build(BuildContext context) => ClipRRect(
     borderRadius: BorderRadius.circular(99),

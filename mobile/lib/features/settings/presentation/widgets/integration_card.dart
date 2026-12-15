@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../data/models/integration_model.dart';
 import 'integration_status_badge.dart';
+import 'package:syntrace/core/theme/app_theme_extension.dart';
+import 'package:syntrace/shared/widgets/design_system/app_status_badge.dart';
 
 class IntegrationCard extends StatelessWidget {
   final IntegrationModel integration;
@@ -28,14 +30,14 @@ class IntegrationCard extends StatelessWidget {
     final identity = Row(
       children: [
         _IntegrationLogo(type: integration.type),
-        const SizedBox(width: 9),
+        const SizedBox(width: 12),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 integration.name,
-                style: theme.textTheme.titleSmall?.copyWith(
+                style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -50,9 +52,14 @@ class IntegrationCard extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               if (integration.suspended)
-                Text(
-                  integration.isFromCache ? 'Suspended · Saved' : 'Suspended',
-                  style: theme.textTheme.labelSmall,
+                AppStatusBadge(
+                  label: integration.isFromCache
+                      ? 'Suspended · Saved'
+                      : 'Suspended',
+                  tone: integration.isFromCache
+                      ? AppStatusTone.neutral
+                      : AppStatusTone.warning,
+                  icon: Icons.pause_circle_outline,
                 )
               else
                 IntegrationStatusBadge(
@@ -67,21 +74,24 @@ class IntegrationCard extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final narrow =
-            constraints.maxWidth < 370 ||
+            constraints.maxWidth < 520 ||
             MediaQuery.textScalerOf(context).scale(1) > 1.25;
         return Container(
           margin: const EdgeInsets.symmetric(vertical: 4),
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: colors.surface,
-            border: Border.all(color: colors.outlineVariant),
-            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: context.appColors.border),
+            borderRadius: BorderRadius.circular(16),
           ),
           child: narrow
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     identity,
+                    const SizedBox(height: 12),
+                    Divider(height: 1, color: context.appColors.border),
+                    const SizedBox(height: 12),
                     Align(alignment: Alignment.centerRight, child: action),
                   ],
                 )
@@ -155,7 +165,7 @@ class _IntegrationAction extends StatelessWidget {
 
     if (!integration.canModify) {
       return Tooltip(
-        message: 'Connect to verify integration status',
+        message: 'Verify connection status before making changes',
         child: Icon(
           Icons.lock_outline_rounded,
           color: colors.onSurfaceVariant,

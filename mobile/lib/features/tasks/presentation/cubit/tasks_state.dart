@@ -68,8 +68,20 @@ class TasksLoaded extends TasksState {
 }
 
 class TasksError extends TasksState {
-  const TasksError(this.message);
+  const TasksError(this.message, {this.status, this.code, this.traceId});
   final String message;
+  final int? status;
+  final String? code;
+  final String? traceId;
+
+  bool get isMissingJiraMapping =>
+      status != null &&
+      status! >= 400 &&
+      status! < 500 &&
+      status != 401 &&
+      status != 403 &&
+      message.toLowerCase().contains('no synchronized jira project is mapped');
+
   @override
-  List<Object?> get props => [message];
+  List<Object?> get props => [message, status, code, traceId];
 }

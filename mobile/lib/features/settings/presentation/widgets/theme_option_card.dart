@@ -48,7 +48,12 @@ class ThemeOptionCard extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ThemePreview(mode: mode),
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 140),
+                    child: ThemePreview(mode: mode),
+                  ),
+                ),
 
                 const SizedBox(height: 5),
 

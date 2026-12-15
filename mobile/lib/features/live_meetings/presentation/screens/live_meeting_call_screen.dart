@@ -1,5 +1,10 @@
+import '../widgets/call/meeting_participant_grid.dart';
+import '../widgets/call/meeting_controls_bar.dart';
+import '../controllers/meeting_screen_share_controller.dart';
+import '../controllers/meeting_lifecycle_controller.dart';
 import '../widgets/call/live_participant_tile.dart';
-import '../widgets/call/meeting_duration.dart';
+import '../widgets/call/meeting_call_header.dart';
+import '../widgets/call/meeting_connection_view.dart';
 import '../widgets/participants/meeting_participants_panel.dart';
 import 'meeting_finalization_screen.dart';
 
@@ -36,8 +41,30 @@ class LiveMeetingCallScreen extends StatefulWidget {
   State<LiveMeetingCallScreen> createState() => _LiveMeetingCallScreenState();
 }
 
-class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
+class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
+    with WidgetsBindingObserver {
   final lk.Room _room = lk.Room();
+  final _lifecycle = MeetingLifecycleController();
+  final _screenShare = MeetingScreenShareController();
+
+  Future<void> _disconnectMeeting() {
+    return _lifecycle.disconnect(
+      disconnectRoom: () async {
+        debugPrint('[MEETING-QA] LiveKit disconnect started');
+        await _room.disconnect();
+        debugPrint('[MEETING-QA] LiveKit disconnect completed');
+      },
+      releaseMedia: _releaseScreenShareService,
+    );
+  }
+
+  Future<void> _releaseScreenShareService() async {
+    try {
+      await _screenShare.releaseService();
+    } catch (_) {
+      debugPrint('Screen sharing service cleanup unavailable.');
+    }
+  }
 
   late final lk.EventsListener<lk.RoomEvent> _roomEvents;
 
@@ -47,6 +74,9 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
   bool _sdkReconnecting = false;
   bool _intentionalDisconnect = false;
   bool _navigatingAway = false;
+  bool _localExitRequested = false;
+  bool _leaveNotificationStarted = false;
+  String? _exitMessage;
 
   late final LiveMeetingRepository _repository;
 
@@ -71,9 +101,28 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
 
   String? _error;
 
+  MeetingConnectionPhase get _connectionPhase {
+    if (_localExitRequested) {
+      return MeetingConnectionPhase.disconnected;
+    }
+    if (_revoked || !_repository.isCurrent) {
+      return MeetingConnectionPhase.restricted;
+    }
+    if (_sdkReconnecting) {
+      return MeetingConnectionPhase.reconnecting;
+    }
+    if (_connecting) {
+      return MeetingConnectionPhase.connecting;
+    }
+    return _connected
+        ? MeetingConnectionPhase.connected
+        : MeetingConnectionPhase.disconnected;
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
 
     _meeting = widget.meeting;
     _consent = widget.credentials.transcriptionConsent;
@@ -99,14 +148,34 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
     _connect(widget.credentials);
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted || _closing || _revoked || _localExitRequested) return;
+
+    if (state == AppLifecycleState.resumed) {
+      _checkAccess();
+
+      if (!_revoked && !_connecting) {
+        unawaited(_reconcileMeeting());
+      }
+    }
+  }
+
   void _checkAccess() {
+    if (!_revoked && !_repository.isCurrent)
+      debugPrint("[MEETING-QA] authorization guard invalidated");
     if (_revoked || _repository.isCurrent) return;
 
     _revoked = true;
+    _lifecycle.updateConnection(false);
     _intelligence.revoke();
     _repository.dispose();
 
-    unawaited(_room.disconnect());
+    unawaited(
+      _disconnectMeeting().catchError((Object error, StackTrace stack) {
+        debugPrint('[MEETING-QA] Access cleanup failed: ${error.runtimeType}');
+      }),
+    );
 
     if (mounted) {
       setState(() {
@@ -120,21 +189,23 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
     _roomEvents = _room.createListener();
 
     _roomEvents.on<lk.RoomReconnectingEvent>((event) {
-      if (!mounted || _closing || _revoked) return;
+      if (!mounted || _closing || _revoked || _localExitRequested) return;
 
       setState(() {
         _connected = false;
         _sdkReconnecting = true;
+        _lifecycle.updateConnection(false);
         _error = 'Connection interrupted. Reconnecting...';
       });
     });
 
     _roomEvents.on<lk.RoomReconnectedEvent>((event) {
-      if (!mounted || _closing || _revoked) return;
+      if (!mounted || _closing || _revoked || _localExitRequested) return;
 
       setState(() {
         _sdkReconnecting = false;
         _connected = true;
+        _lifecycle.updateConnection(true);
         _error = null;
       });
 
@@ -142,6 +213,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
     });
 
     _roomEvents.on<lk.RoomDisconnectedEvent>((event) {
+      unawaited(_releaseScreenShareService());
       if (!mounted || _closing || _revoked || _intentionalDisconnect) {
         return;
       }
@@ -149,6 +221,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
       setState(() {
         _connected = false;
         _sdkReconnecting = false;
+        _lifecycle.updateConnection(false);
         _mic = false;
         _camera = false;
         _sharing = false;
@@ -159,7 +232,8 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
   }
 
   Future<void> _reconcileMeeting() async {
-    if (_reconciling ||
+    if (_localExitRequested ||
+        _reconciling ||
         _closing ||
         _revoked ||
         !_repository.isCurrent ||
@@ -184,9 +258,9 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
 
       if (latest.isTerminal) {
         _intentionalDisconnect = true;
-        await _room.disconnect();
+        await _disconnectMeeting();
 
-        if (!mounted || _navigatingAway) return;
+        if (!mounted || _navigatingAway || _closing) return;
 
         setState(() {
           _connected = false;
@@ -218,9 +292,10 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
       }
 
       if (latest.isActive && !caps.canJoin) {
+        debugPrint("[MEETING-QA] server capabilities denied join");
         _intelligence.revoke();
         _intentionalDisconnect = true;
-        await _room.disconnect();
+        await _disconnectMeeting();
 
         if (!mounted) return;
 
@@ -235,9 +310,18 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
         return;
       }
 
+      if (!mounted || _closing || _revoked || !_repository.isCurrent) {
+        return;
+      }
+
       await _intelligence.refresh();
 
-      if (mounted && !_connected && !_sdkReconnecting) {
+      if (mounted &&
+          !_closing &&
+          !_revoked &&
+          _repository.isCurrent &&
+          !_connected &&
+          !_sdkReconnecting) {
         setState(() {
           _error = 'Connection lost. Rejoin when ready.';
         });
@@ -254,7 +338,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
             _connected = false;
             _error = 'Meeting access revoked.';
           });
-        await _room.disconnect();
+        await _disconnectMeeting();
         return;
       }
       if (mounted && !_revoked && !_closing) {
@@ -270,10 +354,18 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
   }
 
   void _onRoomChanged() {
-    if (!mounted || _revoked) return;
+    if (_localExitRequested ||
+        !mounted ||
+        _revoked ||
+        _closing ||
+        _navigatingAway ||
+        !_repository.isCurrent) {
+      return;
+    }
 
     setState(() {
       _connected = _room.connectionState == lk.ConnectionState.connected;
+      _lifecycle.updateConnection(_connected);
       final local = _room.localParticipant;
       _mic = local?.isMicrophoneEnabled() ?? false;
       _camera = local?.isCameraEnabled() ?? false;
@@ -289,6 +381,11 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
   }
 
   Future<void> _connect(LiveMeetingCredentials credentials) async {
+    if (_localExitRequested || _closing || _revoked) {
+      if (mounted) setState(() => _connecting = false);
+      return;
+    }
+
     try {
       if (!_repository.isCurrent || credentials.isExpired) {
         throw const LiveMeetingException(
@@ -298,11 +395,16 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
 
       await _room.connect(credentials.serverUrl, credentials.participantToken);
 
-      if (!mounted || !_repository.isCurrent) {
-        await _room.disconnect();
+      if (!mounted ||
+          !_repository.isCurrent ||
+          _revoked ||
+          _closing ||
+          _localExitRequested) {
+        await _disconnectMeeting();
         return;
       }
 
+      _lifecycle.updateConnection(true);
       setState(() => _connected = true);
       if (!_initialMediaApplied) {
         _initialMediaApplied = true;
@@ -327,7 +429,8 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
   }
 
   Future<void> _rejoin() async {
-    if (_connecting ||
+    if (_localExitRequested ||
+        _connecting ||
         _closing ||
         _revoked ||
         _sdkReconnecting ||
@@ -344,15 +447,22 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
       _intentionalDisconnect = true;
 
       try {
-        await _room.disconnect();
+        await _disconnectMeeting();
       } finally {
         _intentionalDisconnect = false;
+      }
+
+      if (!mounted || _closing || _revoked || !_repository.isCurrent) {
+        return;
       }
 
       _mic = false;
       _camera = false;
 
       final latest = await _repository.get(_meeting.id);
+      if (latest.projectId != _meeting.projectId) {
+        throw const LiveMeetingException('Meeting project mismatch.');
+      }
       final capabilities = await _repository.capabilities(_meeting.id);
 
       if (!mounted || !_repository.isCurrent) return;
@@ -375,7 +485,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
         }
 
         _repository.dispose();
-        await _room.disconnect();
+        await _disconnectMeeting();
         return;
       }
 
@@ -396,6 +506,12 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
       );
 
       if (!mounted || !_repository.isCurrent) return;
+
+      if (_revoked || _closing || _localExitRequested || !mounted) return;
+
+      setState(() {
+        _consent = credentials.transcriptionConsent;
+      });
 
       await _connect(credentials);
     } catch (error) {
@@ -505,7 +621,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
   }
 
   Future<void> _toggleScreenShare() async {
-    if (!kIsWeb ||
+    if (!MeetingScreenShareController.supported ||
         !_connected ||
         _mediaBusy ||
         _closing ||
@@ -520,7 +636,52 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
     setState(() => _mediaBusy = true);
 
     try {
-      await local.setScreenShareEnabled(!_sharing);
+      if (_sharing) {
+        await _screenShare.stop(local);
+      } else {
+        final started = await _screenShare.start(
+          local,
+          verifyAccess: () async {
+            if (!mounted ||
+                _closing ||
+                _revoked ||
+                !_connected ||
+                !_repository.isCurrent) {
+              return false;
+            }
+            final meetingId = _meeting.id;
+            final projectId = _meeting.projectId;
+            final latest = await _repository.get(meetingId);
+            if (!mounted ||
+                _closing ||
+                _revoked ||
+                !_repository.isCurrent ||
+                !latest.isActive ||
+                latest.projectId != projectId ||
+                latest.id != meetingId) {
+              return false;
+            }
+            final caps = await _repository.capabilities(meetingId);
+            return mounted &&
+                !_closing &&
+                !_revoked &&
+                _connected &&
+                _repository.isCurrent &&
+                caps.canJoin &&
+                _meeting.id == meetingId;
+          },
+          canContinue: () =>
+              mounted &&
+              !_closing &&
+              !_revoked &&
+              _connected &&
+              _repository.isCurrent,
+        );
+
+        if (!started) {
+          _mediaError('Screen sharing was not started.');
+        }
+      }
 
       if (mounted && _repository.isCurrent) {
         setState(() {
@@ -658,68 +819,182 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (_) => FractionallySizedBox(
-        heightFactor: .86,
-        child: MeetingIntelligencePanel(controller: _intelligence),
+      builder: (sheetContext) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
+        ),
+        child: FractionallySizedBox(
+          heightFactor: .86,
+          child: MeetingIntelligencePanel(controller: _intelligence),
+        ),
       ),
     );
   }
 
+  Future<void> _leaveLocally() async {
+    if (!mounted || _closing || _navigatingAway || !_lifecycle.beginClosing()) {
+      return;
+    }
+
+    _intentionalDisconnect = true;
+
+    setState(() {
+      _localExitRequested = true;
+      _closing = true;
+      _connected = false;
+      _sdkReconnecting = false;
+      _showIntelligence = false;
+      _exitMessage = null;
+    });
+
+    try {
+      await _disconnectMeeting().timeout(const Duration(seconds: 12));
+
+      if (!mounted) return;
+
+      if (_connecting || _mediaBusy) {
+        setState(() {
+          _exitMessage =
+              'A media operation is still finishing. '
+              'Try leaving again shortly.';
+        });
+        return;
+      }
+
+      if (_repository.isCurrent && !_leaveNotificationStarted) {
+        _leaveNotificationStarted = true;
+
+        try {
+          await _repository
+              .leave(_meeting.id)
+              .timeout(const Duration(seconds: 5));
+
+          debugPrint('[MEETING-QA] Leave acknowledged');
+        } catch (error) {
+          debugPrint(
+            '[MEETING-QA] Leave acknowledgement unavailable: '
+            '${error.runtimeType}',
+          );
+        }
+      }
+
+      if (!mounted || _navigatingAway) return;
+
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        setState(() {
+          _exitMessage = 'Close the open panel, then select Leave again.';
+        });
+        return;
+      }
+
+      _navigatingAway = true;
+      Navigator.of(context).pop();
+    } on TimeoutException {
+      if (mounted) {
+        setState(() {
+          _exitMessage =
+              'Media cleanup is taking longer than expected. '
+              'Select Leave again to check its progress.';
+        });
+      }
+
+      debugPrint('[MEETING-QA] Local cleanup wait timed out');
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _exitMessage =
+              'Media cleanup could not be confirmed. '
+              'Please try leaving again.';
+        });
+      }
+
+      debugPrint('[MEETING-QA] Local leave failed: ${error.runtimeType}');
+    } finally {
+      _lifecycle.finishClosing();
+
+      if (mounted && !_navigatingAway) {
+        setState(() => _closing = false);
+      }
+    }
+  }
+
   Future<void> _leave({bool end = false}) async {
-    if (_closing) return;
+    if (!end) {
+      await _leaveLocally();
+      return;
+    }
+
+    if (!mounted ||
+        _localExitRequested ||
+        _closing ||
+        _navigatingAway ||
+        _revoked ||
+        !_repository.isCurrent ||
+        !_meeting.isHost ||
+        !PermissionRuntime.instance.cubit.allows(
+          'Meetings.ManageLiveSessions',
+        ) ||
+        !_lifecycle.beginClosing()) {
+      return;
+    }
 
     setState(() => _closing = true);
 
     try {
-      if (end) {
-        final latest = await _repository.end(_meeting.id);
-
-        if (mounted) setState(() => _meeting = latest);
-      } else if (_repository.isCurrent) {
-        try {
-          await _repository.leave(_meeting.id);
-        } catch (_) {
-          // Local media must still be disconnected.
-        }
-      }
-
-      await _room.disconnect();
-
-      if (mounted) {
-        if (end && _meeting.status == LiveMeetingStatus.ended) {
-          _openFinishedMeeting();
-        } else {
-          Navigator.pop(context);
-        }
-      }
-    } catch (error) {
-      if (!mounted) return;
+      LiveMeetingRoom latest;
 
       try {
-        final latest = await _repository.get(_meeting.id);
-
-        if (!mounted) return;
-
-        setState(() => _meeting = latest);
-
-        if (latest.isTerminal) {
-          await _room.disconnect();
-
-          if (mounted) {
-            if (latest.status == LiveMeetingStatus.ended) {
-              _openFinishedMeeting();
-            } else {
-              Navigator.pop(context);
-            }
-          }
-
-          return;
-        }
+        latest = await _repository.end(_meeting.id);
       } catch (_) {
-        // The outcome remains unconfirmed.
+        latest = await _repository.get(_meeting.id);
       }
 
-      if (mounted) {
+      if (!mounted || !_repository.isCurrent) return;
+
+      if (latest.projectId != _meeting.projectId || !latest.isTerminal) {
+        throw StateError('Meeting termination is unconfirmed.');
+      }
+
+      setState(() {
+        _meeting = latest;
+        _connected = false;
+      });
+
+      _intentionalDisconnect = true;
+
+      try {
+        await _disconnectMeeting().timeout(const Duration(seconds: 12));
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _localExitRequested = true;
+            _exitMessage =
+                'The meeting has ended. Media cleanup is pending. '
+                'Select Leave to continue.';
+          });
+        }
+        return;
+      }
+
+      if (!mounted || _navigatingAway) return;
+
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        setState(() {
+          _localExitRequested = true;
+          _exitMessage = 'The meeting has ended. Select Leave to continue.';
+        });
+        return;
+      }
+
+      _navigatingAway = true;
+
+      if (latest.status == LiveMeetingStatus.ended) {
+        _openFinishedMeeting();
+      } else {
+        Navigator.of(context).pop();
+      }
+    } catch (_) {
+      if (mounted && !_revoked) {
         setState(() {
           _error =
               'Meeting end was not confirmed. '
@@ -727,7 +1002,17 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
         });
       }
     } finally {
-      if (mounted) setState(() => _closing = false);
+      _lifecycle.finishClosing();
+
+      if (mounted && !_navigatingAway) {
+        _lifecycle.updateConnection(
+          _connected &&
+              !_revoked &&
+              _repository.isCurrent &&
+              !_localExitRequested,
+        );
+        setState(() => _closing = false);
+      }
     }
   }
 
@@ -750,13 +1035,23 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
       ),
     );
 
-    if (mounted && confirmed == true) {
+    if (mounted &&
+        confirmed == true &&
+        !_closing &&
+        !_revoked &&
+        _repository.isCurrent &&
+        _meeting.isHost &&
+        PermissionRuntime.instance.cubit.allows(
+          'Meetings.ManageLiveSessions',
+        )) {
       await _leave(end: true);
     }
   }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
+    WidgetsBinding.instance.removeObserver(this);
     CurrentUserService.instance.userNotifier.removeListener(_checkAccess);
 
     _statusTimer?.cancel();
@@ -768,14 +1063,23 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
     unawaited(_roomEvents.dispose());
     _intelligence.dispose();
 
-    unawaited(_disposeRoom());
+    unawaited(
+      _disposeRoom().catchError((Object error, StackTrace stack) {
+        debugPrint('[MEETING-QA] Room disposal failed: ${error.runtimeType}');
+      }),
+    );
 
     super.dispose();
   }
 
   Future<void> _disposeRoom() async {
     try {
-      await _room.disconnect();
+      await _screenShare.close();
+    } catch (_) {
+      debugPrint('Screen sharing cleanup unavailable.');
+    }
+    try {
+      await _disconnectMeeting();
     } finally {
       await _room.dispose();
     }
@@ -789,60 +1093,51 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
     ];
 
     return Scaffold(
-      backgroundColor: const Color(0xFF091321),
+      backgroundColor: Theme.of(context).colorScheme.surface,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF091321),
-        foregroundColor: Colors.white,
-        title: Text(
-          _meeting.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Center(
-              child: MeetingDuration(
-                startedAt: _meeting.startedAtUtc,
-                endedAt: _meeting.endedAtUtc,
-              ),
-            ),
+        toolbarHeight: 64,
+        titleSpacing: 0,
+        title: Padding(
+          padding: const EdgeInsets.only(right: 16),
+          child: MeetingCallHeader(
+            connectedDuration: _lifecycle.connectedDuration,
+            title: _connectionPhase == MeetingConnectionPhase.restricted
+                ? 'Live meeting'
+                : _meeting.title,
+            phase: _connectionPhase,
+            startedAt: _meeting.startedAtUtc,
+            endedAt: _meeting.endedAtUtc,
           ),
-        ],
+        ),
       ),
       body: SafeArea(
         child: Column(
           children: [
-            Material(
-              color: const Color(0xFF142438),
-              child: SwitchListTile(
-                dense: true,
-                title: const Text(
-                  'Transcription consent',
-                  style: TextStyle(color: Colors.white),
+            if (_connectionPhase == MeetingConnectionPhase.connected)
+              Material(
+                color: Theme.of(context).colorScheme.surfaceContainer,
+                child: SwitchListTile(
+                  dense: true,
+                  title: const Text('Transcription consent'),
+                  value: _consent,
+                  onChanged: _consentBusy || _revoked || !_connected
+                      ? null
+                      : _updateConsent,
                 ),
-                value: _consent,
-                onChanged: _consentBusy || _revoked || !_connected
-                    ? null
-                    : _updateConsent,
               ),
-            ),
-            if (_connecting) const LinearProgressIndicator(),
-            if (_error != null)
+            if (_error != null &&
+                _connectionPhase == MeetingConnectionPhase.connected)
               Padding(
                 padding: const EdgeInsets.all(12),
                 child: Text(
                   _error!,
-                  style: const TextStyle(color: Colors.white),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                   textAlign: TextAlign.center,
                 ),
               ),
-            if (!_connecting && !_connected && !_revoked)
-              TextButton.icon(
-                onPressed: _rejoin,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Reconnect'),
-              ),
+
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -850,31 +1145,62 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
                   Expanded(
                     child: LayoutBuilder(
                       builder: (context, constraints) {
-                        if (participants.isEmpty || _revoked) {
-                          return const Center(
-                            child: Text(
-                              'Waiting for connection...',
-                              style: TextStyle(color: Colors.white70),
+                        if (_localExitRequested) {
+                          return Center(
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (_closing)
+                                    const CircularProgressIndicator()
+                                  else
+                                    Icon(
+                                      Icons.info_outline_rounded,
+                                      size: 36,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                    ),
+                                  const SizedBox(height: 20),
+                                  Text(
+                                    _closing
+                                        ? 'Leaving meeting'
+                                        : 'Finish leaving',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleLarge,
+                                    textAlign: TextAlign.center,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    _exitMessage ??
+                                        'Closing your meeting connection.',
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ],
+                              ),
                             ),
                           );
                         }
 
-                        final columns = constraints.maxWidth >= 1000
-                            ? 3
-                            : constraints.maxWidth >= 600
-                            ? 2
-                            : 1;
+                        if (_connectionPhase !=
+                                MeetingConnectionPhase.connected ||
+                            participants.isEmpty) {
+                          return MeetingConnectionView(
+                            phase: _connectionPhase,
+                            onReconnect:
+                                _reconciling || _closing || _sdkReconnecting
+                                ? null
+                                : _rejoin,
+                          );
+                        }
 
-                        return GridView.builder(
-                          padding: const EdgeInsets.all(12),
-                          gridDelegate:
-                              SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: columns,
-                                crossAxisSpacing: 12,
-                                mainAxisSpacing: 12,
-                                childAspectRatio: 1.45,
-                              ),
+                        return MeetingParticipantGrid(
                           itemCount: participants.length,
+                          focusedIndex: participants.indexWhere(
+                            LiveParticipantTile.hasScreenShare,
+                          ),
                           itemBuilder: (context, index) => LiveParticipantTile(
                             key: ValueKey(participants[index].identity),
                             participant: participants[index],
@@ -884,6 +1210,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
                     ),
                   ),
                   if (_showIntelligence &&
+                      _connectionPhase == MeetingConnectionPhase.connected &&
                       !_revoked &&
                       MediaQuery.sizeOf(context).width >= 1000)
                     SizedBox(
@@ -897,105 +1224,144 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen> {
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  IconButton.filledTonal(
-                    tooltip: _mic ? 'Mute' : 'Unmute',
-                    onPressed: _connected && !_mediaBusy
-                        ? () => _toggleMedia(camera: false)
-                        : null,
-                    icon: Icon(_mic ? Icons.mic : Icons.mic_off),
-                  ),
-                  IconButton.filledTonal(
-                    tooltip: _camera ? 'Turn camera off' : 'Turn camera on',
-                    onPressed: _connected && !_mediaBusy
-                        ? () => _toggleMedia(camera: true)
-                        : null,
-                    icon: Icon(_camera ? Icons.videocam : Icons.videocam_off),
-                  ),
-                  if (!kIsWeb &&
-                      (defaultTargetPlatform == TargetPlatform.android ||
-                          defaultTargetPlatform == TargetPlatform.iOS))
-                    IconButton.filledTonal(
-                      tooltip: 'Switch camera',
-                      onPressed: _connected && _camera && !_mediaBusy
-                          ? _switchCamera
+            ListenableBuilder(
+              listenable: _intelligence,
+              builder: (context, _) {
+                final connected =
+                    _connectionPhase == MeetingConnectionPhase.connected;
+
+                bool canAct() =>
+                    mounted &&
+                    !_closing &&
+                    !_revoked &&
+                    _repository.isCurrent &&
+                    _connected &&
+                    !_sdkReconnecting;
+
+                VoidCallback guarded(VoidCallback action) {
+                  return () {
+                    if (canAct()) action();
+                  };
+                }
+
+                final mediaAvailable = connected && !_mediaBusy && !_closing;
+
+                final canInvite =
+                    _intelligence.capabilities?.canManageInvitations == true;
+
+                final canUseJarvis =
+                    _intelligence.canUseCopilot ||
+                    _intelligence.canReadTranscript;
+
+                final canEnd =
+                    _meeting.isHost &&
+                    _intelligence.capabilities?.isHost == true &&
+                    PermissionRuntime.instance.cubit.allows(
+                      'Meetings.ManageLiveSessions',
+                    );
+
+                return MeetingControlsBar(
+                  connected: connected,
+                  closing: _closing,
+                  onLeave: _closing ? null : () => _leave(),
+                  primaryActions: [
+                    MeetingControlAction(
+                      icon: _mic ? Icons.mic : Icons.mic_off,
+                      label: 'Mic',
+                      active: _mic,
+                      onPressed: mediaAvailable
+                          ? guarded(() {
+                              if (!_mediaBusy) {
+                                _toggleMedia(camera: false);
+                              }
+                            })
                           : null,
-                      icon: const Icon(Icons.cameraswitch_outlined),
                     ),
-                  if (kIsWeb)
-                    IconButton.filledTonal(
-                      tooltip: _sharing
-                          ? 'Stop screen sharing'
-                          : 'Share screen',
-                      onPressed: _connected && !_mediaBusy
-                          ? _toggleScreenShare
+                    MeetingControlAction(
+                      icon: _camera ? Icons.videocam : Icons.videocam_off,
+                      label: 'Camera',
+                      active: _camera,
+                      onPressed: mediaAvailable
+                          ? guarded(() {
+                              if (!_mediaBusy) {
+                                _toggleMedia(camera: true);
+                              }
+                            })
                           : null,
-                      icon: Icon(
-                        _sharing
+                    ),
+                    if (MeetingScreenShareController.supported)
+                      MeetingControlAction(
+                        icon: _sharing
                             ? Icons.stop_screen_share_outlined
                             : Icons.screen_share_outlined,
+                        label: _sharing ? 'Stop share' : 'Share',
+                        active: _sharing,
+                        onPressed: mediaAvailable
+                            ? guarded(() {
+                                if (!_mediaBusy) {
+                                  _toggleScreenShare();
+                                }
+                              })
+                            : null,
                       ),
+                  ],
+                  secondaryActions: [
+                    MeetingControlAction(
+                      icon: Icons.people_outline,
+                      label: 'Participants',
+                      onPressed: connected
+                          ? guarded(() => _openParticipants())
+                          : null,
                     ),
-                  ListenableBuilder(
-                    listenable: _intelligence,
-                    builder: (context, _) {
-                      if (_intelligence.capabilities?.canManageInvitations !=
-                              true ||
-                          !_repository.isCurrent) {
-                        return const SizedBox.shrink();
-                      }
-
-                      return IconButton.filledTonal(
-                        tooltip: 'Guest invitations',
-                        onPressed: _openInvitations,
-                        icon: const Icon(Icons.person_add_alt_1),
-                      );
-                    },
-                  ),
-                  ListenableBuilder(
-                    listenable: _intelligence,
-                    builder: (context, _) {
-                      if (!_intelligence.canUseCopilot &&
-                          !_intelligence.canReadTranscript) {
-                        return const SizedBox.shrink();
-                      }
-
-                      return IconButton.filledTonal(
-                        tooltip: 'Meeting intelligence',
-                        onPressed: _openIntelligence,
-                        icon: const Icon(Icons.auto_awesome),
-                      );
-                    },
-                  ),
-                  IconButton.filledTonal(
-                    tooltip: 'Participants',
-                    onPressed: _connected && !_revoked
-                        ? _openParticipants
-                        : null,
-                    icon: const Icon(Icons.people_outline),
-                  ),
-                  FilledButton.icon(
-                    onPressed: _closing ? null : () => _leave(),
-                    icon: const Icon(Icons.call_end),
-                    label: const Text('Leave'),
-                  ),
-                  if (_meeting.isHost && !_revoked)
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Colors.red.shade700,
-                        foregroundColor: Colors.white,
+                    if (!kIsWeb &&
+                        (defaultTargetPlatform == TargetPlatform.android ||
+                            defaultTargetPlatform == TargetPlatform.iOS))
+                      MeetingControlAction(
+                        icon: Icons.cameraswitch_outlined,
+                        label: 'Switch camera',
+                        onPressed: mediaAvailable && _camera
+                            ? guarded(() {
+                                if (!_mediaBusy && _camera) {
+                                  _switchCamera();
+                                }
+                              })
+                            : null,
                       ),
-                      onPressed: _closing ? null : _confirmEnd,
-                      child: const Text('End for everyone'),
-                    ),
-                ],
-              ),
+                    if (canInvite)
+                      MeetingControlAction(
+                        icon: Icons.person_add_alt_1,
+                        label: 'Guest invitations',
+                        onPressed: guarded(() {
+                          if (_intelligence
+                                  .capabilities
+                                  ?.canManageInvitations ==
+                              true) {
+                            _openInvitations();
+                          }
+                        }),
+                      ),
+                  ],
+                  onJarvis: connected && canUseJarvis
+                      ? guarded(() {
+                          if (_intelligence.canUseCopilot ||
+                              _intelligence.canReadTranscript) {
+                            _openIntelligence();
+                          }
+                        })
+                      : null,
+                  onEnd: connected && canEnd
+                      ? guarded(() {
+                          if (_meeting.isHost &&
+                              _intelligence.capabilities?.isHost == true &&
+                              PermissionRuntime.instance.cubit.allows(
+                                'Meetings.ManageLiveSessions',
+                              )) {
+                            _confirmEnd();
+                          }
+                        })
+                      : null,
+                );
+              },
             ),
           ],
         ),

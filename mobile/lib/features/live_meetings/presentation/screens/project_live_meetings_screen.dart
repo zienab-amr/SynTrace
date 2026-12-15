@@ -1,3 +1,6 @@
+import '../controllers/meeting_access_controller.dart';
+import '../widgets/meeting_workspace_view.dart';
+import 'package:syntrace/shared/widgets/workspace_status_view.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -20,7 +23,56 @@ class ProjectLiveMeetingsScreen extends StatefulWidget {
 }
 
 class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
-  late final LiveMeetingRepository _repository;
+  late LiveMeetingRepository _repository;
+  final _accessController = MeetingAccessController();
+  bool _recovering = false;
+
+  Future<void> _restoreAccess() async {
+    if (_recovering || _loading || _creating) return;
+
+    setState(() => _recovering = true);
+
+    try {
+      final replacement = await _accessController.recover();
+
+      if (!mounted) {
+        replacement?.dispose();
+        return;
+      }
+
+      if (replacement == null || !_accessController.sameSession) {
+        replacement?.dispose();
+
+        setState(() {
+          _error = 'Meeting access could not be verified.';
+        });
+
+        return;
+      }
+
+      _repository.dispose();
+      _repository = replacement;
+
+      setState(() {
+        _revoked = false;
+        _rooms = [];
+        _error = null;
+      });
+
+      await _load(1);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _error = 'Unable to restore workspace access.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _recovering = false);
+      }
+    }
+  }
+
   StreamSubscription<dynamic>? _permissionSubscription;
 
   List<LiveMeetingRoom> _rooms = [];
@@ -62,7 +114,7 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
       setState(() {
         _revoked = true;
         _rooms = [];
-        _error = 'Workspace access changed. Reopen this screen.';
+        _error = 'Workspace authorization needs to be verified again.';
       });
     }
   }
@@ -107,15 +159,16 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
   Future<void> _create() async {
     if (_creating || _revoked || !_canCreate) return;
 
-    final controller = TextEditingController(text: _pendingTitle);
+    var draftTitle = _pendingTitle ?? '';
 
     final title = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         icon: const Icon(Icons.video_call_outlined),
         title: const Text('Create live meeting'),
-        content: TextField(
-          controller: controller,
+        content: TextFormField(
+          initialValue: draftTitle,
+          onChanged: (value) => draftTitle = value,
           autofocus: true,
           maxLength: 200,
           decoration: const InputDecoration(
@@ -130,7 +183,7 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
           ),
           FilledButton(
             onPressed: () {
-              final text = controller.text.trim();
+              final text = draftTitle.trim();
 
               if (text.isNotEmpty) {
                 Navigator.pop(dialogContext, text);
@@ -141,8 +194,6 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
         ],
       ),
     );
-
-    controller.dispose();
 
     if (!mounted ||
         title == null ||
@@ -218,112 +269,67 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final restricted = _revoked || !_repository.isCurrent;
+    final busy = _loading || _recovering;
+    final VoidCallback? refresh = busy || _creating
+        ? null
+        : restricted
+        ? (_accessController.sameSession ? _restoreAccess : null)
+        : () => _load(_page);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Live meetings'),
+        title: const Text('Meetings'),
         actions: [
           IconButton(
             tooltip: 'Refresh meetings',
-            onPressed: _loading || _revoked ? null : () => _load(_page),
+            onPressed: refresh,
             icon: const Icon(Icons.refresh_rounded),
           ),
         ],
       ),
-      floatingActionButton: _canCreate && !_revoked
-          ? FloatingActionButton.extended(
-              onPressed: _creating ? null : _create,
-              icon: const Icon(Icons.video_call_outlined),
-              label: Text(_creating ? 'Creating...' : 'New meeting'),
-            )
-          : null,
       body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1100),
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : _error != null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(_error!, textAlign: TextAlign.center),
-                          if (!_revoked)
-                            TextButton(
-                              onPressed: () => _load(_page),
-                              child: const Text('Retry'),
-                            ),
-                        ],
-                      ),
-                    ),
-                  )
-                : ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
-                    children: [
-                      Text(
-                        'Meet. Understand. Deliver.',
-                        style: theme.textTheme.headlineSmall,
-                      ),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Connect conversations to your '
-                        'engineering workspace.',
-                      ),
-                      const SizedBox(height: 20),
-                      if (_rooms.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.all(36),
-                          child: Center(child: Text('No live meetings yet.')),
-                        ),
-                      for (final room in _rooms)
-                        Card(
-                          clipBehavior: Clip.antiAlias,
-                          child: ListTile(
-                            leading: CircleAvatar(
-                              child: Icon(
-                                room.isActive
-                                    ? Icons.videocam
-                                    : Icons.event_outlined,
-                              ),
-                            ),
-                            title: Text(room.title),
-                            subtitle: Text(
-                              '${room.status.name} - '
-                              '${room.processingStatus.name}',
-                            ),
-                            trailing: const Icon(Icons.chevron_right),
-                            onTap: () => _open(room),
-                          ),
-                        ),
-                      const SizedBox(height: 12),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          IconButton(
-                            onPressed: _page > 1
-                                ? () => _load(_page - 1)
-                                : null,
-                            icon: const Icon(Icons.chevron_left),
-                          ),
-                          Flexible(
-                            child: Text('Page $_page - $_total meetings'),
-                          ),
-                          IconButton(
-                            onPressed: _page * 20 < _total
-                                ? () => _load(_page + 1)
-                                : null,
-                            icon: const Icon(Icons.chevron_right),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-          ),
-        ),
+        top: false,
+        child: busy
+            ? const Center(child: CircularProgressIndicator())
+            : restricted || _error != null
+            ? WorkspaceStatusView(
+                title: restricted
+                    ? 'Verify workspace access'
+                    : 'Unable to load meetings',
+                message: restricted
+                    ? 'Verify your permissions to continue.'
+                    : 'Please check your connection and try again.',
+                details: _error,
+                icon: restricted
+                    ? Icons.shield_outlined
+                    : Icons.cloud_off_outlined,
+                isError: !restricted,
+                actionLabel: restricted ? 'Restore access' : 'Try again',
+                onRetry: refresh,
+              )
+            : MeetingWorkspaceView(
+                rooms: _rooms,
+                page: _page,
+                total: _total,
+                canCreate: _canCreate,
+                creating: _creating,
+                onCreate: _create,
+                onOpen: (room) {
+                  if (!_creating && !_loading && _repository.isCurrent) {
+                    unawaited(_open(room));
+                  }
+                },
+                onRefresh: () async {
+                  if (!_creating && _repository.isCurrent) await _load(_page);
+                },
+                onPrevious: _page > 1 && !_creating
+                    ? () => _load(_page - 1)
+                    : null,
+                onNext: _page * 20 < _total && !_creating
+                    ? () => _load(_page + 1)
+                    : null,
+              ),
       ),
     );
   }

@@ -22,6 +22,10 @@ RUN npm run build
 # ==============================
 FROM nginx:stable-alpine AS runtime
 
+# Refresh Alpine packages in the final runtime image so patched OS packages
+# (including security fixes for zlib and busybox) are included in releases.
+RUN apk upgrade --no-cache
+
 # nginx renders templates with envsubst at start-up (only variables that are defined are substituted).
 ENV API_CONNECT_SRC=""
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template

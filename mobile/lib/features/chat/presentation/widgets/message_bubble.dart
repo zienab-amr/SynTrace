@@ -88,7 +88,8 @@ class _MessageBubbleState extends State<MessageBubble> {
           builder: (context, constraints) {
             final theme = Theme.of(context);
             final colors = theme.colorScheme;
-            final maxBubble = constraints.maxWidth * .82;
+            final maxBubble =
+                constraints.maxWidth * (constraints.maxWidth < 480 ? .94 : .82);
             final content = Column(
               crossAxisAlignment: isUser
                   ? CrossAxisAlignment.end
@@ -300,7 +301,7 @@ class _MessageBubbleState extends State<MessageBubble> {
 
   Widget _buildUserBubble(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: widget.message.hasError
             ? AppColors.error.withValues(alpha: 0.7)
@@ -563,8 +564,8 @@ class _MessageBubbleState extends State<MessageBubble> {
       ),
       p: TextStyle(
         color: theme.colorScheme.onSurface.withValues(alpha: 0.85),
-        fontSize: 14,
-        height: 1.6,
+        fontSize: 15,
+        height: 1.65,
       ),
       strong: TextStyle(
         color: theme.colorScheme.onSurface,
@@ -615,7 +616,18 @@ class _BlinkingCursorState extends State<_BlinkingCursor>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 600),
-    )..repeat(reverse: true);
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) || !TickerMode.of(context)) {
+      _controller.stop();
+      _controller.value = 1;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    }
   }
 
   @override

@@ -9,6 +9,8 @@ import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import '../../data/notification_repository.dart';
 import '../../data/services/notification_runtime.dart';
+import '../widgets/workspace_notification_card.dart';
+import 'package:syntrace/shared/widgets/workspace_status_view.dart';
 
 class NotificationCenterScreen extends StatefulWidget {
   const NotificationCenterScreen({super.key});
@@ -24,6 +26,7 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
   List<WorkspaceNotification> _items = [];
   int? _next;
   int _unread = 0;
+  bool _hasLoaded = false;
   bool _busy = false;
   bool _unreadOnly = false;
   String? _error;
@@ -57,6 +60,7 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
       _items = more ? [..._items, ...page.items] : page.items;
       _next = page.nextOffset;
       _unread = page.unreadCount;
+      _hasLoaded = true;
     });
   });
 
@@ -117,7 +121,13 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
             runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('$_unread unread'),
+              if (_hasLoaded)
+                Text(
+                  '$_unread unread',
+                  style: Theme.of(context).textTheme.titleSmall,
+                )
+              else
+                const Text('Unread count unavailable'),
               FilterChip(
                 label: const Text('Unread only'),
                 selected: _unreadOnly,
@@ -155,65 +165,40 @@ class _NotificationCenterScreenState extends State<NotificationCenterScreen> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 children: [
                   if (!_busy && _items.isEmpty && _error == null)
-                    const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text('No notifications'),
+                    WorkspaceStatusView(
+                      title: _unreadOnly
+                          ? 'No unread notifications'
+                          : 'No notifications',
+                      message: _unreadOnly
+                          ? 'You are viewing unread updates only.'
+                          : 'Workspace updates will appear here when available.',
+                      icon: Icons.notifications_none_rounded,
                     ),
                   for (final n in _items)
-                    ListTile(
-                      leading: Icon(
-                        n.changesAccess
-                            ? Icons.security
-                            : n.opensHistory
-                            ? Icons.chat_bubble_outline
-                            : Icons.notifications_outlined,
-                      ),
-                      title: Text(
-                        n.title,
-                        style: TextStyle(
-                          fontWeight: n.isRead
-                              ? FontWeight.normal
-                              : FontWeight.bold,
-                        ),
-                      ),
-                      subtitle: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(n.description),
-                          Text(n.source),
-                          if (n.opensHistory &&
-                              access.allows('Assistant.ReadHistory'))
-                            TextButton(
-                              onPressed: () {
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: WorkspaceNotificationCard(
+                        key: ValueKey(n.id),
+                        notification: n,
+                        onToggleRead: _busy
+                            ? null
+                            : () => _write(
+                                () => _repository.setRead(n.id, !n.isRead),
+                              ),
+                        onOpenHistory:
+                            n.opensHistory &&
+                                access.allows('Assistant.ReadHistory')
+                            ? () {
                                 if (context.read<PermissionCubit>().allows(
                                   'Assistant.ReadHistory',
                                 )) {
                                   context.push('${AppRoutes.chat}?history=1');
                                 }
-                              },
-                              child: const Text('Open assistant history'),
-                            ),
-                          if (n.changesAccess)
-                            TextButton(
-                              onPressed: _busy
-                                  ? null
-                                  : () => PermissionRuntime.instance.refresh(),
-                              child: const Text('Refresh access'),
-                            ),
-                        ],
-                      ),
-                      trailing: IconButton(
-                        tooltip: n.isRead ? 'Mark unread' : 'Mark read',
-                        icon: Icon(
-                          n.isRead
-                              ? Icons.mark_email_unread_outlined
-                              : Icons.done,
-                        ),
-                        onPressed: _busy
-                            ? null
-                            : () => _write(
-                                () => _repository.setRead(n.id, !n.isRead),
-                              ),
+                              }
+                            : null,
+                        onRefreshAccess: n.changesAccess && !_busy
+                            ? () => PermissionRuntime.instance.refresh()
+                            : null,
                       ),
                     ),
                   if (_next != null)

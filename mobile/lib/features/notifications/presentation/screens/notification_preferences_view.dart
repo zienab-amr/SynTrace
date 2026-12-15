@@ -50,12 +50,30 @@ class _NotificationPreferencesViewState
   Widget build(BuildContext context) {
     final v = _value;
     return ListView(
+      padding: const EdgeInsets.fromLTRB(4, 8, 4, 16),
       children: [
+        Text(
+          'Notification preferences',
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Choose the workspace updates you want to receive. Changes are saved when confirmed by the server.',
+        ),
+        const SizedBox(height: 16),
         if (_busy) const LinearProgressIndicator(),
-        if (_error != null) Text(_error!),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
         if (v != null) ...[
           SwitchListTile(
             title: const Text('Jira'),
+            subtitle: const Text('Updates from Jira'),
             value: v.jiraEnabled,
             onChanged: _busy
                 ? null
@@ -69,6 +87,7 @@ class _NotificationPreferencesViewState
           ),
           SwitchListTile(
             title: const Text('GitHub'),
+            subtitle: const Text('Updates from GitHub'),
             value: v.gitHubEnabled,
             onChanged: _busy
                 ? null
@@ -82,6 +101,7 @@ class _NotificationPreferencesViewState
           ),
           SwitchListTile(
             title: const Text('Internal updates'),
+            subtitle: const Text('Updates from SynTrace'),
             value: v.internalEnabled,
             onChanged: _busy
                 ? null

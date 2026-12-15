@@ -92,7 +92,12 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
     const personal = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _SectionHeading('My Connected Accounts'),
+        _SectionHeading(
+          'My Connected Accounts',
+          description:
+              'Personal authorization for your own Jira and GitHub accounts. Organization connections are managed separately.',
+          icon: Icons.person_outline_rounded,
+        ),
         JiraSection(),
         SizedBox(height: 12),
         GitHubSection(),
@@ -105,7 +110,12 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
         padding: const EdgeInsets.all(4),
         children: [
           if (widget.hasCompany) ...[
-            const _SectionHeading('Organization Integrations'),
+            const _SectionHeading(
+              'Organization Integrations',
+              description:
+                  'Shared workspace connections. Connection status does not confirm synchronization or AI data readiness.',
+              icon: Icons.business_outlined,
+            ),
             if (widget.companyJira) const JiraSection(),
             if (widget.companyJira && widget.companyGitHub)
               const SizedBox(height: 12),
@@ -129,12 +139,50 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
 }
 
 class _SectionHeading extends StatelessWidget {
-  const _SectionHeading(this.title);
-  final String title;
+  const _SectionHeading(
+    this.title, {
+    required this.description,
+    required this.icon,
+  });
+  final String title, description;
+  final IconData icon;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: Text(title, style: Theme.of(context).textTheme.titleMedium),
-  );
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: colors.primaryContainer,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: colors.onPrimaryContainer, size: 21),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: theme.textTheme.titleLarge),
+                const SizedBox(height: 4),
+                Text(
+                  description,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

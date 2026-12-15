@@ -88,7 +88,7 @@ class _ProfileTabState extends State<ProfileTab> {
                 Row(
                   children: [
                     CircleAvatar(
-                      radius: 22,
+                      radius: 28,
                       backgroundColor: colors.selected,
                       child: Text(
                         initials,
@@ -138,6 +138,29 @@ class _ProfileTabState extends State<ProfileTab> {
                 ),
               ],
             ),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton(
+                onPressed: _openingEditor ? null : _editProfile,
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 10,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                child: _openingEditor
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Edit Profile'),
+              ),
+            ),
             const SizedBox(height: 16),
             _ProfileCard(
               children: [
@@ -166,29 +189,6 @@ class _ProfileTabState extends State<ProfileTab> {
                   user: user,
                 ),
               ],
-            ),
-            const SizedBox(height: 12),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: FilledButton(
-                onPressed: _openingEditor ? null : _editProfile,
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 10,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-                child: _openingEditor
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('Edit Profile'),
-              ),
             ),
             const SizedBox(height: 12),
             OutlinedButton.icon(
@@ -239,7 +239,7 @@ class _ProfileCard extends StatelessWidget {
     final colors = context.appColors;
 
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: colors.surface,
         borderRadius: BorderRadius.circular(12),

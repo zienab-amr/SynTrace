@@ -29,6 +29,13 @@ class _Rooms extends Fake implements LiveMeetingRepository {
   }
 
   @override
+  Future<Map> ask(String id, String question) async => {
+    'evidenceScopeId': scope,
+    'answer': {'text': 'Current answer'},
+    'suggestions': [],
+  };
+
+  @override
   Future<Map> copilot(String id) async => {
     'meetingId': id,
     'evidenceScopeId': scope,
@@ -49,6 +56,29 @@ class _Rooms extends Fake implements LiveMeetingRepository {
 }
 
 void main() {
+  test('question status follows access without replaying old answers', () async {
+    final rooms = _Rooms();
+    final controller = MeetingIntelligenceController(
+      meetingId: 'room',
+      repository: rooms,
+    );
+    addTearDown(controller.dispose);
+    await controller.refresh();
+    await controller.ask('What changed?');
+    expect(controller.lastAskedQuestion, 'What changed?');
+    expect(controller.lastAskResponseReceived, isTrue);
+    expect(controller.lastAskStatus, 'Answer received.');
+    expect(controller.answer?['text'], 'Current answer');
+
+    rooms.scope = 'second';
+    await controller.refresh();
+    expect(controller.lastAskedQuestion, isNull);
+    expect(controller.lastAskResponseReceived, isFalse);
+    expect(controller.lastAskStatus, isNull);
+    expect(controller.answer, isNull);
+    expect(rooms.reads, 1);
+  });
+
   test('source access changes discard a recovered answer', () async {
     final rooms = _Rooms();
     final controller = MeetingIntelligenceController(

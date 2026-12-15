@@ -1,9 +1,18 @@
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/theme/app_colors.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 
 class LiveParticipantTile extends StatelessWidget {
   const LiveParticipantTile({super.key, required this.participant});
   final lk.Participant participant;
+
+  static bool hasScreenShare(lk.Participant participant) =>
+      participant.videoTrackPublications.any(
+        (publication) =>
+            publication.source == lk.TrackSource.screenShareVideo &&
+            !publication.muted &&
+            publication.track is lk.VideoTrack,
+      );
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: participant,
@@ -25,10 +34,10 @@ class LiveParticipantTile extends StatelessWidget {
       final speaking = participant.isSpeaking;
       return DecoratedBox(
         decoration: BoxDecoration(
-          color: const Color(0xFF16283C),
+          color: AppColors.brandNavy,
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
-            color: speaking ? Colors.tealAccent : Colors.white12,
+            color: speaking ? AppColors.brandMint : AppColors.borderStrongDark,
             width: 2,
           ),
         ),
@@ -38,14 +47,25 @@ class LiveParticipantTile extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               if (track != null)
-                lk.VideoTrackRenderer(track)
+                lk.VideoTrackRenderer(track, key: ObjectKey(track))
               else
                 Center(
-                  child: CircleAvatar(
-                    radius: 32,
-                    child: Text(
-                      name[0].toUpperCase(),
-                      style: const TextStyle(fontSize: 24),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => CircleAvatar(
+                      radius: (constraints.biggest.shortestSide * .16)
+                          .clamp(18.0, 48.0)
+                          .toDouble(),
+                      backgroundColor: AppColors.profileSurface,
+                      foregroundColor: AppColors.brandIce,
+                      child: Text(
+                        name
+                            .trim()
+                            .split(RegExp(r'\s+'))
+                            .take(2)
+                            .map((part) => part.characters.first.toUpperCase())
+                            .join(),
+                        style: const TextStyle(fontSize: 24),
+                      ),
                     ),
                   ),
                 ),
@@ -67,7 +87,7 @@ class LiveParticipantTile extends StatelessWidget {
                 left: 0,
                 right: 0,
                 child: ColoredBox(
-                  color: Colors.black54,
+                  color: track == null ? AppColors.surfaceDark : Colors.black54,
                   child: Padding(
                     padding: const EdgeInsets.all(8),
                     child: Row(
@@ -77,7 +97,7 @@ class LiveParticipantTile extends StatelessWidget {
                               ? Icons.mic
                               : Icons.mic_off,
                           size: 16,
-                          color: Colors.white,
+                          color: AppColors.brandIce,
                         ),
                         const SizedBox(width: 6),
                         Expanded(
@@ -85,15 +105,17 @@ class LiveParticipantTile extends StatelessWidget {
                             name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white),
+                            style: TextStyle(color: AppColors.brandIce),
                           ),
                         ),
                         const SizedBox(width: 6),
                         Text(
                           participant.connectionQuality.name,
-                          style: const TextStyle(
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
                             fontSize: 11,
-                            color: Colors.white70,
+                            color: AppColors.railText,
                           ),
                         ),
                       ],

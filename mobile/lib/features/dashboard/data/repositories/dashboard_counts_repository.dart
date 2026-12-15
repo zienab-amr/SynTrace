@@ -27,7 +27,7 @@ class DashboardCountsRepository {
     }
 
     verify();
-    final statisticsFuture = DashboardStatisticsRepository().load(guard, token);
+
     int? knowledge;
     var knowledgeUnavailable = false, limited = false;
 
@@ -68,8 +68,10 @@ class DashboardCountsRepository {
       }
     }
 
-    await loadKnowledge();
-    final statistics = await statisticsFuture;
+    final (statistics, _) = await (
+      DashboardStatisticsRepository().load(guard, token),
+      loadKnowledge(),
+    ).wait;
     final clients = statistics.metric('clients');
     verify();
     return DashboardCounts(

@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:syntrace/core/router/app_router.dart';
 import 'package:syntrace/core/router/routes.dart';
 
@@ -230,6 +231,7 @@ class PushNotificationRuntime with WidgetsBindingObserver {
 
         final generation = CacheSession.instance.generation;
         final tokenRevision = _tokenRevision;
+        String stage = 'session';
 
         try {
           if (_observedGeneration != generation) {
@@ -275,7 +277,12 @@ class PushNotificationRuntime with WidgetsBindingObserver {
             }
           }
 
+          stage = 'device-status';
           final enabled = await _repository.isEnabled(generation: generation);
+
+          if (kDebugMode) {
+            debugPrint('[FCM-QA] Backend push enabled: $enabled');
+          }
 
           if (!_valid(generation)) continue;
 
@@ -284,6 +291,7 @@ class PushNotificationRuntime with WidgetsBindingObserver {
             continue;
           }
 
+          stage = 'notification-permission';
           var settings = await _messaging.getNotificationSettings();
 
           if (!_valid(generation)) continue;
@@ -318,6 +326,7 @@ class PushNotificationRuntime with WidgetsBindingObserver {
             if (apnsToken == null || !_valid(generation)) continue;
           }
 
+          stage = 'firebase-token';
           final token = await _messaging.getToken();
 
           if (!_valid(generation) || token == null || token.isEmpty) {
@@ -330,6 +339,7 @@ class PushNotificationRuntime with WidgetsBindingObserver {
             continue;
           }
 
+          stage = 'session-refresh-token';
           final refreshToken = await SecureStorageService.instance
               .getRefreshToken();
 
@@ -339,6 +349,7 @@ class PushNotificationRuntime with WidgetsBindingObserver {
             continue;
           }
 
+          stage = 'device-register';
           final id = await _repository.register(
             token: token,
             platform: _platform,
@@ -372,7 +383,26 @@ class PushNotificationRuntime with WidgetsBindingObserver {
               debugPrint('Previous push registration cleanup unavailable.');
             }
           }
-        } catch (_) {
+        } catch (error) {
+          if (kDebugMode) {
+            if (error is DioException) {
+              debugPrint(
+                '[FCM-QA] Failed stage=$stage '
+                'HTTP=${error.response?.statusCode} '
+                'networkType=${error.type.name}',
+              );
+            } else if (error is FirebaseException) {
+              debugPrint(
+                '[FCM-QA] Failed stage=$stage '
+                'firebaseCode=${error.code}',
+              );
+            } else {
+              debugPrint(
+                '[FCM-QA] Failed stage=$stage '
+                'errorType=${error.runtimeType}',
+              );
+            }
+          }
           debugPrint('Push registration unavailable.');
         }
       }
