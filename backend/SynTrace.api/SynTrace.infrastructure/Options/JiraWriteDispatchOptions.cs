@@ -31,6 +31,13 @@ public sealed class JiraWriteDispatchOptions
         var configured = AllowedJiraProjects.Split(
             ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
+        // A lone "*" is the explicit Staging-only opt-in for every Cloud ID
+        // and every Jira project. Do not combine it with narrower entries.
+        if (configured.Length == 1 && configured[0] == "*")
+            return true;
+        if (configured.Contains("*", StringComparer.Ordinal))
+            return false;
+
         // Entries must be scoped to one exact Jira Cloud ID. A project key
         // selects one project; "<Cloud ID>:*" selects all projects on that
         // site only. Bare wildcards and tenant-wide entries are rejected.
