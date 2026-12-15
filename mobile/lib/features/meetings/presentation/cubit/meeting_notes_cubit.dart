@@ -1,8 +1,3 @@
-import 'dart:async';
-import 'package:syntrace/core/cache/cache_scope.dart';
-import 'package:syntrace/core/cache/cache_session_guard.dart';
-import 'package:syntrace/core/permissions/knowledge_permission_policy.dart';
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -16,71 +11,7 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
 
   MeetingNotesCubit({MeetingNotesRepository? repository})
     : _repository = repository ?? MeetingNotesRepository(),
-      super(const MeetingNotesState()) {
-    final scope = CacheScope.fromCurrentUser();
-    if (scope != null) {
-      try {
-        _guard = CacheSessionGuard.capture(scope);
-      } catch (_) {}
-    }
-    _permissions = PermissionRuntime.instance.cubit.stream.listen((_) {
-      if (!_valid) _revoke();
-    });
-  }
-
-  CacheSessionGuard? _guard;
-  StreamSubscription<dynamic>? _permissions;
-  bool _revoked = false;
-  bool get _valid =>
-      !isClosed &&
-      !_revoked &&
-      _guard?.isValid == true &&
-      PermissionRuntime.instance.cubit.state.snapshot != null;
-  bool get canRead =>
-      _valid &&
-      KnowledgePermissionPolicy.canReadKind(
-        KnowledgeSourceKind.meetingNotes,
-        PermissionRuntime.instance.cubit.allows,
-      );
-  bool get canCreateSavedNote =>
-      _valid &&
-      PermissionRuntime.instance.cubit.allows('Clients.Read') &&
-      KnowledgePermissionPolicy.canCreate(
-        KnowledgeSourceKind.meetingNotes,
-        PermissionRuntime.instance.cubit.allows,
-        unlinked: true,
-        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyManager,
-      );
-  bool canRetry(KnowledgeSourceSummary source) =>
-      _valid &&
-      KnowledgePermissionPolicy.canRetry(
-        source,
-        PermissionRuntime.instance.cubit.allows,
-        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyManager,
-      );
-  bool canDelete(KnowledgeSourceSummary source) =>
-      _valid &&
-      KnowledgePermissionPolicy.canDelete(
-        source,
-        PermissionRuntime.instance.cubit.allows,
-        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyManager,
-      );
-
-  void _revoke() {
-    if (isClosed || _revoked) return;
-    _revoked = true;
-    ++_listRevision;
-    ++_detailsRevision;
-    _selectedMeetingId = null;
-    _polling.stop();
-    emit(
-      const MeetingNotesState(
-        listStatus: MeetingRequestStatus.failure,
-        detailsStatus: MeetingRequestStatus.failure,
-        errorMessage: 'Access changed. Close this page and reopen it.',
-      ),
-    );
-  }
+      super(const MeetingNotesState());
 
   final _polling = MeetingPollingController();
 
@@ -99,26 +30,15 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
   MeetingListFilters get filters => _filters;
 
   Future<void> applyFilters(MeetingListFilters filters) async {
-    if (isClosed || state.isMutating || state.isRefreshing || _isFetchingList) {
-      return;
-    }
-    await loadMeetings(
-      clientId: _clientId,
-      projectId: _projectId,
-      filters: filters,
-    );
+    if (isClosed || state.isMutating || state.isRefreshing || _isFetchingList) return;
+    await loadMeetings(clientId: _clientId, projectId: _projectId, filters: filters);
   }
 
   void _safeEmit(MeetingNotesState newState) {
-    if (_valid) {
-      emit(newState);
-    } else {
-      _revoke();
-    }
+    if (!isClosed) emit(newState);
   }
 
   bool _isAccessError(Object error) {
-    if (error is StateError) return true;
     if (error is! DioException) return false;
 
     final code = error.response?.statusCode;
@@ -146,14 +66,9 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
     MeetingListFilters? filters,
     bool silent = false,
   }) async {
-    if (!canRead) {
-      _revoke();
-      return;
-    }
+    if (isClosed) return;
 
-    final filtersChanged =
-        _clientId != clientId ||
-        _projectId != projectId ||
+    final filtersChanged = _clientId != clientId || _projectId != projectId ||
         (filters != null && filters != _filters);
     _filters = filters ?? _filters;
 
@@ -261,11 +176,7 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
   // Load Clients
 
   Future<void> loadClients() async {
-    if (!_valid ||
-        state.isLoadingClients ||
-        !PermissionRuntime.instance.cubit.allows('Clients.Read')) {
-      return;
-    }
+    if (isClosed || state.isLoadingClients) return;
 
     _safeEmit(
       state.copyWith(
@@ -301,7 +212,7 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
   Future<KnowledgeSourceSummary?> createMeeting(
     CreateKnowledgeSourceRequest request,
   ) async {
-    if (!canCreateSavedNote || state.isMutating) return null;
+    if (isClosed || state.isMutating) return null;
 
     _safeEmit(
       state.copyWith(
@@ -313,10 +224,7 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
     try {
       final meeting = await _repository.createMeeting(request);
 
-      if (!_valid) {
-        _revoke();
-        return null;
-      }
+      if (isClosed) return null;
 
       ++_listRevision;
       _isFetchingList = false;
@@ -358,7 +266,7 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
   // Load Meeting Details
 
   Future<void> loadMeetingDetails(String id, {bool silent = false}) async {
-    if (!canRead || id.trim().isEmpty) return;
+    if (isClosed || id.trim().isEmpty) return;
 
     final revision = ++_detailsRevision;
 
@@ -383,20 +291,7 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
     );
 
     try {
-      final listed = state.meetings.where((item) => item.id == id).firstOrNull;
-      final details = await _repository.getSourceDetails(
-        id,
-        version: _filters.status == KnowledgeSourceStatus.published
-            ? listed?.version
-            : null,
-      );
-      if (!KnowledgePermissionPolicy.canReadSource(
-        details.source,
-        PermissionRuntime.instance.cubit.allows,
-        isCompanyAdmin: PermissionRuntime.instance.cubit.state.isCompanyManager,
-      )) {
-        throw StateError('Source access unavailable.');
-      }
+      final details = await _repository.getSourceDetails(id);
 
       if (isClosed ||
           revision != _detailsRevision ||
@@ -408,9 +303,9 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
         throw const FormatException('Unexpected meeting details.');
       }
 
-      final updatedMeetings = state.meetings
-          .map((meeting) => meeting.id == id ? details.source : meeting)
-          .where(_matchesFilters);
+      final updatedMeetings = state.meetings.map(
+        (meeting) => meeting.id == id ? details.source : meeting,
+      ).where(_matchesFilters);
 
       _safeEmit(
         state.copyWith(
@@ -507,7 +402,7 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
     if (meeting == null ||
         meeting.id != id ||
         meeting.source.version != version ||
-        !canRetry(meeting.source) ||
+        !meeting.canRetry ||
         !state.canUseSelectedMeeting) {
       return false;
     }
@@ -538,8 +433,7 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
 
       final message = MeetingNotesRepository.getErrorMessage(error);
 
-      final conflict =
-          error is DioException && error.response?.statusCode == 409;
+      final conflict = error is DioException && error.response?.statusCode == 409;
       if ((_isAccessError(error) || conflict) && _selectedMeetingId == id) {
         await loadMeetingDetails(id);
       }
@@ -558,11 +452,7 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
   // Delete Meeting
 
   Future<bool> deleteMeeting(String id) async {
-    if (!_valid ||
-        state.isMutating ||
-        id.trim().isEmpty ||
-        state.selectedMeeting?.id != id ||
-        !canDelete(state.selectedMeeting!.source)) {
+    if (isClosed || state.isMutating || id.trim().isEmpty) {
       return false;
     }
 
@@ -720,8 +610,6 @@ class MeetingNotesCubit extends Cubit<MeetingNotesState> {
 
   @override
   Future<void> close() {
-    _permissions?.cancel();
-    _guard = null;
     _polling.stop();
 
     ++_listRevision;

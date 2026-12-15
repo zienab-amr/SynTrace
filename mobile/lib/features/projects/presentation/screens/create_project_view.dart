@@ -50,9 +50,7 @@ class _CreateProjectViewState extends State<_CreateProjectView> {
     final cubit = context.read<CreateProjectCubit>();
     final user = CurrentUserService.instance.user;
 
-    if (_isLocked ||
-        cubit.state.isLoading ||
-        !PermissionRuntime.instance.cubit.allows('Clients.Create')) {
+    if (_isLocked || cubit.state.isLoading || user?.role != UserRole.admin) {
       return;
     }
 
@@ -67,7 +65,7 @@ class _CreateProjectViewState extends State<_CreateProjectView> {
 
       if (current?.id != user?.id ||
           current?.tenantId != user?.tenantId ||
-          !PermissionRuntime.instance.cubit.allows('Clients.Create')) {
+          current?.role != UserRole.admin) {
         return;
       }
 
@@ -144,26 +142,16 @@ class _CreateProjectViewState extends State<_CreateProjectView> {
       _scrollController.jumpTo(0);
     }
 
-    if (step == 1 &&
-        ProjectPermissionPolicy.canSelectMembers(
-          PermissionRuntime.instance.cubit.allows,
-        ) &&
-        setup.state.employees.status == SetupStatus.initial) {
+    if (step == 1 && setup.state.employees.status == SetupStatus.initial) {
       setup.loadEmployees();
     }
 
     if (step == 2) {
-      if (ProjectPermissionPolicy.canMapGitHub(
-            PermissionRuntime.instance.cubit.allows,
-          ) &&
-          setup.state.github.status == SetupStatus.initial) {
+      if (setup.state.github.status == SetupStatus.initial) {
         setup.loadGitHubRepositories();
       }
 
-      if (ProjectPermissionPolicy.canMapJira(
-            PermissionRuntime.instance.cubit.allows,
-          ) &&
-          setup.state.jira.status == SetupStatus.initial) {
+      if (setup.state.jira.status == SetupStatus.initial) {
         setup.loadJiraProjects();
       }
     }

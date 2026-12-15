@@ -10,23 +10,9 @@ public sealed class CreateEmployeeCommandHandler(IEmployeeRepository repository,
 {
     public async Task<Domain.Entities.Employee> Handle(CreateEmployeeCommand request, CancellationToken cancellationToken)
     {
-        // The new array and the legacy single-ID contract are alternatives.
-        // Reject ambiguous payloads rather than silently ignoring a requested role.
-        if (request.RoleIds is not null && (request.RoleId is not null || request.Role is not null))
-            throw new RequestFailureException(400, "Provide roleIds or a legacy roleId, not both.");
-
-        if (request.RoleId is not null && request.Role is not null &&
-            !string.Equals(request.RoleId, request.Role, StringComparison.Ordinal))
-            throw new RequestFailureException(400, "Conflicting legacy role IDs.");
-
-        var legacyRoleId = request.RoleId ?? request.Role;
-        IReadOnlyList<string> roleIds = request.RoleIds ??
-            (legacyRoleId is null ? Array.Empty<string>() : new[] { legacyRoleId });
-
-        if (roleIds.Count is < 1 or > 500 ||
-            roleIds.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 450 || id != id.Trim()) ||
-            roleIds.Distinct(StringComparer.Ordinal).Count() != roleIds.Count)
-            throw new RequestFailureException(400, "Provide between 1 and 500 distinct valid role IDs.");
+        var roleId = request.RoleId ?? request.Role;
+        if (string.IsNullOrWhiteSpace(roleId))
+            throw new RequestFailureException(400, "RoleId is required.");
 
         var employee = new Domain.Entities.Employee
         {
@@ -38,7 +24,7 @@ public sealed class CreateEmployeeCommandHandler(IEmployeeRepository repository,
             CompanyId = tenant.CompanyId,
             LockoutEnabled = true
         };
-        var result = await repository.CreateEmployeeAsync(employee, request.Password, roleIds, cancellationToken);
+        var result = await repository.CreateEmployeeAsync(employee, request.Password, roleId);
         if (!result.Succeeded)
             throw new RequestFailureException(400, string.Join(" ", result.Errors.Select(e => e.Description)));
 

@@ -1,6 +1,4 @@
 """The chat as a way into live meeting help (meetings/chat_meeting.py), with a fake store and live helper."""
-from organization_fixture import active_organization as setUpModule
-from feature_auth import ALL_GRANTS, AuthClient, full_access
 import unittest
 
 from syntrace_ai.meetings import chat_meeting as cm
@@ -121,15 +119,15 @@ class AskApiTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         from syntrace_ai.api import ai_service
         from syntrace_ai.meetings import meeting_notes
-        self.client, self.headers = AuthClient(ai_service.app), {"X-Internal-Api-Key": "chat-meeting-key"}
+        self.client, self.headers = TestClient(ai_service.app), {"X-Internal-Api-Key": "chat-meeting-key"}
         c, self.live = chats()
         for target in (patch.dict(os.environ, {"AI_API_KEY": "chat-meeting-key"}),
                        patch.object(meeting_notes, "chat_meetings", return_value=c),
                        patch.object(meeting_notes, "meeting_ctx", side_effect=lambda ctx: ctx)):
             target.start()
             self.addCleanup(target.stop)
-        self.body = full_access({"companyId": "acme", "employeeId": "u1", "allowedProjects": ["DEL", "HR"],
-                     "conversationId": "conv", "permissions": {"canUseMeetingAgent": True}}, grants=[*ALL_GRANTS, "Meetings.UseAgent"])
+        self.body = {"companyId": "acme", "employeeId": "u1", "allowedProjects": ["DEL", "HR"],
+                     "conversationId": "conv", "permissions": {"canUseMeetingAgent": True}}
 
     def test_a_pasted_part_gets_live_help(self):
         r = self.client.post("/ask", headers=self.headers,

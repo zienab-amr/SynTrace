@@ -1,5 +1,3 @@
-import 'package:syntrace/core/permissions/permission_runtime.dart';
-import 'package:syntrace/core/permissions/workspace_permission_policy.dart';
 import 'dart:async';
 
 import 'package:syntrace/core/cache/cache_scope.dart';
@@ -16,9 +14,6 @@ class ProjectStatusService {
   ProjectStatusService({required this.projectId, SignalRClient? client})
     : _client = client ?? SignalRClient(url: SignalRConfig.projectStatusUrl) {
     CurrentUserService.instance.userNotifier.addListener(_onSessionChanged);
-    _permissionSubscription = PermissionRuntime.instance.cubit.stream.listen(
-      (_) => _onSessionChanged(),
-    );
     _client.on(_statusEvent, _handleStatusEvent);
 
     _connectionSubscription = _client.states.listen(_handleConnectionState);
@@ -51,11 +46,7 @@ class ProjectStatusService {
     }
   }
 
-  bool get _sessionValid =>
-      _guard?.isValid == true &&
-      WorkspacePermissionPolicy.canWatchProjectStatus(
-        PermissionRuntime.instance.cubit.allows,
-      );
+  bool get _sessionValid => _guard?.isValid == true;
 
   void _onSessionChanged() {
     if (_disposed || _sessionValid || !_active) return;
@@ -64,7 +55,6 @@ class ProjectStatusService {
 
   final _statusController = StreamController<ProjectStatusModel>.broadcast();
 
-  StreamSubscription<dynamic>? _permissionSubscription;
   StreamSubscription<SignalRConnectionState>? _connectionSubscription;
 
   Future<void> _operations = Future<void>.value();
@@ -335,8 +325,6 @@ class ProjectStatusService {
   Future<void> _dispose() async {
     _disposed = true;
     CurrentUserService.instance.userNotifier.removeListener(_onSessionChanged);
-    await _permissionSubscription?.cancel();
-    _permissionSubscription = null;
     _active = false;
     _activationGeneration++;
 

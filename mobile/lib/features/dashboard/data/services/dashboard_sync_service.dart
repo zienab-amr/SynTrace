@@ -1,9 +1,8 @@
-import 'package:syntrace/core/permissions/permission_runtime.dart';
-import 'package:syntrace/core/permissions/workspace_permission_policy.dart';
 import 'package:dio/dio.dart';
 
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/features/employees/data/employees_repository.dart';
 import 'package:syntrace/features/employees/data/models/employee_model.dart';
 import 'package:syntrace/core/network/api_response.dart';
@@ -38,9 +37,7 @@ class DashboardSyncService {
     guard.ensureValid();
     _ensureNotCancelled(cancelToken);
 
-    if (!WorkspacePermissionPolicy.canReadTeam(
-      PermissionRuntime.instance.cubit.allows,
-    )) {
+    if (CurrentUserService.instance.user?.isAdmin != true) {
       throw StateError('Team access is restricted.');
     }
 

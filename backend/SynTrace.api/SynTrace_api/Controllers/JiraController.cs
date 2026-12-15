@@ -4,8 +4,6 @@ using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using SynTrace.Api.Authorization;
-using SynTrace.Application.Contracts.Authorization;
 using Microsoft.AspNetCore.WebUtilities;
 using SynTrace.Application.DTOs.Requests;
 using SynTrace.Application.Exceptions;
@@ -19,7 +17,6 @@ namespace SynTrace_api.Controllers
 {
     [Route("api/integrations/[controller]")]
     [ApiController]
-    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public class JiraController : ControllerBase
     {
         private readonly IMediator _mediator;
@@ -36,7 +33,7 @@ namespace SynTrace_api.Controllers
             _oauthStates = oauthStates;
         }
 
-        [HasPermission(PermissionKeys.Jira.ManageCompanyConnection)]
+        [Authorize(Roles = "Admin")]
         [HttpGet("connect-jira")]
         public async Task<IActionResult> ConnectJira([FromQuery] string? platform = null)
         {
@@ -56,7 +53,7 @@ namespace SynTrace_api.Controllers
             }
         }
 
-        [HasPermission(PermissionKeys.Jira.ConnectPersonal)]
+        [Authorize]
         [HttpGet("connect-employee-jira")]
         public async Task<IActionResult> ConnectEmployeeJira([FromQuery] string? platform = null)
         {
@@ -93,7 +90,6 @@ namespace SynTrace_api.Controllers
         [FromQuery] string? error,
         CancellationToken cancellationToken)
         {
-            Response.Headers["Referrer-Policy"] = "no-referrer";
             if (!string.IsNullOrWhiteSpace(error))
             {
                 if (string.IsNullOrWhiteSpace(state)) return BadRequest("Missing OAuth state.");
@@ -102,12 +98,11 @@ namespace SynTrace_api.Controllers
                 var target = OAuthFrontendRedirectResolver.Resolve(_configuration, IntegrationProvider.Jira, cancelled.Platform);
                 if (target is null) return StatusCode(503, new { message = "Jira frontend callback is not configured." });
                 Response.Headers["Referrer-Policy"] = "no-referrer";
-                var status = OAuthFrontendRedirectResolver.ProviderErrorStatus(error);
-                return Redirect(OAuthFrontendRedirectResolver.ResultUrl(target, status,
-                    status == "failed" ? "providerFailed" : null));
+                return Redirect(QueryHelpers.AddQueryString(target, "status", "cancelled"));
             }
 
-            if (string.IsNullOrWhiteSpace(state) || state.Length > 128)
+            if (string.IsNullOrWhiteSpace(code) ||
+                string.IsNullOrWhiteSpace(state))
             {
                 return BadRequest("Missing OAuth callback parameters.");
             }
@@ -117,7 +112,7 @@ namespace SynTrace_api.Controllers
                 var result = await _mediator.Send(
                     new CallBackCommand
                     {
-                        Code = code ?? string.Empty,
+                        Code = code,
                         State = state
                     },
                     cancellationToken);
@@ -132,14 +127,20 @@ namespace SynTrace_api.Controllers
                         new { message = "Frontend redirect URI is not configured." });
                 }
 
-                return Redirect(OAuthFrontendRedirectResolver.ResultUrl(frontendRedirectUri,
-                    result.RequiresSiteSelection ? "select-site" : "success", pendingId: result.PendingId));
-            }
-            catch (OAuthCallbackFailureException ex)
-            {
-                var target = OAuthFrontendRedirectResolver.Resolve(_configuration, IntegrationProvider.Jira, ex.Platform);
-                if (target is null) return StatusCode(503, new { message = "Jira frontend callback is not configured." });
-                return Redirect(OAuthFrontendRedirectResolver.ResultUrl(target, "failed", ex.Reason));
+                var redirectUrl = QueryHelpers.AddQueryString(
+                    frontendRedirectUri,
+                    "status",
+                    result.RequiresSiteSelection ? "select-site" : "success");
+
+                if (result.PendingId is not null)
+                {
+                    redirectUrl = QueryHelpers.AddQueryString(
+                        redirectUrl,
+                        "pendingId",
+                        result.PendingId);
+                }
+
+                return Redirect(redirectUrl);
             }
             catch (CompanyJiraConnectionAlreadyExistsException ex)
             {
@@ -159,7 +160,7 @@ namespace SynTrace_api.Controllers
             }
         }
 
-        [HasPermission(PermissionKeys.Jira.ManageCompanyConnection)]
+        [Authorize(Roles = "Admin")]
         [HttpGet("pending-company-sites")]
         public async Task<IActionResult> GetPendingCompanySites(
     [FromQuery] string pendingId,
@@ -188,7 +189,7 @@ namespace SynTrace_api.Controllers
             }
         }
 
-        [HasPermission(PermissionKeys.Jira.ManageCompanyConnection)]
+        [Authorize(Roles = "Admin")]
         [HttpPost("complete-company-connection")]
         public async Task<IActionResult> CompleteCompanyConnection(
             [FromBody] CompleteCompanyJiraConnectionRequest request,
@@ -196,14 +197,13 @@ namespace SynTrace_api.Controllers
         {
             try
             {
-                var personal = await _mediator.Send(
+                await _mediator.Send(
                     new CompleteCompanyJiraConnectionCommand(
                         request.PendingId,
-                        request.CloudId,
-                        request.LinkPersonalAccount),
+                        request.CloudId),
                     cancellationToken);
 
-                return Ok(new { message = "Company Jira connection completed.", personalLink = personal });
+                return Ok(new { message = "Company Jira connection completed." });
             }
             catch (CompanyJiraConnectionAlreadyExistsException ex)
             {

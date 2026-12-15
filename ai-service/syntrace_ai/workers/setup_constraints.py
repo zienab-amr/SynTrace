@@ -7,7 +7,6 @@ import os
 
 from dotenv import load_dotenv
 from neo4j import GraphDatabase
-from syntrace_ai.graph.traceability import schema_statements
 
 load_dotenv()
 
@@ -19,16 +18,6 @@ UID_LABELS = ["WorkItem", "Person", "Project", "Sprint", "Comment", "Worklog",
               "Source", "MeetingItem", "SourceChunk", "KnowledgeSource", "KnowledgeEvidence",
               "GitHubRepository", "Commit", "PullRequest", "CodeFile", "CodeChunk", "GitHubRevoked",
               "GitHubUser", "Requirement", "Change", "LiveSession", "ChatMeeting"]
-
-PUBLICATION_PROOF_CONSTRAINT = (
-    "CREATE CONSTRAINT publication_proof_unique IF NOT EXISTS "
-    "FOR (p:MeetingPublicationProof) REQUIRE p.uid IS UNIQUE"
-)
-
-PUBLICATION_CONSTRAINT = (
-    "CREATE CONSTRAINT draft_publication_unique IF NOT EXISTS "
-    "FOR (d:DraftTask) REQUIRE (d.tenant_id, d.publication_id) IS UNIQUE"
-)
 
 INDEXES = [
     "CREATE INDEX requirement_project IF NOT EXISTS FOR (n:Requirement) ON (n.tenant_id, n.project_key)",
@@ -94,11 +83,9 @@ def main():
                      f"FOR (n:{label}) REQUIRE n.uid IS UNIQUE")
                 session.run(q)
                 print(f"✓ {q}")
-            session.run(PUBLICATION_CONSTRAINT).consume()
-            session.run(PUBLICATION_PROOF_CONSTRAINT).consume()
             session.run(WORKITEM_IDENTITY_CONSTRAINT)
             print(f"✓ {WORKITEM_IDENTITY_CONSTRAINT}")
-            for q in (*schema_statements(), *INDEXES):
+            for q in INDEXES:
                 session.run(q)
                 print(f"✓ {q}")
         print("\nAll constraints and indexes are in place.")

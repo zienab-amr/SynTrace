@@ -1,4 +1,3 @@
-import 'package:syntrace/shared/widgets/design_system/app_expansion_tile.dart';
 import 'package:flutter/material.dart';
 
 List<Map<String, dynamic>> meetingObjects(Object? value) =>
@@ -55,7 +54,7 @@ class MeetingAnalysisOverview extends StatelessWidget {
         ],
         _details('Unresolved Jira references', references),
         if (checks.isNotEmpty)
-          AppExpansionTile(
+          ExpansionTile(
             leading: const Icon(Icons.fact_check_outlined),
             title: const Text('Evidence checks'),
             children: [
@@ -111,7 +110,7 @@ class MeetingItemDrafts extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     children: [
       for (final draft in meetingObjects(item['drafts']))
-        AppExpansionTile(
+        ExpansionTile(
           title: Text(draft['title']?.toString() ?? 'Jira draft'),
           subtitle: Text(
             [

@@ -1,4 +1,3 @@
-using Microsoft.AspNetCore.DataProtection;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
@@ -39,11 +38,11 @@ namespace SynTrace.Infrastructure
         public static IServiceCollection AddInfrastructureDI(this IServiceCollection services, IConfiguration configuration)
         {
             // Connection DataBase
-            services.AddScoped<CompanyLifecycleEvents>();
-            services.AddScoped<CompanyDeletionEventInterceptor>();
-            services.AddDbContext<SynTraceDbContext>((sp, options) =>
-                options.UseSqlServer(configuration.GetConnectionString("ConnectionDB"))
-                    .AddInterceptors(sp.GetRequiredService<CompanyDeletionEventInterceptor>()));
+            services.AddDbContext<SynTraceDbContext>(options =>
+            options.UseSqlServer(
+                configuration.GetConnectionString("ConnectionDB")
+                )
+            );
 
             // Identity
             services.AddIdentity<Employee, Role>()
@@ -65,7 +64,7 @@ namespace SynTrace.Infrastructure
                 options.Events.OnMessageReceived = context =>
                 {
                     var request = context.HttpContext.Request;
-                    if ((request.Path == "/hubs/project-status" || request.Path == "/hubs/notifications") &&
+                    if (request.Path == "/hubs/project-status" &&
                         string.IsNullOrWhiteSpace(request.Headers.Authorization) &&
                         request.Query.TryGetValue("access_token", out var token) && token.Count == 1)
                         context.Token = token[0];
@@ -109,15 +108,6 @@ namespace SynTrace.Infrastructure
 
             //Jira Services
             services.AddScoped<IJiraOAuthService, JiraOAuthService>();
-            services.AddScoped<JiraWriteAuthorizationService>();
-            services.AddScoped<JiraPreviewGateway>();
-            services.AddScoped<JiraPreviewStore>();
-            services.AddScoped<JiraPreviewMetadataService>();
-            services.AddScoped<JiraPreviewReviewToken>();
-            services.AddHttpClient("SynTrace.JiraPreview")
-                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
-            services.AddHttpClient("SynTrace.JiraMutation")
-                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
             services.AddJiraIntegration(configuration);   
 
             //JWT Token Service
@@ -132,25 +122,13 @@ namespace SynTrace.Infrastructure
             //Repositories
             services.AddScoped<IEmployeeRepository, EmployeeRepository>();
             services.AddScoped<IJiraOAuthConnectionRepository, JiraOAuthConnectionRepository>();
-            services.AddScoped<JiraTasksReadService>();
-            services.AddScoped<DashboardStatisticsService>();
-            services.AddScoped<SynTrace.Infrastructure.Services.Notifications.NotificationService>();
-            services.AddScoped<SynTrace.Infrastructure.Services.Notifications.NotificationPublisher>();
-            services.AddScoped<SynTrace.Infrastructure.Services.Notifications.PushDeviceService>();
-            services.AddSingleton<SynTrace.Infrastructure.Services.Notifications.FcmPushSender>();
-            services.AddHttpClient(SynTrace.Infrastructure.Services.Notifications.FcmPushSender.ClientName)
-                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
-            services.AddScoped<OrganizationOnboardingService>();
             services.AddScoped<IOAuthStateRepository, OAuthStateRepository>();
             services.AddGitHubOAuth(configuration);
             services.AddGitHubSync(configuration, runWorker: false);
             services.AddGitHubMessaging(configuration, runBackgroundJobs: false);
             services.AddScoped<ProjectIntegrationAccess>();
-            services.AddScoped<SynTrace.Infrastructure.Services.Authorization.EmployeePermissionReader>();
             services.AddScoped<SynTrace.Application.Contracts.Authorization.IEffectivePermissionService,
                 SynTrace.Infrastructure.Services.Authorization.EffectivePermissionService>();
-            services.AddScoped<SynTrace.Application.Contracts.Authorization.IRolePermissionService,
-                SynTrace.Infrastructure.Services.Authorization.RolePermissionService>();
 
 
             services.AddScoped<IUnitOfWork, UnitOfWork>();
@@ -158,14 +136,9 @@ namespace SynTrace.Infrastructure
             services.AddScoped<SynTrace.Application.Contracts.Knowledge.IKnowledgeCompanyRepository,
                 KnowledgeCompanyRepository>();
             services.AddScoped<IEmployeeIdentityLookupRepository, EmployeeIdentityLookupRepository>();
-            services.AddScoped<AssistantAccessContextProvider>();
-            services.AddScoped<AssistantBackgroundJobStore>();
-            services.AddScoped<AssistantCancellationService>();
-            services.AddScoped<IAssistantAccessContextProvider>(sp => sp.GetRequiredService<AssistantAccessContextProvider>());
+            services.AddScoped<IAssistantAccessContextProvider, AssistantAccessContextProvider>();
             services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingPermissionService,
                 SynTrace.Infrastructure.Services.Meetings.MeetingPermissionService>();
-            services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingRoomService,
-                SynTrace.Infrastructure.Services.Meetings.MeetingRoomService>();
             services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingGateway,
                 SynTrace.Infrastructure.Services.Meetings.MeetingGateway>();
             services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingDraftPublisher,
@@ -173,42 +146,9 @@ namespace SynTrace.Infrastructure
 
             //Http Client
             services.AddHttpClient();
-            services.AddScoped<SynTrace.Infrastructure.Services.Knowledge.KnowledgeGraphReadService>();
-            services.AddScoped<SynTrace.Infrastructure.Services.Knowledge.RequirementTraceabilityReadService>();
-            services.AddHttpClient(SynTrace.Infrastructure.Services.Knowledge.KnowledgeGraphReadService.HttpClientName)
-                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
             //AI service
             services.Configure<AiServiceOptions>(configuration.GetSection(AiServiceOptions.SectionName));
-            services.AddHttpClient("SynTrace.LiveRoomAnalysis")
-                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
-            services.AddScoped<SynTrace.Infrastructure.Services.Meetings.LiveRoomAnalysisProcessor>();
-            services.AddScoped<SynTrace.Infrastructure.Services.Meetings.MeetingOperationRecovery>();
-            services.AddScoped<SynTrace.Infrastructure.Services.Meetings.MeetingAnalysisTranscriptReader>();
-            services.AddScoped<SynTrace.Infrastructure.Services.Meetings.LiveRoomFinalizationProcessor>();
-            services.AddScoped<SynTrace.Infrastructure.Services.Meetings.LiveRoomMediaReconciler>();
-            services.AddScoped<SynTrace.Infrastructure.Services.Meetings.LiveRoomCopilotAccess>();
-            services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingCopilotService,
-                SynTrace.Infrastructure.Services.Meetings.LiveRoomCopilotService>();
-            services.Configure<LiveKitOptions>(configuration.GetSection(LiveKitOptions.SectionName));
-            services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingTranscriptService,
-                SynTrace.Infrastructure.Services.Meetings.MeetingTranscriptService>();
-            services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingParticipantService,
-                SynTrace.Infrastructure.Services.Meetings.MeetingParticipantService>();
-            services.AddScoped<SynTrace.Application.Contracts.Meetings.IMeetingGuestService,
-                SynTrace.Infrastructure.Services.Meetings.MeetingGuestService>();
-            services.AddScoped<SynTrace.Application.Contracts.Meetings.ILiveKitWebhookReceiver,
-                SynTrace.Infrastructure.Services.Meetings.LiveKitWebhookReceiver>();
-            services.AddHttpClient<SynTrace.Application.Contracts.Meetings.ILiveKitRoomClient,
-                SynTrace.Infrastructure.Services.Meetings.LiveKitRoomClient>(client =>
-                {
-                    client.Timeout = TimeSpan.FromSeconds(15);
-                })
-                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
-            services.AddSingleton<SynTrace.Application.Contracts.Meetings.ILiveKitTokenIssuer,
-                SynTrace.Infrastructure.Services.Meetings.LiveKitTokenIssuer>();
-            services.AddDataProtection();
-            services.AddScoped<SynTrace.Infrastructure.Services.Assistant.AssistantTraceabilityGrant>();
             services.AddScoped<IAssistantClient, AssistantClient>();
 
             services.AddScoped<IClientService, ClientService>();

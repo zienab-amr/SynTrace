@@ -1,40 +1,30 @@
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/cache/cache_service.dart';
+import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/sync/services/connectivity_service.dart';
 import 'package:syntrace/core/network/api_client.dart';
 import 'package:syntrace/core/network/api_endpoints.dart';
 import 'package:syntrace/core/network/api_response.dart';
 import 'models/role_model.dart';
-import 'models/reserved_role_name.dart';
-import 'package:syntrace/core/network/models/api_problem_details.dart';
 
 class RolesRepository {
   final ApiClient _apiClient = ApiClient.instance;
 
   Future<ApiResponse<dynamic>> _mutate(
-    String permission,
     Future<Response<dynamic>> Function(Options options) request,
   ) async {
     try {
       final scope = CacheScope.fromCurrentUser();
-      if (scope == null ||
-          !PermissionRuntime.instance.cubit.allows(permission)) {
-        return ApiResponse.failure(message: 'Permission required.');
+      if (scope == null || CurrentUserService.instance.user?.isAdmin != true) {
+        return ApiResponse.failure(message: 'Admin access required.');
       }
       final guard = CacheSessionGuard.capture(scope);
       if (!await ConnectivityService().hasNetworkConnection()) {
         return ApiResponse.failure(message: 'Connection required.');
       }
       guard.ensureValid();
-      if (!PermissionRuntime.instance.cubit.allows(permission)) {
-        return ApiResponse.failure(
-          message: 'Permission required.',
-          statusCode: 403,
-        );
-      }
       final response = await request(_options(guard));
       guard.ensureValid();
       final status = response.statusCode ?? 0;
@@ -75,22 +65,17 @@ class RolesRepository {
       _statusMessage(error.response?.statusCode, error.response?.data);
 
   String _statusMessage(int? status, [Object? body]) {
-    if (body != null && (status == 400 || status == 409)) {
-      return ApiProblemDetails.fromBody(body, status: status!).message;
-    }
     switch (status) {
       case 400:
         return 'Invalid role information.';
       case 401:
         return 'Your session has expired.';
       case 403:
-        return 'Permission required.';
+        return 'Admin access required.';
       case 404:
         return 'Role not found. Refresh the list.';
       case 409:
-        final raw = body is Map
-            ? (body['message'] ?? body['detail'] ?? body['title'])
-            : body;
+        final raw = body is Map ? (body['message'] ?? body['detail'] ?? body['title']) : body;
         final reason = raw is String ? raw.toLowerCase() : '';
         if (reason.contains('reassign employees')) {
           return 'This role is assigned to employees. Remove or replace their assignments first.';
@@ -118,9 +103,8 @@ class RolesRepository {
     String id,
   ) async {
     final scope = CacheScope.fromCurrentUser();
-    if (scope == null ||
-        !PermissionRuntime.instance.cubit.allows('Roles.ManagePermissions')) {
-      throw const FormatException('Role management permission required.');
+    if (scope == null || CurrentUserService.instance.user?.isAdmin != true) {
+      throw const FormatException('Company administrator access required.');
     }
     final guard = CacheSessionGuard.capture(scope);
     final response = await _apiClient.get(
@@ -142,7 +126,6 @@ class RolesRepository {
     String id,
     Set<String> grants,
   ) => _mutate(
-    'Roles.ManagePermissions',
     (options) => _apiClient.put(
       _meetingAccessPath(id),
       data: {'permissions': grants.toList()..sort()},
@@ -154,19 +137,12 @@ class RolesRepository {
     String name,
     String description,
   ) async {
-    if (isReservedRoleName(name)) {
-      return ApiResponse.failure(
-        message: 'This role name is reserved.',
-        statusCode: 409,
-      );
-    }
     if (!_validName(name)) {
       return ApiResponse.failure(
         message: 'Enter a role name (1–256 characters).',
       );
     }
     return _mutate(
-      'Roles.Create',
       (options) => _apiClient.post(
         ApiEndpoints.createRole,
         data: {'role': name.trim()},
@@ -180,17 +156,10 @@ class RolesRepository {
     String name,
     String description,
   ) async {
-    if (isReservedRoleName(name)) {
-      return ApiResponse.failure(
-        message: 'This role name is reserved.',
-        statusCode: 409,
-      );
-    }
     if (!_validId(id) || !_validName(name)) {
       return ApiResponse.failure(message: 'Invalid role information.');
     }
     return _mutate(
-      'Roles.Update',
       (options) => _apiClient.put(
         ApiEndpoints.updateRole,
         data: {'roleId': id.trim(), 'newRoleName': name.trim()},
@@ -204,7 +173,6 @@ class RolesRepository {
       return ApiResponse.failure(message: 'Invalid role ID.');
     }
     return _mutate(
-      'Roles.Delete',
       (options) => _apiClient.delete(
         ApiEndpoints.deleteRole,
         data: {'roleId': id.trim()},
@@ -216,9 +184,8 @@ class RolesRepository {
   Future<ApiResponse<List<RoleModel>>> getAllRoles() async {
     try {
       final scope = CacheScope.fromCurrentUser();
-      if (scope == null ||
-          !PermissionRuntime.instance.cubit.allows('Roles.Read')) {
-        return ApiResponse.failure(message: 'Permission required.');
+      if (scope == null || CurrentUserService.instance.user?.isAdmin != true) {
+        return ApiResponse.failure(message: 'Admin access required.');
       }
       final guard = CacheSessionGuard.capture(scope);
       guard.ensureValid();

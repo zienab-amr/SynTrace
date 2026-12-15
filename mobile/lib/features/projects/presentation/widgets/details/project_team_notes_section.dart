@@ -1,7 +1,3 @@
-import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
-import 'package:syntrace/features/meetings/data/models/knowledge_source_model.dart';
-import 'package:syntrace/core/permissions/knowledge_permission_policy.dart';
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/models/user_model.dart';
@@ -27,16 +23,7 @@ class ProjectTeamNotesSection extends StatelessWidget {
     return ValueListenableBuilder<UserModel?>(
       valueListenable: CurrentUserService.instance.userNotifier,
       builder: (context, user, _) {
-        if (user == null ||
-            projectId.isEmpty ||
-            !(publishedOnly
-                ? PermissionRuntime.instance.cubit.allows(
-                    'Meetings.ReadApproved',
-                  )
-                : KnowledgePermissionPolicy.canReadKind(
-                    KnowledgeSourceKind.meetingNotes,
-                    PermissionRuntime.instance.cubit.allows,
-                  ))) {
+        if (user == null || projectId.isEmpty) {
           return const Center(child: Text('Project notes unavailable.'));
         }
         return BlocProvider(
@@ -44,14 +31,7 @@ class ProjectTeamNotesSection extends StatelessWidget {
             '${user.id}-${user.tenantId}-${user.role}-$projectId-$publishedOnly',
           ),
           create: (_) => MeetingNotesCubit()
-            ..loadMeetings(
-              projectId: projectId,
-              filters: publishedOnly
-                  ? const MeetingListFilters(
-                      status: KnowledgeSourceStatus.published,
-                    )
-                  : null,
-            )
+            ..loadMeetings(projectId: projectId)
             ..loadClients(),
           child: _ProjectNotesView(
             projectId: projectId,
@@ -74,17 +54,12 @@ class _ProjectNotesView extends StatelessWidget {
   Future<void> _open(BuildContext context, String id) async {
     final cubit = context.read<MeetingNotesCubit>();
     if (cubit.state.isMutating || cubit.state.isRefreshing) return;
-    final access = PermissionRuntime.instance.cubit.state;
-    if (access.snapshot == null) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => PermissionDetailBoundary(
-          access: access,
-          child: BlocProvider.value(
-            value: cubit,
-            child: MeetingDetailsScreen(meetingId: id),
-          ),
+        builder: (_) => BlocProvider.value(
+          value: cubit,
+          child: MeetingDetailsScreen(meetingId: id),
         ),
       ),
     );
@@ -113,14 +88,7 @@ class _ProjectNotesView extends StatelessWidget {
                     textAlign: TextAlign.center,
                   ),
                   TextButton(
-                    onPressed: () => cubit.loadMeetings(
-                      projectId: projectId,
-                      filters: publishedOnly
-                          ? const MeetingListFilters(
-                              status: KnowledgeSourceStatus.published,
-                            )
-                          : null,
-                    ),
+                    onPressed: () => cubit.loadMeetings(projectId: projectId),
                     child: const Text('Try again'),
                   ),
                 ],
@@ -139,15 +107,21 @@ class _ProjectNotesView extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (MediaQuery.sizeOf(context).width > 760)
-              Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: IconButton(
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    publishedOnly ? 'Published AI results' : 'Project Notes',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                IconButton(
                   tooltip: 'Refresh notes',
                   onPressed: busy ? null : () => cubit.refreshMeetings(),
                   icon: const Icon(Icons.refresh_rounded),
                 ),
-              ),
+              ],
+            ),
             if (state.isRefreshing) const LinearProgressIndicator(minHeight: 2),
             if (state.listRefreshError != null)
               MeetingRefreshBanner(

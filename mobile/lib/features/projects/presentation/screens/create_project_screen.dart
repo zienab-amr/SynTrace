@@ -1,5 +1,3 @@
-import 'package:syntrace/core/permissions/project_permission_policy.dart';
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -44,9 +42,7 @@ class CreateProjectScreen extends StatelessWidget {
     return ValueListenableBuilder<UserModel?>(
       valueListenable: CurrentUserService.instance.userNotifier,
       builder: (context, user, _) {
-        if (!ProjectPermissionPolicy.canCreateProject(
-              PermissionRuntime.instance.cubit.allows,
-            ) ||
+        if (user?.role != UserRole.admin ||
             user?.tenantId?.isNotEmpty != true) {
           return AppPageScaffold(
             title: 'Create project',
@@ -54,7 +50,7 @@ class CreateProjectScreen extends StatelessWidget {
             child: CreateProjectFeedback(
               icon: Icons.lock_outline_rounded,
               title: 'Access restricted',
-              message: 'Project creation and client read access are required.',
+              message: 'Only workspace administrators can create projects.',
               actionLabel: 'Back to projects',
               onAction: () {
                 context.go(AppRoutes.projects);

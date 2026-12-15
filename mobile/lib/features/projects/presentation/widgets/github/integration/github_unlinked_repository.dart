@@ -38,7 +38,7 @@ class GitHubUnlinkedRepository extends StatelessWidget {
         ? 'Check your company GitHub integration.'
         : canManage
         ? 'Connect your project\'s repository.'
-        : 'Contact your organization manager.';
+        : 'Contact your company administrator.';
 
     final canLink = canManage && integration.canSelectRepository;
 

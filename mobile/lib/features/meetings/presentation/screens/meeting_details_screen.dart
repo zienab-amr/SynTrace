@@ -1,6 +1,4 @@
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
-import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'meeting_contract_screen.dart';
@@ -94,7 +92,6 @@ class _MeetingDetailsScreenState extends State<MeetingDetailsScreen>
   // ═══════════════════════════════════════════
 
   Future<void> _deleteMeeting(KnowledgeSourceDetails details) async {
-    if (!context.read<MeetingNotesCubit>().canDelete(details.source)) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
@@ -188,17 +185,15 @@ class _MeetingDetailsScreenState extends State<MeetingDetailsScreen>
             backgroundColor: theme.scaffoldBackgroundColor,
 
             actions: [
-              if (MediaQuery.sizeOf(context).width > 760)
-                IconButton(
-                  tooltip: 'Refresh meeting',
-                  onPressed: isBusy || state.isLoadingDetails
-                      ? null
-                      : _refreshMeeting,
-                  icon: const Icon(Icons.refresh_rounded),
-                ),
+              IconButton(
+                tooltip: 'Refresh meeting',
+                onPressed: isBusy || state.isLoadingDetails
+                    ? null
+                    : _refreshMeeting,
+                icon: const Icon(Icons.refresh_rounded),
+              ),
 
-              if (details != null &&
-                  context.read<MeetingNotesCubit>().canDelete(details.source))
+              if (details != null)
                 IconButton(
                   tooltip: 'Delete meeting',
                   onPressed: state.canUseSelectedMeeting
@@ -225,7 +220,7 @@ class _MeetingDetailsScreenState extends State<MeetingDetailsScreen>
           mainAxisSize: MainAxisSize.min,
           children: [
             CircularProgressIndicator(),
-            SizedBox(height: 10),
+            SizedBox(height: 16),
             Text('Deleting meeting...'),
           ],
         ),
@@ -268,14 +263,11 @@ class _MeetingDetailsScreenState extends State<MeetingDetailsScreen>
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
 
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(20),
 
               children: [
                 MeetingHeader(details: details, state: state),
                 if (MeetingContractRepository.enabled &&
-                    PermissionRuntime.instance.cubit.allows(
-                      'Meetings.UseAgent',
-                    ) &&
                     (details.sourceText?.trim().isNotEmpty ?? false)) ...[
                   const SizedBox(height: 12),
                   Align(
@@ -285,28 +277,18 @@ class _MeetingDetailsScreenState extends State<MeetingDetailsScreen>
                       label: const Text('Analyze with Meeting AI'),
                       onPressed: !state.canUseSelectedMeeting
                           ? null
-                          : () {
-                              final access =
-                                  PermissionRuntime.instance.cubit.state;
-                              if (!access.allows('Meetings.UseAgent')) return;
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute<void>(
-                                  builder: (_) => PermissionDetailBoundary(
-                                    access: access,
-                                    child: MeetingContractScreen(
-                                      savedNote: details,
-                                      access: access,
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
+                          : () => Navigator.push(
+                              context,
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    MeetingContractScreen(savedNote: details),
+                              ),
+                            ),
                     ),
                   ),
                 ],
 
-                const SizedBox(height: 12),
+                const SizedBox(height: 20),
 
                 MeetingProcessingSection(
                   details: details,
@@ -314,21 +296,21 @@ class _MeetingDetailsScreenState extends State<MeetingDetailsScreen>
                   onRetry: () => _retryExtraction(details),
                 ),
 
-                const SizedBox(height: 14),
+                const SizedBox(height: 24),
 
                 MeetingEvidenceSection(details: details),
 
                 if (details.sourceText?.trim().isNotEmpty ?? false) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 24),
                   MeetingTranscriptSection(details: details),
                 ],
 
                 if (details.hasSourceFile) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 24),
                   MeetingSourceFileSection(details: details),
                 ],
 
-                const SizedBox(height: 14),
+                const SizedBox(height: 24),
               ],
             ),
           ),
@@ -342,7 +324,7 @@ class _MeetingDetailsScreenState extends State<MeetingDetailsScreen>
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(16),
 
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,

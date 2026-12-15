@@ -74,8 +74,7 @@ def _cosine(a, b, bnorm=None):
 
 
 def similar_tickets(vectors, query, k=CANDIDATE_TICKETS, min_score=CANDIDATE_MIN_SCORE):
-    scored = sorted(((_cosine(query, v, n), row) for row, v, n in vectors
-                     if len(v) == len(query)), key=lambda p: p[0], reverse=True)
+    scored = sorted(((_cosine(query, v, n), row) for row, v, n in vectors), key=lambda p: p[0], reverse=True)
     return [(row["rkey"], round(score, 3)) for score, row in scored[:k] if score >= min_score]
 
 
@@ -427,8 +426,6 @@ def analyze(items, text, ctx, project, source_uid, llm, embed=None):
         compare_llm, plan_llm = (llm["compare"], llm["plan"]) if isinstance(llm, dict) else (llm, llm)
         details = find_candidates(items, ctx, project, source_uid, embed=embed)
         compare(items, details, project, compare_llm)
-        from syntrace_ai.meetings.final_transcript import flag_conflicts
-        flag_conflicts(items)
         return plan(items, ctx, project, details, plan_llm), None
     except Exception as exc:   # Ollama, Neo4j or the model: the PO still reviews the items
         log.warning("meeting analysis failed: %s", type(exc).__name__)

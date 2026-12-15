@@ -4,10 +4,6 @@ import 'package:syntrace/features/auth/presentation/screens/forgot_password_scre
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
-import 'package:syntrace/features/projects/presentation/widgets/knowledge/knowledge_library_screen.dart';
-import 'package:syntrace/features/audit/presentation/cubit/audit_cubit.dart';
-import 'package:syntrace/features/audit/presentation/screens/audit_screen.dart';
-import 'package:syntrace/core/permissions/permission_route_gate.dart';
 import 'package:syntrace/features/auth/presentation/cubit/login_cubit.dart';
 import 'package:syntrace/features/auth/presentation/cubit/signup_cubit.dart';
 import 'package:syntrace/features/auth/presentation/screens/login_screen.dart';
@@ -20,13 +16,12 @@ import 'package:syntrace/features/dashboard/presentation/screens/dashboard_scree
 import 'package:syntrace/features/employees/presentation/cubit/employees_cubit.dart';
 import 'package:syntrace/features/employees/presentation/screens/employees_screen.dart';
 import 'package:syntrace/core/services/session_navigation_service.dart';
-import 'package:syntrace/features/graph/presentation/screens/workspace_graph_screen.dart';
+import 'package:syntrace/features/graph/presentation/screens/graph_screen.dart';
 import 'package:syntrace/features/intro/presentation/screens/intro_screen.dart';
 import 'package:syntrace/features/meetings/presentation/cubit/meeting_notes_cubit.dart';
 import 'package:syntrace/features/meetings/presentation/screens/meeting_notes_screen.dart';
 import 'package:syntrace/features/notifications/presentation/cubit/jira_events_cubit.dart';
 import 'package:syntrace/features/notifications/presentation/screens/jira_activity_screen.dart';
-import 'package:syntrace/features/notifications/presentation/screens/notification_center_screen.dart';
 import 'package:syntrace/features/profile/presentation/screens/employee_profile_screen.dart';
 import 'package:syntrace/features/projects/presentation/cubit/projects_cubit.dart';
 import 'package:syntrace/features/projects/presentation/screens/create_project_screen.dart';
@@ -45,6 +40,7 @@ import 'package:syntrace/features/onboarding/presentation/cubit/onboarding_cubit
 import 'package:syntrace/features/onboarding/presentation/screens/onboarding_wizard_screen.dart';
 import 'package:syntrace/features/tasks/presentation/cubit/tasks_cubit.dart';
 import 'package:syntrace/features/tasks/presentation/screens/tasks_screen.dart';
+import 'package:syntrace/features/workspace/presentation/screens/workspace_screen.dart';
 import 'package:syntrace/shared/widgets/app_shell.dart';
 import 'package:syntrace/features/projects/presentation/screens/clients_screen.dart';
 
@@ -137,7 +133,7 @@ final appRouter = GoRouter(
         final status = state.uri.queryParameters['status'] ?? '';
         final pendingId = state.uri.queryParameters['pendingId'];
         return BlocProvider(
-          create: (context) => JiraCubit(callbackOnly: true),
+          create: (context) => JiraCubit(),
           child: JiraCallbackScreen(status: status, pendingId: pendingId),
         );
       },
@@ -148,7 +144,7 @@ final appRouter = GoRouter(
         final status = state.uri.queryParameters['status'] ?? '';
         final completionId = state.uri.queryParameters['completionId'];
         return BlocProvider(
-          create: (context) => GitHubCubit(callbackOnly: true),
+          create: (context) => GitHubCubit(),
           child: GitHubCallbackScreen(
             status: status,
             completionId: completionId,
@@ -171,71 +167,44 @@ final appRouter = GoRouter(
         ),
         GoRoute(
           path: AppRoutes.jiraActivity,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (context) => BlocProvider(
-              create: (context) => JiraEventsCubit()..loadEvents(),
-              child: const JiraActivityScreen(),
-            ),
-          ),
-        ),
-        GoRoute(
-          path: AppRoutes.notifications,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (context) => const NotificationCenterScreen(),
+          builder: (context, state) => BlocProvider(
+            create: (context) => JiraEventsCubit()..loadEvents(),
+            child: const JiraActivityScreen(),
           ),
         ),
         // Chat
         GoRoute(
           path: AppRoutes.chat,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (context) => BlocProvider(
-              create: (context) => ChatCubit(),
-              child: ChatScreen(
-                openHistory: state.uri.queryParameters['history'] == '1',
-              ),
-            ),
+          builder: (context, state) => BlocProvider(
+            create: (context) => ChatCubit(),
+            child: const ChatScreen(),
           ),
         ),
 
         // Graph
         GoRoute(
           path: AppRoutes.graph,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (context) => const WorkspaceGraphScreen(),
-          ),
+          builder: (context, state) => const GraphScreen(),
         ),
 
         // Projects
         GoRoute(
           path: AppRoutes.projects,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (context) => BlocProvider(
-              create: (context) => ProjectsCubit(),
-              child: const ProjectsScreen(),
-            ),
+          builder: (context, state) => BlocProvider(
+            create: (context) => ProjectsCubit(),
+            child: const ProjectsScreen(),
           ),
         ),
 
         // Create Project Screen
         GoRoute(
           path: AppRoutes.createProject,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (_) => const CreateProjectScreen(),
-          ),
+          builder: (context, state) => const CreateProjectScreen(),
         ),
 
         GoRoute(
           path: '/projects/clients',
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (_) => const ClientsScreen(),
-          ),
+          builder: (context, state) => const ClientsScreen(),
         ),
 
         // Project Details
@@ -243,15 +212,12 @@ final appRouter = GoRouter(
           path: '/projects/:id',
           builder: (context, state) {
             final id = state.pathParameters['id']!;
-            return PermissionRouteGate(
-              path: state.uri.path,
-              builder: (_) => ProjectDetailsScreen(projectId: id),
-            );
+            return ProjectDetailsScreen(projectId: id);
           },
         ),
         GoRoute(
           path: AppRoutes.workspace,
-          redirect: (context, state) => AppRoutes.dashboard,
+          builder: (context, state) => const WorkspaceScreen(),
         ),
 
         GoRoute(
@@ -260,22 +226,16 @@ final appRouter = GoRouter(
         ),
         GoRoute(
           path: AppRoutes.employees,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (context) => BlocProvider(
-              create: (context) => EmployeesCubit(),
-              child: const AllEmployeesScreen(),
-            ),
+          builder: (context, state) => BlocProvider(
+            create: (context) => EmployeesCubit(),
+            child: const AllEmployeesScreen(),
           ),
         ),
         GoRoute(
           path: AppRoutes.tasks,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (context) => BlocProvider(
-              create: (context) => TasksCubit(),
-              child: const TasksScreen(),
-            ),
+          builder: (context, state) => BlocProvider(
+            create: (context) => TasksCubit(),
+            child: const TasksScreen(),
           ),
         ),
         GoRoute(
@@ -287,51 +247,23 @@ final appRouter = GoRouter(
           path: '/profile/:id',
           builder: (context, state) {
             final id = state.pathParameters['id']!;
-            return PermissionRouteGate(
-              path: state.uri.path,
-              builder: (_) => EmployeeProfileScreen(employeeId: id),
-            );
+            return EmployeeProfileScreen(employeeId: id);
           },
         ),
 
         // Meetings
         GoRoute(
           path: AppRoutes.meetings,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (context) => BlocProvider(
-              create: (context) => MeetingNotesCubit(),
-              child: const MeetingNotesScreen(),
-            ),
+          builder: (context, state) => BlocProvider(
+            create: (context) => MeetingNotesCubit(),
+            child: const MeetingNotesScreen(),
           ),
         ),
         GoRoute(
           path: AppRoutes.roles,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (context) => BlocProvider(
-              create: (context) => RolesCubit(),
-              child: const RolesScreen(),
-            ),
-          ),
-        ),
-
-        GoRoute(
-          path: AppRoutes.knowledgeLibrary,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (_) => const KnowledgeLibraryScreen(),
-          ),
-        ),
-
-        GoRoute(
-          path: AppRoutes.audit,
-          builder: (context, state) => PermissionRouteGate(
-            path: state.uri.path,
-            builder: (_) => BlocProvider(
-              create: (_) => AuditCubit()..refresh(),
-              child: const AuditScreen(),
-            ),
+          builder: (context, state) => BlocProvider(
+            create: (context) => RolesCubit(),
+            child: const RolesScreen(),
           ),
         ),
 
@@ -345,8 +277,7 @@ final appRouter = GoRouter(
               BlocProvider(create: (context) => GitHubCubit()),
             ],
             child: SettingsScreen(
-              openIntegrations:
-                  state.uri.queryParameters['tab'] == 'integrations',
+              openIntegrations: state.uri.queryParameters['tab'] == 'integrations',
             ),
           ),
         ),

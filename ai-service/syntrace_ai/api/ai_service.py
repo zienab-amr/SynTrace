@@ -5,7 +5,8 @@ HTTP service the backend calls for user questions. It must not be exposed to the
   uvicorn ai_service:app --host 0.0.0.0 --port 8000
 
 Tenant and allowed projects come from the backend, which takes them from the user's JWT.
-Question and answer text are never logged, including when UNANSWERED_LOG_PATH is configured.
+Question and answer text are never logged, except that setting UNANSWERED_LOG_PATH writes
+unanswered questions to that private file, so they can be reviewed. It is off by default.
 """
 import asyncio
 import hashlib
@@ -22,29 +23,17 @@ from datetime import datetime, timezone
 from typing import Annotated, Dict, List, Literal, Optional, Union
 
 from dotenv import load_dotenv
-from fastapi.exception_handlers import request_validation_exception_handler
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from pydantic import SecretStr, field_validator
-from syntrace_ai.assistant import traceability_client, traceability_chat
 from fastapi import FastAPI, Header, HTTPException, Query, Response
-from pydantic import model_serializer, AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 load_dotenv()
 
-from syntrace_ai import lifecycle
-from syntrace_ai.meetings import live_operations
-from syntrace_ai.meetings.live_evidence import LiveEvidenceScope
-from syntrace_ai.meetings.paged_transcript import TranscriptRef
-from syntrace_ai.graph import read_api
-from syntrace_ai.assistant import jira_preview
 from syntrace_ai.assistant import cache_version
 from syntrace_ai.assistant import cancel
 from syntrace_ai.assistant import conversation
 from syntrace_ai.assistant import names
 from syntrace_ai.assistant.answer_generator import _is_arabic, generate_answer_result
-from syntrace_ai.api.meeting_publication import publication_router
 from syntrace_ai.graph.query_engine import AccessContext, run_query
 
 log = logging.getLogger("syntrace.service")
@@ -82,21 +71,9 @@ async def _lifespan(_app):
 
     threading.Thread(target=_resume_meetings, daemon=True).start()
     yield
-    with _jobs_lock:   # background questions stop at their next step instead of holding the shutdown
-        for correlation, job in _jobs.items():
-            if not job.future.done():
-                cancel.cancel(correlation)
 
 
 app = FastAPI(title="SynTrace AI", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
-
-
-@app.exception_handler(RequestValidationError)
-async def _validation_error(request, exc):
-    # Validation errors can include the entire input, even before model creation.
-    if request.url.path.rstrip("/") in {"/ask", "/ask/stream"}:
-        return JSONResponse(status_code=422, content={"detail": "Invalid assistant request"})
-    return await request_validation_exception_handler(request, exc)
 
 
 class CamelModel(BaseModel):
@@ -104,16 +81,6 @@ class CamelModel(BaseModel):
 
 
 class AskRequest(CamelModel):
-    traceability_grant: SecretStr | None = Field(default=None, exclude=True, repr=False)
-
-    @field_validator("traceability_grant", mode="before")
-    @classmethod
-    def _valid_grant(cls, value):
-        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32768}", value):
-            return value
-        return None
-
-
     question: str = Field(min_length=1, max_length=2000)
     company_id: str = Field(min_length=1, max_length=200)
     employee_id: str = Field(min_length=1, max_length=200)
@@ -165,14 +132,6 @@ class AskRequest(CamelModel):
     # What this user may do with meetings, by the company's own permissions (the backend decides; no
     # role is hard-coded here). Anything not sent is not allowed.
     permissions: "Permissions" = Field(default_factory=lambda: Permissions())
-    # The backend's versioned authorization (contract 1): the grants and a scope per source. Required:
-    # without it, or with another version, nothing is read (fail closed).
-    feature_authorization: Optional["FeatureAuthorization"] = None
-    # The backend can take a late answer (SYNT-1227): a question still working after ASK_FOREGROUND_SECONDS
-    # gets 202 {"status": "working"} and goes on in the background for up to ASK_BACKGROUND_SECONDS. The
-    # backend then reads it with GET /ask/{correlationId}. A newer message in the same chat does not stop
-    # it; only DELETE /ask/{correlationId} does. Without the flag nothing changes.
-    background: bool = False
 
 
 class Permissions(CamelModel):
@@ -180,59 +139,6 @@ class Permissions(CamelModel):
     can_use_meeting_agent: bool = False        # meeting help from the chat (live help, wrap-up, end)
     can_approve_meeting: bool = False          # the backend checks it on review; sent for completeness
     can_publish_jira_tasks: bool = False       # the backend checks it when it creates tickets
-
-
-ID_LIST = List[Annotated[str, Field(max_length=200)]]
-
-
-class GitHubJiraProjectBinding(CamelModel):
-    binding_id: str = Field(alias="bindingId", min_length=1, max_length=200)
-    project_id: str = Field(alias="synTraceProjectId", min_length=1, max_length=200)
-    jira_key: str = Field(alias="jiraProjectKey", min_length=1, max_length=200)
-
-
-class SourceScopes(CamelModel):
-    github_jira_project_bindings: Optional[List[GitHubJiraProjectBinding]] = Field(
-        default=None, alias="gitHubJiraProjectBindings", max_length=5000)
-    jira_project_keys: ID_LIST = Field(default_factory=list, max_length=5000)
-    documentation_project_ids: ID_LIST = Field(default_factory=list, max_length=5000)
-    requirements_project_ids: ID_LIST = Field(default_factory=list, max_length=5000)
-    meeting_knowledge_project_ids: ID_LIST = Field(default_factory=list, max_length=5000)
-    meeting_project_ids: ID_LIST = Field(default_factory=list, max_length=5000)
-    github_project_ids: ID_LIST = Field(default_factory=list, max_length=5000,
-                                        validation_alias=AliasChoices("gitHubProjectIds", "githubProjectIds"))
-    github_binding_ids: ID_LIST = Field(default_factory=list, max_length=5000,
-                                        validation_alias=AliasChoices("gitHubBindingIds", "githubBindingIds"))
-    github_user_id: Optional[Union[str, int]] = Field(
-        default=None, validation_alias=AliasChoices("gitHubUserId", "githubUserId"))
-    github_login: Optional[str] = Field(default=None, max_length=256,
-                                        validation_alias=AliasChoices("gitHubLogin", "githubLogin"))
-
-
-class FeatureAuthorization(CamelModel):
-    contract_version: int
-    authorization_revision: str = Field(default="", max_length=500)
-    effective_permissions: List[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=1000)
-    source_scopes: SourceScopes = Field(default_factory=SourceScopes)
-
-
-class JiraPreviewRequest(CamelModel):
-    company_id: str = Field(min_length=1, max_length=200)
-    employee_id: str = Field(min_length=1, max_length=200)
-    feature_authorization: FeatureAuthorization
-    instruction: str = Field(min_length=1, max_length=2000)
-    write_scope: jira_preview.WriteScope
-    previous: jira_preview.Plan | None = None
-
-    @field_validator("company_id", "employee_id")
-    @classmethod
-    def valid_identity(cls, value):
-        if not value.strip():
-            raise ValueError("Missing identity")
-        return value
-
-
-FEATURE_AUTHORIZATION_VERSION = 1
 
 
 class Turn(CamelModel):
@@ -246,19 +152,6 @@ AskRequest.model_rebuild()
 class Link(CamelModel):
     key: str
     url: str
-    source_type: Optional[str] = None
-    title: Optional[str] = None
-    repository: Optional[str] = None
-    commit_sha: Optional[str] = None
-    file_path: Optional[str] = None
-    start_line: Optional[int] = None
-    end_line: Optional[int] = None
-    source_updated_at: Optional[datetime] = None
-
-
-    @model_serializer(mode="wrap")
-    def omit_absent_metadata(self, handler):
-        return {key: value for key, value in handler(self).items() if value is not None}
 
 
 class AskResponse(CamelModel):
@@ -293,13 +186,18 @@ _answers = {}
 
 def _cached_answer(question, ctx):
     from copy import deepcopy
-    if CACHE_SECONDS <= 0 or ctx.syntrace_projects or ctx.allowed_github_binding_ids or ctx.require_fresh:
+    if CACHE_SECONDS <= 0 or ctx.allowed_github_binding_ids or ctx.require_fresh:
         return generate_answer_result(question, ctx)
     version = cache_version.token(ctx.tenant_id, run_query)
     if version is None:   # Neo4j can't say whether data changed, so don't trust saved answers
         return generate_answer_result(question, ctx)
     # Today's date is in the key because "overdue" and "this week" change at midnight.
-    key = (ctx, lifecycle.current_revision(), version, datetime.now(timezone.utc).date(),
+    key = (ctx.tenant_id, version, datetime.now(timezone.utc).date(), ctx.allowed_projects, ctx.syntrace_projects,
+           ctx.jira_account_id, ctx.can_read_meetings,
+           ctx.allowed_github_binding_ids,
+           ctx.github_user_id,
+           ctx.employee_id,
+           ctx.permission_fingerprint,
            " ".join(question.lower().split()))
     now = time.monotonic()
     cached = _answers.get(key)
@@ -325,7 +223,7 @@ def _record_unanswered(question, company_id, status, correlation):
     if not path or status not in UNANSWERED:
         return
     entry = {"at": datetime.now(timezone.utc).isoformat(), "status": status, "correlation": correlation,
-             "company": hashlib.sha256(company_id.encode()).hexdigest()[:12], "questionLength": len(question)}
+             "company": hashlib.sha256(company_id.encode()).hexdigest()[:12], "question": question}
     try:
         with open(path, "a", encoding="utf-8") as out:
             out.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -341,99 +239,6 @@ def _authorize(key):
         raise HTTPException(401, "invalid API key")
 
 
-def _ids(values, upper=False):
-    return tuple(sorted({(v.strip().upper() if upper else v.strip()) for v in values or () if v and v.strip()}))
-
-
-_REPLY_BLOCK = re.compile(r"\[\[JARVIS_REPLY_CONTEXT_V1\]\](.*?)\[\[/JARVIS_REPLY_CONTEXT_V1\]\]\s*"
-                          r"(?:\[\[JARVIS_MESSAGE_V1\]\])?(.*)", re.S)
-
-
-def _reply_block(question):
-    """The web client puts the parts the user replied to inside the question:
-    [[JARVIS_REPLY_CONTEXT_V1]][{"text": ...}, ...][[/JARVIS_REPLY_CONTEXT_V1]][[JARVIS_MESSAGE_V1]]message
-    -> (message, [quoted texts]). The quotes then work like quotedExcerpts; anything else: (question, [])."""
-    match = _REPLY_BLOCK.fullmatch(question.strip())
-    if not match:
-        return question, []
-    import json
-    try:
-        parts = json.loads(match.group(1).strip() or "[]")
-    except ValueError:
-        parts = []
-    quoted = [str(p.get("text") or "").strip()[:2000] for p in parts if isinstance(p, dict)] if isinstance(parts, list) else []
-    return match.group(2).strip(), [q for q in quoted if q][-5:]
-
-
-def _typed_keys(question, projects):
-    """ "synt 1115", "synt1115" or "SYNT_1115" -> SYNT-1115, for the asker's own Jira projects only
-    (a number of two digits or more, so "SYNT 2" is not read as a ticket)."""
-    for project in sorted(projects, key=len, reverse=True):
-        question = re.sub(rf"(?<![\w-])({re.escape(project)})(?:\s+|_)?(\d{{2,}})(?![\w-])",
-                          lambda m: f"{m.group(1).upper()}-{m.group(2)}", question, flags=re.I)
-    return question
-
-
-def _assistant_grants(auth):
-    if (auth is None or auth.contract_version != FEATURE_AUTHORIZATION_VERSION
-            or not auth.authorization_revision.strip()):
-        raise HTTPException(403, "featureAuthorization (contract 1) is required")
-    grants = {p.strip() for p in auth.effective_permissions if p and p.strip()}
-    if "Assistant.Use" not in grants:
-        raise HTTPException(403, "Assistant.Use is not granted")
-    return grants
-
-
-def _ask_context(request):
-    auth = request.feature_authorization
-    grants = _assistant_grants(auth)
-    scopes = auth.source_scopes
-
-    def scope(permission, values, upper=False):
-        return _ids(values, upper) if permission in grants else ()
-
-    jira = scope("Jira.Read", scopes.jira_project_keys, upper=True)
-    meetings = scope("Meetings.ReadApproved", scopes.meeting_project_ids, upper=True)
-    documentation = scope("Documentation.ReadApproved", scopes.documentation_project_ids)
-    requirements = scope("Requirements.ReadApproved", scopes.requirements_project_ids)
-    meeting_knowledge = scope("Meetings.ReadApproved", scopes.meeting_knowledge_project_ids)
-    activity, code = "GitHub.ReadActivity" in grants, "GitHub.ReadCode" in grants
-    github = _ids(scopes.github_project_ids) if activity or code else ()
-    bindings = _ids(scopes.github_binding_ids) if github else ()
-    mappings = None
-    if scopes.github_jira_project_bindings is not None:
-        allowed_bindings, allowed_projects, allowed_keys = set(bindings), set(github), set(jira)
-        mappings = tuple(sorted({
-            (link.binding_id, link.project_id, link.jira_key.upper())
-            for link in scopes.github_jira_project_bindings
-            if activity and link.binding_id in allowed_bindings and link.project_id in allowed_projects
-            and link.jira_key.upper() in allowed_keys
-        }))
-    github_id = scopes.github_user_id if scopes.github_user_id is not None else request.github_user_id
-    return AccessContext(
-        tenant_id=request.company_id,
-        allowed_projects=jira,          # Jira only; meetings have their own scope (meeting_ctx uses it)
-        meeting_projects=meetings,
-        jira_account_id=request.jira_account_id if jira else None,
-        syntrace_projects=tuple(sorted(set(documentation) | set(requirements) | set(meeting_knowledge))),
-        documentation_projects=documentation,
-        requirements_projects=requirements,
-        meeting_knowledge_projects=meeting_knowledge,
-        can_read_meetings=request.permissions.can_read_approved_meetings and bool(meetings),
-        github_projects=github,
-        allowed_github_binding_ids=bindings,
-        github_jira_project_bindings=mappings,
-        can_read_github_activity=activity,
-        can_read_github_code=code,
-        github_user_id=str(github_id) if github and github_id is not None else None,
-        github_login=(scopes.github_login or request.github_login) if github else None,
-        employee_id=request.employee_id,
-        require_fresh=os.getenv("ASK_FRESH_READS", "1") != "0",
-        authorization_revision=auth.authorization_revision.strip(),
-        permission_fingerprint=tuple(sorted(request.permissions.model_dump().items())) + tuple(sorted(grants)),
-    )
-
-
 @app.post("/ask", response_model=Union[AskMeetingResponse, AskResponse], response_model_by_alias=True)
 def ask(
     request: AskRequest,
@@ -442,204 +247,45 @@ def ask(
 ):
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
-    if len(correlation) > 200:
-        raise HTTPException(400, "bad correlation id")
-    # A completed background result must never stand in for fresh authorization.
-    if (request.background and traceability_client.approval_id(request) is None
-            and not traceability_chat.matches(request)):
-        return _ask_in_background(request, correlation)
-    with _stream_lock:
-        if correlation in _streams:
-            raise HTTPException(409, "correlation id in use")
-        if correlation in _foreground or correlation in _jobs:
-            raise HTTPException(409, "correlation id in use")
-        _foreground.add(correlation)
-    try:
-        return _guarded_answer(request, correlation)
-    finally:
-        with _stream_lock:
-            _foreground.discard(correlation)
-
-
-def _guarded_answer(request, correlation, deadline=None, background=False, expected=None):
-    _ask_context(request)
-    try:
-        with lifecycle.operation(request.company_id, expected):
-            return _answer(request, correlation, deadline, background)
-    except lifecycle.Inactive:
-        raise HTTPException(403, "organization is unavailable") from None
-    except lifecycle.Unavailable:
-        raise HTTPException(503, "organization lifecycle unavailable") from None
-
-
-_streams = set()
-_foreground = set()
-_stream_lock = threading.RLock()
-
-
-@app.post("/ask/stream")
-async def stream_ask(request: AskRequest, x_internal_api_key: Optional[str] = Header(default=None),
-                     x_correlation_id: str = Header(min_length=1, max_length=200)):
-    from fastapi.responses import StreamingResponse
-    from syntrace_ai.assistant import streaming
-    import queue
-
-    _authorize(x_internal_api_key)
-    _ask_context(request)
-    cid = x_correlation_id
-    scope = (request.company_id, request.employee_id, request.conversation_id) if request.conversation_id else None
-    revision = await asyncio.to_thread(_check_organization, request.company_id)
-    with _stream_lock:
-        if cid in _streams or cid in _foreground or cid in _jobs:
-            raise HTTPException(409, "correlation id in use")
-        if len(_streams) >= BACKGROUND_WORKERS:
-            raise HTTPException(429, "too many active streams")
-        _streams.add(cid)
-        registration = cancel.start(cid, scope=scope)
-        cancel.finish(registration)
-    events = queue.Queue(maxsize=32)
-    closed = threading.Event()
-
-    def put(kind, value):
-        while not closed.is_set():
-            try:
-                events.put((kind, value), timeout=0.2)
-                return
-            except queue.Full:
-                cancel.check_cancelled()
-        raise cancel.Cancelled(cid)
-
-    def produce():
-        buffered = []
-        size = 0
-        def emit(part):
-            nonlocal size
-            cancel.check()
-            size += len(part)
-            if size > 100_000:
-                raise ValueError("stream too long")
-            buffered.append(part)
-        token = streaming.sink.set(emit)
-        try:
-            response = _guarded_answer(request, cid, ASK_BACKGROUND_SECONDS, expected=revision)
-            # Provider deltas are provisional until the complete guarded result succeeds.
-            # No text reaches the event queue if generation or final validation fails.
-            if buffered and "".join(buffered) != response.answer:
-                raise ValueError("generation changed before delivery")
-            payload = response.model_dump(mode="json", by_alias=True, exclude_none=True)
-            cancel.check()
-            # Templates and provider answers use the same final delivery path.
-            for i in range(0, len(response.answer), 8000):
-                cancel.check()
-                put("delta", {"text": response.answer[i:i+8000]})
-            put("completed", payload)
-        except (Exception, cancel.TimeUp, cancel.Cancelled) as exc:
-            if not closed.is_set():
-                cancelled = isinstance(exc, cancel.Cancelled) or getattr(exc, "status_code", None) == 409
-                put("cancelled" if cancelled or not cancel.current(cid, scope) else "error", {})
-        finally:
-            streaming.sink.reset(token)
-
-    def frame(kind, data):
-        payload = json.dumps({**data, "correlationId": cid}, ensure_ascii=False, separators=(",", ":"))
-        return f"event: {kind}\ndata: {payload}\n\n"
-
-    async def body():
-        task = asyncio.create_task(asyncio.to_thread(produce))
-        last_check = time.monotonic()
-        try:
-            yield frame("started", {})
-            while True:
-                try:
-                    kind, data = await asyncio.to_thread(events.get, True, 0.4)
-                except queue.Empty:
-                    kind, data = None, {}
-                if kind in ("delta", "completed") or time.monotonic() - last_check >= 2:
-                    await asyncio.to_thread(_check_organization, request.company_id, revision)
-                    last_check = time.monotonic()
-                if kind != "error" and not cancel.current(cid, scope):
-                    yield frame("cancelled", {})
-                    return
-                if kind:
-                    yield frame(kind, data)
-                    if kind in ("cancelled", "completed", "error"):
-                        return
-                elif task.done():
-                    yield frame("error", {})
-                    return
-        except HTTPException:
-            yield frame("error", {})
-        finally:
-            closed.set()
-            cancel.cancel(cid)
-            # Keep the slot until even a blocked provider has released its worker.
-            def release(future):
-                if not future.cancelled():
-                    future.exception()
-                with _stream_lock:
-                    _streams.discard(cid)
-            task.add_done_callback(release)
-    return StreamingResponse(body(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
-
-
-@app.post("/internal/jira/preview")
-def preview_jira(request: JiraPreviewRequest, x_internal_api_key: Optional[str] = Header(default=None)):
-    _authorize(x_internal_api_key)
-    auth = request.feature_authorization
-    grants = _assistant_grants(auth)
-    scope = request.write_scope
-    if ("Jira.Read" not in grants or scope.project_key not in _ids(auth.source_scopes.jira_project_keys, True)
-            or any(key.rsplit("-", 1)[0] != scope.project_key for key in scope.targets)
-            or (request.previous is not None and not scope.permits(request.previous))):
-        raise HTTPException(403, "Jira proposal is outside the current scope")
-    if not request.instruction.strip():
-        raise HTTPException(422, "A Jira instruction is required")
-    deadline = cancel.start(uuid.uuid4().hex, ASK_DEADLINE)
-    try:
-        with lifecycle.operation(request.company_id):
-            result = jira_preview.preview(request.instruction, scope, request.previous)
-            cancel.check()
-            return result
-    except (PermissionError, lifecycle.Inactive):
-        raise HTTPException(403, "Jira proposal is outside the current scope") from None
-    except (RuntimeError, cancel.TimeUp):
-        raise HTTPException(503, "Jira preview unavailable") from None
-    finally:
-        cancel.finish(deadline)
-
-
-@app.post("/internal/graph/read")
-def read_graph(request: read_api.GraphRequest, x_internal_api_key: Optional[str] = Header(default=None)):
-    _authorize(x_internal_api_key)
-    try:
-        with lifecycle.operation(request.scope.companyId):
-            return read_api.read(request)
-    except lifecycle.Inactive:
-        raise HTTPException(403, "organization is unavailable") from None
-    except Exception as exc:
-        log.warning("graph read failed: %s", type(exc).__name__)
-        raise HTTPException(503, "graph unavailable") from None
-
-
-def _answer(request, correlation, deadline=None, background=False):
-    """One question, start to end. In the background it has its own longer deadline and no chat scope:
-    "latest message wins" would stop it the moment the user asks something else, which is the point."""
     question = request.question.strip()
     if not question:
         raise HTTPException(400, "question is empty")
-    ctx = _ask_context(request)
-    question, replied = _reply_block(question)
-    if not question:
-        raise HTTPException(400, "question is empty")
-    quoted_excerpts = (list(request.quoted_excerpts) + replied)[-5:]
-    question = _typed_keys(question, ctx.allowed_projects)
+    ctx = AccessContext(
+        tenant_id=request.company_id,
+        allowed_projects=tuple(sorted({
+            p.strip().upper()
+            for p in request.allowed_projects
+            if p.strip()
+        })),
+        jira_account_id=request.jira_account_id,
+        syntrace_projects=tuple(sorted({
+            p.strip()
+            for p in request.allowed_syntrace_project_ids
+            if p.strip()
+        })),
+        can_read_meetings=request.permissions.can_read_approved_meetings,
+        allowed_github_binding_ids=tuple(sorted({
+            b.strip()
+            for b in request.allowed_github_binding_ids
+            if b.strip()
+        })),
+        github_user_id=(
+            str(request.github_user_id)
+            if request.github_user_id is not None
+            else None
+        ),
+        employee_id=request.employee_id,
+        require_fresh=os.getenv("ASK_FRESH_READS", "1") != "0",
+        github_login=request.github_login,
+        permission_fingerprint=tuple(sorted(
+            request.permissions.model_dump().items()
+        )),
+    )
     history_sent = "history" in request.model_fields_set
     from syntrace_ai.assistant import timing
     timer = timing.begin()
     scope = (request.company_id, request.employee_id, request.conversation_id) if request.conversation_id else None
-    from syntrace_ai.assistant.streaming import sink
-    started = cancel.start(correlation, deadline or ASK_DEADLINE, scope=None if background else scope, register=sink.get() is None)
+    started = cancel.start(correlation, ASK_DEADLINE, scope=scope)
     def local_reply(text, source):
         cancel.check()
         if not history_sent:
@@ -651,22 +297,6 @@ def _answer(request, correlation, deadline=None, background=False):
 
     try:
         cancel.check()   # cancelled before it started
-        if traceability_chat.matches(request):
-            reply = traceability_chat.answer(request)
-            cancel.check()
-            timing.end(timer)
-            return AskResponse(**reply, correlation_id=correlation)
-        requirement_id = traceability_client.approval_id(request)
-        if requirement_id is not None:
-            confirmed = traceability_client.approved(request, requirement_id)
-            cancel.check()
-            if request.question.strip().startswith("هل"):
-                text = "أيوه، المتطلب معتمد." if confirmed else "مقدرتش أتأكد من اعتماد المتطلب في نطاق صلاحياتك."
-            else:
-                text = "Yes, the requirement is approved." if confirmed else "I couldn't verify approval within your access scope."
-            timing.end(timer)
-            return AskResponse(status="ok" if confirmed else "no_results", answer=text,
-                               links=[], correlation_id=correlation, source="traceability")
         if history_sent:
             turns = conversation.from_history([(t.question, t.answer) for t in request.history])
         else:
@@ -675,18 +305,8 @@ def _answer(request, correlation, deadline=None, background=False):
             turns = conversation.recent(request.company_id, request.employee_id, request.conversation_id)
         turns = conversation.authorized_references(turns, ctx)
         from syntrace_ai.assistant import general
-        if not (quoted_excerpts or request.added_to):
-            # A "no" to the assistant's own last question is answered here; a "yes" or "تمام" to it is a
-            # reply, not small talk, so it goes on to be read with that question.
-            if not turns and not request.transcript:
-                clarification = general.meeting_project_clarification(question, ctx)
-                if clarification:
-                    return local_reply(clarification, "clarification")
-            no_thanks = conversation.declined(question, turns)
-            if no_thanks:
-                return local_reply(no_thanks, "chat")
-            replying = conversation.answers_last(question, turns)
-            if not request.transcript and not replying:
+        if not (request.quoted_excerpts or request.added_to):
+            if not request.transcript:
                 social = general.social_reply(question, turns[-1][2] if turns else "")
                 if social:
                     return local_reply(social, "chat")
@@ -727,9 +347,9 @@ def _answer(request, correlation, deadline=None, background=False):
                 timing.end(timer)
                 return AskResponse(status="ok", answer=overview, links=[], correlation_id=correlation,
                                    source="general")
-        if quoted_excerpts:
+        if request.quoted_excerpts:
             turns = turns + conversation.authorized_references(
-                conversation.quoted(quoted_excerpts), ctx
+                conversation.quoted(request.quoted_excerpts), ctx
             )
         asked = conversation.merge([m[:2000] for m in request.added_to] + [question], turns) if request.added_to else question
         cancel.check()
@@ -755,17 +375,10 @@ def _answer(request, correlation, deadline=None, background=False):
                                choices=[f"Commits for {key}" for key in commit_keys[:4]])
         if not request.added_to:
             asked = conversation.standalone(question, turns)
-            if asked.strip() == question.strip() and conversation.answers_last(question, turns):
-                # A "yes" the rewrite could not tie to what was offered: ask, rather than small talk.
-                return local_reply("مش متأكد تقصد أعمل إيه بالظبط، ممكن تكتب طلبك كامل؟" if _is_arabic(question)
-                                   or _is_arabic(turns[-1][2]) else
-                                   "I'm not sure what you'd like me to do. Could you write the full request?",
-                                   "clarification")
-        result = generate_answer_result(asked, ctx) if sink.get() else _cached_answer(asked, ctx)
+        result = _cached_answer(asked, ctx)
         cancel.check()   # cancelled while answering: this answer must not be returned or remembered
         try:
-            if not sink.get() and names.has_arabic(result["answer"]):
-                result["answer"] = names.latinize(result["answer"], names.people(ctx))
+            result["answer"] = names.latinize(result["answer"], names.people(ctx))
         except Exception as exc:
             log.warning("name check failed: %s", type(exc).__name__)
         cancel.check()
@@ -774,9 +387,8 @@ def _answer(request, correlation, deadline=None, background=False):
                 request.company_id, request.employee_id, request.conversation_id,
                 question, result["answer"], result["links"]))
     except cancel.TimeUp:
-        # What the agent had found when the time ran out, if anything: better than no answer at all.
-        result = cancel.partial() or {"status": "no_results", "links": [], "source": "timeout",
-                                      "answer": TIME_UP_AR if _is_arabic(question) else TIME_UP_EN}
+        result = {"status": "no_results", "answer": TIME_UP_AR if _is_arabic(question) else TIME_UP_EN,
+                  "links": [], "source": "timeout"}
     except cancel.Cancelled:
         log.info("cancelled correlation=%s %s", correlation, timing.summary())
         timing.end(timer)
@@ -804,8 +416,7 @@ def _chat_meeting(request, ctx, question):
     """Live meeting help when the chat is about a meeting going on, else None (the usual answer)."""
     if not request.conversation_id:
         return None
-    auth = request.feature_authorization
-    if not (request.permissions.can_use_meeting_agent and auth and "Meetings.UseAgent" in auth.effective_permissions):
+    if not request.permissions.can_use_meeting_agent:
         if request.transcript:   # a pasted meeting the user may not use: say so instead of answering on it
             return {"status": "ok", "meeting": None,
                     "answer": "مساعدة الـ meetings مش متاحة لحسابك. اسأل الأدمن في شركتك." if _is_arabic(question)
@@ -856,26 +467,6 @@ class ReviewRequest(CamelModel):
     links: Dict[str, List[str]] = Field(default_factory=dict, max_length=500)   # item id -> confirmed suggested keys
 
 
-class DraftSubtask(jira_preview.Model):
-    title: jira_preview.Short
-    tag: jira_preview.Short | None = None
-    assignee: jira_preview.Short | None = None
-
-
-class DraftReviewRequest(CamelModel):
-    company_id: str = Field(min_length=1, max_length=200)
-    allowed_projects: List[str] = Field(max_length=5000)
-    reviewer_id: str = Field(min_length=1, max_length=200)
-    expected_revision: int = Field(ge=0)
-    action: Literal["save", "approve"]
-    title: jira_preview.Short | None = None
-    description: str | None = Field(default=None, max_length=4000)
-    acceptance: list[jira_preview.Short] | None = Field(default=None, max_length=50)
-    subtasks: list[DraftSubtask] | None = Field(default=None, max_length=50)
-
-    model_config = ConfigDict(extra="forbid")
-
-
 class ScopeRequest(CamelModel):
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
@@ -885,43 +476,19 @@ def _meeting_ctx(company_id, projects):
     return AccessContext(company_id, tuple(p.strip().upper() for p in projects if p.strip()))
 
 
-def _meeting_call(company, work, correlation):
+def _meeting_call(work, correlation):
     from syntrace_ai.meetings import meeting_notes
     try:
-        with lifecycle.operation(company):
-            return work(meeting_notes)
-    except lifecycle.Inactive:
-        raise HTTPException(403, "organization unavailable") from None
+        return work(meeting_notes)
     except meeting_notes.MeetingError as exc:
         if exc.status >= 500:
-            log.error("meeting call failed correlation=%s error=%s", correlation, type(exc).__name__)
+            log.error("meeting call failed correlation=%s error=%s", correlation, exc)
         raise HTTPException(exc.status, str(exc)) from None
     except HTTPException:
         raise
     except Exception as exc:
         log.error("meeting call failed correlation=%s error=%s", correlation, type(exc).__name__)
         raise HTTPException(503, "meeting notes are unavailable") from None
-
-
-def _reserve_publication(source, draft, request):
-    from syntrace_ai.meetings import publication
-
-    identity = request.model_dump(by_alias=True, exclude={"allowed_projects", "expected_draft"})
-    expected = request.expected_draft.model_dump(by_alias=True)
-    return _meeting_call(request.company_id, lambda _: publication.reserve(
-        source, draft, identity, expected), request.publication_id)
-
-
-def _complete_publication(source, draft, request):
-    from syntrace_ai.meetings import publication
-
-    identity = request.model_dump(by_alias=True, exclude={"allowed_projects", "issues"})
-    issues = [issue.model_dump(by_alias=True) for issue in request.issues]
-    return _meeting_call(request.company_id, lambda _: publication.complete(
-        source, draft, identity, issues), request.publication_id)
-
-
-app.include_router(publication_router(_authorize, _reserve_publication, _complete_publication))
 
 
 def _meeting_response(result, correlation):
@@ -940,9 +507,6 @@ def _meeting_response(result, correlation):
                   "open": (source.get("scope") or {}).get("open") or []},
         "items": [{"id": i["uid"], "type": i["type"], "text": i["text"], "evidence": i["evidence"],
                    "evidenceLines": i.get("lines") or [],
-                   **({"evidenceSegments": [{"segmentId": segment, "sequenceNumber": number}
-                                            for segment, number in zip(i["segment_ids"], i["lines"], strict=True)]}
-                      if i.get("segment_ids") else {}),
                    "owner": i["owner"], "due": i["due"], "needsReview": i["needs_review"], "status": i["status"],
                    "jiraLinks": i["links"], "suggestedLinks": i.get("suggested") or [],
                    "speaker": i.get("speaker"), "relation": i.get("relation"),
@@ -959,15 +523,13 @@ def _meeting_response(result, correlation):
                                "acceptance": d.get("acceptance") or [], "subtasks": d.get("subtasks") or [],
                                "storyPoints": d.get("story_points"), "estimateHours": d.get("estimate_hours"),
                                "estimateBasedOn": d.get("estimate_based_on") or [], "status": d.get("status"),
-                               "revision": d.get("revision") or 0, "stale": bool(d.get("stale")),
+                               "stale": bool(d.get("stale")),
                                # SYNT-920: the label to put on the Jira ticket made from this draft; the ticket
                                # comes back through the webhook linked to it (status "published", jiraKey)
                                "jiraLabel": d.get("jira_label"), "jiraKey": d.get("jira_key")}
                               for d in i.get("drafts") or []]} for i in items],
         "correlationId": correlation,
     }
-    if source.get("capture_incomplete") is not None:
-        body["captureIncomplete"] = source["capture_incomplete"]
     if "indexed" in result:
         body["indexed"] = result["indexed"]
     return body
@@ -982,7 +544,7 @@ def create_meeting(request: MeetingRequest, x_internal_api_key: Optional[str] = 
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    result = _meeting_call(ctx.tenant_id, lambda m: m.submit_source(
+    result = _meeting_call(lambda m: m.submit_source(
         ctx, request.source_id, request.project_key, request.source_type, request.title, request.meeting_date,
         request.text, request.pdf_base64, request.created_by, request.linked_source_id,
         glossary=request.glossary), correlation)
@@ -998,7 +560,7 @@ def get_meeting(source_id: str, company_id: str = Query(alias="companyId", min_l
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(company_id, allowed_projects.split(","))
-    return _meeting_response(_meeting_call(ctx.tenant_id, lambda m: m.get_source(ctx, source_id), correlation), correlation)
+    return _meeting_response(_meeting_call(lambda m: m.get_source(ctx, source_id), correlation), correlation)
 
 
 @app.post("/meetings/{source_id}/review")
@@ -1009,25 +571,9 @@ def review_meeting(source_id: str, request: ReviewRequest, x_internal_api_key: O
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    result = _meeting_call(ctx.tenant_id, lambda m: m.review_source(ctx, source_id, request.approve, request.delete,
+    result = _meeting_call(lambda m: m.review_source(ctx, source_id, request.approve, request.delete,
                                                      request.reviewer_id, request.links), correlation)
     _answers.clear()   # cached answers must not hide newly approved meetings
-    return _meeting_response(result, correlation)
-
-
-@app.post("/meetings/{source_id}/drafts/{draft_id}/review")
-def review_meeting_draft(source_id: str, draft_id: str, request: DraftReviewRequest,
-                         x_internal_api_key: Optional[str] = Header(default=None),
-                         x_correlation_id: Optional[str] = Header(default=None)):
-    _authorize(x_internal_api_key)
-    ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    correlation = x_correlation_id or uuid.uuid4().hex
-    fields = request.model_dump(include={"title", "description", "acceptance", "subtasks"}, exclude_none=True)
-    if request.action == "save" and not fields:
-        raise HTTPException(422, "No draft changes supplied")
-    result = _meeting_call(ctx.tenant_id, lambda m: m.review_draft(
-        ctx, source_id, draft_id, request.expected_revision, fields, request.action == "approve",
-        request.reviewer_id), correlation)
     return _meeting_response(result, correlation)
 
 
@@ -1038,7 +584,7 @@ def retry_meeting(source_id: str, request: ScopeRequest, x_internal_api_key: Opt
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    return _meeting_response(_meeting_call(ctx.tenant_id, lambda m: m.retry_source(ctx, source_id), correlation), correlation)
+    return _meeting_response(_meeting_call(lambda m: m.retry_source(ctx, source_id), correlation), correlation)
 
 
 @app.get("/projects/{project_key}/meetings")
@@ -1051,7 +597,7 @@ def list_meetings(project_key: str, company_id: str = Query(alias="companyId", m
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(company_id, allowed_projects.split(","))
-    found = _meeting_call(ctx.tenant_id, lambda m: m.list_sources(ctx, project_key, status or None), correlation)
+    found = _meeting_call(lambda m: m.list_sources(ctx, project_key, status or None), correlation)
     return {"meetings": [{"sourceId": s["source_id"], "sourceType": s["source_type"], "title": s.get("title"),
                           "meetingDate": s.get("meeting_date"), "status": s["status"], "projectKey": s["project_key"],
                           "error": s.get("error"), "linkedSourceId": s.get("linked_source_id"),
@@ -1068,7 +614,7 @@ def delete_meeting(source_id: str, company_id: str = Query(alias="companyId", mi
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(company_id, allowed_projects.split(","))
-    _meeting_call(ctx.tenant_id, lambda m: m.delete_source(ctx, source_id), correlation)
+    _meeting_call(lambda m: m.delete_source(ctx, source_id), correlation)
     _answers.clear()
     return Response(status_code=204)
 
@@ -1098,7 +644,7 @@ def get_meeting_document(source_id: str, company_id: str = Query(alias="companyI
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(company_id, allowed_projects.split(","))
-    return dict(_meeting_call(ctx.tenant_id, lambda m: m.document(ctx, source_id), correlation), correlationId=correlation)
+    return dict(_meeting_call(lambda m: m.document(ctx, source_id), correlation), correlationId=correlation)
 
 
 @app.put("/meetings/{source_id}/document")
@@ -1108,7 +654,7 @@ def save_meeting_document(source_id: str, request: DocumentRequest, x_internal_a
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    result = _meeting_call(ctx.tenant_id, lambda m: m.edit_document(ctx, source_id, request.text, request.edited_by), correlation)
+    result = _meeting_call(lambda m: m.edit_document(ctx, source_id, request.text, request.edited_by), correlation)
     response = _meeting_response(result, correlation)
     response["changes"] = result.get("changes")
     return response
@@ -1122,7 +668,7 @@ def rewrite_meeting_document(source_id: str, request: RewriteRequest,
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    result = _meeting_call(ctx.tenant_id, lambda m: m.rewrite_document(ctx, source_id, request.instruction, request.part), correlation)
+    result = _meeting_call(lambda m: m.rewrite_document(ctx, source_id, request.instruction, request.part), correlation)
     return dict(result, correlationId=correlation)
 
 
@@ -1135,7 +681,7 @@ def meeting_requirements_pdf(source_id: str, company_id: str = Query(alias="comp
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(company_id, allowed_projects.split(","))
-    data = _meeting_call(ctx.tenant_id, lambda m: m.requirements_pdf(ctx, source_id), correlation)
+    data = _meeting_call(lambda m: m.requirements_pdf(ctx, source_id), correlation)
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", source_id)[:80] or "meeting"
     return Response(content=data, media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="{safe}-requirements.pdf"'})
@@ -1174,7 +720,7 @@ def list_requirements(project_key: str, company_id: str = Query(alias="companyId
     def work(m):
         m._check_scope(ctx, project)
         return m.requirement_history(ctx, question=q, project=project)
-    return {"requirements": [_requirement_json(r) for r in _meeting_call(ctx.tenant_id, work, correlation)],
+    return {"requirements": [_requirement_json(r) for r in _meeting_call(work, correlation)],
             "correlationId": correlation}
 
 
@@ -1186,7 +732,7 @@ def edit_requirement(requirement_id: str, request: EditRequirementRequest,
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    found = _meeting_call(ctx.tenant_id, lambda m: m.edit_requirement(ctx, requirement_id, request.text, request.edited_by),
+    found = _meeting_call(lambda m: m.edit_requirement(ctx, requirement_id, request.text, request.edited_by),
                           correlation)
     _answers.clear()
     return {"requirements": [_requirement_json(r) for r in found], "correlationId": correlation}
@@ -1201,7 +747,7 @@ def list_open_questions(project_key: str, company_id: str = Query(alias="company
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(company_id, allowed_projects.split(","))
-    found = _meeting_call(ctx.tenant_id, lambda m: m.open_questions(ctx, project_key.strip().upper()), correlation)
+    found = _meeting_call(lambda m: m.open_questions(ctx, project_key.strip().upper()), correlation)
     return {"openQuestions": [{"id": q["uid"], "text": q["text"], "quote": q.get("quote"), "meeting": q.get("meeting"),
                                "meetingDate": q.get("date")} for q in found], "correlationId": correlation}
 
@@ -1210,7 +756,6 @@ def list_open_questions(project_key: str, company_id: str = Query(alias="company
 # Read-only help during a meeting: nothing reaches Jira or the project's memory before review and approval.
 
 class LiveStartRequest(CamelModel):
-    transcript_mode: Optional[Literal["paged-v1"]] = None
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
     project_key: str = Field(min_length=1, max_length=100)
@@ -1219,21 +764,17 @@ class LiveStartRequest(CamelModel):
 
 
 class LiveAssistRequest(CamelModel):
-    evidence_scope: Optional[LiveEvidenceScope] = None
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
-    transcript_ref: Optional[TranscriptRef] = None
-    transcript: Optional[str] = Field(default=None, max_length=400_000)
+    transcript: str = Field(default="", max_length=400_000)   # everything so far; only new lines are read
     question: Optional[str] = Field(default=None, max_length=400)
     dismiss: List[str] = Field(default_factory=list, max_length=100)   # suggestion ids asked or not needed
 
 
 class LiveEndRequest(CamelModel):
-    capture_incomplete: bool = False
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
-    transcript_ref: Optional[TranscriptRef] = None
-    transcript: Optional[str] = Field(default=None, max_length=400_000)
+    transcript: Optional[str] = Field(default=None, max_length=400_000)   # sent: it goes to review as a meeting
     meeting_date: Optional[str] = Field(default=None, max_length=40)
     created_by: Optional[str] = Field(default=None, max_length=200)
 
@@ -1246,64 +787,13 @@ def _suggestion_json(g):
 
 
 def _live_view(v, correlation):
-    extra = {}
-    if v.get("evidence_scope_id"):
-        extra["evidenceScopeId"] = v["evidence_scope_id"]
-    if v.get("mode"):
-        extra.update(transcriptMode=v["mode"], processedThroughSequence=v["processed"])
-        if v.get("through") is not None:
-            extra["transcriptThroughSequence"] = v["through"]
-    return {**extra, "sessionId": v["session_id"], "projectKey": v.get("wire_project") or v["project"], "title": v.get("title"), "status": v["status"],
+    return {"sessionId": v["session_id"], "projectKey": v["project"], "title": v.get("title"), "status": v["status"],
             "linesSeen": v["lines_seen"], "startedAt": v.get("started_at"), "sourceId": v.get("source_id"),
             "suggestions": [_suggestion_json(g) for g in v["suggestions"]], "correlationId": correlation}
 
 
-def _live_write(ctx, sid, action, request, key, correlation, *, requested_id=None):
-    def render(live, result):
-        if action == "start":
-            view = result or live.start(ctx, sid, request.project_key, request.title, request.started_by)
-            return _live_view(view, correlation)
-        if action == "delete":
-            return live.delete(ctx, sid)
-        if action == "end":
-            result = result or live.end(ctx, sid, request.transcript, request.meeting_date, request.created_by)
-            return _end_response(result, correlation)
-        if action == "wrap-up":
-            if result is None:
-                result = live.wrap_up(ctx, sid, request.transcript)
-        elif result is None:
-            result = live.assist(ctx, sid, request.transcript or "", request.question, request.dismiss)
-        body = {"suggestions": [_suggestion_json(g) for g in result["suggestions"]], "correlationId": correlation}
-        if action == "assist":
-            answer = result.get("answer")
-            body.update(linesSeen=result["lines_seen"], answer={
-                "text": answer["text"], "quote": answer.get("quote"), "lines": answer.get("lines") or []
-            } if answer else None)
-        if "processedThroughSequence" in result:
-            body["processedThroughSequence"] = result["processedThroughSequence"]
-        return body
-
-    result = _meeting_call(ctx.tenant_id, lambda m: live_operations.execute(
-        m, ctx, sid, action, request, key, render), correlation)
-    # A replay reuses the business result, but the HTTP caller validates
-    # its own correlation ID. Keep the original operation record immutable.
-    if requested_id and isinstance(result, dict):
-        return {**result, "correlationId": requested_id}
-    return result
-
-
-@app.get("/live-sessions/{session_id}/operations/{operation_id}")
-def read_live_operation(session_id: str, operation_id: str, company_id: str = Query(alias="companyId", min_length=1),
-                        allowed_projects: str = Query(alias="allowedProjects", default=""),
-                        x_internal_api_key: Optional[str] = Header(default=None)):
-    _authorize(x_internal_api_key)
-    ctx = _meeting_ctx(company_id, allowed_projects.split(","))
-    return _meeting_call(company_id, lambda _: live_operations.read(ctx, session_id, operation_id), uuid.uuid4().hex)
-
-
 @app.put("/live-sessions/{session_id}")
 def start_live_session(session_id: str, request: LiveStartRequest, x_internal_api_key: Optional[str] = Header(default=None),
-                       x_meeting_operation_id: Optional[str] = Header(default=None),
                        x_correlation_id: Optional[str] = Header(default=None)):
     """Start (or reopen) a live session for a meeting. The id is the backend's."""
     _authorize(x_internal_api_key)
@@ -1311,18 +801,24 @@ def start_live_session(session_id: str, request: LiveStartRequest, x_internal_ap
     if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", session_id):
         raise HTTPException(400, "bad session id")
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    return _live_write(ctx, session_id, "start", request, x_meeting_operation_id, correlation, requested_id=x_correlation_id)
+    view = _meeting_call(lambda m: m.live_sessions().start(ctx, session_id, request.project_key, request.title,
+                                                           request.started_by), correlation)
+    return _live_view(view, correlation)
 
 
 @app.post("/live-sessions/{session_id}/assist")
 def assist_live_session(session_id: str, request: LiveAssistRequest, x_internal_api_key: Optional[str] = Header(default=None),
-                        x_meeting_operation_id: Optional[str] = Header(default=None),
                         x_correlation_id: Optional[str] = Header(default=None)):
     """Send the transcript so far (and a question, if any): only help not given before comes back."""
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    return _live_write(ctx, session_id, "assist", request, x_meeting_operation_id, correlation, requested_id=x_correlation_id)
+    result = _meeting_call(lambda m: m.live_sessions().assist(ctx, session_id, request.transcript, request.question,
+                                                              request.dismiss), correlation)
+    answer = result.get("answer")
+    return {"suggestions": [_suggestion_json(g) for g in result["suggestions"]], "linesSeen": result["lines_seen"],
+            "answer": {"text": answer["text"], "quote": answer.get("quote"), "lines": answer.get("lines") or []}
+            if answer else None, "correlationId": correlation}
 
 
 @app.get("/live-sessions/{session_id}")
@@ -1333,51 +829,40 @@ def get_live_session(session_id: str, company_id: str = Query(alias="companyId",
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(company_id, allowed_projects.split(","))
-    return _live_view(_meeting_call(ctx.tenant_id, lambda m: m.live_sessions().view(ctx, session_id), correlation), correlation)
+    return _live_view(_meeting_call(lambda m: m.live_sessions().view(ctx, session_id), correlation), correlation)
 
 
 class LiveWrapUpRequest(CamelModel):
-    evidence_scope: Optional[LiveEvidenceScope] = None
     company_id: str = Field(min_length=1, max_length=200)
     allowed_projects: List[str] = Field(default_factory=list, max_length=5000)
-    transcript_ref: Optional[TranscriptRef] = None
-    transcript: Optional[str] = Field(default=None, max_length=400_000)
+    transcript: str = Field(min_length=1, max_length=400_000)
 
 
 @app.post("/live-sessions/{session_id}/wrap-up")
 def wrap_up_live_session(session_id: str, request: LiveWrapUpRequest,
                          x_internal_api_key: Optional[str] = Header(default=None),
-                         x_meeting_operation_id: Optional[str] = Header(default=None),
                          x_correlation_id: Optional[str] = Header(default=None)):
     """Before ending: everything the meeting has not covered yet (details never asked, unclear points,
     open questions from earlier meetings), so the team asks now instead of calling the client again."""
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    if not request.transcript_ref and not request.transcript:
-        raise HTTPException(422, "transcript required")
-    return _live_write(ctx, session_id, "wrap-up", request, x_meeting_operation_id, correlation, requested_id=x_correlation_id)
+    result = _meeting_call(lambda m: m.live_sessions().wrap_up(ctx, session_id, request.transcript), correlation)
+    return {"suggestions": [_suggestion_json(g) for g in result["suggestions"]], "correlationId": correlation}
 
 
 @app.post("/live-sessions/{session_id}/end")
 def end_live_session(session_id: str, request: LiveEndRequest, x_internal_api_key: Optional[str] = Header(default=None),
-                     x_meeting_operation_id: Optional[str] = Header(default=None),
                      x_correlation_id: Optional[str] = Header(default=None)):
     """End the session: questions for the next meeting, and the transcript (when sent) starts the usual
     after-meeting extraction as an online meeting source (`sourceId`)."""
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(request.company_id, request.allowed_projects)
-    return _live_write(ctx, session_id, "end", request, x_meeting_operation_id, correlation, requested_id=x_correlation_id)
-
-
-def _end_response(result, correlation):
+    result = _meeting_call(lambda m: m.live_sessions().end(ctx, session_id, request.transcript, request.meeting_date,
+                                                           request.created_by), correlation)
     nxt = result["next_meeting"]
-    extra = {k: result[k] for k in ("transcriptThroughSequence",) if k in result}
-    if extra:
-        extra["transcriptMode"] = "paged-v1"
-    return {**extra,
-            "sessionId": result["session_id"], "status": result["status"], "sourceId": result.get("source_id"),
+    return {"sessionId": result["session_id"], "status": result["status"], "sourceId": result.get("source_id"),
             "nextMeeting": {"notAsked": nxt["not_asked"],
                             "openQuestions": [{"id": q["uid"], "text": q["text"], "meeting": q.get("meeting"),
                                                "meetingDate": q.get("date")} for q in nxt["open_questions"]]},
@@ -1392,114 +877,8 @@ def delete_live_session(session_id: str, company_id: str = Query(alias="companyI
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     ctx = _meeting_ctx(company_id, allowed_projects.split(","))
-    _live_write(ctx, session_id, "delete", None, None, correlation)
+    _meeting_call(lambda m: m.live_sessions().delete(ctx, session_id), correlation)
     return Response(status_code=204)
-
-
-# ---------- Late answers (SYNT-1227) ----------
-ASK_FOREGROUND_SECONDS = float(os.getenv("ASK_FOREGROUND_SECONDS", "20"))
-ASK_BACKGROUND_SECONDS = float(os.getenv("ASK_BACKGROUND_SECONDS", "600"))
-BACKGROUND_KEEP_SECONDS = float(os.getenv("ASK_BACKGROUND_KEEP_SECONDS", "1800"))   # a finished answer waits this long
-BACKGROUND_PER_EMPLOYEE = int(os.getenv("ASK_BACKGROUND_PER_EMPLOYEE", "2"))
-BACKGROUND_WORKERS = int(os.getenv("ASK_BACKGROUND_WORKERS", "8"))
-_jobs = {}             # correlation -> Job
-_jobs_lock = _stream_lock
-_pool = None
-
-
-class Job:
-    def __init__(self, company_id, employee_id, future, revision=None, request_digest=None):
-        self.request_digest = request_digest
-        self.revision = revision
-        self.company_id, self.employee_id, self.future = company_id, employee_id, future
-        self.finished_at = None
-
-
-def _executor():
-    global _pool
-    if _pool is None:
-        from concurrent.futures import ThreadPoolExecutor
-        _pool = ThreadPoolExecutor(BACKGROUND_WORKERS, thread_name_prefix="ask-background")
-    return _pool
-
-
-def _forget_old_jobs(now):
-    for correlation, job in list(_jobs.items()):
-        if job.future.done() and job.finished_at is None:
-            job.finished_at = now
-        if job.finished_at is not None and now - job.finished_at > BACKGROUND_KEEP_SECONDS:
-            del _jobs[correlation]
-
-
-def _working(correlation):
-    from fastapi.responses import JSONResponse
-    return JSONResponse(status_code=202, content={"status": "working", "correlationId": correlation})
-
-
-def _job_result(job, correlation):
-    """The finished question as /ask would have answered it, or 202 while it is still working."""
-    if not job.future.done():
-        return _working(correlation)
-    _check_organization(job.company_id, job.revision)
-    return job.future.result()   # an HTTPException (403, 409 cancelled, 503) is raised as /ask would
-
-
-def _check_organization(company, expected=None):
-    try:
-        if expected is None:
-            return lifecycle.revision(company)
-        lifecycle.check(company, expected)
-        return expected
-    except lifecycle.Inactive:
-        raise HTTPException(403, "organization unavailable") from None
-    except lifecycle.Unavailable:
-        raise HTTPException(503, "organization lifecycle unavailable") from None
-
-
-def _ask_in_background(request, correlation):
-    import contextvars
-    from concurrent.futures import wait
-    _ask_context(request)
-    revision = _check_organization(request.company_id)
-    # Omitted history and an explicit empty history have different semantics.
-    body = json.dumps(request.model_dump(mode="json", exclude_unset=True), sort_keys=True, separators=(",", ":"))
-    digest = hashlib.sha256(body.encode("utf-8")).digest()
-    now = time.monotonic()
-    with _jobs_lock:
-        _forget_old_jobs(now)
-        if correlation in _streams or correlation in _foreground:
-            raise HTTPException(409, "correlation id in use")
-        job = _jobs.get(correlation)
-        if job is not None:   # the backend sent the same question again (a retry): the same job
-            if ((job.company_id, job.employee_id) != (request.company_id, request.employee_id)
-                    or job.revision != revision or job.request_digest != digest):
-                raise HTTPException(409, "correlation id in use")
-        else:
-            running = sum(1 for j in _jobs.values() if not j.future.done()
-                          and (j.company_id, j.employee_id) == (request.company_id, request.employee_id))
-            if running >= BACKGROUND_PER_EMPLOYEE:
-                # They share one model limit: more at once only makes every one of them slower.
-                raise HTTPException(429, "too many questions in progress")
-            future = _executor().submit(contextvars.copy_context().run, _guarded_answer, request, correlation,
-                                        ASK_BACKGROUND_SECONDS, True, revision)
-            job = _jobs[correlation] = Job(request.company_id, request.employee_id, future, revision, digest)
-    wait([job.future], timeout=ASK_FOREGROUND_SECONDS)
-    return _job_result(job, correlation)
-
-
-@app.get("/ask/{correlation_id}", response_model=Union[AskMeetingResponse, AskResponse], response_model_by_alias=True)
-def get_ask(correlation_id: str, company_id: str = Query(alias="companyId", min_length=1),
-            employee_id: str = Query(alias="employeeId", min_length=1),
-            x_internal_api_key: Optional[str] = Header(default=None)):
-    """A background question: 202 while it works, then its answer (kept ASK_BACKGROUND_KEEP_SECONDS).
-    404 when it is unknown: never asked, expired, asked by someone else, or lost in a restart."""
-    _authorize(x_internal_api_key)
-    with _jobs_lock:
-        _forget_old_jobs(time.monotonic())
-        job = _jobs.get(correlation_id)
-    if job is None or (job.company_id, job.employee_id) != (company_id, employee_id):
-        raise HTTPException(404, "unknown question")
-    return _job_result(job, correlation_id)
 
 
 @app.delete("/ask/{correlation_id}", status_code=204)

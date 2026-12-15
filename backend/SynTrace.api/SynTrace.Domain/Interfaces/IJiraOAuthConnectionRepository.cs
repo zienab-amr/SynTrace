@@ -13,8 +13,7 @@ namespace SynTrace.Domain.Interfaces
         public Task<bool> CheckEmployeeConnection(string companyId, string employeeId);
         public Task<JiraConnection?> GetActiveCompanyConnection(string companyId);
         public Task ResetAiImportAsync(string connectionId);
-        Task<bool> TryUpdateConnectionTokensAsync(JiraConnection expected, string encryptedAccessToken,
-            string? encryptedRefreshToken, CancellationToken ct);
+        public Task UpdateConnectionTokensAsync(string connectionId, string encryptedAccessToken, string? encryptedRefreshToken);
 
     }
 }

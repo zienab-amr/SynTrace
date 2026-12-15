@@ -3,9 +3,6 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:syntrace/core/models/user_model.dart';
-import 'package:syntrace/core/permissions/permission_cubit.dart';
-import 'package:syntrace/core/permissions/permission_route_gate.dart';
-import 'package:syntrace/features/notifications/presentation/screens/notification_preferences_view.dart';
 import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/theme/app_icons.dart';
@@ -45,7 +42,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   _SettingsSection _selectedSection = _SettingsSection.profile;
 
-  List<_SettingsTabData> _tabs(bool isCompanyAdmin) {
+  List<_SettingsTabData> _tabs(UserModel? user) {
     return [
       const _SettingsTabData(
         section: _SettingsSection.profile,
@@ -57,7 +54,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         icon: AppIcons.sun,
         label: 'Appearance',
       ),
-
+      const _SettingsTabData(
+        section: _SettingsSection.integrations,
+        icon: AppIcons.integrations,
+        label: 'Integrations',
+      ),
       const _SettingsTabData(
         section: _SettingsSection.notifications,
         icon: AppIcons.notifications,
@@ -68,7 +69,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         icon: AppIcons.security,
         label: 'Security',
       ),
-      if (isCompanyAdmin)
+      if (user?.isAdmin ?? false)
         const _SettingsTabData(
           section: _SettingsSection.organization,
           icon: AppIcons.organization,
@@ -91,7 +92,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final access = context.watch<PermissionCubit>().state;
     return BlocListener<SettingsCubit, SettingsState>(
       listener: (context, state) {
         if (state is SettingsLoggedOut) {
@@ -101,16 +101,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: ValueListenableBuilder<UserModel?>(
         valueListenable: CurrentUserService.instance.userNotifier,
         builder: (context, user, _) {
-          if (widget.openIntegrations) {
-            return const AppPageScaffold(
-              title: 'Integrations',
-              subtitle: 'Manage personal and organization connections',
-              maxContentWidth: 1080,
-              scrollable: false,
-              child: IntegrationsTab(),
-            );
-          }
-          final tabs = _tabs(access.isCompanyManager);
+          final tabs = _tabs(user);
 
           final selected = tabs.any((tab) => tab.section == _selectedSection)
               ? _selectedSection
@@ -119,7 +110,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           return AppPageScaffold(
             title: 'Settings',
             subtitle: 'Manage your account and workspace',
-            maxContentWidth: 1120,
             scrollable: false,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -134,7 +124,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   },
                 ),
 
-                const SizedBox(height: 8),
+                const SizedBox(height: AppSpacing.xl),
 
                 Expanded(child: _buildContent(selected)),
               ],
@@ -157,13 +147,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return const IntegrationsTab();
 
       case _SettingsSection.notifications:
-        return PermissionRouteGate(
-          path: AppRoutes.notifications,
-          builder: (context) => const NotificationPreferencesView(),
-        );
+        return const _ComingSoon(title: 'Notifications');
 
       case _SettingsSection.security:
-        return const _SecurityOverview();
+        return const _ComingSoon(title: 'Security');
 
       case _SettingsSection.organization:
         return BlocProvider(
@@ -187,36 +174,21 @@ class _SettingsTabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final buttons = [
-      for (final tab in tabs)
-        _SettingsTabButton(
-          tab: tab,
-          selected: selected == tab.section,
-          onTap: () => onSelected(tab.section),
-        ),
-    ];
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth >= 680) {
-          return Wrap(
-            spacing: AppSpacing.xs,
-            runSpacing: AppSpacing.xs,
-            children: buttons,
-          );
-        }
-        return SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (final button in buttons)
-                Padding(
-                  padding: const EdgeInsets.only(right: AppSpacing.xs),
-                  child: button,
-                ),
-            ],
-          ),
-        );
-      },
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final tab in tabs)
+            Padding(
+              padding: const EdgeInsets.only(right: AppSpacing.xs),
+              child: _SettingsTabButton(
+                tab: tab,
+                selected: selected == tab.section,
+                onTap: () => onSelected(tab.section),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -253,11 +225,14 @@ class _SettingsTabButton extends StatelessWidget {
               minHeight: AppSpacing.minTouchTarget,
             ),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md,
+                vertical: AppSpacing.sm,
+              ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(tab.icon, size: 16, color: foreground),
+                  Icon(tab.icon, size: 18, color: foreground),
                   const SizedBox(width: AppSpacing.sm),
                   Text(
                     tab.label,
@@ -288,72 +263,35 @@ class _SettingsTabData {
   });
 }
 
-class _SecurityOverview extends StatelessWidget {
-  const _SecurityOverview();
+class _ComingSoon extends StatelessWidget {
+  final String title;
+
+  const _ComingSoon({required this.title});
 
   @override
   Widget build(BuildContext context) {
-    final access = context.watch<PermissionCubit>().state;
-    final verified = access.snapshot != null;
-    return ListView(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      children: [
-        Card(
-          child: ListTile(
-            leading: Icon(
-              verified ? Icons.verified_user_outlined : Icons.security_outlined,
-            ),
-            title: const Text('Workspace access'),
-            subtitle: Text(
-              verified
-                  ? '${access.snapshot!.roles.length} roles · ${access.snapshot!.permissions.length} permissions. The server checks each protected action.'
-                  : 'Access could not be verified.',
-            ),
-          ),
-        ),
-        if (access.allows('Audit.Read'))
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.history_rounded),
-              title: const Text('Audit logs'),
-              subtitle: const Text(
-                'Inspect authorized workspace operations and changes.',
+    final colors = context.appColors;
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.xxl),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(AppIcons.settings, size: 40, color: colors.textSecondary),
+
+            const SizedBox(height: AppSpacing.lg),
+
+            Text(
+              '$title — Coming soon',
+              style: context.appText.bodyMedium?.copyWith(
+                color: colors.textSecondary,
               ),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () {
-                if (context.read<PermissionCubit>().state.allows(
-                  'Audit.Read',
-                )) {
-                  context.push(AppRoutes.audit);
-                }
-              },
+              textAlign: TextAlign.center,
             ),
-          ),
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.lock_reset),
-            title: const Text('Recover password'),
-            subtitle: const Text('Use the existing email verification flow.'),
-            onTap: () => context.push(AppRoutes.forgotPassword),
-          ),
+          ],
         ),
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.logout),
-            title: const Text('Log out'),
-            onTap: () => confirmAccountLogout(context),
-          ),
-        ),
-        const Card(
-          child: ListTile(
-            leading: Icon(Icons.info_outline_rounded),
-            title: Text('Account security'),
-            subtitle: Text(
-              'Password recovery verifies your email. Active session management is not available here.',
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 }

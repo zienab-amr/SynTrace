@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:syntrace/core/cache/cache_encryption_service.dart';
 import 'package:syntrace/core/cache/cache_entry.dart';
-import 'package:syntrace/core/cache/cache_authorization_fence.dart';
 import 'package:syntrace/core/cache/cache_operation_lock.dart';
 import 'package:syntrace/core/cache/cache_policy.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
@@ -30,13 +29,11 @@ class CacheRepository {
   }) async {
     _validateGuard(scope, guard);
 
-    _ensureCacheAuthorized(guard);
     final payload = jsonEncode(encode(data));
 
     await _lock.run(() async {
       _validateGuard(scope, guard);
 
-      _ensureCacheAuthorized(guard);
       final encrypted = await encryption.encrypt(
         scope: scope,
         resourceType: resourceType,
@@ -49,7 +46,6 @@ class CacheRepository {
 
       final now = DateTime.now().toUtc();
 
-      _ensureCacheAuthorized(guard);
       await dao.write(
         scope: scope,
         resourceType: resourceType,
@@ -97,7 +93,7 @@ class CacheRepository {
     required int version,
   }) async {
     return _lock.run(() async {
-      if (!_cacheAuthorized(guard)) return null;
+      if (!guard.isValid) return null;
 
       final resource = await dao.read(
         scope: scope,
@@ -106,7 +102,7 @@ class CacheRepository {
       );
 
       if (resource == null ||
-          !_cacheAuthorized(guard) ||
+          !guard.isValid ||
           resource.payloadVersion != version) {
         return null;
       }
@@ -131,11 +127,11 @@ class CacheRepository {
           version: version,
         );
 
-        if (!_cacheAuthorized(guard)) return null;
+        if (!guard.isValid) return null;
 
         final data = decode(jsonDecode(plaintext));
         final readAt = DateTime.now().toUtc();
-        if (!_cacheAuthorized(guard) ||
+        if (!guard.isValid ||
             (expiresAt != null && !readAt.isBefore(expiresAt.toUtc())) ||
             !policy.canReadOffline(resource.syncedAt, now: readAt)) {
           return null;
@@ -219,17 +215,6 @@ class CacheRepository {
       await encryption.deleteKey(scope);
     } finally {
       await dao.clearAccount(scope);
-    }
-  }
-
-  bool _cacheAuthorized(CacheSessionGuard guard) =>
-      guard.cacheWasAuthorized &&
-      guard.isValid &&
-      CacheAuthorizationFence.instance.canUse(guard.scope, guard.generation);
-
-  void _ensureCacheAuthorized(CacheSessionGuard guard) {
-    if (!_cacheAuthorized(guard)) {
-      throw StateError('Cached data authorization is unverified.');
     }
   }
 

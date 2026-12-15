@@ -89,92 +89,6 @@ class MeetingGraphTests(unittest.TestCase):
         return {"summary": "Client sync summary", "scope": {"agreed": [dark["id"]], "out_of_scope": [], "open": []},
                 "drafts": [draft]}, None
 
-    def test_newly_accepted_proposal_generates_draft_in_its_meeting_project(self):
-        uid = mn.source_uid(self.tenant, "accepted")
-        item = uid + ":item"
-        run_query("CREATE (s:Source {uid:$uid, tenant_id:$t, project_key:'SYNTECH', status:'approved'}) "
-                  "CREATE (s)-[:HAS_ITEM]->(:MeetingItem {uid:$item, tenant_id:$t, type:'requirement', "
-                  "status:'approved', text:'Login'})", uid=uid, item=item, t=self.tenant)
-        draft = {"item_id": item, "title": "Login", "description": "Login", "acceptance": [], "subtasks": [],
-                 "estimate": {"story_points": None, "hours": None, "based_on": []}}
-        with patch("syntrace_ai.meetings.meeting_agent.plan", return_value={"drafts": [draft]}) as plan:
-            denied = AccessContext(self.tenant, ("OTHER",))
-            self.assertEqual(mn.draft_accepted(denied, uid, [item], llm=lambda p: ""), 0)
-            plan.assert_not_called()
-            self.assertEqual(mn.draft_accepted(self.ctx, uid, [item], llm=lambda p: ""), 1)
-            self.assertEqual(plan.call_args.args[2], "SYNTECH")
-            self.assertEqual(mn.draft_accepted(self.ctx, uid, [item], llm=lambda p: ""), 0)
-        found = run_query("MATCH (d:DraftTask {tenant_id:$t}) RETURN d.project_key AS project", t=self.tenant)
-        self.assertEqual([r["project"] for r in found], ["SYNTECH"])
-
-    def test_approved_meeting_pending_draft_can_be_edited_then_approved(self):
-        with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):
-            view = self.process()
-        item = next(i for i in view["items"] if i["drafts"])
-        draft_id = item["drafts"][0]["uid"]
-        with patch.object(mn, "_embed_now", return_value=True):
-            mn.review_source(self.ctx, "m1", approve=[i["uid"] for i in view["items"]], inline=True)
-
-        def review(ctx, revision, changes, approve):
-            view = mn.review_draft(ctx, "m1", draft_id, revision, changes, approve, "reviewer")
-            return next(d for i in view["items"] for d in i["drafts"] if d["uid"] == draft_id)
-
-        with self.assertRaises(mn.MeetingError) as denied:
-            review(AccessContext(self.tenant, ("OTHER",)), 0, {}, True)
-        self.assertEqual(denied.exception.status, 404)
-        saved = review(self.ctx, 0, {"title": "Reviewed title", "subtasks": [{"title": "Check UI"}]}, False)
-        self.assertEqual((saved["revision"], saved["title"], saved["status"]), (1, "Reviewed title", "pending"))
-        self.assertEqual(saved["subtasks"], [{"title": "Check UI"}])
-        with self.assertRaises(mn.MeetingError) as conflict:
-            review(self.ctx, 0, {}, True)
-        self.assertEqual(conflict.exception.status, 409)
-        approved = review(self.ctx, 1, {}, True)
-        self.assertEqual((approved["status"], approved["revision"]), ("approved", 2))
-        with self.assertRaises(mn.MeetingError):
-            review(self.ctx, 2, {"title": "late edit"}, False)
-
-    def test_bulk_review_rejects_invalid_draft_changes_atomically(self):
-        with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):
-            view = self.process()
-        item = next(i for i in view["items"] if i["drafts"])
-        draft = item["drafts"][0]["uid"]
-        for props, approve, delete in [
-            ({"stale": True}, [draft, item["uid"]], []),
-            ({"stale": False}, [draft], [item["uid"]]),
-            ({}, [draft], [draft]),
-            ({"jira_key": "SYNTECH-77"}, [draft], []),
-            ({"status": "published", "jira_key": None}, [], [item["uid"]]),
-        ]:
-            with self.subTest(props=props, approve=approve, delete=delete):
-                run_query("MATCH (d:DraftTask {uid:$id}) SET d += $props", id=draft, props=props)
-                with self.assertRaises(mn.MeetingError) as conflict:
-                    mn.review_source(self.ctx, "m1", approve=approve, delete=delete)
-                self.assertEqual(conflict.exception.status, 409)
-                current = mn.get_source(self.ctx, "m1")
-                unchanged = next(i for i in current["items"] if i["uid"] == item["uid"])
-                self.assertEqual(unchanged["status"], "pending")
-                self.assertEqual(unchanged["drafts"][0]["revision"], 0)
-
-    def test_metadata_edit_preserves_stale_draft_and_published_item_survives_removal(self):
-        with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):
-            view = self.process()
-        item = next(i for i in view["items"] if i["drafts"])
-        draft = item["drafts"][0]["uid"]
-        def edit(changed, removed):
-            plan = dict(changed=changed, removed=removed, summary=None, added=[])
-            with patch("syntrace_ai.meetings.document.diff", return_value=plan):
-                return mn.edit_document(self.ctx, "m1", "Updated notes")
-        edit([{"uid": item["uid"], "text": "Change dark mode behavior"}], [])
-        edited = edit([{"uid": item["uid"], "owner": "Reviewer"}], [])
-        updated = next(i for i in edited["items"] if i["uid"] == item["uid"])
-        self.assertTrue(updated["drafts"][0]["stale"])
-        run_query("MATCH (d:DraftTask {uid:$id}) SET d.status='published'", id=draft)
-        with self.assertRaises(mn.MeetingError) as conflict:
-            edit([], [item["uid"]])
-        self.assertEqual(conflict.exception.status, 409)
-        saved = mn.get_source(self.ctx, "m1")
-        self.assertTrue(any(i["uid"] == item["uid"] for i in saved["items"]))
-
     def test_a_ticket_made_from_a_draft_comes_back_linked(self):
         """SYNT-920: the backend creates the ticket with the draft's label; the webhook brings it back."""
         with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):
@@ -188,15 +102,13 @@ class MeetingGraphTests(unittest.TestCase):
             "project": {"key": "SYNTECH"}, "status": {"name": "To Do", "statusCategory": {"key": "new"}},
             "issuetype": {"name": "Story"}, "updated": "2026-11-26T10:00:00.000+0000"}}
         with get_driver().session() as session:
-            session.execute_write(lambda tx: ingest.upsert_issue_detailed(
-                tx, issue, self.tenant, payload_mode="full", site_id="meeting-test.invalid"))
+            session.execute_write(lambda tx: ingest.upsert_issue_detailed(tx, issue, self.tenant, payload_mode="full"))
         view = mn.get_source(self.ctx, "m1")
         draft = next(i for i in view["items"] if "Dark" in i["text"])["drafts"][0]
         self.assertEqual((draft["status"], draft["jira_key"]), ("published", "SYNTECH-77"))
-        rows = run_query("MATCH (:DraftTask {tenant_id: $t})-[:PUBLISHED_AS]->(w:WorkItem) "
-                         "RETURN w.key AS key, w.jira_site_id AS site, w.jira_id AS issue", t=self.tenant)
-        self.assertEqual([(r["key"], r["site"], r["issue"]) for r in rows],
-                         [("SYNTECH-77", "meeting-test.invalid", "9001")])
+        rows = run_query("MATCH (:DraftTask {tenant_id: $t})-[:PUBLISHED_AS]->(w:WorkItem) RETURN w.key AS key",
+                         t=self.tenant)
+        self.assertEqual([r["key"] for r in rows], ["SYNTECH-77"])
 
     def test_analysis_and_drafts_are_stored_reviewed_and_deleted(self):
         with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):
@@ -242,40 +154,6 @@ class MeetingGraphTests(unittest.TestCase):
             view = self.process("new")
         self.assertTrue(all(i["earlier"] and i["earlier"][0]["uid"] == earlier for i in view["items"]))
         self.assertEqual(view["items"][0]["earlier"][0]["date"], "2026-11-04")
-
-    def test_pdf_evidence_rewrite_and_approved_export(self):
-        import base64
-        import io
-        from fpdf import FPDF
-        from pypdf import PdfReader
-
-        pdf = FPDF()
-        pdf.add_page()
-        pdf.set_font("Helvetica", size=12)
-        pdf.multi_cell(160, 8, "Client meeting notes\nThe mobile app must support dark mode.")
-        encoded = base64.b64encode(pdf.output()).decode("ascii")
-        reply = json.dumps({"items": [{"type": "requirement", "text": "Support dark mode",
-                                       "evidence": "The mobile app must support dark mode."}]})
-        with patch.object(mn, "suggest_links", self.suggest_dark_theme):
-            view = mn.submit_source(self.ctx, "pdf1", "SYNTECH", "pdf", "Review", "2026-11-04",
-                                    pdf_base64=encoded, llm=lambda prompt: reply, inline=True)
-        self.assertEqual(view["source"]["status"], mn.PENDING)
-        item, = view["items"]
-        self.assertEqual(item["lines"], [2])
-        before = mn.document(self.ctx, "pdf1")
-        result = mn.rewrite_document(self.ctx, "pdf1", "Clarify the deadline",
-                                     llm=lambda prompt: "Support dark mode within 47 days.")
-        self.assertTrue(any("47" in w for w in result["warnings"]))
-        self.assertEqual(mn.document(self.ctx, "pdf1"), before)
-        with self.assertRaises(mn.MeetingError) as denied:
-            mn.requirements_pdf(self.ctx, "pdf1")
-        self.assertEqual(denied.exception.status, 409)
-        with patch.object(mn, "_embed_now", return_value=True):
-            mn.review_source(self.ctx, "pdf1", approve=[item["uid"]], reviewer="po", inline=True)
-        data = mn.requirements_pdf(self.ctx, "pdf1")
-        text = PdfReader(io.BytesIO(data)).pages[0].extract_text()
-        self.assertIn("dark mode", text.lower())
-        self.assertNotIn("47 days", text)
 
     def test_full_lifecycle(self):
         result = self.process()

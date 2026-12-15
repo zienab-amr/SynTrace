@@ -1,12 +1,12 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
-import 'package:syntrace/core/services/self_profile_session_guard.dart';
+import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/services/self_profile_service.dart';
 
 class ProfileEditDialog extends StatefulWidget {
   final SelfProfileDetails details;
-  final SelfProfileSessionGuard guard;
+  final CacheSessionGuard guard;
   final SelfProfileService service;
   const ProfileEditDialog({
     super.key,
@@ -54,9 +54,8 @@ class _ProfileEditDialogState extends State<ProfileEditDialog> {
     if (_saving ||
         _requiresRefresh ||
         !widget.guard.isValid ||
-        !(_form.currentState?.validate() ?? false)) {
+        !(_form.currentState?.validate() ?? false))
       return;
-    }
     setState(() {
       _saving = true;
       _error = null;

@@ -1,9 +1,0 @@
-FROM python:3.12-slim
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-WORKDIR /app
-COPY requirements-capture.txt .
-RUN pip install --no-cache-dir -r requirements-capture.txt && useradd --create-home capture && mkdir /state && chown capture /state
-COPY syntrace_ai/__init__.py ./syntrace_ai/
-COPY syntrace_ai/capture ./syntrace_ai/capture
-USER capture
-CMD ["python", "-m", "syntrace_ai.capture"]

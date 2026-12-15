@@ -13,9 +13,7 @@ import logging
 
 log = logging.getLogger(__name__)
 
-BUMP = "MERGE (v:CacheVersion {tenant_id: $tenant}) SET v.token = randomUUID(), v.updated_at = datetime()"
-# when the company's data last changed here: a companies snapshot older than that does not delete it
-CHANGED = "MATCH (v:CacheVersion {tenant_id: $tenant}) RETURN toString(v.updated_at) AS at"
+BUMP = "MERGE (v:CacheVersion {tenant_id: $tenant}) SET v.token = randomUUID()"
 READ = "MATCH (v:CacheVersion {tenant_id: $tenant}) RETURN v.token AS token"
 
 

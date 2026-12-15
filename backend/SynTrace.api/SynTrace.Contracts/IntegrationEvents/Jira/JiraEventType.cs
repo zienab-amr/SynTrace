@@ -64,7 +64,5 @@ public enum JiraEventType
     FieldCatalog = 43,
     IssueSnapshot = 44,
     ImportCompleted = 45,
-    CompanyDisconnected = 46,
-    CompanyDeleted = 47,
-    CompaniesSnapshot = 48
+    CompanyDisconnected = 46
 }
