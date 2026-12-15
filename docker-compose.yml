@@ -113,6 +113,8 @@ services:
       AiService__EnableMeetingContract: ${SYNTRACE_ENABLE_MEETING_CONTRACT:-false}
       MeetingPublication__EnableJiraDispatch: ${SYNTRACE_ENABLE_MEETING_PUBLICATION_DISPATCH:-false}
       MeetingPublication__AllowedJiraProjectKeys: ${SYNTRACE_MEETING_PUBLICATION_ALLOWED_JIRA_PROJECT_KEYS:-}
+      JiraWriteDispatch__EnableDispatch: ${SYNTRACE_ENABLE_JIRA_WRITE_DISPATCH:-false}
+      JiraWriteDispatch__AllowedJiraProjectKeys: ${SYNTRACE_JIRA_WRITE_ALLOWED_PROJECT_KEYS:-}
       AiService__EnableMeetingOperationRecovery: ${SYNTRACE_ENABLE_MEETING_OPERATION_RECOVERY:-false}
       AiService__EnableIncrementalMeetingTranscript: ${SYNTRACE_ENABLE_INCREMENTAL_MEETING_TRANSCRIPT:-false}
       AiService__MeetingHistoryCount: ${SYNTRACE_MEETING_HISTORY_COUNT:-20}
