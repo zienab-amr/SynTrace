@@ -188,3 +188,31 @@ def test_ending_does_not_cancel_capture_before_drain(tmp_path):
         assert order == ["active", "drained", "completed"]
         journal.db.close()
     asyncio.run(check())
+
+
+def test_removal_wait_does_not_consume_delivery_retries(tmp_path, monkeypatch):
+    async def check():
+        clock = Obj(now=1000)
+        monkeypatch.setattr("syntrace_ai.capture.recovery.time", Obj(time=lambda: clock.now))
+        path = tmp_path / "state"
+        room = Obj(meeting=str(uuid4()), worker=str(uuid4()))
+        backend = Obj(complete=AsyncMock(side_effect=[TimeoutError(), True]))
+        journal = Journal(path)
+        journal.start(room)
+        journal.finish(room.meeting, False)
+        clock.now += 600
+        await journal.pump(backend, {room.meeting: True}, {})
+        backend.complete.assert_not_called()
+        await journal.pump(backend, {}, {})
+        assert journal.pending(room.meeting)
+        journal.db.close()
+        journal = Journal(path)
+        await journal.pump(backend, {}, {})
+        assert backend.complete.await_count == 1
+        clock.now += 2
+        await journal.pump(backend, {}, {})
+        assert not journal.pending(room.meeting)
+        assert backend.complete.await_count == 2
+        backend.complete.assert_awaited_with(room.meeting, room.worker, False)
+        journal.db.close()
+    asyncio.run(check())

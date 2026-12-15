@@ -32,8 +32,8 @@ class Journal:
 
     def finish(self, meeting, flushed):
         with self.db:
-            self.db.execute("UPDATE capture SET flushed=?,until_ts=? WHERE meeting=? AND flushed IS NULL",
-                            (int(flushed is True), time.time()+80, meeting))
+            self.db.execute("UPDATE capture SET flushed=?,until_ts=0 WHERE meeting=? AND flushed IS NULL",
+                            (int(flushed is True), meeting))
 
     async def pump(self, backend, active, running):
         rows = self.db.execute("SELECT * FROM capture WHERE due <= ? ORDER BY due LIMIT 1000",
@@ -52,6 +52,10 @@ class Journal:
         await asyncio.gather(*(self.send(backend, *row) for row in pending))
 
     async def send(self, backend, meeting, worker, flushed, due, until, attempts):
+        # Removal can precede meeting end by hours. Start the budget only
+        # on first eligible delivery, including unattempted legacy rows.
+        if attempts == 0:
+            until = time.time() + 80
         retry = False
         try:
             async with asyncio.timeout(4):
@@ -66,8 +70,8 @@ class Journal:
             retry = True
         with self.db:
             if retry and time.time() < until and attempts < 20:
-                self.db.execute("UPDATE capture SET due=?,attempts=attempts+1 WHERE meeting=?",
-                                (time.time()+min(4, 2**attempts), meeting))
+                self.db.execute("UPDATE capture SET due=?,until_ts=?,attempts=attempts+1 WHERE meeting=?",
+                                (time.time()+min(4, 2**attempts), until, meeting))
             else:
                 if retry:
                     log.error("completion_retry_exhausted")
