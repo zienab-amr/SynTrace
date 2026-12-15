@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter_background/flutter_background.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 
@@ -15,6 +16,7 @@ class MeetingScreenShareController {
   Future<bool> start(
     lk.LocalParticipant participant, {
     required bool Function() canContinue,
+    required Future<bool> Function() verifyAccess,
   }) async {
     if (_closed || !supported || !canContinue()) {
       return false;
@@ -23,8 +25,11 @@ class MeetingScreenShareController {
     try {
       if (_isAndroid) {
         // Required by LiveKit Android media projection integration.
-        // ignore: experimental_member_use
-        final granted = await lk.Hardware.instance.requestCapturePermission();
+        final granted = await PermissionRuntime.instance
+            .requestCapturePermission(
+              // ignore: experimental_member_use
+              () => lk.Hardware.instance.requestCapturePermission(),
+            );
 
         if (!granted || _closed || !canContinue()) {
           return false;
@@ -60,6 +65,12 @@ class MeetingScreenShareController {
         return false;
       }
 
+      // A fresh server check is mandatory before publishing screen media,
+      // even if the system dialog only caused a temporary focus change.
+      if (!await verifyAccess() || _closed || !canContinue()) {
+        await releaseService();
+        return false;
+      }
       await participant.setScreenShareEnabled(true);
 
       final published = participant.videoTrackPublications.any(

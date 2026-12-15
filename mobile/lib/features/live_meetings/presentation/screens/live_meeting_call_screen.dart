@@ -162,6 +162,8 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
   }
 
   void _checkAccess() {
+    if (!_revoked && !_repository.isCurrent)
+      debugPrint("[MEETING-QA] authorization guard invalidated");
     if (_revoked || _repository.isCurrent) return;
 
     _revoked = true;
@@ -290,6 +292,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
       }
 
       if (latest.isActive && !caps.canJoin) {
+        debugPrint("[MEETING-QA] server capabilities denied join");
         _intelligence.revoke();
         _intentionalDisconnect = true;
         await _disconnectMeeting();
@@ -638,6 +641,35 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
       } else {
         final started = await _screenShare.start(
           local,
+          verifyAccess: () async {
+            if (!mounted ||
+                _closing ||
+                _revoked ||
+                !_connected ||
+                !_repository.isCurrent) {
+              return false;
+            }
+            final meetingId = _meeting.id;
+            final projectId = _meeting.projectId;
+            final latest = await _repository.get(meetingId);
+            if (!mounted ||
+                _closing ||
+                _revoked ||
+                !_repository.isCurrent ||
+                !latest.isActive ||
+                latest.projectId != projectId ||
+                latest.id != meetingId) {
+              return false;
+            }
+            final caps = await _repository.capabilities(meetingId);
+            return mounted &&
+                !_closing &&
+                !_revoked &&
+                _connected &&
+                _repository.isCurrent &&
+                caps.canJoin &&
+                _meeting.id == meetingId;
+          },
           canContinue: () =>
               mounted &&
               !_closing &&

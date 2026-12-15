@@ -7,6 +7,7 @@ import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'permission_cubit.dart';
 import 'forbidden_refresh_throttle.dart';
+import 'capture_prompt_lifecycle_policy.dart';
 
 /// App-lifetime bridge to the existing session and lifecycle infrastructure.
 class PermissionRuntime with WidgetsBindingObserver {
@@ -19,6 +20,16 @@ class PermissionRuntime with WidgetsBindingObserver {
   Timer? _pendingRefresh;
   final _refreshThrottle = ForbiddenRefreshThrottle();
   final _clock = Stopwatch()..start();
+  final _captureLifecycle = CapturePromptLifecyclePolicy();
+
+  Future<bool> requestCapturePermission(Future<bool> Function() request) async {
+    final prompt = _captureLifecycle.begin();
+    try {
+      return await request();
+    } finally {
+      _captureLifecycle.end(prompt);
+    }
+  }
 
   void initialize() {
     if (_started) return;
@@ -37,6 +48,7 @@ class PermissionRuntime with WidgetsBindingObserver {
     _pendingRefresh?.cancel();
     _pendingRefresh = null;
     _refreshThrottle.reset();
+    _captureLifecycle.reset();
     _scope = scope;
     _generation = generation;
     cubit.clear(signedOut: scope == null || session.isBlocked);
@@ -50,6 +62,7 @@ class PermissionRuntime with WidgetsBindingObserver {
   }
 
   Future<void> refresh() async {
+    debugPrint("[PERMISSION-QA] refresh requested");
     if (!_started) return;
     final scope = CacheScope.fromCurrentUser();
     if (scope == null || CacheSession.instance.isBlocked) return;
@@ -80,6 +93,7 @@ class PermissionRuntime with WidgetsBindingObserver {
     }
     // Revoke the usable snapshot immediately; coalesce bursts of forbidden responses.
     CacheAuthorizationFence.instance.suspend(revoke: true);
+    debugPrint("[PERMISSION-QA] forbidden response triggered revoke");
     cubit.clear(signedOut: false);
     _pendingRefresh = Timer(const Duration(milliseconds: 250), () {
       _pendingRefresh = null;
@@ -91,6 +105,18 @@ class PermissionRuntime with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(refresh());
+    debugPrint("[PERMISSION-QA] lifecycle=$state");
+    final refreshRequired = _captureLifecycle.shouldRefresh(
+      state,
+      _clock.elapsed,
+      verified: cubit.state.snapshot != null,
+    );
+    if (refreshRequired) {
+      unawaited(refresh());
+    } else if (state == AppLifecycleState.resumed) {
+      debugPrint(
+        '[PERMISSION-QA] capture dialog focus restored; existing fence retained',
+      );
+    }
   }
 }
