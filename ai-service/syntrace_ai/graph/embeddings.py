@@ -67,13 +67,13 @@ def embed_texts(texts, batch_size=EMBED_BATCH_SIZE):
 def _embed_one_by_one(text):
     """(vector, used_chars, error). A text Ollama rejects is retried shorter."""
     error = None
-    for limit in (len(text), 1000, 500):
+    for limit in dict.fromkeys((len(text), 1000, 500)):
         if limit > len(text):
             continue
         try:
             return _post([text[:limit]])[0], limit, None
         except EmbeddingError as e:
-            if e.status is None:
+            if e.status is None or e.status in (401, 403, 429, 503):
                 raise
             error = str(e)
     return None, 0, error
@@ -90,7 +90,7 @@ def embed_batches(texts, batch_size=EMBED_BATCH_SIZE):
             yield indexes, _post(batch), [None] * len(batch)
             continue
         except EmbeddingError as e:
-            if e.status is None:
+            if e.status is None or e.status in (401, 403, 429, 503):
                 raise
         vectors, errors = [], []
         for text in batch:
