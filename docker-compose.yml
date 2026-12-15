@@ -111,6 +111,7 @@ services:
       AiService__TimeoutSeconds: "90"
       AiService__EnableSynTraceProjectScope: "true"
       AiService__EnableMeetingContract: ${SYNTRACE_ENABLE_MEETING_CONTRACT:-false}
+      MeetingPublication__EnableJiraDispatch: ${SYNTRACE_ENABLE_MEETING_PUBLICATION_DISPATCH:-false}
       AiService__EnableMeetingOperationRecovery: ${SYNTRACE_ENABLE_MEETING_OPERATION_RECOVERY:-false}
       AiService__EnableIncrementalMeetingTranscript: ${SYNTRACE_ENABLE_INCREMENTAL_MEETING_TRANSCRIPT:-false}
       AiService__MeetingHistoryCount: ${SYNTRACE_MEETING_HISTORY_COUNT:-20}
