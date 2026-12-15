@@ -1,4 +1,5 @@
 import 'meeting_evidence_reference.dart';
+import 'meeting_question_field.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
@@ -24,6 +25,28 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
   void dispose() {
     _question.dispose();
     super.dispose();
+  }
+
+  Future<void> _sendQuestion() async {
+    if (!mounted ||
+        !controller.isCurrent ||
+        !controller.canUseCopilot ||
+        controller.acting ||
+        controller.isBusy)
+      return;
+    final text = _question.text.trim();
+    if (text.isEmpty || text.length > 400) return;
+    final activeController = controller;
+    await activeController.ask(text);
+    if (mounted &&
+        identical(controller, activeController) &&
+        controller.isCurrent &&
+        controller.canUseCopilot &&
+        controller.lastAskResponseReceived &&
+        controller.lastAskedQuestion == text &&
+        _question.text.trim() == text) {
+      _question.clear();
+    }
   }
 
   String _offset(int milliseconds) {
@@ -149,6 +172,25 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
                           onDismiss: () =>
                               controller.dismiss(suggestion['id'] as String),
                         ),
+                    if (controller.lastAskedQuestion case final question?)
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('You', style: theme.textTheme.titleSmall),
+                              const SizedBox(height: 6),
+                              SelectableText(question),
+                              const SizedBox(height: 8),
+                              Text(
+                                controller.lastAskStatus ?? '',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     if (controller.answer case final answer?)
                       Card(
                         child: Padding(
@@ -157,7 +199,7 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Jarvis answer',
+                                'Latest available Jarvis answer',
                                 style: theme.textTheme.titleSmall,
                               ),
                               const SizedBox(height: 8),
@@ -249,15 +291,9 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
-                      child: TextField(
+                      child: MeetingQuestionField(
                         controller: _question,
-                        maxLength: 400,
-                        minLines: 1,
-                        maxLines: 3,
-                        decoration: const InputDecoration(
-                          hintText: 'Ask Jarvis...',
-                          border: OutlineInputBorder(),
-                        ),
+                        onSend: _sendQuestion,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -265,21 +301,7 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
                       tooltip: 'Ask Jarvis',
                       onPressed: controller.acting || controller.isBusy
                           ? null
-                          : () async {
-                              final text = _question.text.trim();
-
-                              if (text.isEmpty) return;
-
-                              await controller.ask(text);
-
-                              if (mounted &&
-                                  controller.isCurrent &&
-                                  controller.canUseCopilot &&
-                                  controller.error == null &&
-                                  _question.text.trim() == text) {
-                                _question.clear();
-                              }
-                            },
+                          : _sendQuestion,
                       icon: const Icon(Icons.send_rounded),
                     ),
                   ],
