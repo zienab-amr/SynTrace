@@ -14,4 +14,9 @@ public sealed record AskAssistantCommand(
     IReadOnlyList<string>? QuotedExcerpts = null,
     // A part of a meeting transcript pasted in the chat during the meeting (live help).
     string? Transcript = null,
-    string? MeetingDate = null) : IRequest<AssistantAskResponseDTO>;
+    string? MeetingDate = null) : IRequest<AssistantAskResponseDTO>
+{
+    // Server-owned transport callback; never accepted from a client JSON body.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Func<string, object, CancellationToken, Task>? Stream { get; init; }
+}

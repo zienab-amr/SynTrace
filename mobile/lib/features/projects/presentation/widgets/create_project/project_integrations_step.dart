@@ -1,3 +1,5 @@
+import 'package:syntrace/core/permissions/project_permission_policy.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -39,35 +41,41 @@ class ProjectIntegrationsStep extends StatelessWidget {
             ),
             const SizedBox(height: 24),
 
-            _IntegrationSelector<GitHubRepositoryOption>(
-              title: 'GitHub',
-              description: 'Connect source code, commits and pull requests.',
-              icon: Icons.code_rounded,
-              placeholder: 'Select a repository',
-              emptyMessage: 'No repositories available.',
-              options: state.github,
-              selected: selectedRepository,
-              itemKey: (item) => item.repositoryId.toString(),
-              itemLabel: (item) => item.fullName,
-              onChanged: onGitHubChanged,
-              onRetry: cubit.loadGitHubRepositories,
-            ),
+            if (ProjectPermissionPolicy.canMapGitHub(
+              PermissionRuntime.instance.cubit.allows,
+            ))
+              _IntegrationSelector<GitHubRepositoryOption>(
+                title: 'GitHub',
+                description: 'Connect source code, commits and pull requests.',
+                icon: Icons.code_rounded,
+                placeholder: 'Select a repository',
+                emptyMessage: 'No repositories available.',
+                options: state.github,
+                selected: selectedRepository,
+                itemKey: (item) => item.repositoryId.toString(),
+                itemLabel: (item) => item.fullName,
+                onChanged: onGitHubChanged,
+                onRetry: cubit.loadGitHubRepositories,
+              ),
 
             const SizedBox(height: 16),
 
-            _IntegrationSelector<JiraProjectOption>(
-              title: 'Jira',
-              description: 'Connect project issues and development tasks.',
-              icon: Icons.task_alt_rounded,
-              placeholder: 'Select a Jira project',
-              emptyMessage: 'No Jira projects available.',
-              options: state.jira,
-              selected: selectedJiraProject,
-              itemKey: (item) => item.id,
-              itemLabel: (item) => '${item.key} · ${item.name}',
-              onChanged: onJiraChanged,
-              onRetry: cubit.loadJiraProjects,
-            ),
+            if (ProjectPermissionPolicy.canMapJira(
+              PermissionRuntime.instance.cubit.allows,
+            ))
+              _IntegrationSelector<JiraProjectOption>(
+                title: 'Jira',
+                description: 'Connect project issues and development tasks.',
+                icon: Icons.task_alt_rounded,
+                placeholder: 'Select a Jira project',
+                emptyMessage: 'No Jira projects available.',
+                options: state.jira,
+                selected: selectedJiraProject,
+                itemKey: (item) => item.id,
+                itemLabel: (item) => '${item.key} · ${item.name}',
+                onChanged: onJiraChanged,
+                onRetry: cubit.loadJiraProjects,
+              ),
 
             const SizedBox(height: 20),
 

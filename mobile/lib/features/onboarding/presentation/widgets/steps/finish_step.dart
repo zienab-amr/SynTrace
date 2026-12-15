@@ -5,7 +5,8 @@ import 'package:syntrace/features/onboarding/data/onboarding_data.dart';
 class FinishStep extends StatelessWidget {
   final OnboardingData data;
 
-  const FinishStep({super.key, required this.data});
+  final Map<String, bool> readiness;
+  const FinishStep({super.key, required this.data, this.readiness = const {}});
 
   @override
   Widget build(BuildContext context) {
@@ -13,7 +14,7 @@ class FinishStep extends StatelessWidget {
     final scheme = theme.colorScheme;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Column(
         children: [
           Container(
@@ -29,11 +30,11 @@ class FinishStep extends StatelessWidget {
               color: scheme.primary,
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 14),
           Text(
             'Ready to get started?',
             textAlign: TextAlign.center,
-            style: theme.textTheme.headlineMedium,
+            style: theme.textTheme.headlineSmall,
           ),
           const SizedBox(height: 10),
           Text(
@@ -43,7 +44,7 @@ class FinishStep extends StatelessWidget {
               color: scheme.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 28),
+          const SizedBox(height: 10),
           _SummaryItem(
             icon: Icons.business_outlined,
             label: 'Organization',
@@ -51,11 +52,24 @@ class FinishStep extends StatelessWidget {
                 ? 'Unavailable'
                 : data.organizationName,
           ),
-          _SummaryItem(
-            icon: Icons.group_add_outlined,
-            label: 'Pending members',
-            value: '${data.teamMembers.length}',
-          ),
+          for (final entry in const {
+            'organizationRegistered': 'Organization registered',
+            'teamCreated': 'Team created',
+            'projectCreated': 'Project created',
+            'jiraConnected': 'Jira connected',
+            'githubConnected': 'GitHub connected',
+          }.entries)
+            _SummaryItem(
+              icon: readiness[entry.key] == true
+                  ? Icons.check_circle_outline
+                  : Icons.info_outline,
+              label: entry.value,
+              value: switch (readiness[entry.key]) {
+                true => 'Ready',
+                false => 'Not set up',
+                null => 'Unavailable',
+              },
+            ),
           ValueListenableBuilder<ThemeMode>(
             valueListenable: ThemeController.themeMode,
             builder: (context, mode, _) {
@@ -72,12 +86,9 @@ class FinishStep extends StatelessWidget {
               );
             },
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 8),
           Text(
-            data.teamMembers.isEmpty
-                ? 'Continue to open your workspace.'
-                : 'Pending member accounts will be created '
-                      'when you complete setup.',
+            'Completing the wizard records your choice. Optional resources can be configured later.',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
@@ -106,7 +117,7 @@ class _SummaryItem extends StatelessWidget {
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
         borderRadius: BorderRadius.circular(12),

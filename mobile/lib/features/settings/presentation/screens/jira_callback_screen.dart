@@ -1,3 +1,5 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -26,8 +28,15 @@ class _JiraCallbackScreenState extends State<JiraCallbackScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
+      final ready = await PermissionRuntime.instance.ensureReady();
+      if (!mounted) return;
+      if (!ready) {
+        _goToSettings();
+        return;
+      }
       final cubit = context.read<JiraCubit>();
       await cubit.handleJiraCallback(widget.status, widget.pendingId);
+      if (mounted && widget.status == 'success') _goToSettings();
     });
   }
 
@@ -54,6 +63,11 @@ class _JiraCallbackScreenState extends State<JiraCallbackScreen> {
     final scope = CacheScope.fromCurrentUser();
     if (scope == null) return;
     final guard = CacheSessionGuard.capture(scope);
+    final access = PermissionRuntime.instance.cubit.state;
+    if (access.snapshot == null) {
+      _goToSettings();
+      return;
+    }
     _dialogOpen = true;
 
     final cubit = context.read<JiraCubit>();
@@ -62,38 +76,41 @@ class _JiraCallbackScreenState extends State<JiraCallbackScreen> {
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) {
-        return AlertDialog(
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.of(dialogContext).pop();
-                _dialogOpen = false;
-                _goToSettings();
-              },
-              child: const Text('Cancel'),
-            ),
-          ],
-          title: const Text('Select Jira Site'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: state.sites.length,
-              itemBuilder: (context, index) {
-                final site = state.sites[index];
-                final siteId = _siteId(site);
+        return PermissionDetailBoundary(
+          access: access,
+          child: AlertDialog(
+            actions: [
+              TextButton(
+                onPressed: () {
+                  Navigator.of(dialogContext).pop();
+                  _dialogOpen = false;
+                  _goToSettings();
+                },
+                child: const Text('Cancel'),
+              ),
+            ],
+            title: const Text('Select Jira Site'),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: state.sites.length,
+                itemBuilder: (context, index) {
+                  final site = state.sites[index];
+                  final siteId = _siteId(site);
 
-                return ListTile(
-                  leading: const Icon(Icons.language),
-                  title: Text(_siteName(site)),
-                  onTap: () {
-                    Navigator.pop(dialogContext);
-                    _dialogOpen = false;
-                    if (!mounted || !guard.isValid || cubit.isClosed) return;
-                    cubit.completeJiraConnection(state.pendingId, siteId);
-                  },
-                );
-              },
+                  return ListTile(
+                    leading: const Icon(Icons.language),
+                    title: Text(_siteName(site)),
+                    onTap: () {
+                      Navigator.pop(dialogContext);
+                      _dialogOpen = false;
+                      if (!mounted || !guard.isValid || cubit.isClosed) return;
+                      cubit.completeJiraConnection(state.pendingId, siteId);
+                    },
+                  );
+                },
+              ),
             ),
           ),
         );
@@ -121,7 +138,22 @@ class _JiraCallbackScreenState extends State<JiraCallbackScreen> {
           _goToSettings();
         }
       },
-      child: const Scaffold(body: Center(child: CircularProgressIndicator())),
+      child: Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: 16),
+              const Text('Verifying integration…'),
+              TextButton(
+                onPressed: _goToSettings,
+                child: const Text('Return to settings'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

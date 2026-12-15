@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.DTOs.Requests;
 using SynTrace.Application.DTOs.Responses;
+using SynTrace.Application.Exceptions;
 using SynTrace.Application.Features.Employee.Commands.ChangeEmployee;
 using SynTrace.Application.Features.Employee.Commands.CreateEmployee;
 using SynTrace.Application.Features.Employee.Commands.DeleteEmployee;
@@ -17,31 +18,31 @@ using SynTrace.Application.Features.Employee.Queries.GetEmployeesByName;
 using SynTrace.Application.Features.Employee.Queries.GetEmployeesByRole;
 using SynTrace.Domain.Entities;
 using SynTrace.Domain.Interfaces;
-using SynTrace.Infrastructure.Integrations.GitHub;
 
 namespace SynTrace_api.Controllers;
 
 [Authorize]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Route("api/[controller]")]
 [ApiController]
 public sealed class EmployeeController(IMediator mediator, IEmployeeRepository directory, ICurrentEmployee actor) : ControllerBase
 {
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Employees.Create)]
     [HttpPost("create-employee")]
     public async Task<ActionResult<EmployeeResponseDTO>> Create(CreateEmployeeCommand command, CancellationToken ct) =>
         Ok(await ResponseAsync(await mediator.Send(command, ct)));
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Employees.Update)]
     [HttpPut("update-employee")]
     public async Task<ActionResult<EmployeeResponseDTO>> Update(UpdateEmployeeCommand command, CancellationToken ct) =>
         Ok(await ResponseAsync(await mediator.Send(command, ct)));
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Employees.Delete)]
     [HttpDelete("delete-employee")]
     public async Task<IActionResult> Delete(DeleteEmployeeCommand command, CancellationToken ct) =>
         Ok(await mediator.Send(command, ct));
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.Employees.AssignRoles)]
     [HttpPut("change-role")]
     public async Task<IActionResult> ChangeRole(ChangeEmployeeRoleCommand command, CancellationToken ct)
     {
@@ -74,35 +75,46 @@ public sealed class EmployeeController(IMediator mediator, IEmployeeRepository d
             result.Revision));
     }
 
+    [HasPermission(PermissionKeys.Employees.Read)]
     [HttpGet("all-employee")]
     public async Task<ActionResult<EmployeeResponseDTO[]>> AllEmployee(CancellationToken ct) =>
         Ok(await ResponsesAsync(await mediator.Send(new GetAllEmployeesQuery(), ct)));
 
+    [HasPermission(PermissionKeys.Employees.Read)]
     [HttpGet("employee-by-id")]
     public async Task<ActionResult<EmployeeResponseDTO>> GetById([FromQuery] GetEmployeeByIdQuery query, CancellationToken ct) =>
         Ok(await ResponseAsync(await mediator.Send(query, ct)));
 
+    [HasPermission(PermissionKeys.Employees.Read)]
     [HttpGet("employees-by-name")]
     public async Task<ActionResult<EmployeeResponseDTO[]>> GetByName([FromQuery] GetEmployeesByNameQuery query, CancellationToken ct) =>
         Ok(await ResponsesAsync(await mediator.Send(query, ct)));
 
+    [HasPermission(PermissionKeys.Employees.Read)]
     [HttpGet("employees-by-role")]
     public async Task<ActionResult<EmployeeResponseDTO[]>> GetByRole([FromQuery] GetEmployeesByRoleQuery query, CancellationToken ct) =>
         Ok(await ResponsesAsync(await mediator.Send(query, ct)));
 
     [HttpGet("me")]
     public async Task<ActionResult<EmployeeResponseDTO>> Me(CancellationToken ct) =>
-        Ok(await ResponseAsync(await mediator.Send(new GetEmployeeByIdQuery { EmployeeId = actor.EmployeeId }, ct)));
+        Ok(await ProfileResponseAsync(await mediator.Send(new GetEmployeeByIdQuery { EmployeeId = actor.EmployeeId }, ct), ct));
 
     [HttpPut("me")]
     public async Task<ActionResult<EmployeeResponseDTO>> UpdateMe(UpdateEmployeeProfileRequest request, CancellationToken ct) =>
-        Ok(await ResponseAsync(await mediator.Send(new UpdateEmployeeCommand
+        Ok(await ProfileResponseAsync(await mediator.Send(new UpdateEmployeeCommand
         {
             EmployeeId = actor.EmployeeId,
             FirstName = request.FirstName,
             LastName = request.LastName,
             PhoneNumber = request.PhoneNumber
-        }, ct)));
+        }, ct), ct));
+
+    private async Task<EmployeeResponseDTO> ProfileResponseAsync(Employee employee, CancellationToken ct)
+    {
+        var companyName = await directory.GetCurrentCompanyNameAsync(ct)
+            ?? throw new RequestFailureException(404, "Company was not found.");
+        return (await ResponseAsync(employee)) with { CompanyName = companyName };
+    }
 
     private async Task<EmployeeResponseDTO> ResponseAsync(Employee employee) =>
         (await ResponsesAsync([employee]))[0];

@@ -23,7 +23,7 @@ class AppearanceTab extends StatelessWidget {
             subtitle: 'Personalize your SynTrace experience.',
           ),
 
-          const SizedBox(height: AppSpacing.xl),
+          const SizedBox(height: 10),
 
           AppCard(
             child: Column(
@@ -40,19 +40,23 @@ class AppearanceTab extends StatelessWidget {
                   ),
                 ),
 
-                const SizedBox(height: AppSpacing.xl),
+                const SizedBox(height: 10),
 
                 ValueListenableBuilder<ThemeMode>(
                   valueListenable: ThemeController.themeMode,
                   builder: (context, selectedMode, _) {
                     return LayoutBuilder(
                       builder: (context, constraints) {
-                        final columns = constraints.maxWidth < 260 ? 1 : 3;
+                        final columns =
+                            constraints.maxWidth < 480 ||
+                                MediaQuery.textScalerOf(context).scale(1) > 1.25
+                            ? 1
+                            : 3;
 
                         final itemWidth =
-                            (constraints.maxWidth -
+                            ((constraints.maxWidth -
                                 (columns - 1) * AppSpacing.sm) /
-                            columns;
+                            columns).clamp(0.0, 250.0).toDouble();
 
                         return Wrap(
                           spacing: AppSpacing.sm,

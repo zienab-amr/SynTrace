@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:syntrace/features/splash/presentation/widgets/loading_dots.dart';
 
 class SplashTitle extends StatelessWidget {
   const SplashTitle({super.key});
@@ -7,56 +6,34 @@ class SplashTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-
     return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        TweenAnimationBuilder<double>(
-          tween: Tween(begin: 0.0, end: 1.0),
-          duration: const Duration(milliseconds: 800),
-          curve: Curves.easeOut,
-          builder: (context, value, child) {
-            return Opacity(
-              opacity: value,
-              child: Transform.translate(
-                offset: Offset(0, 15 * (1 - value)),
-                child: child,
-              ),
-            );
-          },
-          child: Text(
-            'SynTrace',
-            style: TextStyle(
-              color: theme.colorScheme.onSurface,
-              fontSize: 36,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 1.2,
-            ),
+        Text(
+          'SynTrace',
+          style: theme.textTheme.headlineMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.8,
           ),
         ),
-        const SizedBox(height: 12),
-
-        TweenAnimationBuilder<double>(
-          tween: Tween(begin: 0.0, end: 1.0),
-          duration: const Duration(milliseconds: 800),
-          curve: Curves.easeOut,
-          builder: (context, value, child) {
-            return Opacity(opacity: value, child: child);
-          },
-          child: const Text(
-            'NEVER LOSE THE WHY',
-            style: TextStyle(
-              color: Color(0xFF8892B0),
-              fontSize: 11,
-              letterSpacing: 4.0,
-              fontWeight: FontWeight.w500,
-            ),
+        const SizedBox(height: 6),
+        Text(
+          'Your work. Connected. Understood.',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
-
-        const SizedBox(height: 40),
-
-        // Loading Indicator
-        LoadingDots(),
+        const SizedBox(height: 20),
+        Semantics(
+          label: 'Preparing your workspace',
+          child: SizedBox(
+            width: 76,
+            child: MediaQuery.disableAnimationsOf(context)
+                ? const LinearProgressIndicator(value: 1, minHeight: 2)
+                : const LinearProgressIndicator(minHeight: 2),
+          ),
+        ),
       ],
     );
   }

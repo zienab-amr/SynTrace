@@ -13,12 +13,12 @@ class ChatSourcesList extends StatelessWidget {
       tilePadding: EdgeInsets.zero,
       childrenPadding: EdgeInsets.zero,
       leading: const Icon(Icons.link_rounded, size: 19),
-      title: Text('Sources (${sources.length})',
-          style: Theme.of(context).textTheme.titleSmall),
+      title: Text(
+        'Sources (${sources.length})',
+        style: Theme.of(context).textTheme.titleSmall,
+      ),
       subtitle: const Text('View references'),
-      children: [
-        for (final source in sources) ChatSourceCard(source: source),
-      ],
+      children: [for (final source in sources) ChatSourceCard(source: source)],
     );
   }
 }

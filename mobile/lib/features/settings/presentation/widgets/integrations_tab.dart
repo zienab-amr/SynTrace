@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/models/user_model.dart';
+import 'package:syntrace/core/permissions/permission_cubit.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import '../cubit/github/github_cubit.dart';
 import '../cubit/jira/jira_cubit.dart';
@@ -12,13 +13,28 @@ class IntegrationsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final access = context.watch<PermissionCubit>().state;
     return ValueListenableBuilder<UserModel?>(
       valueListenable: CurrentUserService.instance.userNotifier,
       builder: (context, user, _) {
         if (user == null) return const SizedBox.shrink();
+        if (access.snapshot == null) {
+          return const Center(
+            child: Text('Integration access is being verified.'),
+          );
+        }
         return _ScopedIntegrationList(
-          key: ValueKey((user.tenantId, user.id, user.isAdmin)),
-          isAdmin: user.isAdmin,
+          key: ValueKey((
+            user.tenantId,
+            user.id,
+            (access.allows('Jira.ManageCompanyConnection') ||
+                access.allows('Jira.Sync')),
+            access.allows('GitHub.ManageCompanyConnection'),
+          )),
+          companyJira:
+              (access.allows('Jira.ManageCompanyConnection') ||
+              access.allows('Jira.Sync')),
+          companyGitHub: access.allows('GitHub.ManageCompanyConnection'),
         );
       },
     );
@@ -26,8 +42,13 @@ class IntegrationsTab extends StatelessWidget {
 }
 
 class _ScopedIntegrationList extends StatefulWidget {
-  const _ScopedIntegrationList({super.key, required this.isAdmin});
-  final bool isAdmin;
+  const _ScopedIntegrationList({
+    super.key,
+    required this.companyJira,
+    required this.companyGitHub,
+  });
+  final bool companyJira, companyGitHub;
+  bool get hasCompany => companyJira || companyGitHub;
 
   @override
   State<_ScopedIntegrationList> createState() => _ScopedIntegrationListState();
@@ -42,8 +63,10 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
     super.initState();
     // The route already supplies the default role-aware pair. Administrators
     // need a second, explicitly personal pair; employees use the existing pair.
-    if (widget.isAdmin) {
+    if (widget.companyJira) {
       _personalJira = JiraCubit(personalOnly: true)..loadIntegrations();
+    }
+    if (widget.companyGitHub) {
       _personalGitHub = GitHubCubit(personalOnly: true)..loadIntegrations();
     }
   }
@@ -69,28 +92,39 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
     const personal = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _SectionHeading('My Connected Accounts'),
-        JiraSection(),
-        SizedBox(height: 12),
-        GitHubSection(),
+        _SectionHeading(
+          'My Connected Accounts',
+          description:
+              'Personal authorization for your own Jira and GitHub accounts. Organization connections are managed separately.',
+          icon: Icons.person_outline_rounded,
+        ),
+        _ProviderGrid(jira: true, github: true),
       ],
     );
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(4),
         children: [
-          if (widget.isAdmin) ...[
-            const _SectionHeading('Organization Integrations'),
-            const JiraSection(),
-            const SizedBox(height: 12),
-            const GitHubSection(),
-            const Divider(height: 36),
+          if (widget.hasCompany) ...[
+            const _SectionHeading(
+              'Organization Integrations',
+              description:
+                  'Shared workspace connections. Connection status does not confirm synchronization or AI data readiness.',
+              icon: Icons.business_outlined,
+            ),
+            _ProviderGrid(
+              jira: widget.companyJira,
+              github: widget.companyGitHub,
+            ),
+            const Divider(height: 20),
             MultiBlocProvider(
               providers: [
-                BlocProvider<JiraCubit>.value(value: _personalJira!),
-                BlocProvider<GitHubCubit>.value(value: _personalGitHub!),
+                if (_personalJira != null)
+                  BlocProvider<JiraCubit>.value(value: _personalJira!),
+                if (_personalGitHub != null)
+                  BlocProvider<GitHubCubit>.value(value: _personalGitHub!),
               ],
               child: personal,
             ),
@@ -102,13 +136,75 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
   }
 }
 
+class _ProviderGrid extends StatelessWidget {
+  const _ProviderGrid({required this.jira, required this.github});
+  final bool jira, github;
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final columns =
+          jira &&
+          github &&
+          bounds.maxWidth >= 850 &&
+          MediaQuery.textScalerOf(context).scale(1) < 1.4;
+      final width = columns ? (bounds.maxWidth - 16) / 2 : bounds.maxWidth;
+      return Wrap(
+        spacing: 16,
+        runSpacing: 12,
+        children: [
+          if (jira) SizedBox(width: width, child: const JiraSection()),
+          if (github) SizedBox(width: width, child: const GitHubSection()),
+        ],
+      );
+    },
+  );
+}
+
 class _SectionHeading extends StatelessWidget {
-  const _SectionHeading(this.title);
-  final String title;
+  const _SectionHeading(
+    this.title, {
+    required this.description,
+    required this.icon,
+  });
+  final String title, description;
+  final IconData icon;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: Text(title, style: Theme.of(context).textTheme.titleMedium),
-  );
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: colors.primaryContainer,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: colors.onPrimaryContainer, size: 21),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: theme.textTheme.titleLarge),
+                const SizedBox(height: 4),
+                Text(
+                  description,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

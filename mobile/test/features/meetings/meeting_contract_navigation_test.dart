@@ -35,7 +35,61 @@ class _Repository extends Fake implements MeetingContractRepository {
   }
 }
 
+class _PublishedRepository extends _Repository {
+  @override
+  Future<Set<String>> permissions() async => {
+    'Meetings.ReadApproved',
+    'Meetings.PublishJiraTasks',
+  };
+
+  @override
+  Future<Map<String, dynamic>> get(String id) async => {
+    'sourceId': id,
+    'projectKey': 'PROJECT-1',
+    'title': 'Payment',
+    'status': 'approved',
+    'items': [
+      {
+        'id': 'item-1',
+        'type': 'requirement',
+        'text': 'Pay by card',
+        'status': 'approved',
+        'drafts': [
+          {
+            'id': 'draft-1',
+            'title': 'Payment',
+            'status': 'published',
+            'jiraKey': 'SYNT-1',
+            'revision': 3,
+          },
+        ],
+      },
+    ],
+  };
+}
+
 void main() {
+  testWidgets('parent webhook preserves the status entry point', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MeetingContractScreen(
+          initialMeetingId: 'abc',
+          repository: _PublishedRepository(),
+          loadProjects: () async => [],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final drafts = find.text('Jira drafts (1)');
+    await tester.ensureVisible(drafts);
+    await tester.pumpAndSettle();
+    await tester.tap(drafts);
+    await tester.pumpAndSettle();
+    expect(find.text('View publication status'), findsOneWidget);
+    expect(find.text('Review publication'), findsNothing);
+    expect(find.text('Review draft'), findsNothing);
+  });
+
   testWidgets(
     'open a meeting from chat, inspect drafts and approve an empty extraction',
     (tester) async {

@@ -104,8 +104,9 @@ class SignupCubit extends Cubit<SignupState> {
       otp: trimmedOtp,
     );
     if (isClosed) return;
-    if (!identical(PendingSignupService.instance.pendingRequest, pending))
+    if (!identical(PendingSignupService.instance.pendingRequest, pending)) {
       return;
+    }
     final token = verifyResult.data?.verificationToken;
     if (!verifyResult.success ||
         verifyResult.data?.verified != true ||

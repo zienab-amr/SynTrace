@@ -137,7 +137,7 @@ const mockAuth = {
     mockFails = mockFails.filter((time) => now - time < 60000);
     if (mockFails.length >= 8) throw new AuthError('RATE_LIMITED', { retryAfter: 20 });
     if (email === 'demo@syntrace.dev' && password === 'SynTrace#2026') {
-      const user = { id: 'u-demo', name: 'Demo Admin', email, role: 'Admin', roles: ['Admin'], companyId: 'c-demo' };
+      const user = { id: 'u-demo', name: 'Demo User', email, role: 'Member', roles: ['Member'], companyId: 'c-demo' };
       tokenStore.set('mock-access-token');
       tokenStore.setRefresh('mock-refresh-token');
       try { sessionStorage.setItem(MOCK_KEY, JSON.stringify(user)); } catch { /* ignore */ }

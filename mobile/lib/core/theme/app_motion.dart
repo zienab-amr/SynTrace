@@ -3,19 +3,19 @@ import 'package:flutter/material.dart';
 class AppMotion {
   AppMotion._();
 
-  static const Duration instant = Duration(milliseconds: 100);
+  static const Duration instant = Duration(milliseconds: 90);
 
-  static const Duration fast = Duration(milliseconds: 160);
+  static const Duration fast = Duration(milliseconds: 150);
 
-  static const Duration standard = Duration(milliseconds: 240);
+  static const Duration standard = Duration(milliseconds: 210);
 
-  static const Duration slow = Duration(milliseconds: 360);
+  static const Duration slow = Duration(milliseconds: 380);
 
-  static const Duration reveal = Duration(milliseconds: 650);
+  static const Duration reveal = Duration(milliseconds: 440);
 
-  static const Duration brandReveal = Duration(milliseconds: 1200);
+  static const Duration brandReveal = Duration(milliseconds: 1100);
 
-  static const Curve enter = Curves.easeOutCubic;
+  static const Curve enter = Cubic(0.22, 1, 0.36, 1);
 
   static const Curve exit = Curves.easeInCubic;
 

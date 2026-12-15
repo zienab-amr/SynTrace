@@ -80,6 +80,8 @@ public sealed class KnowledgeSourcesController(KnowledgeSourceService sources) :
     public Task<IActionResult> Withdraw(Guid id, CancellationToken ct) =>
         RunAsync(async () => { await sources.WithdrawAsync(id, ct); return NoContent(); });
 
+    // A route-level permission cannot distinguish the persisted source kind or version.
+    // KnowledgeSourceService authorizes the actual source and operation for every user route.
     private async Task<IActionResult> RunAsync(Func<Task<IActionResult>> action)
     {
         try { return await action(); }

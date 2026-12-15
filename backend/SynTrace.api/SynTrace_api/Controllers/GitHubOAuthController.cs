@@ -2,6 +2,9 @@ using SynTrace.Domain.Enums;
 using System.Net;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using SynTrace.Api.Authorization;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Application.Exceptions;
 using Microsoft.AspNetCore.WebUtilities;
 using SynTrace.Application.Contracts.Integrations.GitHub;
 using SynTrace.Infrastructure.Integrations.GitHub;
@@ -17,16 +20,17 @@ public sealed class GitHubOAuthController(
     IConfiguration configuration,
     SynTrace.Domain.Interfaces.IOAuthStateRepository oauthStates) : ControllerBase
 {
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageCompanyConnection)]
     [HttpGet("connect")]
     public Task<IActionResult> ConnectCompany(CancellationToken ct, [FromQuery] string? platform = null) =>
         StartAsync(GitHubConnectMode.InstallCompany, platform, ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageCompanyConnection)]
     [HttpGet("authorize-company")]
     public Task<IActionResult> AuthorizeExistingCompanyInstallation(CancellationToken ct, [FromQuery] string? platform = null) =>
         StartAsync(GitHubConnectMode.ExistingCompanyInstallation, platform, ct);
 
+    [HasPermission(PermissionKeys.GitHub.ConnectPersonal)]
     [HttpGet("connect-employee")]
     public Task<IActionResult> ConnectEmployee(CancellationToken ct, [FromQuery] string? platform = null) =>
         StartAsync(GitHubConnectMode.EmployeeIdentity, platform, ct);
@@ -55,7 +59,9 @@ public sealed class GitHubOAuthController(
                 if (cancelled is null) return BadRequest(new { message = "Invalid or expired OAuth state." });
                 var target = OAuthFrontendRedirectResolver.Resolve(configuration, IntegrationProvider.GitHub, cancelled.Platform);
                 if (target is null) return StatusCode(503, new { message = "GitHub frontend callback is not configured." });
-                return Redirect(QueryHelpers.AddQueryString(target, "status", "cancelled"));
+                var status = OAuthFrontendRedirectResolver.ProviderErrorStatus(error);
+                return Redirect(OAuthFrontendRedirectResolver.ResultUrl(target, status,
+                    status == "failed" ? "providerFailed" : null));
             }
             if (string.IsNullOrWhiteSpace(state) || state.Length > 128)
                 return BadRequest(new { message = "GitHub did not return a valid linking state." });
@@ -67,11 +73,8 @@ public sealed class GitHubOAuthController(
                 return StatusCode(503, new { message = "The GitHub completion page is not configured." });
             }
 
-            return Redirect(QueryHelpers.AddQueryString(destination, new Dictionary<string, string?>
-            {
-                ["status"] = result.Status,
-                ["completionId"] = result.CompletionId
-            }));
+            return Redirect(OAuthFrontendRedirectResolver.ResultUrl(destination, result.Status,
+                completionId: result.CompletionId));
         }, ct);
 
     [HttpGet("pending")]
@@ -82,16 +85,19 @@ public sealed class GitHubOAuthController(
     public Task<IActionResult> Complete([FromBody] CompleteGitHubConnection request, CancellationToken ct) =>
         RunAsync(async () =>
         {
-            await github.CompleteAsync(request.CompletionId, request.InstallationId, ct);
-            return NoContent();
+            var personal = await github.CompleteAsync(request.CompletionId, request.InstallationId,
+                ct, request.LinkPersonalAccount);
+            // Legacy clients expect 204; explicit opt-in receives the outcome.
+            if (!request.LinkPersonalAccount) return NoContent();
+            return Ok(new { personalLink = personal });
         }, ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageCompanyConnection)]
     [HttpGet("company")]
     public Task<IActionResult> CompanyStatus(CancellationToken ct) =>
         RunAsync(async () => Ok(await github.CompanyStatusAsync(ct)), ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageCompanyConnection)]
     [HttpDelete("company")]
     public Task<IActionResult> DisconnectCompany(CancellationToken ct) =>
         RunAsync(async () =>
@@ -112,21 +118,22 @@ public sealed class GitHubOAuthController(
             return NoContent();
         }, ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageBindings)]
     [HttpGet("repositories")]
     public Task<IActionResult> Repositories(CancellationToken ct) =>
         RunAsync(async () => Ok(await github.RepositoriesAsync(ct)), ct);
 
+    [HasPermission(PermissionKeys.GitHub.ReadActivity)]
     [HttpGet("projects/{projectId}")]
     public Task<IActionResult> ProjectStatus(string projectId, CancellationToken ct) =>
         RunAsync(async () => Ok(await github.ProjectStatusAsync(projectId, ct)), ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageBindings)]
     [HttpPut("projects/{projectId}/repository")]
     public Task<IActionResult> MapRepository(string projectId, [FromBody] MapGitHubRepository request, CancellationToken ct) =>
         RunAsync(async () => Ok(await github.MapRepositoryAsync(projectId, request.RepositoryId, ct)), ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.ManageBindings)]
     [HttpDelete("projects/{projectId}/repository")]
     public Task<IActionResult> UnmapRepository(string projectId, CancellationToken ct) =>
         RunAsync(async () =>
@@ -135,7 +142,7 @@ public sealed class GitHubOAuthController(
             return NoContent();
         }, ct);
 
-    [Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
+    [HasPermission(PermissionKeys.GitHub.Sync)]
     [HttpPost("projects/{projectId}/sync")]
     public Task<IActionResult> ResyncProject(string projectId, CancellationToken ct) =>
         RunAsync(async () =>
@@ -149,6 +156,12 @@ public sealed class GitHubOAuthController(
         try
         {
             return await operation();
+        }
+        catch (OAuthCallbackFailureException exception)
+        {
+            var target = OAuthFrontendRedirectResolver.Resolve(configuration, IntegrationProvider.GitHub, exception.Platform);
+            if (target is null) return StatusCode(503, new { message = "GitHub frontend callback is not configured." });
+            return Redirect(OAuthFrontendRedirectResolver.ResultUrl(target, "failed", exception.Reason));
         }
         catch (GitHubIntegrationException exception)
         {
@@ -182,5 +195,5 @@ public sealed class GitHubOAuthController(
     }
 }
 
-public sealed record CompleteGitHubConnection(string CompletionId, long? InstallationId);
+public sealed record CompleteGitHubConnection(string CompletionId, long? InstallationId, bool LinkPersonalAccount = false);
 public sealed record MapGitHubRepository(long RepositoryId);

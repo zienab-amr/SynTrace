@@ -1,5 +1,6 @@
 """Offline tests for meeting notes: masking, evidence checks, extraction, the HTTP contract and the
 assistant's meeting tool. The Cypher is checked by test_meeting_neo4j.py against a real Neo4j."""
+from organization_fixture import active_organization as setUpModule
 import base64
 import json
 import re
@@ -43,7 +44,8 @@ class FreshLLM(unittest.TestCase):
         llm_client._USED.clear()
         llm_client._USED_UP_KEYS.clear()
         # one reading per meeting here: these tests count the model calls (reading twice: test_merge.py)
-        with patch.dict(os.environ, {"MEETING_READS": os.environ.get("MEETING_READS_IN_TESTS", "1")}):
+        with patch.dict(os.environ, {"MEETING_READS": os.environ.get("MEETING_READS_IN_TESTS", "1"),
+                                     "GROQ_FALLBACK_API_KEY": ""}):
             return super().run(result)
 
 class MaskingTests(FreshLLM):
@@ -1043,20 +1045,43 @@ class DraftLabelTests(unittest.TestCase):
     def test_the_ingest_links_only_tickets_that_carry_a_draft_label(self):
         from syntrace_ai.graph import ingest
 
-        class Tx:
-            def __init__(self):
-                self.calls = []
+        from unittest.mock import Mock
 
-            def run(self, query, **params):
-                self.calls.append((query, params))
-        tx = Tx()
-        ingest.link_published_draft(tx, {"uid": "acme:w1", "tenant_id": "acme",
-                                         "props": {"labels": ["backend", "syntrace-draft-0123456789ab"]}})
-        self.assertIn("PUBLISHED_AS", tx.calls[0][0])
-        self.assertEqual(tx.calls[0][1]["labels"], ["syntrace-draft-0123456789ab"])
-        other = Tx()
-        ingest.link_published_draft(other, {"uid": "acme:w2", "tenant_id": "acme", "props": {"labels": ["backend"]}})
-        self.assertEqual(other.calls, [])
+        label = "syntrace-draft-0123456789ab"
+        issue = {"uid": "acme:site:demo:issue:42", "tenant_id": "acme", "key": "DEL-42",
+                 "site_id": "demo", "jira_id": "42", "props": {"labels": ["backend", label]}}
+        tx = Mock()
+        tx.run.side_effect = [[{"draft": {"status": "approved"}, "node": "n1", "linked": []}], Mock()]
+        ingest.link_published_draft(tx, issue)
+        lookup, write = tx.run.call_args_list
+        self.assertEqual(lookup.kwargs, {"tenant": "acme", "label": label})
+        self.assertIn("MERGE (d)-[:PUBLISHED_AS]->(w)", write.args[0])
+        self.assertEqual(write.kwargs, {"tenant": "acme", "uid": issue["uid"], "site": "demo",
+                                        "issue": "42", "node": "n1"})
+
+        for props in ({"labels": ["backend"]}, {"labels": [label, label + "a"]},
+                      {"labels": [label], "is_subtask": True}):
+            with self.subTest(props=props):
+                other = Mock()
+                ingest.link_published_draft(other, dict(issue, props=props))
+                other.run.assert_not_called()
+
+    def test_draft_label_alone_cannot_publish_an_ineligible_match(self):
+        from unittest.mock import Mock
+        from syntrace_ai.graph import ingest
+
+        issue = {"uid": "acme:w1", "tenant_id": "acme", "key": "DEL-42",
+                 "props": {"labels": ["syntrace-draft-0123456789ab"]}}
+        row = {"draft": {"status": "approved"}, "node": "n1", "linked": []}
+        for rows in ([], [row, row], [dict(row, linked=["acme:w2"])],
+                     [dict(row, draft={"status": "pending"})],
+                     [dict(row, draft={"status": "approved", "stale": True})],
+                     [dict(row, draft={"status": "approved", "publication_id": "reserved-id"})]):
+            with self.subTest(rows=rows):
+                tx = Mock()
+                tx.run.return_value = rows
+                ingest.link_published_draft(tx, issue)
+                self.assertEqual(tx.run.call_count, 1)
 
 
 class ProposalModeTests(unittest.TestCase):

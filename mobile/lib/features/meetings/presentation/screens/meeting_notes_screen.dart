@@ -1,3 +1,5 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -37,8 +39,14 @@ class MeetingNotesScreen extends StatelessWidget {
             ],
           ),
         ),
-        body: const TabBarView(
-          children: [MeetingContractScreen(embedded: true), _SavedNotes()],
+        body: TabBarView(
+          children: [
+            MeetingContractScreen(
+              embedded: true,
+              access: PermissionRuntime.instance.cubit.state,
+            ),
+            const _SavedNotes(),
+          ],
         ),
       ),
     );
@@ -69,14 +77,19 @@ class _SavedNotesState extends State<_SavedNotes> {
   Future<void> _openCreateMeeting() async {
     final cubit = context.read<MeetingNotesCubit>();
 
-    if (cubit.state.isMutating) return;
+    if (!cubit.canCreateSavedNote || cubit.state.isMutating) return;
 
+    final access = PermissionRuntime.instance.cubit.state;
+    if (access.snapshot == null) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => BlocProvider.value(
-          value: cubit,
-          child: const CreateMeetingScreen(),
+        builder: (_) => PermissionDetailBoundary(
+          access: access,
+          child: BlocProvider.value(
+            value: cubit,
+            child: const CreateMeetingScreen(),
+          ),
         ),
       ),
     );
@@ -99,7 +112,7 @@ class _SavedNotesState extends State<_SavedNotes> {
 
       body: AppPageScaffold(
         title: 'Meeting Notes',
-        subtitle: 'Manage your meeting notes and transcripts',
+        subtitle: 'Meeting notes and transcripts',
         child: BlocBuilder<MeetingNotesCubit, MeetingNotesState>(
           builder: (context, state) {
             final cubit = context.read<MeetingNotesCubit>();
@@ -119,29 +132,32 @@ class _SavedNotesState extends State<_SavedNotes> {
                     child: MeetingFiltersButton(
                       filters: cubit.filters,
                       onChanged: state.isMutating || state.isRefreshing
-                          ? null : (filters) => cubit.applyFilters(filters),
+                          ? null
+                          : (filters) => cubit.applyFilters(filters),
                     ),
                   ),
-                  Expanded(child: MeetingErrorView(
-                    message: state.listRefreshError ?? state.errorMessage ??
-                        'Please check your connection.',
-                    onRetry: _refresh,
-                  )),
+                  Expanded(
+                    child: MeetingErrorView(
+                      message:
+                          state.listRefreshError ??
+                          state.errorMessage ??
+                          'Please check your connection.',
+                      onRetry: _refresh,
+                    ),
+                  ),
                 ],
               );
             }
 
             return Column(
               children: [
-                Align(
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: MeetingFiltersButton(
+                MeetingsToolbar(
+                  trailing: MeetingFiltersButton(
                     filters: cubit.filters,
                     onChanged: state.isRefreshing || state.isMutating
-                        ? null : (filters) => cubit.applyFilters(filters),
+                        ? null
+                        : (filters) => cubit.applyFilters(filters),
                   ),
-                ),
-                MeetingsToolbar(
                   meetingCount: state.meetings.length,
                   processingCount: state.meetings
                       .where((m) => m.isProcessing)
@@ -163,28 +179,45 @@ class _SavedNotesState extends State<_SavedNotes> {
                         : _refresh,
                   ),
 
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
 
                 Expanded(
                   child: state.meetings.isEmpty
                       ? cubit.filters.isActive
-                          ? Center(child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Text('No meeting notes match these filters.'),
-                                TextButton(
-                                  onPressed: state.isMutating || state.isRefreshing
-                                      ? null : () => cubit.applyFilters(const MeetingListFilters()),
-                                  child: const Text('Clear filters'),
+                            ? RefreshIndicator(
+                                onRefresh: _refresh,
+                                child: ListView(
+                                  physics:
+                                      const AlwaysScrollableScrollPhysics(),
+                                  children: [
+                                    const SizedBox(height: 24),
+                                    Center(
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Text(
+                                            'No meeting notes match these filters.',
+                                          ),
+                                          TextButton(
+                                            onPressed:
+                                                state.isMutating ||
+                                                    state.isRefreshing
+                                                ? null
+                                                : () => cubit.applyFilters(
+                                                    const MeetingListFilters(),
+                                                  ),
+                                            child: const Text('Clear filters'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ))
-                          : MeetingEmptyView(
-                          onRefresh: _refresh,
-                          onCreate: state.isMutating
-                              ? null
-                              : _openCreateMeeting,
-                        )
+                              )
+                            : MeetingEmptyView(
+                                onRefresh: _refresh,
+                                onCreate: null,
+                              )
                       : MeetingsList(
                           meetings: state.meetings,
                           clients: state.clients,
@@ -199,15 +232,20 @@ class _SavedNotesState extends State<_SavedNotes> {
         ),
       ),
 
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _openCreateMeeting,
-        backgroundColor: AppColors.primary,
-        icon: const Icon(Icons.add, color: Colors.white),
-        label: const Text(
-          'New Note',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-        ),
-      ),
+      floatingActionButton: context.read<MeetingNotesCubit>().canCreateSavedNote
+          ? FloatingActionButton.extended(
+              onPressed: _openCreateMeeting,
+              backgroundColor: AppColors.primary,
+              icon: const Icon(Icons.add, color: Colors.white),
+              label: const Text(
+                'New Note',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            )
+          : null,
     );
   }
 
@@ -219,12 +257,17 @@ class _SavedNotesState extends State<_SavedNotes> {
   Future<void> _openDetails(String id) async {
     final cubit = context.read<MeetingNotesCubit>();
     if (cubit.state.isMutating || cubit.state.isRefreshing) return;
+    final access = PermissionRuntime.instance.cubit.state;
+    if (access.snapshot == null) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => BlocProvider.value(
-          value: cubit,
-          child: MeetingDetailsScreen(meetingId: id),
+        builder: (_) => PermissionDetailBoundary(
+          access: access,
+          child: BlocProvider.value(
+            value: cubit,
+            child: MeetingDetailsScreen(meetingId: id),
+          ),
         ),
       ),
     );

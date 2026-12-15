@@ -34,6 +34,10 @@ class ChatMessage extends Equatable {
   final DateTime timestamp;
   final bool isStreaming;
   final bool hasError;
+  final bool isWorking;
+  final bool isCancelled;
+  final String? replyToQuestion;
+  final bool revealSources;
   final List<ProgressStep> steps;
   final List<JiraCardModel> jiraCards;
   final List<ChatSourceModel> sources;
@@ -52,6 +56,10 @@ class ChatMessage extends Equatable {
     required this.timestamp,
     this.isStreaming = false,
     this.hasError = false,
+    this.isWorking = false,
+    this.isCancelled = false,
+    this.replyToQuestion,
+    this.revealSources = false,
     this.steps = const [],
     this.jiraCards = const [],
     this.sources = const [],
@@ -78,6 +86,9 @@ class ChatMessage extends Equatable {
       timestamp: DateTime.parse(json['timestamp'] as String),
       isStreaming: json['isStreaming'] as bool? ?? false,
       hasError: json['hasError'] as bool? ?? false,
+      isWorking: json['isWorking'] as bool? ?? false,
+      isCancelled: json['isCancelled'] as bool? ?? false,
+      replyToQuestion: json['replyToQuestion'] as String?,
       steps:
           (json['steps'] as List<dynamic>?)
               ?.map((e) => ProgressStep.fromJson(e as Map<String, dynamic>))
@@ -110,6 +121,9 @@ class ChatMessage extends Equatable {
       'timestamp': timestamp.toIso8601String(),
       'isStreaming': isStreaming,
       'hasError': hasError,
+      'isWorking': isWorking,
+      'isCancelled': isCancelled,
+      if (replyToQuestion != null) 'replyToQuestion': replyToQuestion,
       'steps': steps.map((e) => e.toJson()).toList(),
       'jiraCards': jiraCards.map((e) => e.toJson()).toList(),
       'sources': sources.map((e) => e.toJson()).toList(),
@@ -133,6 +147,10 @@ class ChatMessage extends Equatable {
       timestamp: timestamp,
       isStreaming: isStreaming ?? this.isStreaming,
       hasError: hasError ?? this.hasError,
+      isWorking: isWorking,
+      isCancelled: isCancelled,
+      replyToQuestion: replyToQuestion,
+      revealSources: revealSources,
       steps: steps ?? this.steps,
       jiraCards: jiraCards,
       sources: sources,
@@ -150,6 +168,10 @@ class ChatMessage extends Equatable {
     timestamp,
     isStreaming,
     hasError,
+    isWorking,
+    isCancelled,
+    replyToQuestion,
+    revealSources,
     steps,
     jiraCards,
     sources,

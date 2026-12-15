@@ -15,8 +15,8 @@ class AuthHeader extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         // ═══ Logo ═══
-        const LogoMark(size: 70),
-        const SizedBox(height: 24),
+        const LogoMark(size: 48),
+        const SizedBox(height: 16),
 
         // ═══ Title ═══
         Text(

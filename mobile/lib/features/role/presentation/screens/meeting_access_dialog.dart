@@ -32,20 +32,31 @@ class _MeetingAccessDialogState extends State<MeetingAccessDialog> {
   };
   static const descriptions = {
     'Meetings.Create': 'Create a new meeting or meeting record.',
-    'Meetings.ReadPending': 'View meeting content awaiting review, within allowed scope.',
+    'Meetings.ReadPending':
+        'View meeting content awaiting review, within allowed scope.',
     'Meetings.ReadApproved': 'View approved meeting notes and outcomes.',
     'Meetings.UseAgent': 'Ask the meeting assistant for help and analysis.',
     'Meetings.ManageLiveSessions': 'Start and manage live meeting assistance.',
     'Meetings.Approve': 'Review and approve extracted meeting items.',
-    'Meetings.Edit': 'Update meeting content and retry extraction where allowed.',
+    'Meetings.Edit':
+        'Update meeting content and retry extraction where allowed.',
     'Meetings.ExportPdf': 'Export meeting requirements as a PDF.',
     'Meetings.PublishJiraTasks': 'Publish approved meeting drafts to Jira.',
     'Meetings.Delete': 'Delete or withdraw meeting records where permitted.',
   };
   static const groups = <String, List<String>>{
-    'Read & capture': ['Meetings.ReadApproved', 'Meetings.ReadPending', 'Meetings.Create'],
+    'Read & capture': [
+      'Meetings.ReadApproved',
+      'Meetings.ReadPending',
+      'Meetings.Create',
+    ],
     'AI & live sessions': ['Meetings.UseAgent', 'Meetings.ManageLiveSessions'],
-    'Review & delivery': ['Meetings.Edit', 'Meetings.Approve', 'Meetings.ExportPdf', 'Meetings.PublishJiraTasks'],
+    'Review & delivery': [
+      'Meetings.Edit',
+      'Meetings.Approve',
+      'Meetings.ExportPdf',
+      'Meetings.PublishJiraTasks',
+    ],
     'Sensitive actions': ['Meetings.Delete'],
   };
   MeetingAccess? access;
@@ -111,9 +122,15 @@ class _MeetingAccessDialogState extends State<MeetingAccessDialog> {
         (selected.length != access!.granted.length ||
             !selected.containsAll(access!.granted));
     final theme = Theme.of(context);
-    final other = available.where((key) =>
-        !groups.values.any((keys) => keys.contains(key))).toList()..sort();
-    final sections = {...groups, if (other.isNotEmpty) 'Other available access': other};
+    final other =
+        available
+            .where((key) => !groups.values.any((keys) => keys.contains(key)))
+            .toList()
+          ..sort();
+    final sections = {
+      ...groups,
+      if (other.isNotEmpty) 'Other available access': other,
+    };
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
@@ -123,9 +140,12 @@ class _MeetingAccessDialogState extends State<MeetingAccessDialog> {
         children: [
           Text('Role permissions', style: theme.textTheme.titleLarge),
           const SizedBox(height: 4),
-          Text(widget.roleName, style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          )),
+          Text(
+            widget.roleName,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
         ],
       ),
       content: SizedBox(
@@ -136,11 +156,14 @@ class _MeetingAccessDialogState extends State<MeetingAccessDialog> {
           children: [
             Text('Meeting access', style: theme.textTheme.titleSmall),
             const SizedBox(height: 4),
-            Text('${selected.intersection(available).length} of ${available.length} enabled. Changes apply to members of this role.',
-              style: theme.textTheme.bodySmall),
+            Text(
+              '${selected.intersection(available).length} of ${available.length} enabled. Changes apply to members of this role.',
+              style: theme.textTheme.bodySmall,
+            ),
             const SizedBox(height: 8),
             if (busy) const LinearProgressIndicator(),
-            if (error != null) Text(error!, style: TextStyle(color: theme.colorScheme.error)),
+            if (error != null)
+              Text(error!, style: TextStyle(color: theme.colorScheme.error)),
             if (!busy && access == null)
               TextButton(onPressed: load, child: const Text('Retry')),
             Expanded(
@@ -150,33 +173,62 @@ class _MeetingAccessDialogState extends State<MeetingAccessDialog> {
                     if (section.value.any(available.contains)) ...[
                       Padding(
                         padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
-                        child: Text(section.key, style: theme.textTheme.labelLarge?.copyWith(
-                          color: theme.colorScheme.primary, fontWeight: FontWeight.w700,
-                        )),
+                        child: Text(
+                          section.key,
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: theme.colorScheme.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
                       DecoratedBox(
                         decoration: BoxDecoration(
-                          border: Border.all(color: theme.dividerColor.withValues(alpha: .45)),
+                          border: Border.all(
+                            color: theme.dividerColor.withValues(alpha: .45),
+                          ),
                           borderRadius: BorderRadius.circular(14),
                         ),
                         child: Column(
                           children: [
-                            for (final key in section.value.where(available.contains))
+                            for (final key in section.value.where(
+                              available.contains,
+                            ))
                               SwitchListTile.adaptive(
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-                                title: Text(labels[key] ?? key, style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
-                                subtitle: Text(descriptions[key] ?? 'Server-provided permission.', style: theme.textTheme.bodySmall),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 3,
+                                ),
+                                title: Text(
+                                  labels[key] ?? key,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  descriptions[key] ??
+                                      'Server-provided permission.',
+                                  style: theme.textTheme.bodySmall,
+                                ),
                                 value: selected.contains(key),
-                                onChanged: busy ? null : (checked) => setState(() {
-                                  if (checked) { selected.add(key); } else { selected.remove(key); }
-                                }),
+                                onChanged: busy
+                                    ? null
+                                    : (checked) => setState(() {
+                                        if (checked) {
+                                          selected.add(key);
+                                        } else {
+                                          selected.remove(key);
+                                        }
+                                      }),
                               ),
                           ],
                         ),
                       ),
                     ],
                   const SizedBox(height: 12),
-                  Text('Other workspace permissions are not editable through the current meeting-access API.', style: theme.textTheme.bodySmall),
+                  Text(
+                    'Other workspace permissions are not editable through the current meeting-access API.',
+                    style: theme.textTheme.bodySmall,
+                  ),
                 ],
               ),
             ),

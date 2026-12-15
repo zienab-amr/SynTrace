@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/theme/app_theme_extension.dart';
+import 'package:syntrace/core/theme/app_radius.dart';
 
 class GitHubIntegrationSurface extends StatelessWidget {
   final Widget child;
@@ -13,8 +15,8 @@ class GitHubIntegrationSurface extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: theme.dividerColor.withValues(alpha: 0.3)),
+        borderRadius: AppRadius.large,
+        border: Border.all(color: context.appColors.border),
       ),
       child: child,
     );

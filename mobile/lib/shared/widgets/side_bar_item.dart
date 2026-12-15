@@ -24,9 +24,7 @@ class SidebarItem extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       child: Material(
-        color: isActive
-            ? colors.primaryContainer
-            : Colors.transparent,
+        color: isActive ? colors.primaryContainer : Colors.transparent,
         borderRadius: BorderRadius.circular(10),
         child: InkWell(
           onTap: () => context.go(route),
@@ -39,7 +37,8 @@ class SidebarItem extends StatelessWidget {
                   icon,
                   size: 20,
                   color: isActive
-                      ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+                      ? colors.onPrimaryContainer
+                      : colors.onSurfaceVariant,
                 ),
                 if (!isCollapsed) ...[
                   const SizedBox(width: 12),
@@ -49,7 +48,8 @@ class SidebarItem extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: isActive
-                            ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+                            ? colors.onPrimaryContainer
+                            : colors.onSurfaceVariant,
                         fontWeight: isActive
                             ? FontWeight.w600
                             : FontWeight.normal,

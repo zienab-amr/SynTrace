@@ -33,6 +33,13 @@ namespace SynTrace.Infrastructure.Persistence.Context
             modelBuilder.ApplyConfigurationsFromAssembly(
                 typeof(SynTraceDbContext).Assembly);
 
+            modelBuilder.Entity<Company>(entity =>
+            {
+                entity.Property(c => c.OnboardingIndustry).HasMaxLength(120);
+                entity.Property(c => c.OnboardingTeamSize).HasMaxLength(32);
+                entity.Property(c => c.OnboardingOutcome).HasMaxLength(16);
+                entity.Property(c => c.OnboardingRevision).HasMaxLength(32);
+            });
             ConfigureRole(modelBuilder);
             ConfigureClient(modelBuilder);
             ConfigureProject(modelBuilder);
@@ -49,6 +56,7 @@ namespace SynTrace.Infrastructure.Persistence.Context
             ConfigureJiraEntities(modelBuilder);
 
             ConfigureMeetingNote(modelBuilder);
+            Configurations.TraceabilityChangeModel.ConfigureTriggeredTables(modelBuilder);
 
         }
 
@@ -59,6 +67,10 @@ namespace SynTrace.Infrastructure.Persistence.Context
             ConfigureTenantOwned<Client>(modelBuilder);
             ConfigureTenantOwned<Project>(modelBuilder);
             ConfigureTenantOwned<MeetingNote>(modelBuilder);
+            ConfigureTenantOwned<MeetingRoom>(modelBuilder);
+            ConfigureTenantOwned<MeetingInvitation>(modelBuilder);
+            ConfigureTenantOwned<MeetingParticipant>(modelBuilder);
+            ConfigureTenantOwned<MeetingTranscriptSegment>(modelBuilder);
             ConfigureTenantOwned<EmployeeProject>(modelBuilder);
             ConfigureTenantOwned<Conversation>(modelBuilder);
 
@@ -281,7 +293,15 @@ namespace SynTrace.Infrastructure.Persistence.Context
                 entity.Property(x => x.ProjectExternalId).HasMaxLength(64);
                 entity.Property(x => x.ProjectKey).HasMaxLength(64);
                 entity.Property(x => x.Summary).HasMaxLength(1024);
+                entity.Property(x => x.ParentExternalId).HasMaxLength(64);
+                entity.HasIndex(x => new { x.CompanyId, x.ProjectExternalId, x.ParentExternalId });
+                entity.Property(x => x.IssueTypeId).HasMaxLength(64);
+                entity.Property(x => x.IssueType).HasMaxLength(256);
+                entity.Property(x => x.PriorityId).HasMaxLength(64);
+                entity.Property(x => x.Priority).HasMaxLength(256);
+                entity.Property(x => x.DueDate).HasColumnType("date");
                 entity.Property(x => x.Status).HasMaxLength(128);
+                entity.Property(x => x.StatusCategory).HasMaxLength(32);
                 entity.Property(x => x.AssigneeAccountId).HasMaxLength(128);
 
                 entity.HasIndex(x => new
@@ -417,6 +437,8 @@ namespace SynTrace.Infrastructure.Persistence.Context
                     .IsRequired()
                     .HasMaxLength(200);
 
+                entity.Property(x => x.TitleAuthorizationFingerprint).HasMaxLength(64);
+
                 entity.HasIndex(x => new
                 {
                     x.CompanyId,
@@ -479,6 +501,10 @@ namespace SynTrace.Infrastructure.Persistence.Context
         public DbSet<Project> Projects { get; set; }
         public DbSet<Client> Clients { get; set; }
         public DbSet<MeetingNote> MeetingNotes { get; set; }
+        public DbSet<MeetingRoom> MeetingRooms { get; set; }
+        public DbSet<MeetingInvitation> MeetingInvitations { get; set; }
+        public DbSet<MeetingParticipant> MeetingParticipants { get; set; }
+        public DbSet<MeetingTranscriptSegment> MeetingTranscriptSegments { get; set; }
         public DbSet<Role> Roles { get; set; }
         public DbSet<RefreshToken> RefreshTokens { get; set; }
         public DbSet<Conversation> Conversations { get; set; }
