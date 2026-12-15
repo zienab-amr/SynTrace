@@ -4,9 +4,6 @@ import 'jira_execution_step_request.dart';
 class JiraExecutionPolicy {
   JiraExecutionPolicy._();
 
-  // Remains closed until the backend security release is approved.
-  static const bool releaseApproved = false;
-
   static bool isEligibleStep({
     required JiraExecutionLedger ledger,
     required int stepIndex,
@@ -60,7 +57,6 @@ class JiraExecutionPolicy {
     required bool explicitlyConfirmed,
     required bool hasCurrentAuthorization,
   }) =>
-      releaseApproved &&
       ledger.executionEnabled &&
       explicitlyConfirmed &&
       hasCurrentAuthorization &&
