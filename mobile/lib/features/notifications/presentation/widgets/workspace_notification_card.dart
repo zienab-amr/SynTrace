@@ -19,10 +19,22 @@ class WorkspaceNotificationCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = context.appColors;
     final primary = theme.colorScheme.primary;
+    final source = n.source.toLowerCase();
+    final sourceLabel = source == 'github'
+        ? 'GitHub'
+        : source == 'jira'
+        ? 'Jira'
+        : n.source;
+    final date = n.createdAtUtc?.toLocal();
+    final l10n = MaterialLocalizations.of(context);
     final icon = n.changesAccess
         ? Icons.security
         : n.opensHistory
         ? Icons.chat_bubble_outline
+        : source == 'github'
+        ? Icons.code_rounded
+        : source == 'jira'
+        ? Icons.task_alt_rounded
         : Icons.notifications_outlined;
     return Card(
       margin: EdgeInsets.zero,
@@ -42,17 +54,24 @@ class WorkspaceNotificationCard extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: n.isRead ? colors.surfaceMuted : colors.infoSurface,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(
-                    icon,
-                    size: 20,
-                    color: n.isRead ? colors.textSecondary : primary,
+                Badge(
+                  isLabelVisible: !n.isRead,
+                  backgroundColor: primary,
+                  smallSize: 9,
+                  child: Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: n.isRead
+                          ? colors.surfaceMuted
+                          : colors.infoSurface,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      icon,
+                      size: 20,
+                      color: n.isRead ? colors.textSecondary : primary,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -61,7 +80,7 @@ class WorkspaceNotificationCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        n.source,
+                        sourceLabel,
                         style: theme.textTheme.labelMedium?.copyWith(
                           color: colors.textSecondary,
                         ),
@@ -75,6 +94,13 @@ class WorkspaceNotificationCard extends StatelessWidget {
                               : FontWeight.w700,
                         ),
                       ),
+                      if (date != null)
+                        Text(
+                          '${l10n.formatMediumDate(date)} · ${l10n.formatTimeOfDay(TimeOfDay.fromDateTime(date))}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: colors.textSecondary,
+                          ),
+                        ),
                       if (!n.isRead)
                         Text(
                           'Unread',

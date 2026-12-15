@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:go_router/go_router.dart';
+import 'package:syntrace/core/router/routes.dart';
+import 'package:syntrace/core/permissions/permission_cubit.dart';
 
-import 'package:syntrace/core/theme/app_theme_extension.dart';
 import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 
 import '../cubit/jira_events_cubit.dart';
@@ -14,11 +16,57 @@ class JiraActivityScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final access = context.watch<PermissionCubit>().state;
+    final jira = access.allows('Tasks.Read');
+    final github = access.allows('GitHub.ReadActivity');
+    if (!access.allows('Jira.Read') ||
+        !access.allows('Projects.Read') ||
+        (!jira && !github)) {
+      return const AppPageScaffold(
+        title: 'Activity',
+        child: Center(
+          child: Text('Project and provider read access required.'),
+        ),
+      );
+    }
     return AppPageScaffold(
       title: 'Activity',
-      subtitle: 'Your workspace updates',
+      subtitle: 'Latest synchronized updates by project',
       scrollable: false,
-      maxContentWidth: 720,
+      maxContentWidth: 1040,
+      actions: [
+        IconButton(
+          tooltip: 'Refresh activity',
+          icon: const Icon(Icons.refresh),
+          onPressed: () => context.read<JiraEventsCubit>().loadEvents(),
+        ),
+      ],
+      filterBar: BlocBuilder<JiraEventsCubit, JiraEventsState>(
+        builder: (context, state) {
+          final cubit = context.read<JiraEventsCubit>();
+          return Wrap(
+            spacing: 8,
+            children: [
+              for (final source in <String?>[
+                null,
+                if (jira) 'jira',
+                if (github) 'github',
+              ])
+                ChoiceChip(
+                  label: Text(
+                    source == null
+                        ? 'All sources'
+                        : source == 'jira'
+                        ? 'Jira'
+                        : 'GitHub',
+                  ),
+                  selected: cubit.source == source,
+                  onSelected: (_) => cubit.filter(source),
+                ),
+            ],
+          );
+        },
+      ),
       child: BlocBuilder<JiraEventsCubit, JiraEventsState>(
         builder: (context, state) {
           final cubit = context.read<JiraEventsCubit>();
@@ -34,10 +82,32 @@ class JiraActivityScreen extends StatelessWidget {
           }
 
           if (state is JiraEventsUnavailable) {
-            return const ActivityFeedback(
-              title: 'Activity unavailable',
-              message:
-                  'The workspace activity feed is not available from the server yet.',
+            final canReadNotifications = context
+                .watch<PermissionCubit>()
+                .state
+                .allows('Notifications.Read');
+            return Column(
+              children: [
+                const Expanded(
+                  child: ActivityFeedback(
+                    title: 'Workspace activity is not connected',
+                    message:
+                        'A workspace activity endpoint is not available in this version. Notifications are a separate source of updates.',
+                  ),
+                ),
+                if (canReadNotifications)
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      if (context.read<PermissionCubit>().state.allows(
+                        'Notifications.Read',
+                      )) {
+                        context.push(AppRoutes.notifications);
+                      }
+                    },
+                    icon: const Icon(Icons.notifications_outlined),
+                    label: const Text('Open notifications'),
+                  ),
+              ],
             );
           }
 
@@ -60,24 +130,57 @@ class JiraActivityScreen extends StatelessWidget {
 
             return RefreshIndicator(
               onRefresh: cubit.loadEvents,
-              child: ListView.separated(
+              child: ListView.builder(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.only(top: 8, bottom: 24),
-                itemCount: state.events.length,
-                separatorBuilder: (context, index) {
-                  return Divider(
-                    height: 1,
-                    thickness: 0.7,
-                    color: context.appColors.border,
-                  );
-                },
+                itemCount: state.events.length + 1,
                 itemBuilder: (context, index) {
-                  return ActivityEventTile(event: state.events[index]);
+                  if (index == state.events.length) {
+                    if (state.loading) return const LinearProgressIndicator();
+                    if (state.limited) {
+                      return const Text(
+                        'Showing the latest 600 updates. Filter by source to narrow results.',
+                      );
+                    }
+                    if (state.nextOffset == null) {
+                      return const SizedBox.shrink();
+                    }
+                    return OutlinedButton(
+                      onPressed: () => cubit.loadEvents(more: true),
+                      child: const Text('Load more'),
+                    );
+                  }
+                  final event = state.events[index];
+                  final day = event.timestamp.toLocal();
+                  final heading =
+                      index == 0 ||
+                      !DateUtils.isSameDay(
+                        day,
+                        state.events[index - 1].timestamp.toLocal(),
+                      );
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (heading)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 14, bottom: 6),
+                          child: Semantics(
+                            header: true,
+                            child: Text(
+                              MaterialLocalizations.of(
+                                context,
+                              ).formatFullDate(day),
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                          ),
+                        ),
+                      ActivityEventTile(event: event, key: ValueKey(event.id)),
+                      const Divider(height: 1),
+                    ],
+                  );
                 },
               ),
             );
           }
-
           return const SizedBox.shrink();
         },
       ),
