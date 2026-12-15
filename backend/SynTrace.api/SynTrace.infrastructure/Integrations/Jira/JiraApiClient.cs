@@ -116,8 +116,10 @@ public sealed class JiraApiClient
     internal sealed record MutationOutcome(string State, int? HttpStatus = null,
         string? IssueId = null, string? IssueKey = null, string? CommentId = null);
 
-    // General Jira Write dispatch is restricted to explicitly allowlisted
-    // projects in Staging. Meeting publication has its own independent gate.
+    // General Jira Write dispatch is restricted to allowlisted Jira Cloud/project
+    // scopes in Staging. A <Cloud ID>:* entry allows all projects on that one site;
+    // per-employee OAuth ownership and project grants are still revalidated. Meeting
+    // publication has its own independent gate.
     internal bool DurableMutationDispatchReady(string? cloudId, string? projectKey) =>
         JiraWriteDispatchGate.IsEnabled(_jiraWriteDispatchOptions.Value, _environment, cloudId, projectKey);
 
