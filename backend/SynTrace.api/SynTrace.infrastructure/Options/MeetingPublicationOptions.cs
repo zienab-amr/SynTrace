@@ -10,14 +10,22 @@ public sealed class MeetingPublicationOptions
     public bool EnableJiraDispatch { get; set; }
 
     // Comma-separated Jira project keys permitted for controlled publication tests.
+    // A standalone "*" allows every project mapped to the current tenant.
     public string AllowedJiraProjectKeys { get; set; } = string.Empty;
 
     public bool AllowsProject(string? projectKey)
     {
         if (string.IsNullOrWhiteSpace(projectKey)) return false;
-        return AllowedJiraProjectKeys.Split(',', StringSplitOptions.RemoveEmptyEntries |
-                StringSplitOptions.TrimEntries)
-            .Contains(projectKey, StringComparer.OrdinalIgnoreCase);
+
+        var allowedKeys = AllowedJiraProjectKeys.Split(
+            ',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        // This is only the publication allowlist. Tenant mapping, employee project
+        // access, and Jira CREATE_ISSUES/BROWSE_PROJECTS permissions are validated
+        // independently by MeetingDraftPublisher before any external write.
+        return allowedKeys.Contains("*", StringComparer.Ordinal) ||
+            allowedKeys.Contains(projectKey.Trim(), StringComparer.OrdinalIgnoreCase);
     }
 }
 
