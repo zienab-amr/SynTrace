@@ -149,12 +149,13 @@ class _ProjectDetailsViewState extends State<_ProjectDetailsView>
               IconButton(
                 tooltip: 'Live meetings',
                 icon: const Icon(Icons.video_call_outlined),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) =>
-                        ProjectLiveMeetingsScreen(projectId: project.id),
-                  ),
-                ),
+                onPressed: () =>
+                    Navigator.of(context, rootNavigator: true).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            ProjectLiveMeetingsScreen(projectId: project.id),
+                      ),
+                    ),
               ),
             if (TraceabilityRepository.canRead(
               PermissionRuntime.instance.cubit.allows,

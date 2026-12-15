@@ -557,17 +557,18 @@ class _WorkspaceHeader extends StatelessWidget {
           padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 16),
           child: Row(
             children: [
-              IconButton(
-                tooltip: navigationVisible
-                    ? 'Hide navigation'
-                    : 'Show navigation',
-                onPressed: onToggle,
-                icon: const Icon(
-                  AppIcons.menu,
-                  size: 20,
-                  color: AppColors.brandIce,
+              if (!compact || MediaQuery.viewInsetsOf(context).bottom > 0)
+                IconButton(
+                  tooltip: navigationVisible
+                      ? 'Hide navigation'
+                      : 'Show navigation',
+                  onPressed: onToggle,
+                  icon: const Icon(
+                    AppIcons.menu,
+                    size: 20,
+                    color: AppColors.brandIce,
+                  ),
                 ),
-              ),
               InkWell(
                 onTap: () => context.go(AppRoutes.dashboard),
                 borderRadius: BorderRadius.circular(12),
