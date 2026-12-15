@@ -8,7 +8,6 @@ import {
   retryAIMeeting, reviewAIMeeting, reviewMeetingDraft, rewriteAIMeetingDocument, saveAIMeetingDocument,
   startLiveMeeting, wrapUpLiveMeeting,
 } from '../../services/meetingAIService.js';
-import PageLink from './MeetingPdfPageLink.jsx';
 import './meeting-ai.css';
 
 const field = (obj, ...keys) => keys.map((key) => obj?.[key]).find((value) => value !== undefined && value !== null);
@@ -434,9 +433,9 @@ export default function MeetingAI({ projects = [], onBack }) {
     finally { setBusy(''); }
   };
 
-  const handlePdf = async (original = false) => {
+  const handlePdf = async () => {
     setBusy('pdf'); setError('');
-    try { await downloadAIMeetingPdf(meeting.sourceId, original === true); }
+    try { await downloadAIMeetingPdf(meeting.sourceId); }
     catch (err) { setError(messageOf(err, 'PDF export is unavailable.')); }
     finally { setBusy(''); }
   };
@@ -650,10 +649,6 @@ export default function MeetingAI({ projects = [], onBack }) {
               </form>
             </> : <>
               <div className="mai-card-heading"><div><span className="mai-step">02 / ANALYSIS</span><h2>{meeting.title || 'Meeting analysis'}</h2><p>{currentProject?.name || meeting.projectKey} · {meeting.meetingDate ? new Date(meeting.meetingDate).toLocaleString() : 'Date not supplied'}</p><small className="mai-source-id">Source ID: {meeting.sourceId}{meeting.linkedSourceId ? ` · Correction of ${meeting.linkedSourceId}` : ''}</small></div><StatePill value={meeting.status}/></div>
-              {meeting.hasOriginalPdf === true && <div className="mai-original-actions">
-                <PageLink meeting={meeting} initial={1}>View original PDF</PageLink>
-                <button type="button" className="mai-secondary" onClick={() => handlePdf(true)} disabled={busy === 'pdf'}>Save original</button>
-              </div>}
               {nextMeetingPrompts.length > 0 && <section className="mai-wrap-up"><strong>Carry forward to the next meeting</strong><div className="mai-live-suggestions">{nextMeetingPrompts.map((prompt) => <article key={prompt.id}><StatePill value={prompt.kind}/><p>{prompt.text}</p></article>)}</div></section>}
           {meeting.status === 'processing' && <div className="mai-processing"><span className="mai-spinner"/><div><strong>Analyzing the conversation</strong><p>Extracting requirements, decisions, risks and evidence. This view refreshes automatically.</p></div></div>}
               {meeting.status === 'failed' && <div className="mai-inline-warning">{meeting.error || meeting.analysisError || 'Analysis failed.'}{canCreate ? ' Use Retry to process the stored source again.' : ' Check the service and ask an administrator for retry permission.'}<button type="button" className="mai-secondary" onClick={() => handleRetry(meeting.sourceId)} disabled={!canCreate || busy === `retry:${meeting.sourceId}`}>{busy === `retry:${meeting.sourceId}` ? 'Retrying…' : 'Retry same meeting'}</button></div>}
@@ -686,8 +681,6 @@ export default function MeetingAI({ projects = [], onBack }) {
                   <h4>{item.text}</h4>
                   {item.userStory && <p className="mai-user-story">{item.userStory}</p>}
                   {(item.evidence || item.evidenceLines?.length > 0 || item.evidencePages?.length > 0) && <blockquote>{item.evidence}{item.evidenceLines?.length > 0 && <small> · Lines {item.evidenceLines.join(', ')}</small>}{item.evidencePages?.length > 0 && <small> · Pages {item.evidencePages.join(', ')}</small>}</blockquote>}
-                  {meeting.hasOriginalPdf === true && item.evidencePages?.map(n =>
-                    <PageLink key={n} meeting={meeting} initial={n}>View page {n}</PageLink>)}
                   <div className="mai-item-meta">
                     {item.speaker && <span>Speaker · {item.speaker}</span>}{item.owner && <span>Owner · {item.owner}</span>}{item.due && <span>Due · {item.due}</span>}
                     {item.priority && <span>Priority · {pretty(item.priority)}</span>}{item.category && <span>Scope · {pretty(item.category)}</span>}{item.clarity && <span>Clarity · {pretty(item.clarity)}</span>}

@@ -845,7 +845,7 @@ export default function WorkspacePlaceholder() {
             {can(PK.Notifications.Read) && <NotificationBell onOpenInbox={() => openNav({ id: 'notifications' })} onToast={setToast}/>}
             <ThemeToggle className="st-theme-toggle"/>
             <div className="st-dropdown-anchor"><button type="button" className="st-profile-button" onClick={() => setProfileOpen((open) => !open)} aria-label="Open profile menu" aria-expanded={profileOpen}>{profileAvatar ? <img src={profileAvatar} alt=""/> : <span>{initials}</span>}</button>
-              {profileMounted && <div className={`st-popover st-profile-popover ${profileClosing ? 'is-closing' : ''}`} aria-hidden={profileClosing} inert={profileClosing}><strong>{displayName}</strong><small>{user?.email}</small><span className="st-profile-role">{roleNames.join(', ') || 'Workspace member'}</span><button type="button" onClick={() => openNav({ id: 'profile' })}>View profile</button><button type="button" onClick={() => openNav({ id: 'settings' })}>Settings</button><button type="button" onClick={openProfileEditor}>Edit profile</button><button type="button" onClick={handleSignOut}><Icon name="logout" size={15}/>Sign out</button></div>}
+              {profileMounted && <div className={`st-popover st-profile-popover ${profileClosing ? 'is-closing' : ''}`} aria-hidden={profileClosing} inert={profileClosing}><strong>{displayName}</strong><small>{user?.email}</small><span className="st-profile-role">{roleNames.join(', ') || 'Workspace member'}</span><button type="button" onClick={() => openNav({ id: 'profile' })}><Icon name="users" size={15}/> My profile</button><button type="button" onClick={() => openNav({ id: 'settings' })}><Icon name="settings" size={15}/> Settings & preferences</button><button type="button" onClick={openProfileEditor}><Icon name="edit" size={15}/> Edit personal details</button><button type="button" onClick={handleSignOut}><Icon name="logout" size={15}/>Sign out</button></div>}
             </div>
           </div>
         </header>
@@ -853,12 +853,18 @@ export default function WorkspacePlaceholder() {
         <div className={`st-frame__body ${sidebarVisible ? '' : 'is-sidebar-hidden'}`}>
           <aside id="st-workspace-navigation" className="st-rail" aria-label="Workspace navigation" aria-hidden={!sidebarVisible} inert={!sidebarVisible}>
             <div className="st-rail__primary">
-              {['WORKSPACE', 'AI TOOLS', 'MANAGE', 'ACCOUNT'].map((group) => <div className="st-rail__group" key={group}>
+              {['WORKSPACE', 'AI TOOLS', 'MANAGE'].map((group) => <div className="st-rail__group" key={group}>
                 <span className="st-rail__group-label">{group}</span>
                 {navItems.filter((item) => item.group === group).map((item) => <button key={item.id} type="button" title={item.label} aria-label={item.label} aria-current={activeNav === item.id ? 'page' : undefined} className={`st-rail__item ${activeNav === item.id ? 'is-active' : ''}`} onClick={() => openNav(item)}><Icon name={item.icon} size={18}/><span>{item.label}</span><Icon name="arrow" size={13} className="st-rail__item-arrow"/></button>)}
               </div>)}
             </div>
-            <div className="st-rail__bottom"><button type="button" className="st-rail__item st-rail__refresh" title="Reload workspace data" aria-label="Reload workspace data" onClick={reloadWorkspace}><Icon name="refresh" size={18}/><span>Refresh data</span></button></div>
+            <div className="st-rail__bottom">
+              <div className="st-rail__group st-rail__account-group">
+                <span className="st-rail__group-label">ACCOUNT</span>
+                {navItems.filter((item) => item.group === 'ACCOUNT').map((item) => <button key={item.id} type="button" title={item.label} aria-label={item.label} aria-current={activeNav === item.id ? 'page' : undefined} className={`st-rail__item ${activeNav === item.id ? 'is-active' : ''}`} onClick={() => openNav(item)}><Icon name={item.icon} size={18}/><span>{item.label}</span><Icon name="arrow" size={13} className="st-rail__item-arrow"/></button>)}
+              </div>
+              <button type="button" className="st-rail__item st-rail__refresh" title="Reload workspace data" aria-label="Reload workspace data" onClick={reloadWorkspace}><Icon name="refresh" size={18}/><span>Refresh data</span></button>
+            </div>
           </aside>
 
           <section className="st-workspace" aria-label="SynTrace workspace">

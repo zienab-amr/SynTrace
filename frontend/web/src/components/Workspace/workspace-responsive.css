@@ -81,3 +81,78 @@
   animation-iteration-count: 1 !important;
   transition-duration: .01ms !important;
 }
+
+/* Keep account navigation visible instead of burying it after long workspace sections. */
+.st-stage.st-executive-shell .st-rail { min-height: 0; }
+.st-stage.st-executive-shell .st-rail__primary {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(151,184,218,.28) transparent;
+  padding-bottom: 8px;
+}
+.st-stage.st-executive-shell .st-rail__bottom {
+  flex: 0 0 auto;
+  gap: 9px;
+  margin-top: auto;
+}
+.st-stage.st-executive-shell .st-rail__account-group {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255,255,255,.09);
+}
+.st-stage.st-executive-shell .st-rail__account-group .st-rail__group-label {
+  padding-top: 2px;
+}
+.st-stage.st-executive-shell .st-rail__account-group .st-rail__item {
+  border-color: rgba(255,255,255,.055);
+  background: rgba(255,255,255,.025);
+}
+.st-stage.st-executive-shell .st-rail__account-group .st-rail__item:hover,
+.st-stage.st-executive-shell .st-rail__account-group .st-rail__item.is-active {
+  background: rgba(49,185,255,.13);
+}
+@media (max-width: 760px) {
+  .st-stage.st-executive-shell .st-rail { overflow-x: auto; overflow-y: hidden; }
+  .st-stage.st-executive-shell .st-rail__primary {
+    flex: 0 0 auto;
+    overflow: visible;
+    padding-bottom: 0;
+  }
+  .st-stage.st-executive-shell .st-rail__bottom {
+    position: sticky;
+    right: 0;
+    z-index: 4;
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 7px;
+    padding: 0 0 0 9px;
+    margin-left: auto;
+    border-left: 1px solid rgba(255,255,255,.15);
+    background: #0a1930;
+    box-shadow: -9px 0 14px rgba(3,12,25,.22);
+  }
+  .st-stage.st-executive-shell .st-rail__account-group {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 5px;
+    padding: 0;
+    border: 0;
+  }
+  .st-stage.st-executive-shell .st-rail__account-group .st-rail__group-label { display: none; }
+  .st-stage.st-executive-shell .st-rail__account-group .st-rail__item {
+    width: auto;
+    min-width: 93px;
+    height: 39px;
+    min-height: 39px;
+    padding: 0 8px;
+  }
+  .st-stage.st-executive-shell .st-rail__refresh { min-width: 39px; width: 39px; }
+  :root[data-theme='light'] .st-stage.st-executive-shell .st-rail__bottom { background: #081b36; }
+}
