@@ -11,7 +11,7 @@ const HINT = {
 };
 
 /** Read-only ledger + the single action allowed by the state machine. Execution is always an explicit click. */
-export default function ExecutionLedger({ publication, busyStep, disabledReason, onExecute, onRecover, executionEnabled = true }) {
+export default function ExecutionLedger({ publication, busyStep, disabledReason, onExecute, onRecover, executionEnabled = false }) {
   const next = nextExecutableStep(publication);
   const summary = summarize(publication);
   const locked = !executionEnabled || publication.dispatchLocked;
