@@ -998,7 +998,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         historicalOnly,
         state = steps.Length == 0 ? "notStaged" : "staged",
         persisted = steps.Length != 0,
-        executionEnabled = !historicalOnly && jira.DurableMutationDispatchReady(scope.ProjectKey),
+        executionEnabled = !historicalOnly && jira.DurableMutationDispatchReady(scope.CloudId, scope.ProjectKey),
         executed = steps.Length != 0 && steps.All(s => s.State == "succeeded"),
         executionState = steps.Length != 0 && steps.All(s => s.State == "succeeded") ? "succeeded" :
             steps.Any(s => s.State == "unknown") ? "requiresReconciliation" :
