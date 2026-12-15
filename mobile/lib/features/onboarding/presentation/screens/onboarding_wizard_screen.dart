@@ -3,11 +3,11 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:syntrace/core/router/routes.dart';
-import 'package:syntrace/core/permissions/permission_cubit.dart';
-import 'package:syntrace/core/permissions/management_permission_policy.dart';
-import 'package:syntrace/core/permissions/permission_state.dart';
-import 'package:syntrace/core/permissions/permission_runtime.dart';
-import 'package:syntrace/features/onboarding/data/onboarding_service.dart';
+import 'package:syntrace/core/services/current_user_service.dart';
+import 'package:syntrace/core/services/secure_storage_service.dart';
+import 'package:syntrace/core/cache/cache_scope.dart';
+import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/core/cache/cache_operation_lock.dart';
 import 'package:syntrace/features/onboarding/presentation/cubit/onboarding_cubit.dart';
 import 'package:syntrace/features/onboarding/presentation/cubit/onboarding_state.dart';
 import 'package:syntrace/features/onboarding/presentation/widgets/onboarding_navigation.dart';
@@ -17,6 +17,7 @@ import 'package:syntrace/features/onboarding/presentation/widgets/steps/organiza
 import 'package:syntrace/features/onboarding/presentation/widgets/steps/preferences_step.dart';
 import 'package:syntrace/features/onboarding/presentation/widgets/steps/team_setup_step.dart';
 import 'package:syntrace/features/onboarding/presentation/widgets/steps/welcome_step.dart';
+import 'package:syntrace/features/splash/presentation/widgets/network_background.dart';
 
 class OnboardingWizardScreen extends StatefulWidget {
   const OnboardingWizardScreen({super.key});
@@ -33,85 +34,65 @@ class _OnboardingWizardScreenState extends State<OnboardingWizardScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
 
-      _reload();
+      if (CurrentUserService.instance.user?.isAdmin == true) {
+        context.read<OnboardingCubit>().start();
+      }
     });
-  }
-
-  Future<void> _reload() async {
-    final ready = await PermissionRuntime.instance.ensureReady();
-    if (!mounted) return;
-    if (ready &&
-        !PermissionRuntime.instance.cubit.allows(
-          OnboardingService.permission,
-        )) {
-      context.go(AppRoutes.dashboard);
-      return;
-    }
-    await context.read<OnboardingCubit>().start();
   }
 
   @override
   Widget build(BuildContext context) {
-    final allowed = context.watch<PermissionCubit>().allows(
-      OnboardingService.permission,
-    );
-    return BlocListener<PermissionCubit, PermissionState>(
-      listener: (context, permission) {
-        if (!permission.allows(OnboardingService.permission)) {
-          context.read<OnboardingCubit>().invalidateAccess();
+    if (CurrentUserService.instance.user?.isAdmin != true) {
+      return const _MemberWelcome();
+    }
+    return BlocConsumer<OnboardingCubit, OnboardingState>(
+      listener: (context, state) {
+        if (state is OnboardingCompleted) {
+          context.go(AppRoutes.dashboard);
+        }
+
+        if (state is OnboardingError) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(state.message),
+                backgroundColor: Theme.of(context).colorScheme.error,
+                behavior: SnackBarBehavior.floating,
+                duration: const Duration(seconds: 5),
+              ),
+            );
         }
       },
-      child: BlocConsumer<OnboardingCubit, OnboardingState>(
-        listener: (context, state) {
-          if (state is OnboardingCompleted) {
-            context.go(AppRoutes.dashboard);
-          }
+      builder: (context, state) {
+        final theme = Theme.of(context);
 
-          if (state is OnboardingError) {
-            ScaffoldMessenger.of(context)
-              ..hideCurrentSnackBar()
-              ..showSnackBar(
-                SnackBar(
-                  content: Text(state.message),
-                  backgroundColor: Theme.of(context).colorScheme.error,
-                  behavior: SnackBarBehavior.floating,
-                  duration: const Duration(seconds: 5),
+        return PopScope(
+          canPop: state is! OnboardingLoading,
+          child: Scaffold(
+            backgroundColor: theme.scaffoldBackgroundColor,
+            body: Stack(
+              children: [
+                const Positioned.fill(
+                  child: IgnorePointer(
+                    child: Opacity(opacity: 0.35, child: SplashBackground()),
+                  ),
                 ),
-              );
-          }
-        },
-        builder: (context, state) {
-          final theme = Theme.of(context);
-
-          return PopScope(
-            canPop: state is! OnboardingLoading,
-            child: Scaffold(
-              backgroundColor: theme.scaffoldBackgroundColor,
-              body: Stack(
-                children: [
-                  SafeArea(
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 720),
-                        child: allowed && state is OnboardingInProgress
-                            ? _WizardContent(state: state)
-                            : state is OnboardingError || !allowed
-                            ? _WizardRetry(
-                                message: state is OnboardingError
-                                    ? state.message
-                                    : 'Workspace setup access is unavailable.',
-                                onRetry: _reload,
-                              )
-                            : const _WizardLoading(),
-                      ),
+                SafeArea(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 720),
+                      child: state is OnboardingInProgress
+                          ? _WizardContent(state: state)
+                          : const _WizardLoading(),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }
@@ -129,9 +110,7 @@ class _WizardContent extends StatelessWidget {
       children: [
         Expanded(
           child: AnimatedSwitcher(
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : const Duration(milliseconds: 210),
+            duration: const Duration(milliseconds: 250),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             transitionBuilder: (child, animation) {
@@ -153,36 +132,11 @@ class _WizardContent extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          padding: const EdgeInsets.symmetric(vertical: 16),
           child: OnboardingProgress(
             currentStep: state.currentStep,
             totalSteps: OnboardingInProgress.totalSteps,
           ),
-        ),
-        TextButton(
-          onPressed: () async {
-            final confirmed = await showDialog<bool>(
-              context: context,
-              builder: (dialogContext) => AlertDialog(
-                title: const Text('Skip workspace setup?'),
-                content: const Text(
-                  'This records the organization setup as dismissed. Unsaved member forms will be discarded. You can configure resources later in SynTrace.',
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dialogContext, false),
-                    child: const Text('Cancel'),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(dialogContext, true),
-                    child: const Text('Skip setup'),
-                  ),
-                ],
-              ),
-            );
-            if (confirmed == true && context.mounted) await cubit.dismiss();
-          },
-          child: const Text('Skip workspace setup'),
         ),
         OnboardingNavigation(
           canGoBack: !state.isFirstStep,
@@ -221,15 +175,6 @@ class _WizardContent extends StatelessWidget {
         );
 
       case 2:
-        if (!ManagementPermissionPolicy.canCreateEmployee(
-          context.watch<PermissionCubit>().allows,
-        )) {
-          return const _CenteredStep(
-            child: Text(
-              'Team creation requires additional permission. You can continue without creating members.',
-            ),
-          );
-        }
         return TeamSetupStep(
           teamMembers: data.teamMembers,
           onAdd: cubit.addTeamMember,
@@ -245,7 +190,7 @@ class _WizardContent extends StatelessWidget {
         );
 
       case 4:
-        return FinishStep(data: data, readiness: state.readiness);
+        return FinishStep(data: data);
 
       default:
         return const SizedBox.shrink();
@@ -262,7 +207,7 @@ class _CenteredStep extends StatelessWidget {
   Widget build(BuildContext context) {
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 520),
           child: child,
@@ -284,7 +229,7 @@ class _WizardLoading extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           const CircularProgressIndicator(),
-          const SizedBox(height: 14),
+          const SizedBox(height: 24),
           Text(
             'Preparing your workspace...',
             style: theme.textTheme.titleMedium,
@@ -297,27 +242,80 @@ class _WizardLoading extends StatelessWidget {
   }
 }
 
-class _WizardRetry extends StatelessWidget {
-  const _WizardRetry({required this.message, required this.onRetry});
-  final String message;
-  final VoidCallback onRetry;
+class _MemberWelcome extends StatefulWidget {
+  const _MemberWelcome();
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.all(24),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Icon(Icons.error_outline, size: 36),
-        const SizedBox(height: 12),
-        Text(message, textAlign: TextAlign.center),
-        const SizedBox(height: 12),
-        FilledButton(onPressed: onRetry, child: const Text('Reload setup')),
-        TextButton(
-          onPressed: () => context.go(AppRoutes.dashboard),
-          child: const Text('Open workspace'),
+  State<_MemberWelcome> createState() => _MemberWelcomeState();
+}
+
+class _MemberWelcomeState extends State<_MemberWelcome> {
+  bool _saving = false;
+
+  Future<void> _finish() async {
+    if (_saving) return;
+    final scope = CacheScope.fromCurrentUser();
+    if (scope == null) return;
+    setState(() => _saving = true);
+    try {
+      final guard = CacheSessionGuard.capture(scope);
+      await CacheOperationLock.instance.run(() async {
+        guard.ensureValid();
+        await SecureStorageService.instance.saveOnboardingCompleted(true);
+        guard.ensureValid();
+      });
+      if (mounted && guard.isValid) context.go(AppRoutes.dashboard);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Unable to complete setup. Try again.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Icon(
+                    Icons.hub_outlined,
+                    size: 48,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  const SizedBox(height: 24),
+                  Text(
+                    'Welcome to SynTrace',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Explore your assigned projects, connect your work and ask the assistant. Your workspace access is managed by your administrator.',
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 32),
+                  FilledButton(
+                    onPressed: _saving ? null : _finish,
+                    child: Text(_saving ? 'Finishing…' : 'Get started'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }

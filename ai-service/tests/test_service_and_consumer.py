@@ -1,7 +1,5 @@
 """Offline tests for the HTTP service and the consumer's decisions.
 RabbitMQ round trip (opt-in): RABBITMQ_INTEGRATION=1 with a local broker."""
-from organization_fixture import active_organization as setUpModule
-from feature_auth import AuthClient
 import json
 import os
 import time
@@ -41,7 +39,7 @@ def message(kind="IssueUpdated", **extra):
 
 class ServiceTests(unittest.TestCase):
     def setUp(self):
-        self.client = AuthClient(ai_service.app)
+        self.client = TestClient(ai_service.app)
 
     def post(self, result=None, error=None, headers=HEADERS, body=BODY):
         seen = {}
@@ -89,9 +87,7 @@ class StructuredAnswerTests(unittest.TestCase):
     CTX = SimpleNamespace(tenant_id=T, allowed_projects=("FIX",))
 
     def test_not_found_is_in_the_language_of_the_question(self):
-        from syntrace_ai.graph import query_engine as qe
-        with patch.object(ag, "answer_key_question", lambda q, c: [{"type": "not_found", "key": "FIX-9", "message": "No ticket found with key FIX-9."}]), \
-                patch.object(qe, "get_workitem_card", return_value=None):   # the direct status lookup finds no card
+        with patch.object(ag, "answer_key_question", lambda q, c: [{"type": "not_found", "key": "FIX-9", "message": "No ticket found with key FIX-9."}]):
             self.assertEqual(ag.generate_answer_result("What about FIX-9?", self.CTX),
                              {"status": "not_found", "answer": "No ticket found with key FIX-9.", "links": []})
             arabic = ag.generate_answer_result("حالة FIX-9؟", self.CTX)
@@ -160,7 +156,7 @@ class AggregateTests(unittest.TestCase):
         text = analytics.format_answer(plan, {"total": 11, "groups": groups, "tickets": [],
                                               "any_due_date": True}, False)
         self.assertIn("Number of tickets: 11.", text)
-        self.assertIn("Most: A and B (5 each).", text)
+        self.assertIn("Most: A and B (5).", text)
 
     def test_no_due_dates_is_not_reported_as_all_on_time(self):
         from syntrace_ai.assistant import analytics
@@ -314,7 +310,7 @@ class ProcessorTests(unittest.TestCase):
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="OK"))])
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with patch.object(ag, "_get_client", lambda: client), patch.object(ag, "GROQ_MODEL", "main"), \
-                patch.dict(os.environ, {"GROQ_FALLBACK_MODEL": "backup", "GROQ_FALLBACK_API_KEY": ""}):
+                patch.dict(os.environ, {"GROQ_FALLBACK_MODEL": "backup"}):
             self.assertEqual(ag._complete("p"), "OK")
         self.assertEqual(used, ["main", "backup"])
 
@@ -587,15 +583,10 @@ class ProcessorTests(unittest.TestCase):
     def test_status_transitions_and_who_changed_them_come_from_the_graph(self):
         from syntrace_ai.assistant import analytics
         plan = '{"kind":"aggregate","metric":"changes","to_status":"Done","group_by":"assignee"}'
-        # "Done" means any status of the done category on this site (Closed, Resolved...), read first (SYNT-1240)
-        result, calls = self._execute(plan, [[{"s": "done"}, {"s": "closed"}], [{"n": 10}], [], [{"name": "Ihab", "n": 10}]])
-        self.assertIn("statusCategory = 'done'", calls[0][0])
-        self.assertEqual(calls[1][1]["to_status_names"], ["done", "closed"])
-        self.assertIn("e.to_name", calls[1][0])
+        result, calls = self._execute(plan, [[{"n": 10}], [], [{"name": "Ihab", "n": 10}]])
+        self.assertEqual(calls[0][1]["to_status"], "Done")
+        self.assertIn("e.to_name", calls[0][0])
         self.assertIn("Ihab: 10", analytics.format_answer(self._plan(plan), result, False))
-        other = '{"kind":"aggregate","metric":"changes","to_status":"Reopened"}'
-        _, calls = self._execute(other, [[{"n": 1}], []])
-        self.assertEqual(calls[0][1]["to_status"], "Reopened")   # any other status: by its name, as before
 
     def test_epic_ranking_filters_parents_and_hides_the_misleading_total(self):
         from syntrace_ai.assistant import analytics
@@ -792,7 +783,7 @@ class ProcessorTests(unittest.TestCase):
             if "AAA-1" in question:
                 return [{"type": "not_found", "key": "AAA-1", "message": "No ticket found with key AAA-1."}]
             return real(question, c)
-        with patch.object(ag, "answer_key_question", keys), patch.object(qe, "get_workitem_card", return_value=None):
+        with patch.object(ag, "answer_key_question", keys):
             result = ag._compound_result(["status of AAA-1?"], ctx)
         self.assertEqual(calls, ["status of AAA-1?"])
         self.assertIn("No ticket found", result["answer"])
@@ -806,8 +797,7 @@ class ProcessorTests(unittest.TestCase):
                 ai_service._record_unanswered("q2", "company", "ok", "c2")
             with open(path, encoding="utf-8") as saved:
                 lines = [json.loads(line) for line in saved]
-            self.assertEqual([line["questionLength"] for line in lines], [2])
-            self.assertNotIn("question", lines[0])
+            self.assertEqual([line["question"] for line in lines], ["q1"])
             self.assertNotIn("company", lines[0]["company"])
         env = {k: v for k, v in os.environ.items() if k != "UNANSWERED_LOG_PATH"}
         with patch.dict(os.environ, env, clear=True):
@@ -1147,7 +1137,7 @@ class SprintAndBlockerTests(unittest.TestCase):
         def slow(question, ctx):
             raise cancel.TimeUp()
         with patch.object(ai_service, "_cached_answer", slow):
-            body = AuthClient(ai_service.app).post("/ask", headers=self.headers(), json={
+            body = TestClient(ai_service.app).post("/ask", headers=self.headers(), json={
                 "companyId": "c", "employeeId": "e", "allowedProjects": ["SYNT"], "question": "لخص السبرنت"}).json()
         self.assertEqual(body["status"], "no_results")
         self.assertIn("وقت أطول", body["answer"])

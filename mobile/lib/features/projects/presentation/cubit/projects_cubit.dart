@@ -20,7 +20,9 @@ class ProjectsCubit extends Cubit<ProjectsState> {
   final _sync = ProjectsSyncService.instance;
   final _session = CurrentUserService.instance;
 
-  ProjectsCubit({this._repository}) : super(const ProjectsInitial()) {
+  ProjectsCubit({ProjectsRepository? repository})
+    : _repository = repository,
+      super(const ProjectsInitial()) {
     _session.userNotifier.addListener(_onSessionChanged);
   }
 

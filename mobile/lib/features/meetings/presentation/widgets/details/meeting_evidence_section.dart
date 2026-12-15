@@ -1,4 +1,3 @@
-import 'package:syntrace/shared/widgets/design_system/app_expansion_tile.dart';
 import 'package:flutter/material.dart';
 import '../../../data/models/knowledge_source_model.dart';
 
@@ -35,7 +34,7 @@ class MeetingEvidenceSection extends StatelessWidget {
           ],
         ),
 
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
 
         if (details.isProcessing ||
             details.status == KnowledgeSourceStatus.extractionFailed ||
@@ -91,7 +90,7 @@ class MeetingEvidenceSection extends StatelessWidget {
                 'requirements or Jira drafts.',
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
             _buildEvidenceGroup(
               context,
               KnowledgeEvidenceKind.openQuestion,
@@ -198,7 +197,7 @@ class MeetingEvidenceSection extends StatelessWidget {
 
       clipBehavior: Clip.antiAlias,
 
-      child: AppExpansionTile(
+      child: ExpansionTile(
         key: PageStorageKey<String>('evidence-${item.id}'),
         tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
 
@@ -229,7 +228,7 @@ class MeetingEvidenceSection extends StatelessWidget {
           if (item.quote.trim().isNotEmpty)
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(10),
+              padding: const EdgeInsets.all(12),
 
               decoration: BoxDecoration(
                 color: theme.colorScheme.surfaceContainerHighest.withValues(
@@ -405,7 +404,7 @@ class MeetingEvidenceSection extends StatelessWidget {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(16),
 
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,

@@ -13,14 +13,14 @@ class AppGradients {
       end: Alignment.bottomRight,
       colors: isDark
           ? const [
-              AppColors.surfaceElevatedDark,
-              AppColors.surfaceDark,
+              Color(0xFF1C304A),
+              Color(0xFF121A26),
               AppColors.backgroundDark,
             ]
           : const [
-              AppColors.surfaceElevatedLight,
+              Color(0xFFE7EDF5),
               AppColors.backgroundLight,
-              AppColors.authBackgroundLight,
+              Color(0xFFF0EAE1),
             ],
     );
   }
@@ -32,8 +32,8 @@ class AppGradients {
       begin: Alignment.topLeft,
       end: Alignment.bottomRight,
       colors: isDark
-          ? const [AppColors.brandBlue, AppColors.brandMint]
-          : const [AppColors.primary, AppColors.secondary],
+          ? const [Color(0xFFB8CEED), AppColors.actionDark]
+          : const [Color(0xFF3E5D85), AppColors.primaryDark],
     );
   }
 

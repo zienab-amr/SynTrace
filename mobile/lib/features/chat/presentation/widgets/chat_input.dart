@@ -1,24 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-
 import '../utils/chat_composer_policy.dart';
-
 import 'package:syntrace/core/theme/app_colors.dart';
 
 class ChatInput extends StatefulWidget {
   final Future<bool> Function(String, List<String>) onSend;
   final bool enabled;
-  final VoidCallback? onStopTyping;
-  final String stopTooltip;
 
   final String hintText;
   const ChatInput({
     super.key,
     required this.onSend,
     this.enabled = true,
-    this.onStopTyping,
-    this.stopTooltip = 'Stop typing animation',
-    this.hintText = 'Ask Jarvis about your workspace...',
+    this.hintText = 'Ask about your engineering data...',
   });
 
   @override
@@ -38,9 +32,12 @@ class ChatInputState extends State<ChatInput> {
     super.initState();
     _controller.addListener(() {
       final hasText = _controller.text.trim().isNotEmpty;
-      if (mounted) {
+      if (hasText != _hasText) {
         setState(() => _hasText = hasText);
       }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusNode.requestFocus();
     });
   }
 
@@ -114,17 +111,45 @@ class ChatInputState extends State<ChatInput> {
     }
   }
 
-  bool get _composing =>
-      _controller.value.isComposingRangeValid &&
+  bool get _composing => _controller.value.isComposingRangeValid &&
       !_controller.value.composing.isCollapsed;
 
   void _insertText(String text) {
     _controller.value = ChatComposerPolicy.insert(_controller.value, text);
   }
 
+  bool _pasting = false;
+
+  Future<void> _pasteText() async {
+    if (_pasting) return;
+    _pasting = true;
+    // Start clipboard read directly in the user's gesture (required on web).
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      if (!mounted) return;
+      final text = data?.text;
+      if (text == null || text.isEmpty) {
+        _focusNode.requestFocus();
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Device clipboard is empty. Copy text on this device first, or use long-press Paste.'),
+        ));
+        return;
+      }
+      _insertText(text);
+      _focusNode.requestFocus();
+    } catch (_) {
+      if (!mounted) return;
+      _focusNode.requestFocus();
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Clipboard access unavailable. Use Ctrl/Cmd+V or long-press Paste.'),
+      ));
+    } finally {
+      _pasting = false;
+    }
+  }
+
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    final enter =
-        event.logicalKey == LogicalKeyboardKey.enter ||
+    final enter = event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (!enter || _composing) return KeyEventResult.ignored;
     if (event is KeyRepeatEvent) return KeyEventResult.handled;
@@ -141,14 +166,9 @@ class ChatInputState extends State<ChatInput> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final canSend = _hasText && widget.enabled && !_submitting;
-    final viewport = MediaQuery.sizeOf(context);
-    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-    final quoteHeight = ((viewport.height - keyboard) * .18)
-        .clamp(44.0, 112.0)
-        .toDouble();
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(10, 5, 10, 8),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       child: SafeArea(
         top: false,
         child: Column(
@@ -157,7 +177,7 @@ class ChatInputState extends State<ChatInput> {
             if (_quotedTexts.isNotEmpty)
               Container(
                 margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.all(8),
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: theme.colorScheme.surface.withValues(alpha: 0.8),
                   borderRadius: BorderRadius.circular(12),
@@ -176,48 +196,47 @@ class ChatInputState extends State<ChatInput> {
                           color: AppColors.primary,
                         ),
                         const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            'Replying to ${_quotedTexts.length} excerpt(s)',
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: theme.colorScheme.primary,
-                            ),
+                        Text(
+                          'Replying to ${_quotedTexts.length} excerpt(s)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.primary,
                           ),
                         ),
-                        IconButton(
-                          tooltip: 'Remove all excerpts',
-                          onPressed: () => setState(() => _quotedTexts = []),
-                          icon: const Icon(Icons.close, size: 18),
+                        const Spacer(),
+                        InkWell(
+                          onTap: () => setState(() => _quotedTexts = []),
+                          child: Icon(
+                            Icons.close,
+                            size: 16,
+                            color: theme.colorScheme.onSurface.withValues(
+                              alpha: 0.5,
+                            ),
+                          ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 8),
-                    ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: quoteHeight),
-                      child: SingleChildScrollView(
-                        key: const ValueKey('chat-quote-preview'),
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: _quotedTexts.asMap().entries.map((entry) {
-                            return Chip(
-                              label: Text(
-                                entry.value,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: theme.colorScheme.onSurface,
-                                ),
-                              ),
-                              deleteIcon: const Icon(Icons.close, size: 14),
-                              onDeleted: () => _removeQuote(entry.key),
-                              backgroundColor: theme.scaffoldBackgroundColor,
-                            );
-                          }).toList(),
-                        ),
-                      ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: _quotedTexts.asMap().entries.map((entry) {
+                        return Chip(
+                          label: Text(
+                            entry.value,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: theme.colorScheme.onSurface,
+                            ),
+                          ),
+                          deleteIcon: const Icon(Icons.close, size: 14),
+                          onDeleted: () => _removeQuote(entry.key),
+                          backgroundColor: theme.scaffoldBackgroundColor,
+                        );
+                      }).toList(),
                     ),
                   ],
                 ),
@@ -226,105 +245,60 @@ class ChatInputState extends State<ChatInput> {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(
                 color: theme.colorScheme.surface,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: theme.colorScheme.outlineVariant),
+                borderRadius: BorderRadius.circular(24),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Focus(
-                    onKeyEvent: _handleKeyEvent,
-                    child: Scrollbar(
-                      controller: _inputScroll,
-                      child: TextField(
+                  Expanded(
+                    child: Focus(
+                      onKeyEvent: _handleKeyEvent,
+                      child: Scrollbar(
+                        controller: _inputScroll,
+                        thumbVisibility: true,
+                        child: TextField(
                         controller: _controller,
                         focusNode: _focusNode,
                         scrollController: _inputScroll,
+                        maxLines: 6,
                         minLines: 1,
-                        maxLines: keyboard > 0 ? 3 : 5,
                         keyboardType: TextInputType.multiline,
                         textInputAction: TextInputAction.send,
-                        onSubmitted: (_) {
-                          if (!_composing) _handleSend();
-                        },
+                        onSubmitted: (_) { if (!_composing) _handleSend(); },
                         style: TextStyle(
                           color: theme.colorScheme.onSurface,
                           fontSize: 14,
                         ),
                         decoration: InputDecoration(
                           hintText: widget.hintText,
-                          isDense: true,
+                          hintStyle: TextStyle(
+                            color: theme.colorScheme.onSurface.withValues(
+                              alpha: 0.4,
+                            ),
+                            fontSize: 14,
+                          ),
                           contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 9,
+                            horizontal: 12,
+                            vertical: 10,
                           ),
                           border: InputBorder.none,
+                          isDense: true,
                           enabledBorder: InputBorder.none,
                           focusedBorder: InputBorder.none,
-                          filled: false,
+                        ),
                         ),
                       ),
                     ),
                   ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.verified_user_outlined,
-                              size: 15,
-                              color: theme.colorScheme.primary,
-                            ),
-                            const SizedBox(width: 5),
-                            Flexible(
-                              child: Text(
-                                'Workspace access',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (_controller.text.length >= 1200)
-                        Text(
-                          '${_controller.text.length}/2000',
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: _controller.text.length > 2000
-                                ? theme.colorScheme.error
-                                : theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      if (widget.onStopTyping != null)
-                        IconButton.filled(
-                          tooltip: widget.stopTooltip,
-                          onPressed: widget.onStopTyping,
-                          icon: const Icon(Icons.stop_rounded, size: 20),
-                          style: IconButton.styleFrom(
-                            backgroundColor: theme.colorScheme.primary,
-                            foregroundColor: theme.colorScheme.onPrimary,
-                          ),
-                        )
-                      else
-                        _buildSendButton(canSend, theme),
-                    ],
+                  IconButton(
+                    tooltip: 'Paste text',
+                    onPressed: _pasteText,
+                    icon: const Icon(Icons.content_paste_rounded, size: 19),
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
+                  const SizedBox(width: 4),
+                  _buildSendButton(canSend, theme),
                 ],
-              ),
-            ),
-            const SizedBox(height: 5),
-            Text(
-              'Jarvis can make mistakes. Verify important information.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 10,
-                color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
           ],
@@ -335,16 +309,28 @@ class ChatInputState extends State<ChatInput> {
 
   Widget _buildSendButton(bool canSend, ThemeData theme) {
     return Material(
-      color: Colors.transparent,
-      child: IconButton.filled(
-        tooltip: 'Send message',
-        onPressed: canSend ? _handleSend : null,
-        style: IconButton.styleFrom(
-          minimumSize: const Size(48, 48),
-          backgroundColor: theme.colorScheme.primary,
-          foregroundColor: theme.colorScheme.onPrimary,
+      color: canSend ? AppColors.primary : Colors.transparent,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: canSend ? _handleSend : null,
+        customBorder: const CircleBorder(),
+        child: Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: canSend
+                ? null
+                : theme.colorScheme.onSurface.withValues(alpha: 0.05),
+          ),
+          child: Icon(
+            Icons.arrow_upward_rounded,
+            color: canSend
+                ? Colors.white
+                : theme.colorScheme.onSurface.withValues(alpha: 0.3),
+            size: 20,
+          ),
         ),
-        icon: const Icon(Icons.arrow_upward_rounded, size: 22),
       ),
     );
   }

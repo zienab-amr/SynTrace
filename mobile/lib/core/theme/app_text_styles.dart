@@ -7,7 +7,7 @@ class AppTextStyles {
 
   static const TextStyle h1 = TextStyle(
     fontSize: 32,
-    fontWeight: FontWeight.w600,
+    fontWeight: FontWeight.w700,
     letterSpacing: -1.2,
     height: 1.2,
   );
@@ -45,8 +45,8 @@ class AppTextStyles {
   );
 
   static const TextStyle mobilePageTitle = TextStyle(
-    fontSize: 25,
-    fontWeight: FontWeight.w600,
+    fontSize: 23,
+    fontWeight: FontWeight.w700,
     letterSpacing: -0.6,
     height: 1.25,
   );

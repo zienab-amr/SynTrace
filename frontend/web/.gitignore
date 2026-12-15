@@ -6,7 +6,5 @@ coverage/
 .env.*
 !.env.example
 !.env.production.example
-*.pem
-*.key
-.vscode/
-.idea/
+!.env.production
+!.env.development.local

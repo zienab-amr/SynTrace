@@ -1,40 +1,25 @@
-using System.ComponentModel.DataAnnotations;
-using SynTrace.Api.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Contracts.Meetings;
+using SynTrace.Infrastructure.Integrations.GitHub;
 
 namespace SynTrace.Api.Controllers;
 
 [ApiController]
-[HasPermission(PermissionKeys.Roles.ManagePermissions)]
-[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+[Authorize(Policy = CurrentCompanyAdminHandler.Policy)]
 [Route("api/roles/{roleId}/meeting-permissions")]
-public sealed class MeetingPermissionsController(IRolePermissionService permissions) : ControllerBase
+public sealed class MeetingPermissionsController(IMeetingPermissionService permissions) : ControllerBase
 {
-    public sealed record ReplacePermissionsRequest(
-        [Required] IReadOnlyList<string> Permissions,
-        [StringLength(64, MinimumLength = 64)] string? Revision = null);
+    public sealed record ReplacePermissionsRequest(IReadOnlyList<string> Permissions);
 
     [HttpGet]
-    public async Task<IActionResult> Get(string roleId, CancellationToken ct)
-    {
-        var result = await permissions.GetForRoleAsync(roleId, ct);
-        return Ok(new
-        {
-            permissions = MeetingKeys(result),
-            available = MeetingPermission.All,
-            result.Revision
-        });
-    }
+    public async Task<IActionResult> Get(string roleId, CancellationToken ct) =>
+        Ok(new { permissions = await permissions.GetForRoleAsync(roleId, ct), available = MeetingPermission.All });
 
     [HttpPut]
     public async Task<IActionResult> Put(string roleId, ReplacePermissionsRequest request, CancellationToken ct)
     {
-        var result = await permissions.ReplaceMeetingPermissionsAsync(roleId, request.Permissions, request.Revision, ct);
-        return Ok(new { permissions = MeetingKeys(result), result.Revision });
+        if (request.Permissions is null) return BadRequest();
+        return Ok(new { permissions = await permissions.ReplaceForRoleAsync(roleId, request.Permissions, ct) });
     }
-
-    private static string[] MeetingKeys(RolePermissionSnapshot snapshot) =>
-        snapshot.Permissions.Where(p => MeetingPermission.All.Contains(p, StringComparer.Ordinal)).ToArray();
 }

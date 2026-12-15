@@ -97,10 +97,7 @@ extension _CreateProjectContent on _CreateProjectViewState {
           descriptionController: _descriptionController,
           clients: state.clients,
           selectedClientId: _selectedClientId,
-          onCreateClient:
-              PermissionRuntime.instance.cubit.allows('Clients.Create')
-              ? _createClient
-              : null,
+          onCreateClient: _createClient,
           onClientChanged: (value) {
             _updateView(() {
               _selectedClientId = value;
@@ -147,15 +144,6 @@ extension _CreateProjectContent on _CreateProjectViewState {
   }
 
   Widget _buildTeamStep() {
-    if (!ProjectPermissionPolicy.canSelectMembers(
-      PermissionRuntime.instance.cubit.allows,
-    )) {
-      return const AppSectionHeader(
-        title: 'Team setup is optional',
-        subtitle:
-            'Your current access does not allow choosing project members. Continue to create the project.',
-      );
-    }
     return BlocBuilder<ProjectSetupCubit, ProjectSetupState>(
       builder: (context, state) {
         final options = state.employees;

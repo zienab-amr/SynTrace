@@ -79,8 +79,7 @@ internal sealed class GitHubInstallationReconciler(SynTraceDbContext db, GitHubA
     }
 
     public Task<List<GitHubConnection>> GetConnectionsAsync(CancellationToken ct)
-        => db.Set<GitHubConnection>().IgnoreQueryFilters().AsNoTracking().Where(c => c.IsActive &&
-            db.Companies.Any(org => org.CompanyId == c.CompanyId && org.SuspendedAtUtc == null)).ToListAsync(ct);
+        => db.Set<GitHubConnection>().IgnoreQueryFilters().AsNoTracking().Where(c => c.IsActive).ToListAsync(ct);
 }
 
 internal sealed class GitHubInstallationReconcileWorker(IServiceScopeFactory scopes, IOptions<GitHubSyncOptions> options,

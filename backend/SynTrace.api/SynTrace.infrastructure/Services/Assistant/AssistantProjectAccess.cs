@@ -14,9 +14,9 @@ public sealed class AssistantProjectAccess(SynTraceDbContext db, ProjectIntegrat
         if (!await db.Employees.AnyAsync(x => x.CompanyId == companyId && x.Id == employeeId, ct))
             return new([], []);
 
-        var canAccessAll = await access.CanAccessAllProjectsAsync(companyId, employeeId, ct);
+        var isAdmin = await access.IsCompanyAdminAsync(companyId, employeeId, ct);
         var projects = db.Projects.IgnoreQueryFilters().AsNoTracking().Where(project =>
-            project.CompanyId == companyId && (canAccessAll || project.EmployeeProjects.Any(member =>
+            project.CompanyId == companyId && (isAdmin || project.EmployeeProjects.Any(member =>
                 member.CompanyId == companyId && member.EmployeeId == employeeId)));
         var projectIds = await projects.Select(project => project.ProjectId).OrderBy(id => id).ToListAsync(ct);
 
@@ -24,11 +24,11 @@ public sealed class AssistantProjectAccess(SynTraceDbContext db, ProjectIntegrat
                 && x.JiraConnectionType == JiraConnectionType.Company, ct))
             return new([], projectIds);
 
-        // Employees with organization-wide project scope can ask about any Jira project belonging to their company,
+        // Company admins can ask about any Jira project belonging to their company,
         // including synced Jira projects not yet linked to a SynTrace project.
-        // Other employees remain limited to their assigned SynTrace projects.
+        // Non-admin employees remain limited to their assigned SynTrace projects.
         // Both paths require an active company Jira connection (checked above).
-        if (canAccessAll)
+        if (isAdmin)
         {
             var companyJiraKeys = await db.JiraProjects.IgnoreQueryFilters().AsNoTracking()
                 .Where(jira => jira.CompanyId == companyId && jira.Key != null)

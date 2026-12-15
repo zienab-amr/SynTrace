@@ -2,6 +2,5 @@
 
 public sealed record CompleteCompanyJiraConnectionRequest(
     string PendingId,
-    string CloudId,
-    bool LinkPersonalAccount = false
+    string CloudId
 );

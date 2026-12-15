@@ -19,7 +19,7 @@ class MeetingSourceFileSection extends StatelessWidget {
       children: [
         _buildSectionTitle(context, 'Source File'),
 
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
 
         _buildSurface(
           context,
@@ -75,7 +75,7 @@ class MeetingSourceFileSection extends StatelessWidget {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(16),
 
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,

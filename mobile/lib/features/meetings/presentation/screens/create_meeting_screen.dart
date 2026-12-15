@@ -42,8 +42,7 @@ class _CreateMeetingScreenState extends State<CreateMeetingScreen> {
   MeetingPointType _selectedType = MeetingPointType.note;
 
   KnowledgeMeetingMode _meetingMode = KnowledgeMeetingMode.online;
-  KnowledgeMeetingSourceType _meetingSourceType =
-      KnowledgeMeetingSourceType.manualNotes;
+  KnowledgeMeetingSourceType _meetingSourceType = KnowledgeMeetingSourceType.manualNotes;
 
   String? _selectedClientId;
 
@@ -135,11 +134,8 @@ class _CreateMeetingScreenState extends State<CreateMeetingScreen> {
     final transcript = _contentController.text.trim();
 
     if (transcript.isNotEmpty) {
-      buffer.writeln(
-        _meetingSourceType == KnowledgeMeetingSourceType.transcript
-            ? 'Meeting Transcript:'
-            : 'Meeting Notes:',
-      );
+      buffer.writeln(_meetingSourceType == KnowledgeMeetingSourceType.transcript
+          ? 'Meeting Transcript:' : 'Meeting Notes:');
       buffer.writeln(transcript);
     }
 
@@ -153,7 +149,7 @@ class _CreateMeetingScreenState extends State<CreateMeetingScreen> {
   Future<void> _saveMeeting() async {
     final cubit = context.read<MeetingNotesCubit>();
 
-    if (!cubit.canCreateSavedNote || cubit.state.isMutating) return;
+    if (cubit.state.isMutating) return;
 
     if (!_formKey.currentState!.validate()) return;
 
@@ -262,14 +258,6 @@ class _CreateMeetingScreenState extends State<CreateMeetingScreen> {
     return BlocBuilder<MeetingNotesCubit, MeetingNotesState>(
       builder: (context, state) {
         final isSaving = state.isCreating;
-        if (!context.read<MeetingNotesCubit>().canCreateSavedNote) {
-          return Scaffold(
-            appBar: AppBar(title: const Text('New Meeting Note')),
-            body: const Center(
-              child: Text('Meeting creation access is unavailable.'),
-            ),
-          );
-        }
 
         return PopScope(
           canPop: !isSaving,
@@ -327,18 +315,11 @@ class _CreateMeetingScreenState extends State<CreateMeetingScreen> {
                           KnowledgeMeetingSourceType.manualNotes,
                           KnowledgeMeetingSourceType.transcript,
                         ])
-                          DropdownMenuItem(
-                            value: type,
-                            child: Text(type.label),
-                          ),
+                          DropdownMenuItem(value: type, child: Text(type.label)),
                       ],
-                      onChanged: isSaving
-                          ? null
-                          : (value) {
-                              if (value != null) {
-                                setState(() => _meetingSourceType = value);
-                              }
-                            },
+                      onChanged: isSaving ? null : (value) {
+                        if (value != null) setState(() => _meetingSourceType = value);
+                      },
                     ),
                     const SizedBox(height: 16),
                     MeetingDateSelector(

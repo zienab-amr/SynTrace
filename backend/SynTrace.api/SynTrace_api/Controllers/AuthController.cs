@@ -15,7 +15,6 @@ namespace SynTrace_api.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [EnableRateLimiting("auth-sensitive")]
-    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public class AuthController : ControllerBase
     {
         private readonly IMediator _mediator;

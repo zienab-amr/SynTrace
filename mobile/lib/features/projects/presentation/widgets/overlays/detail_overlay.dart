@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/theme/app_colors.dart';
 
 /// ═══════════════════════════════════════════════════════════
 /// DetailOverlay
@@ -23,8 +24,6 @@ class DetailOverlay {
       return showModalBottomSheet(
         context: context,
         isScrollControlled: true,
-        useRootNavigator: true,
-        useSafeArea: true,
         backgroundColor: Colors.transparent,
         builder: (_) =>
             _BottomSheetContent(title: title, subtitle: subtitle, child: child),
@@ -59,9 +58,9 @@ class _BottomSheetContent extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       height: MediaQuery.of(context).size.height * 0.9,
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      decoration: const BoxDecoration(
+        color: AppColors.backgroundDark,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       child: Column(
         children: [
@@ -71,9 +70,7 @@ class _BottomSheetContent extends StatelessWidget {
             width: 40,
             height: 4,
             decoration: BoxDecoration(
-              color: Theme.of(
-                context,
-              ).colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+              color: AppColors.textMuted.withValues(alpha: 0.5),
               borderRadius: BorderRadius.circular(2),
             ),
           ),
@@ -110,11 +107,9 @@ class _ModalContent extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: 700, maxHeight: 600),
         child: Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surface,
+            color: AppColors.backgroundDark,
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: Theme.of(context).colorScheme.outlineVariant,
-            ),
+            border: Border.all(color: AppColors.border.withValues(alpha: 0.5)),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -150,8 +145,8 @@ class _OverlayHeader extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurface,
+                  style: const TextStyle(
+                    color: AppColors.textPrimaryDark,
                     fontSize: 20,
                     fontWeight: FontWeight.bold,
                   ),
@@ -160,8 +155,8 @@ class _OverlayHeader extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     subtitle!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    style: const TextStyle(
+                      color: AppColors.textSecondaryDark,
                       fontSize: 13,
                     ),
                   ),
@@ -171,11 +166,7 @@ class _OverlayHeader extends StatelessWidget {
           ),
           IconButton(
             onPressed: () => Navigator.of(context).pop(),
-            tooltip: 'Close overlay',
-            icon: Icon(
-              Icons.close,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+            icon: const Icon(Icons.close, color: AppColors.textSecondaryDark),
           ),
         ],
       ),

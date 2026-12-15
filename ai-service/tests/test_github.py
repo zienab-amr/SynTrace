@@ -1,7 +1,6 @@
 """Offline tests for the GitHub side: events, chunks, consumer decisions and the assistant's tools.
   python -m unittest test_github -v
 """
-from organization_fixture import active_organization as setUpModule
 import json
 import os
 import unittest
@@ -490,12 +489,6 @@ class FactCheckTests(unittest.TestCase):
 class JiraVsGitHubTests(unittest.TestCase):
     def runner(self, rows, commits=None):
         def run(query, **params):
-            if "AS jira_project" in query:
-                return []
-            if "$code_projects" in query:      # every done ticket of a project with code
-                return [r for r in rows if r["done"]]
-            if "AS linked" in query:           # tickets a commit or a merged pull request mentions
-                return [{"k": r["key"], "linked": r["merged"] or bool((commits or {}).get(r["key"]))} for r in rows]
             if query.startswith("MATCH (c:Commit)"):
                 return [{"k": k, "c": n} for k, n in (commits or {}).items() if k in params["keys"]]
             if "key_aliases IS NOT NULL" in query:

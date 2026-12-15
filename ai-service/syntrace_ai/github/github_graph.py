@@ -408,33 +408,12 @@ def embed_pending(tenant, run_query, embed, batch=64, limit=5000):
 # ---------- 3. Queries for the assistant ----------
 
 def _projects(ctx):
-    """SynTrace projects whose repositories the asker may read (featureAuthorization gitHubProjectIds;
-    without it, the shared knowledge scope)."""
-    own = getattr(ctx, "github_projects", None)
-    return list(own if own is not None else (getattr(ctx, "syntrace_projects", ()) or ()))
+    return list(getattr(ctx, "syntrace_projects", ()) or ())
 
 
-def can_read(ctx, what):
-    """what: "activity" (commits, pull requests: GitHub.ReadActivity) or "code" (files: GitHub.ReadCode)."""
-    return bool(getattr(ctx, "can_read_github_" + what, True))
-
-
-def _bindings(ctx, need="activity"):
-    """Only repository bindings authorized by the backend, and only with the permission the read needs:
-    "activity", "code", or None (either: the caller keeps only the kinds it may show)."""
-    allowed = can_read(ctx, need) if need else (can_read(ctx, "activity") or can_read(ctx, "code"))
-    return sorted(set(ctx.allowed_github_binding_ids or ())) if allowed else []
-
-
-def available(ctx, need="activity"):
-    """Whether any repository may be read for `need` (the assistant's GitHub tools check it first)."""
-    return bool(_projects(ctx)) and bool(_bindings(ctx, need))
-
-
-def _kinds(ctx):
-    """Labels a code search may show: files with GitHub.ReadCode, pull requests and commits with ReadActivity."""
-    return [(label, kind) for label, kind in _KIND_OF.items()
-            if can_read(ctx, "code" if kind == "code" else "activity")]
+def _bindings(ctx):
+    """Only repository bindings authorized by the backend."""
+    return sorted(set(ctx.allowed_github_binding_ids or ()))
 
 
 def _since(days):
@@ -469,7 +448,7 @@ def _number(value):
 
 
 def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=None, since_days=None, limit=10,
-             number=None, sha=None, repository=None, idle_days=None, from_date=None, to_date=None, author_id=None, own_login=None):
+             number=None, sha=None, repository=None, idle_days=None, from_date=None, to_date=None, author_id=None):
     """Pull requests and commits, newest first, in the asker's allowed SynTrace projects.
     -> {"pull_requests": [...], "commits": [...], "pr_total", "commit_total", "repos": [...]}"""
     projects = _projects(ctx)
@@ -495,7 +474,6 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
               "sha": (sha or "").strip().lower() or None, "repo": (repository or "").strip().lower() or None,
               "idle_before": _since(idle_days), "from": _day(from_date), "to": _day(to_date, end=True)}
     params["author_id"] = author_id
-    params["own_login"] = own_login.casefold() if own_login else None
     if (from_date and not params["from"]) or (to_date and not params["to"]):
         return empty                              # a date it can't read: nothing rather than everything
     params["bindings"] = _bindings(ctx)
@@ -521,8 +499,6 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
             return empty
         kind = "commit"
     common = ("n.tenant_id = $t AND n.syntrace_project_id IN $projects "
-              "AND r.tenant_id=$t AND r.binding_id=n.binding_id AND r.syntrace_project_id=n.syntrace_project_id "
-              "AND ($own_login IS NULL OR toLower(n.author_login)=$own_login) "
               "AND ($key IS NULL OR any(k IN $keys WHERE k IN n.jira_keys)) "
               "AND ($repo IS NULL OR toLower(coalesce(r.full_name, '')) CONTAINS $repo) "
               "AND n.binding_id IN $bindings ")
@@ -557,14 +533,13 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
             "RETURN size(found) AS total, found[0..$limit] AS items", state=state, **params)
         out["pr_total"], out["pull_requests"] = rows[0]["total"], rows[0]["items"]
     if kind in (None, "", "commit") and state in (None, "merged"):
-        commit_match = ("MATCH (n:Commit)-[:IN_REPO]->(r:GitHubRepository) WHERE " + common +
-                        "AND ($author_id IS NULL OR n.author_id = $author_id) "
-                        "AND ($sha IS NULL OR n.sha STARTS WITH $sha) "
-                        "AND ($text IS NULL OR toLower(n.message) CONTAINS $text) "
-                        "AND ($since IS NULL OR n.committed_at >= $since) "
-                        "AND ($from IS NULL OR n.committed_at >= $from) AND ($to IS NULL OR n.committed_at <= $to) " + who)
         rows = run_query(
-            commit_match +
+            "MATCH (n:Commit)-[:IN_REPO]->(r:GitHubRepository) WHERE " + common +
+            "AND ($author_id IS NULL OR n.author_id = $author_id) "
+            "AND ($sha IS NULL OR n.sha STARTS WITH $sha) "
+            "AND ($text IS NULL OR toLower(n.message) CONTAINS $text) "
+            "AND ($since IS NULL OR n.committed_at >= $since) "
+            "AND ($from IS NULL OR n.committed_at >= $from) AND ($to IS NULL OR n.committed_at <= $to) " + who +
             "WITH n, r, p ORDER BY n.committed_at DESC "
             "WITH collect({sha: n.short_sha, title: n.title, date: n.committed_at, author: n.author_login, "
             "  author_name: p.displayName, "
@@ -573,17 +548,6 @@ def activity(ctx, run_query, key=None, author=None, state=None, kind=None, text=
             "  partial: n.files_incomplete}) AS found "
             "RETURN size(found) AS total, found[0..$limit] AS items", **params)
         out["commit_total"], out["commits"] = rows[0]["total"], rows[0]["items"]
-        if key and out["commit_total"] > len(out["commits"]):
-            # One ticket's work across all its commits, not only the ones listed ("compare the hours logged
-            # on X with the number of commits and files changed" could only add up the first ten).
-            rows = run_query(commit_match + "UNWIND coalesce(n.file_paths, []) AS f "
-                             "RETURN count(DISTINCT f) AS files", **params)
-            out["commit_files"] = rows[0]["files"] if rows else None
-        if out["commit_total"] > len(out["commits"]) and not (sha or number):
-            # "Who made the most commits?": counted over every matching commit, not only the ten listed
-            rows = run_query(commit_match + "WITH coalesce(p.displayName, n.author_login, 'Unknown') AS who, count(*) AS n "
-                             "RETURN who, n ORDER BY n DESC, who LIMIT 5", **params)
-            out["commit_authors"] = [(r["who"], r["n"]) for r in rows]
     for item in out["pull_requests"] + out["commits"]:
         item["keys"] = visible_keys(item.get("keys"), ctx)
     out["repos"] = sorted({i["repo"] for i in out["pull_requests"] + out["commits"] if i.get("repo")})
@@ -740,7 +704,7 @@ def code_progress_context(result):
     return "\n".join(lines)
 
 
-def jira_vs_github(ctx, run_query, project=None, limit=15, status=None):
+def jira_vs_github(ctx, run_query, project=None, limit=15):
     """Tickets whose Jira state and GitHub state disagree, in the asker's projects:
       done_unmerged  done in Jira, but no pull request of theirs was merged and no default-branch commit
                      mentions them (a pull request applied by hand still has its commit, so it is not listed)
@@ -767,7 +731,6 @@ def jira_vs_github(ctx, run_query, project=None, limit=15, status=None):
         "     any(p IN prs WHERE p.merged) AS merged, any(p IN prs WHERE p.state = 'open') AS open_pr "
         "WHERE done <> merged OR (done AND open_pr) "
         "RETURN w.key AS key, w.summary AS summary, w.status AS status, w.url AS url, done, merged, open_pr, "
-        "coalesce(w.statusCategory, '') AS category, "
         "[p IN prs | {number: p.number, state: p.state, merged: p.merged, merged_at: p.merged_at, url: p.url}] AS prs "
         "ORDER BY w.key",
         t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), allowed=list(ctx.allowed_projects), project=project, aliases=aliases)
@@ -777,74 +740,21 @@ def jira_vs_github(ctx, run_query, project=None, limit=15, status=None):
         "UNWIND c.jira_keys AS k WITH k WHERE k IN $keys RETURN k, count(*) AS c",
         t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), keys=keys)} if keys else {}
     out = {"counts": dict(empty["counts"]), "items": {k: [] for k in empty["items"]}}
-    wanted = (status or "").strip().lower() or None
-    if wanted in ("in progress", "in-progress", "inprogress", "indeterminate", "started", "being worked on"):
-        wanted = "indeterminate"   # every status of the in-progress category: In Progress, In Review, Triaged...
-    if wanted in ("done", "closed", "resolved", "complete", "completed", "finished"):
-        wanted = "done"            # every status of the done category: the lab's "closed" kept only "Closed"
-    every = {k: [] for k in empty["items"]}
-
-    def keep(status_name, category):
-        return not wanted or (wanted in ("indeterminate", "done") and category == wanted) \
-            or (wanted not in ("indeterminate", "done") and wanted in (status_name or "").lower())
     for r in rows:
-        category = r.get("category") or ""
-        if not keep(r["status"], category):
-            continue
         item = {k: r[k] for k in ("key", "summary", "status", "url")}
-        item["category"] = category
         item["commits"] = commits.get(r["key"], 0)
         item["prs"] = sorted(r["prs"], key=lambda p: p["number"] or 0)[:3]
         kinds = []
+        if r["done"] and not r["merged"] and not item["commits"]:
+            kinds.append("done_unmerged")
         if r["merged"] and not r["done"]:
             kinds.append("merged_open")
         if r["done"] and r["open_pr"]:
             kinds.append("open_pr_done")
         for kind in kinds:
             out["counts"][kind] += 1
-            every[kind].append(item)
-    # Done in Jira with no commit and no merged pull request: every done ticket of a project that has code,
-    # not only the tickets some pull request mentions (the lab counted 46 of them; the truth is far more).
-    linked = set()
-    mappings = ctx.github_jira_project_bindings
-    code_projects = set()
-    if mappings:
-        code_projects = {row["jira_project"] for row in run_query(
-            "UNWIND $links AS link MATCH (r:GitHubRepository {tenant_id: $t}) "
-            "WHERE r.binding_id = link.binding AND r.syntrace_project_id = link.project "
-            "AND r.binding_id IN $bindings AND r.syntrace_project_id IN $projects "
-            "AND link.jira IN $allowed RETURN DISTINCT link.jira AS jira_project",
-            t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx), allowed=list(ctx.allowed_projects),
-            links=[{"binding": b, "project": p, "jira": j} for b, p, j in mappings])}
-    for r in run_query(
-            "MATCH (n) WHERE (n:Commit OR n:PullRequest) AND n.tenant_id = $t AND n.syntrace_project_id IN $projects "
-            "AND n.binding_id IN $bindings UNWIND coalesce(n.jira_keys, []) AS k "
-            "RETURN DISTINCT k, (n:Commit OR coalesce(n.merged, false)) AS linked",
-            t=ctx.tenant_id, projects=projects, bindings=_bindings(ctx)):
-        key = aliases.get(r["k"], r["k"])
-        if mappings is None:
-            code_projects.add(key.rsplit("-", 1)[0])
-        if r["linked"]:
-            linked.add(key)
-    code_projects &= set(ctx.allowed_projects)
-    if project:
-        code_projects &= {project}
-    if code_projects:
-        for r in run_query(
-                "MATCH (w:WorkItem) WHERE w.tenant_id = $t AND w.project_key IN $code_projects "
-                "AND coalesce(w.statusCategory, '') = 'done' AND w.summary IS NOT NULL "
-                "RETURN w.key AS key, w.summary AS summary, w.status AS status, w.url AS url ORDER BY w.key",
-                t=ctx.tenant_id, code_projects=sorted(code_projects)):
-            if r["key"] in linked or not keep(r["status"], "done"):
-                continue
-            out["counts"]["done_unmerged"] += 1
-            every["done_unmerged"].append({"key": r["key"], "summary": r["summary"], "status": r["status"],
-                                           "url": r["url"], "category": "done", "commits": 0, "prs": []})
-    for kind, items in every.items():
-        # a merged pull request on a ticket that is being worked on first: the list is cut at `limit`, and the
-        # lab's "still In Progress although merged" lost MXNET and USERGRID tickets behind To Do ones by key
-        items.sort(key=lambda i: (i["category"] != "indeterminate", i["key"]))
-        out["items"][kind] = items[:limit]
+            if len(out["items"][kind]) < limit:
+                out["items"][kind].append(item)
     return out
 
 
@@ -854,9 +764,7 @@ def jira_vs_github_context(result):
               "open_pr_done": "Done in Jira while a pull request is still open"}
     lines = []
     for kind, title in titles.items():
-        total, shown = result["counts"][kind], len(result["items"][kind])
-        lines.append(f"{title}: {total}" + (f" (the first {shown} are listed; say the total, {total}, in the answer)"
-                                            if total > shown else ""))
+        lines.append(f"{title}: {result['counts'][kind]}")
         for i in result["items"][kind]:
             prs = ", ".join(f"PR #{p['number']} " + ("merged " + str(p["merged_at"])[:10] if p["merged"] else p["state"])
                             for p in i["prs"])
@@ -871,14 +779,14 @@ def name_hits(question, ctx, run_query, limit=3):
     """Files named like an identifier in the question (StatementBuilder, user_service, app.js): the
     first lines of each, ahead of anything found by meaning."""
     names = sorted({m.lower().rsplit(".", 1)[0] for m in _IDENT.findall(question)})[:5]
-    if not names or not _projects(ctx) or not _bindings(ctx, "code"):
+    if not names or not _projects(ctx) or not _bindings(ctx):
         return []
     rows = run_query(
         "MATCH (f:CodeFile)-[:HAS_CHUNK]->(c:CodeChunk) WHERE f.tenant_id = $t AND f.syntrace_project_id IN $projects AND f.binding_id IN $bindings AND c.tenant_id = $t AND c.syntrace_project_id IN $projects AND c.binding_id = f.binding_id "
         "AND f.removed IS NULL AND any(n IN $names WHERE toLower(f.name) STARTS WITH n + '.') "
         "WITH f, c ORDER BY c.start_line WITH f, collect(c)[0] AS c "
         "RETURN f.path AS path, c.start_line AS start_line, c.end_line AS end_line, c.text AS text, c.url AS url "
-        "LIMIT $limit", t=ctx.tenant_id, projects=_projects(ctx), bindings=_bindings(ctx, "code"), names=names, limit=limit)
+        "LIMIT $limit", t=ctx.tenant_id, projects=_projects(ctx), bindings=_bindings(ctx), names=names, limit=limit)
     return [dict({k: r[k] for k in r.keys()}, kind="code", number=None, title=None, sha=None, keys=None,
                  author=None, date=None, score=1.0) for r in rows]
 
@@ -887,7 +795,7 @@ def search_code(question, ctx, run_query, embed, k=5, min_score=SEARCH_MIN_SCORE
     """Code chunks, pull requests and commits closest to the question, in the allowed projects.
     Files named in the question come first."""
     projects = _projects(ctx)
-    if not projects or not _bindings(ctx, None):
+    if not projects or not _bindings(ctx):
         return []
     named = name_hits(question, ctx, run_query)
     try:
@@ -914,20 +822,18 @@ def _vectors(ctx, run_query):
     One query per label, so each uses its (tenant_id, syntrace_project_id) index. Cached for a minute,
     like ticket vectors; a node deleted meanwhile is dropped by _live before it is shown."""
     import time
-    if not _projects(ctx) or not _bindings(ctx, None):
+    if not _projects(ctx) or not _bindings(ctx):
         return []
-    kinds = _kinds(ctx)
     key = (
         ctx.tenant_id,
         tuple(sorted(_projects(ctx))),
-        tuple(_bindings(ctx, None)),
-        tuple(kind for _, kind in kinds),
+        tuple(_bindings(ctx)),
     )
     hit = _VECTORS.get(key)
     if hit and time.time() - hit[0] < VECTOR_CACHE_SECONDS:
         return hit[1]
     items = []
-    for label, kind in kinds:
+    for label, kind in _KIND_OF.items():
         rows = run_query(
             f"MATCH (n:{label}) WHERE n.tenant_id = $t AND n.syntrace_project_id IN $projects "
             "AND n.binding_id IN $bindings AND n.embedding IS NOT NULL AND n.removed IS NULL "
@@ -945,14 +851,14 @@ def _vectors(ctx, run_query):
 def _live(hits, ctx, run_query):
     """uids of hits still in the graph, checked per label so the uid index is used."""
     alive = set()
-    if not _projects(ctx) or not _bindings(ctx, None):
+    if not _projects(ctx) or not _bindings(ctx):
         return alive
-    for label, kind in _kinds(ctx):
+    for label, kind in _KIND_OF.items():
         uids = [row["uid"] for k, row in hits if k == kind]
         if uids:
             alive |= {r["uid"] for r in run_query(
                 f"UNWIND $uids AS u MATCH (n:{label} {{uid: u}}) WHERE n.tenant_id = $t AND n.removed IS NULL AND n.syntrace_project_id IN $projects AND n.binding_id IN $bindings "
-                "RETURN n.uid AS uid", uids=uids, t=ctx.tenant_id, projects=_projects(ctx), bindings=_bindings(ctx, None))}
+                "RETURN n.uid AS uid", uids=uids, t=ctx.tenant_id, projects=_projects(ctx), bindings=_bindings(ctx))}
     return alive
 
 
@@ -989,15 +895,12 @@ def unverified_urls(urls, ctx, run_query):
     if not requested:
         return []
 
-    if not _projects(ctx):
+    if not _projects(ctx) or not _bindings(ctx):
         return sorted(requested)
 
     verified = set()
 
     for label in ("Commit", "PullRequest", "CodeChunk", "CodeFile"):
-        bindings = _bindings(ctx, "code" if label in ("CodeChunk", "CodeFile") else "activity")
-        if not bindings:
-            continue
         rows = run_query(
             f"MATCH (n:{label}) WHERE n.tenant_id = $t "
             "AND n.syntrace_project_id IN $projects "
@@ -1007,7 +910,7 @@ def unverified_urls(urls, ctx, run_query):
             "RETURN DISTINCT n.url AS url",
             t=ctx.tenant_id,
             projects=_projects(ctx),
-            bindings=bindings,
+            bindings=_bindings(ctx),
             urls=sorted(requested),
         )
         verified.update(row["url"] for row in rows)
@@ -1064,12 +967,7 @@ def activity_context(result):
                      f" | opened {str(p['created_at'])[:10]} | {p['commits']} commits, {p['files']} files"
                      + (f" | tickets {', '.join(p['keys'])}" if p["keys"] else "") + _paths(p) + f" | {p['url']}")
     if result["commits"] or result["commit_total"]:
-        lines.append(f"Commits on the default branch: {result['commit_total']} (newest first)"
-                     + (f"; {result['commit_files']} distinct files changed across all {result['commit_total']}"
-                        if result.get("commit_files") is not None else ""))
-        if result.get("commit_authors"):
-            lines.append("Most commits (all matching commits counted): "
-                         + ", ".join(f"{who} {n}" for who, n in result["commit_authors"]))
+        lines.append(f"Commits on the default branch: {result['commit_total']} (newest first)")
     for c in result["commits"]:
         lines.append(f"- commit {c['sha']} | {str(c['date'])[:10]} | {c['title']} | by {_who(c)}"
                      f" | {c['files']} files +{c['additions']} -{c['deletions']}"

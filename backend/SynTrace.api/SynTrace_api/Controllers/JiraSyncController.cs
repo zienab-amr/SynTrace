@@ -1,7 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using SynTrace.Api.Authorization;
-using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Integrations.Jira;
 using SynTrace.Domain.Interfaces;
@@ -9,8 +7,7 @@ using SynTrace.Domain.Interfaces;
 namespace SynTrace.Api.Controllers
 {
     [ApiController]
-    [HasPermission(PermissionKeys.Jira.Sync)]
-    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [Authorize(Roles = "Admin")]
     [Route("api/integrations/jira/sync")]
     public class JiraSyncController : ControllerBase
     {

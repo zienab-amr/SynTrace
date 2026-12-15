@@ -1,4 +1,3 @@
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:dio/dio.dart';
 
 import 'package:syntrace/features/settings/data/repositories/github_repository.dart';
@@ -52,9 +51,6 @@ class ProjectCreationService {
     required String projectId,
     required int repositoryId,
   }) async {
-    if (!PermissionRuntime.instance.cubit.allows('GitHub.ManageBindings')) {
-      throw StateError('GitHub binding access required.');
-    }
     final response = await _integrationsRepository.mapGitHubRepository(
       projectId: projectId,
       repositoryId: repositoryId,
