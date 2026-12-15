@@ -27,7 +27,10 @@ public sealed class PushDeviceService(SynTraceDbContext db, ICurrentTenant tenan
 
     public async Task<string> RegisterAsync(RegisterPushDeviceRequest request, CancellationToken ct)
     {
-        if (request.Platform is not ("android" or "ios") || request.Token.Length is < 16 or > 4096 ||
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Token is null || request.RefreshToken is null ||
+            request.Platform is not ("android" or "ios") ||
+            request.Token.Length is < 16 or > 4096 ||
             request.Token.Any(char.IsWhiteSpace) || request.Token.Any(char.IsControl) ||
             request.RefreshToken.Length is < 64 or > 128 || request.RefreshToken.Contains(':'))
             throw new RequestFailureException(400, "Invalid push registration.");
