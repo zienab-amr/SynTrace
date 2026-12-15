@@ -1,5 +1,6 @@
 import 'jira_execution_recovery.dart';
 import 'jira_execution_ledger.dart';
+import 'jira_execution_step_request.dart';
 import 'jira_prepared_execution.dart';
 import 'jira_metadata_request.dart';
 import 'package:dio/dio.dart';
@@ -121,6 +122,47 @@ class JiraWriteRepository {
     );
   }
 
+  Future<JiraExecutionLedger> executeStep({
+    required JiraExecutionLedger ledger,
+    required int stepIndex,
+    required JiraWriteRequest request,
+    required CancelToken token,
+  }) async {
+    if (!ledger.executionEnabled ||
+        ledger.historicalOnly ||
+        !ledger.isStaged ||
+        ledger.requiresReconciliation ||
+        ledger.projectId != request.projectId ||
+        stepIndex < 0 ||
+        stepIndex >= ledger.steps.length ||
+        ledger.steps[stepIndex].state != 'pending' ||
+        ledger.steps.take(stepIndex).any((item) => item.state != 'succeeded') ||
+        ledger.steps.skip(stepIndex + 1).any((item) => item.state != 'pending') ||
+        ledger.planFingerprint == null) {
+      throw const FormatException('This Jira execution step is not eligible.');
+    }
+
+    final stepRequest = JiraExecutionStepRequest(
+      expectedRevision: ledger.revision,
+      stepIndex: stepIndex,
+      planFingerprint: ledger.planFingerprint!,
+    );
+    final response = await _persistentRequest(
+      previewId: ledger.previewId,
+      request: request,
+      token: token,
+      method: 'POST',
+      suffix: '/execution/steps/$stepIndex/execute',
+      body: stepRequest.toJson(),
+    );
+
+    return JiraExecutionLedger.fromJson(
+      response,
+      expectedPreviewId: ledger.previewId,
+      expectedProjectId: ledger.projectId,
+      expectedRevision: ledger.revision,
+    );
+  }
   Future<JiraExecutionRecovery> recoverExecution({
     required JiraExecutionLedger ledger,
     required int stepIndex,
@@ -402,18 +444,21 @@ class JiraWriteRepository {
       return result;
     }
 
+    final isExecutionResponse = suffix.startsWith('/execution');
     if (result['contractVersion'] != 1 ||
-        result['executionEnabled'] != false ||
+        result['executionEnabled'] is! bool ||
+        (!isExecutionResponse && result['executionEnabled'] != false) ||
         result['projectId'] != request.projectId ||
         result['previewId'] != previewId) {
       throw const FormatException('Unexpected preview scope.');
     }
 
-    if (suffix == '/execution' || suffix == '/execution/stage') {
+    if (suffix == '/execution' ||
+        suffix == '/execution/stage' ||
+        RegExp(r'^/execution/steps/[0-9]+/execute$').hasMatch(suffix)) {
       // Typed ledger parsing validates every step and aggregate outcome.
       return result;
     }
-
     if (suffix == '/execution/prepare') {
       if (result['state'] != 'prepared' ||
           result['revision'] != body?['expectedRevision'] ||

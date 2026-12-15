@@ -2,7 +2,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/features/chat/data/jira_write/jira_execution_ledger.dart';
 
 void main() {
-  Map<String, dynamic> payload({bool staged = true}) => {
+  Map<String, dynamic> payload({
+    bool staged = true,
+    bool executionEnabled = false,
+  }) => {
     'contractVersion': 1,
     'previewId': 'preview-1',
     'projectId': 'project-1',
@@ -10,7 +13,7 @@ void main() {
     'revision': 3,
     'state': staged ? 'staged' : 'notStaged',
     'persisted': staged,
-    'executionEnabled': false,
+    'executionEnabled': executionEnabled,
     'executed': false,
     'executionState': 'notStarted',
     'planFingerprint': staged ? 'server-fingerprint' : null,
@@ -55,11 +58,10 @@ void main() {
     expect(ledger.planFingerprint, isNull);
   });
 
-  test('rejects execution-enabled ledger', () {
-    expect(
-      () => parse(payload()..['executionEnabled'] = true),
-      throwsFormatException,
-    );
+  test('accepts the server-enabled Staging gate', () {
+    final ledger = parse(payload(executionEnabled: true));
+    expect(ledger.executionEnabled, isTrue);
+    expect(ledger.executed, isFalse);
   });
 
   test('rejects executed ledger', () {

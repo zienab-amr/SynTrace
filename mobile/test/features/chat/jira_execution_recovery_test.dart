@@ -3,13 +3,16 @@ import 'package:syntrace/features/chat/data/jira_write/jira_execution_ledger.dar
 import 'package:syntrace/features/chat/data/jira_write/jira_execution_recovery.dart';
 
 void main() {
-  Map<String, dynamic> recovery(String observation) => {
+  Map<String, dynamic> recovery(
+    String observation, {
+    bool executionEnabled = false,
+  }) => {
     'contractVersion': 1,
     'previewId': 'preview',
     'revision': 3,
     'stepIndex': 0,
     'observation': observation,
-    'executionEnabled': false,
+    'executionEnabled': executionEnabled,
   };
 
   JiraExecutionRecovery parseRecovery(Map<String, dynamic> json) =>
@@ -57,10 +60,10 @@ void main() {
     );
   });
 
-  test('rejects enabled external execution', () {
+  test('accepts the server-enabled Staging gate', () {
     expect(
-      () => parseRecovery(recovery('noChange')..['executionEnabled'] = true),
-      throwsFormatException,
+      parseRecovery(recovery('noChange', executionEnabled: true)).executionEnabled,
+      isTrue,
     );
   });
 

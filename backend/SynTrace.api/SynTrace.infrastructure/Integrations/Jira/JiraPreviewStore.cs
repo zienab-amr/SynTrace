@@ -263,8 +263,8 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
     private sealed record StoredConfirmation(int ContractVersion, int ReviewedRevision, string ReviewFingerprint,
         JiraPreviewReviewToken.ResolvedAction[] ResolvedActions, string? ExplicitConfirmationText = null);
 
-    // Read-only execution preflight. A future durable execution ledger must claim
-    // the confirmed plan before any external mutation is allowed.
+    // Read-only execution preflight. It reports whether this confirmed project
+    // is eligible for Staging dispatch; it never claims or sends a step.
     public async Task<object> PrepareExecutionAsync(string company, string employee, Guid id,
         JiraExecutionPrepareRequest input, CancellationToken ct)
     {
@@ -279,7 +279,8 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
                 s.StepIndex, s.ActionIndex, s.Operation, issueKey = s.TargetIssueKey,
                 s.ParentStepIndex
             }),
-            executionEnabled = false, executed = false, executionState = "notStarted"
+            executionEnabled = jira.DurableMutationDispatchReady(plan.Authority.CloudId, plan.Authority.ProjectKey),
+            executed = false, executionState = "notStarted"
         };
     }
 
@@ -388,7 +389,8 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
     }
 
     // Staging is a separate explicit request; /prepare remains read-only.
-    // No Jira request is sent here. The existing mutation transport stays locked.
+    // No Jira request is sent here. A later per-step request must pass the
+    // Staging/Cloud ID/project allowlist and all live authorization checks.
     public async Task<object> StageExecutionAsync(string company, string employee, Guid id,
         JiraExecutionPrepareRequest input, CancellationToken ct)
     {
@@ -524,12 +526,11 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
     internal async Task<JiraApiClient.MutationOutcome> DispatchClaimedStepAsync(
         ExecutionClaim claim, CancellationToken ct)
     {
-        // Do not change ledger state while the external execution gate is off.
-        if (!JiraApiClient.DurableMutationDispatchReady())
-            return new("blockedPendingLedger");
-
         var plan = claim.Plan;
         var scope = plan.Authority;
+        // Recheck the project-scoped Staging gate before claiming the sending fence.
+        if (!jira.DurableMutationDispatchReady(scope.CloudId, scope.ProjectKey))
+            return new("blockedPendingLedger");
         var fresh = await BuildExecutionStepPlanAsync(scope.CompanyId, scope.EmployeeId,
             plan.PreviewId, plan.ConfirmedRevision, claim.StepIndex, ct);
         if (fresh.PlanFingerprint != plan.PlanFingerprint ||
@@ -825,12 +826,14 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         if (input.RearmNotSent)
             retryPlan = await BuildExecutionStepPlanAsync(company, employee, id, input.ExpectedRevision, stepIndex, ct);
         string observation;
+        var executionEnabled = false;
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
         {
             var owner = await LatestAsync(company, employee, id, ct);
             if (owner.Status != "confirmed" || owner.Revision != input.ExpectedRevision)
                 throw new RequestFailureException(409, "A matching confirmed Jira preview is required.");
             var scope = Scope(owner);
+            executionEnabled = jira.DurableMutationDispatchReady(scope.CloudId, scope.ProjectKey);
             await RecheckHistoricalLocalAsync(scope, ct);
             var rows = await ExecutionRowsAsync(owner, ct);
             if (stepIndex < 0 || stepIndex >= rows.Length || rows[stepIndex].StepIndex != stepIndex)
@@ -895,16 +898,14 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             observation = await ReconcileUnknownCreationAsync(company, employee, id,
                 input.ExpectedRevision, stepIndex, ct);
         return new { contractVersion = 1, previewId = id, revision = input.ExpectedRevision,
-            stepIndex, observation, executionEnabled = false };
+            stepIndex, observation, executionEnabled };
     }
 
-    // Explicit single-step execution contract. Never advance to the next step
-    // implicitly on retry. The release gate remains closed until live validation.
+    // Explicit single-step execution contract. Never advance automatically.
+    // Every send is still checked against the current Staging/project gate.
     public async Task<object> ExecuteStepAsync(string company, string employee, Guid id,
         int stepIndex, JiraExecutionStepRequest input, CancellationToken ct)
     {
-        if (!JiraApiClient.DurableMutationDispatchReady())
-            throw new RequestFailureException(503, "Jira execution is disabled pending security validation.");
         if (stepIndex is < 0 or >= JiraWriteOperationPolicy.MaxActionsIncludingSubtasks ||
             input.ExpectedRevision is < 2 or > 21 || input.PlanFingerprint is not { Length: 64 } ||
             !input.PlanFingerprint.All(c => char.IsAsciiDigit(c) || c is >= 'A' and <= 'F'))
@@ -916,7 +917,11 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             var owner = await LatestAsync(company, employee, id, ct);
             if (owner.Status != "confirmed" || owner.Revision != input.ExpectedRevision)
                 throw new RequestFailureException(409, "A matching confirmed Jira preview is required.");
-            await RecheckHistoricalLocalAsync(Scope(owner), ct);
+            var ownerScope = Scope(owner);
+            if (!jira.DurableMutationDispatchReady(ownerScope.CloudId, ownerScope.ProjectKey))
+                throw new RequestFailureException(503,
+                    "Jira Write dispatch is disabled for this environment or project.");
+            await RecheckHistoricalLocalAsync(ownerScope, ct);
             var rows = await ExecutionRowsAsync(owner, ct);
             if (stepIndex >= rows.Length || rows[stepIndex].StepIndex != stepIndex ||
                 rows.Any(r => r.PlanFingerprint != input.PlanFingerprint))
@@ -986,7 +991,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
             .Where(s => s.PreviewId == owner.PreviewId && s.Revision == owner.Revision)
             .OrderBy(s => s.StepIndex).ToArrayAsync(ct);
 
-    private static object ExecutionResponse(JiraWritePreviewRevision row, JiraWriteAuthority scope,
+    private object ExecutionResponse(JiraWritePreviewRevision row, JiraWriteAuthority scope,
         JiraExecutionStep[] steps, bool historicalOnly = false) => new
     {
         contractVersion = 1, row.PreviewId, revision = row.Revision, row.ProjectId, scope.ProjectKey,
@@ -994,7 +999,7 @@ public sealed class JiraPreviewStore(SynTraceDbContext db, JiraPreviewGateway ga
         historicalOnly,
         state = steps.Length == 0 ? "notStaged" : "staged",
         persisted = steps.Length != 0,
-        executionEnabled = !historicalOnly && JiraApiClient.DurableMutationDispatchReady(),
+        executionEnabled = !historicalOnly && jira.DurableMutationDispatchReady(scope.CloudId, scope.ProjectKey),
         executed = steps.Length != 0 && steps.All(s => s.State == "succeeded"),
         executionState = steps.Length != 0 && steps.All(s => s.State == "succeeded") ? "succeeded" :
             steps.Any(s => s.State == "unknown") ? "requiresReconciliation" :

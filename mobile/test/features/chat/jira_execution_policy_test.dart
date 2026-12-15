@@ -9,7 +9,11 @@ void main() {
   final now = DateTime.utc(2026, 12, 8, 10);
   final expires = now.add(const Duration(minutes: 10));
 
-  JiraExecutionLedger ledger(List<String> states, {bool historical = false}) {
+  JiraExecutionLedger ledger(
+    List<String> states, {
+    bool historical = false,
+    bool executionEnabled = false,
+  }) {
     final aggregate = JiraExecutionState.aggregate(states);
 
     return JiraExecutionLedger.fromJson(
@@ -22,7 +26,7 @@ void main() {
         'historicalOnly': historical,
         'state': 'staged',
         'persisted': true,
-        'executionEnabled': false,
+        'executionEnabled': executionEnabled,
         'executed': aggregate == 'succeeded',
         'executionState': aggregate,
         'planFingerprint': historical ? null : fingerprint,
@@ -162,9 +166,7 @@ void main() {
     expect(eligible(['pending'], 0, expiry: now), isFalse);
   });
 
-  test('release gate remains closed', () {
-    expect(JiraExecutionPolicy.releaseApproved, isFalse);
-
+  test('backend Staging gate remains authoritative', () {
     expect(
       JiraExecutionPolicy.canExecute(
         ledger: ledger(['pending']),
@@ -175,6 +177,17 @@ void main() {
         hasCurrentAuthorization: true,
       ),
       isFalse,
+    );
+    expect(
+      JiraExecutionPolicy.canExecute(
+        ledger: ledger(['pending'], executionEnabled: true),
+        stepIndex: 0,
+        expiresAtUtc: expires,
+        now: now,
+        explicitlyConfirmed: true,
+        hasCurrentAuthorization: true,
+      ),
+      isTrue,
     );
   });
 }

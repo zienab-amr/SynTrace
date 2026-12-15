@@ -4,9 +4,24 @@ import '../../data/jira_write/jira_execution_ledger.dart';
 import '../../data/jira_write/jira_execution_state.dart';
 
 class JiraExecutionLedgerCard extends StatelessWidget {
-  const JiraExecutionLedgerCard({super.key, required this.ledger});
+  const JiraExecutionLedgerCard({
+    super.key,
+    required this.ledger,
+    this.canExecuteStep,
+    this.canRecoverStep,
+    this.canRearmStep,
+    this.onExecuteStep,
+    this.onRecoverStep,
+    this.onRearmStep,
+  });
 
   final JiraExecutionLedger ledger;
+  final bool Function(JiraExecutionLedgerStep entry)? canExecuteStep;
+  final bool Function(JiraExecutionLedgerStep entry)? canRecoverStep;
+  final bool Function(JiraExecutionLedgerStep entry)? canRearmStep;
+  final ValueChanged<JiraExecutionLedgerStep>? onExecuteStep;
+  final ValueChanged<JiraExecutionLedgerStep>? onRecoverStep;
+  final ValueChanged<JiraExecutionLedgerStep>? onRearmStep;
 
   @override
   Widget build(BuildContext context) {
@@ -94,7 +109,16 @@ class JiraExecutionLedgerCard extends StatelessWidget {
                   style: TextStyle(color: colors.onErrorContainer),
                 ),
               ),
-            for (final entry in ledger.steps) _LedgerStepTile(entry: entry),
+            for (final entry in ledger.steps)
+              _LedgerStepTile(
+                entry: entry,
+                canExecute: canExecuteStep?.call(entry) ?? false,
+                canRecover: canRecoverStep?.call(entry) ?? false,
+                canRearm: canRearmStep?.call(entry) ?? false,
+                onExecute: onExecuteStep == null ? null : () => onExecuteStep!(entry),
+                onRecover: onRecoverStep == null ? null : () => onRecoverStep!(entry),
+                onRearm: onRearmStep == null ? null : () => onRearmStep!(entry),
+              ),
             const Divider(),
             Text(
               ledger.executed
@@ -102,13 +126,18 @@ class JiraExecutionLedgerCard extends StatelessWidget {
                   : 'The complete execution has not succeeded.',
             ),
             const SizedBox(height: 8),
-            const Row(
+            Row(
               children: [
-                Icon(Icons.lock_outline),
-                SizedBox(width: 8),
+                Icon(
+                  ledger.executionEnabled ? Icons.verified_user_outlined : Icons.lock_outline,
+                  color: ledger.executionEnabled ? colors.primary : colors.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Starting external execution is currently disabled.',
+                    ledger.executionEnabled
+                        ? 'Staging dispatch is enabled for this project. Each step still requires explicit confirmation.'
+                        : 'Dispatch is disabled for this environment or project. No Jira mutation has been sent.',
                   ),
                 ),
               ],
@@ -121,9 +150,23 @@ class JiraExecutionLedgerCard extends StatelessWidget {
 }
 
 class _LedgerStepTile extends StatelessWidget {
-  const _LedgerStepTile({required this.entry});
+  const _LedgerStepTile({
+    required this.entry,
+    required this.canExecute,
+    required this.canRecover,
+    required this.canRearm,
+    this.onExecute,
+    this.onRecover,
+    this.onRearm,
+  });
 
   final JiraExecutionLedgerStep entry;
+  final bool canExecute;
+  final bool canRecover;
+  final bool canRearm;
+  final VoidCallback? onExecute;
+  final VoidCallback? onRecover;
+  final VoidCallback? onRearm;
 
   IconData get _icon => switch (entry.state) {
     'succeeded' => Icons.check_circle_outline,
@@ -162,15 +205,14 @@ class _LedgerStepTile extends StatelessWidget {
               const Padding(
                 padding: EdgeInsets.only(top: 8),
                 child: Text(
-                  'Recovery eligible. Recovery controls are '
-                  'pending final security validation.',
+                  'The server reports that this attempt is eligible for explicit recovery.',
                 ),
               ),
             if (entry.state == 'notSent')
-              const Text('The operation was not sent. No automatic retry.'),
+              const Text('The operation was not sent. It is never retried automatically.'),
             if (entry.state == 'unknown')
               const Text(
-                'The outcome is uncertain. Do not repeat the operation.',
+                'The outcome is uncertain. Reconcile it before deciding what to do next.',
               ),
             if (step.issueKey != null) Text('Target: ${step.issueKey}'),
             if (step.parentStepIndex != null)
@@ -185,6 +227,34 @@ class _LedgerStepTile extends StatelessWidget {
               Text('Started: ${entry.attemptStartedAtUtc!.toLocal()}'),
             if (entry.completedAtUtc != null)
               Text('Completed: ${entry.completedAtUtc!.toLocal()}'),
+            if (canExecute && onExecute != null)
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.icon(
+                  onPressed: onExecute,
+                  icon: const Icon(Icons.send_outlined),
+                  label: const Text('Send this step'),
+                ),
+              ),
+            if ((entry.state == 'unknown' || entry.recoveryEligible) &&
+                onRecover != null)
+              Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton.icon(
+                  onPressed: canRecover ? onRecover : null,
+                  icon: const Icon(Icons.manage_search),
+                  label: const Text('Reconcile with Jira'),
+                ),
+              ),
+            if (entry.state == 'notSent' && onRearm != null)
+              Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton.icon(
+                  onPressed: canRearm ? onRearm : null,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Re-arm unsent step'),
+                ),
+              ),
           ],
         ),
       ),

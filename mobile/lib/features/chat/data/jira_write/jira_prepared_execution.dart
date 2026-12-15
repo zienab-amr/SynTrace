@@ -50,6 +50,7 @@ class JiraPreparedExecution {
     required this.revision,
     required this.planFingerprint,
     required this.steps,
+    required this.executionEnabled,
   });
 
   final String previewId;
@@ -57,6 +58,7 @@ class JiraPreparedExecution {
   final int revision;
   final String planFingerprint;
   final List<JiraPreparedStep> steps;
+  final bool executionEnabled;
 
   factory JiraPreparedExecution.fromJson(
     Map<String, dynamic> json, {
@@ -71,7 +73,7 @@ class JiraPreparedExecution {
         json['projectId'] != expectedProjectId ||
         json['revision'] != expectedRevision ||
         json['state'] != 'prepared' ||
-        json['executionEnabled'] != false ||
+        json['executionEnabled'] is! bool ||
         json['executed'] != false ||
         json['executionState'] != 'notStarted') {
       throw const FormatException('Unexpected execution preparation response.');
@@ -116,6 +118,7 @@ class JiraPreparedExecution {
       revision: expectedRevision,
       planFingerprint: fingerprint,
       steps: List.unmodifiable(steps),
+      executionEnabled: json['executionEnabled'] as bool,
     );
   }
 }
