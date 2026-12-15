@@ -118,15 +118,15 @@ public sealed class JiraApiClient
 
     // General Jira Write dispatch is restricted to explicitly allowlisted
     // projects in Staging. Meeting publication has its own independent gate.
-    internal bool DurableMutationDispatchReady(string? projectKey) =>
-        JiraWriteDispatchGate.IsEnabled(_jiraWriteDispatchOptions.Value, _environment, projectKey);
+    internal bool DurableMutationDispatchReady(string? cloudId, string? projectKey) =>
+        JiraWriteDispatchGate.IsEnabled(_jiraWriteDispatchOptions.Value, _environment, cloudId, projectKey);
 
     internal async Task<MutationOutcome> DispatchPreparedStepOnceAsync(
         JiraPreviewStore.ExecutionDispatchPermit permit, CancellationToken ct)
     {
         var claim = permit.Claim;
         var plan = claim.Plan;
-        if (!DurableMutationDispatchReady(plan.Authority.ProjectKey))
+        if (!DurableMutationDispatchReady(plan.Authority.CloudId, plan.Authority.ProjectKey))
             return new("notSent");
         if (!permit.TryConsume()) return new("unknown");
         var stepIndex = claim.StepIndex;
