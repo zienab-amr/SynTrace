@@ -374,6 +374,7 @@ class Walk:
         self.ctx = ctx
         self.question = question or ""
         self.urls = {}
+        self.mentioned_keys = set()  # text is not proof that a ticket was read
         self.knowledge_links = {}
         self.github_links = {}
         self.empty_searches = 0
@@ -385,6 +386,7 @@ class Walk:
 
     def _saw(self, key, url=None):
         self.urls[key.upper()] = url or self.urls.get(key.upper())
+        self.mentioned_keys.discard(key.upper())
 
     def search_tickets(self, arguments):
         from syntrace_ai.graph.semantic_search import semantic_search
@@ -424,10 +426,11 @@ class Walk:
         if items:
             lines.append("child tickets: " + "; ".join(
                 f"{i['key']} {i.get('summary')} ({i.get('status')}, {i.get('assignee')})" for i in items))
-        text = "\n".join(lines)
-        for other in ag.KEY_RE.findall(text.upper()):
-            self._saw(other)
-        return text
+        # get_children returns structured, scoped rows; arbitrary field text does not.
+        for child in items:
+            if child.get("key") and not child.get("restricted") and not child.get("incomplete"):
+                self._saw(child["key"], child.get("url"))
+        return "\n".join(lines)
 
     def get_comments(self, arguments):
         key, _, missing = self._card(arguments)
@@ -1126,10 +1129,9 @@ class Walk:
                 self.read += 1
         except ValueError:
             result = "Bad tool arguments."
-        # A key written inside a tool result (a link, an epic link, a comment) was returned by a tool too,
-        # so the answer may name it. It gets no URL, because the tool did not open that ticket.
-        for key in ag.KEY_RE.findall(result.upper()):
-            self.urls.setdefault(key, None)
+        # A mention in a description/comment/commit message is not an observed Jira entity.
+        # Keep it separate: final answer/clarification validation still uses self.urls.
+        self.mentioned_keys.update(set(ag.KEY_RE.findall(result.upper())) - set(self.urls))
         TRACE.append({"tool": call.function.name, "arguments": call.function.arguments,
                       "chars": len(result), "start": result[:300]})
         return result
