@@ -265,7 +265,8 @@ public sealed class JiraApiClient
     internal async Task<MutationOutcome> DispatchMeetingCreationOnceAsync(
         MeetingDraftPublisher.PublicationDispatchPermit permit, CancellationToken ct)
     {
-        if (!MeetingPublicationDispatchGate.IsEnabled(_aiServiceOptions.Value, _meetingPublicationOptions.Value, _environment))
+        if (!MeetingPublicationDispatchGate.IsEnabled(_aiServiceOptions.Value, _meetingPublicationOptions.Value,
+            _environment, row.JiraProjectKey))
             return new("blockedPendingLedger");
         if (!permit.TryConsume()) return new("unknown");
         var row = permit.Publication;
