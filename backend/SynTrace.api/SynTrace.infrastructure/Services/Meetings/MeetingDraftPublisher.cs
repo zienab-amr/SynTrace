@@ -34,7 +34,10 @@ public sealed class MeetingDraftPublisher(
     private static readonly TimeSpan RecoveryGrace = TimeSpan.FromMinutes(5);
 
     private bool PublicationDispatchReady() =>
-        MeetingPublicationDispatchGate.IsEnabled(aiOptions.Value, publicationOptions.Value, environment);
+        MeetingPublicationDispatchGate.IsConfigured(aiOptions.Value, publicationOptions.Value, environment);
+
+    private bool PublicationDispatchReady(string? jiraProjectKey) =>
+        MeetingPublicationDispatchGate.IsEnabled(aiOptions.Value, publicationOptions.Value, environment, jiraProjectKey);
     private sealed record Draft(string ItemId, string Title, string? Description, string[] Acceptance,
         MeetingPublicationSubtask[] Subtasks, string Label, int Revision);
     private sealed record Scope(string CompanyId, string EmployeeId, string MeetingProject,
@@ -172,7 +175,7 @@ public sealed class MeetingDraftPublisher(
             resolved.ParentId, resolved.SubtaskId,
             resolved.ParentChoices.Select(t => new MeetingPublicationIssueType(t.Id, t.Name)).ToArray(),
             resolved.SubtaskChoices.Select(t => new MeetingPublicationIssueType(t.Id, t.Name)).ToArray(),
-            blockers, fingerprint, blockers.Count == 0, PublicationDispatchReady(), false, assigneeOptions);
+            blockers, fingerprint, blockers.Count == 0, PublicationDispatchReady(scope.JiraProjectKey), false, assigneeOptions);
         return new(response, initial, JsonSerializer.Serialize(payload, Json), selected);
     }
 
@@ -198,6 +201,8 @@ public sealed class MeetingDraftPublisher(
             var row = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
                 ?? throw new RequestFailureException(404, "Meeting publication not found.");
             await RecheckLedgerScopeAsync(row, ct);
+            if (!PublicationDispatchReady(row.JiraProjectKey))
+                throw new RequestFailureException(503, "Meeting publication dispatch is disabled for this Jira project.");
             MatchRequest(row, input);
             var steps = await ReadStepsAsync(row.Id, ct);
             VerifyStoredPlan(row, steps);
@@ -496,12 +501,12 @@ public sealed class MeetingDraftPublisher(
             steps.Any(s => s.State == "succeeded") ? "partial" :
             steps.Any(s => s.State is "rejected" or "notSent") ? "stopped" : row.State;
         return new(1, row.Id, row.MeetingId, row.DraftId, row.ApprovedRevision, row.RequestId,
-            row.PayloadFingerprint, state, PublicationDispatchReady(), complete,
+            row.PayloadFingerprint, state, PublicationDispatchReady(row.JiraProjectKey), complete,
             parent?.ResultIssueKey, steps.Where(s => s.ParentStepIndex != null && s.State == "succeeded" &&
                 s.ResultIssueKey != null).Select(s => s.ResultIssueKey!).ToArray(),
             steps.Select(s => new MeetingPublicationStepStatus(s.StepIndex, s.ParentStepIndex, s.Operation,
                 s.State, s.ResultIssueKey, s.HttpStatus, s.AttemptStartedAtUtc, s.CompletedAtUtc,
-                s.State == "unknown" || (s.State == "notSent" && PublicationDispatchReady()) ||
+                s.State == "unknown" || (s.State == "notSent" && PublicationDispatchReady(row.JiraProjectKey)) ||
                 ((s.State is "claimed" or "sending") && s.AttemptStartedAtUtc.HasValue &&
                     s.AttemptStartedAtUtc.Value <= DateTime.UtcNow.Subtract(RecoveryGrace)))).ToArray(), synced);
     }
@@ -571,6 +576,8 @@ public sealed class MeetingDraftPublisher(
         var row = await FindPublicationAsync(tenant.CompanyId, meetingId, draftId, ct)
             ?? throw new RequestFailureException(404, "Meeting publication not found.");
         await RecheckLedgerScopeAsync(row, ct);
+        if (!PublicationDispatchReady(row.JiraProjectKey))
+            throw new RequestFailureException(503, "Meeting publication dispatch is disabled for this Jira project.");
         MatchRequest(row, request);
         var steps = await ReadStepsAsync(row.Id, ct);
         var plan = VerifyStoredPlan(row, steps);
