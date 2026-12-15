@@ -4,6 +4,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Meetings;
 using SynTrace.Application.Exceptions;
@@ -13,6 +15,7 @@ using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Infrastructure.Services.Authorization;
 using SynTrace.Infrastructure.Integrations.Jira;
 using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Infrastructure.Options;
 using SynTrace.Infrastructure.Services.Assistant;
 
 namespace SynTrace.Infrastructure.Services.Meetings;
@@ -23,10 +26,15 @@ namespace SynTrace.Infrastructure.Services.Meetings;
 public sealed class MeetingDraftPublisher(
     IMeetingGateway meetings, ICurrentTenant tenant,
     ICurrentEmployee actor, AssistantProjectAccess projectAccess, SynTraceDbContext db,
-    JiraApiClient jira, JiraPreviewMetadataService metadata, EmployeePermissionReader permissionReader) : IMeetingDraftPublisher
+    JiraApiClient jira, JiraPreviewMetadataService metadata, EmployeePermissionReader permissionReader,
+    IOptions<AiServiceOptions> aiOptions, IOptions<MeetingPublicationOptions> publicationOptions,
+    IHostEnvironment environment) : IMeetingDraftPublisher
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan RecoveryGrace = TimeSpan.FromMinutes(5);
+
+    private bool PublicationDispatchReady() =>
+        MeetingPublicationDispatchGate.IsEnabled(aiOptions.Value, publicationOptions.Value, environment);
     private sealed record Draft(string ItemId, string Title, string? Description, string[] Acceptance,
         MeetingPublicationSubtask[] Subtasks, string Label, int Revision);
     private sealed record Scope(string CompanyId, string EmployeeId, string MeetingProject,
@@ -476,7 +484,7 @@ public sealed class MeetingDraftPublisher(
         return Status(row, steps);
     }
 
-    private static MeetingPublicationStatus Status(MeetingPublication row, MeetingPublicationStep[] steps)
+    private MeetingPublicationStatus Status(MeetingPublication row, MeetingPublicationStep[] steps)
     {
         var parent = steps.SingleOrDefault(s => s.StepIndex == 0);
         var complete = steps.Length != 0 && steps.All(s => s.State == "succeeded");
@@ -778,11 +786,6 @@ public sealed class MeetingDraftPublisher(
         AuthorizationAudit.StageDelta(db, row.CompanyId, row.EmployeeId, operation, "MeetingPublication",
             row.Id.ToString("D"), [step.State], after);
     }
-
-    // Both the SQL orchestrator and the provider transport require this gate.
-    // Do not enable before the AI reservation/completion contracts and
-    // real end-to-end validation against the fresh test environment.
-    internal static bool PublicationDispatchReady() => false;
 
     internal sealed class PublicationDispatchPermit(MeetingPublication publication,
         MeetingPublicationStep step, string? parentId, JsonElement body, Func<CancellationToken, Task> revalidate)
