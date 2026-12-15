@@ -91,7 +91,13 @@ def _implementation(project, ctx, ar):
     pairs = None if mappings is None else [{"binding": b, "project": p} for b, p, j in mappings if j == project]
     can_check = github_graph.available(ctx) and pairs != []
     if tickets and can_check:
-        aliases = {alias: key for key, w in tickets.items() for alias in [key, *(w["key_aliases"] or [])]}
+        # An ambiguous current/historical key must never be attributed by iteration order.
+        owners = {}
+        for key, w in tickets.items():
+            for alias in [key, *(w.get("key_aliases") or [])]:
+                if alias:
+                    owners.setdefault(alias, set()).add(key)
+        aliases = {alias: next(iter(keys)) for alias, keys in owners.items() if len(keys) == 1}
         # Batch all linked ticket keys into one lookup per activity type.
         for label, field in (("Commit", "left(n.sha, 7)"), ("PullRequest", "toString(n.number)")):
             matches = graph.run_query(f"""
@@ -100,13 +106,22 @@ def _implementation(project, ctx, ar):
                   AND r.syntrace_project_id=n.syntrace_project_id AND r.binding_id=n.binding_id
                   AND ($pairs IS NULL OR any(p IN $pairs WHERE p.project=n.syntrace_project_id AND p.binding=n.binding_id))
                 UNWIND n.jira_keys AS k WITH n, r, k WHERE k IN $keys
+                // Also reject collisions with tickets outside the returned meeting items,
+                // within the same authorized Jira project. Count nodes, not nullable uid properties.
+                CALL {{
+                    WITH k
+                    MATCH (candidate:WorkItem {{tenant_id:$tenant, project_key:$jira_project}})
+                    WHERE candidate.key = k OR k IN coalesce(candidate.key_aliases, [])
+                    RETURN count(DISTINCT candidate) AS owner_count
+                }}
+                WITH n, r, k WHERE owner_count = 1
                 RETURN k, r.full_name AS repo, min({field}) AS example
                 ORDER BY repo, k
             """, tenant=ctx.tenant_id, keys=list(aliases), projects=github_graph._projects(ctx),
-                bindings=list(ctx.allowed_github_binding_ids), pairs=pairs)
+                bindings=list(ctx.allowed_github_binding_ids), pairs=pairs, jira_project=project)
             for match in matches:
                 example = match["example"]
-                if example:
+                if example and match["k"] in aliases:
                     name = "commit " if label == "Commit" else "PR #"
                     evidence.setdefault(aliases[match["k"]], []).append(f"{match['repo']} {name}{example}")
 

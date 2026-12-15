@@ -1110,7 +1110,18 @@ class Walk:
         from syntrace_ai.assistant import timing
         try:
             with timing.stage("graph_tools"):
-                result = _fit(self._select(tool(json.loads(call.function.arguments or "{}"))))
+                arguments = json.loads(call.function.arguments or "{}")
+                if not isinstance(arguments, dict):
+                    raise ValueError("tool arguments must be an object")
+                raw = tool(arguments)
+                # Known failure/control results are not evidence. Preserve the text for the model.
+                key = str(arguments.get("key") or "")
+                failed = (raw in ("No GitHub repository is available to this user.",
+                                  "Meetings are not available to this user.") or
+                          (bool(key) and raw == f"Ticket {key} was not found. It may be text from a title, so search for the ticket."))
+                if failed:
+                    return raw
+                result = _fit(self._select(raw))
             if call.function.name not in ("search_tickets", "search_meetings", "search_code"):
                 self.read += 1
         except ValueError:
@@ -1146,7 +1157,12 @@ def _fit(result, limit=None):
         kept.append(line)
         size += len(line) + 1
     if not kept:   # one very long line: cut it at a word
-        kept = [lines[0][:room].rsplit(" ", 1)[0] + " ..."]
+        # Never emit a prefix of an unbroken token (including a ticket key).
+        boundary = min(len(lines[0]), max(0, room))
+        while 0 < boundary < len(lines[0]) and not lines[0][boundary].isspace():
+            boundary -= 1
+        prefix = lines[0][:boundary].rstrip()
+        kept = [prefix + " ..."] if prefix else []
     hidden = len(lines) - len(kept)
     note = (f"[{hidden} more lines not shown. This list is partial: say so, or call the tool again "
             f"with a narrower filter.]") if hidden else "[The rest of this line is not shown.]"
@@ -1443,12 +1459,31 @@ def _clarify(call, walk, question):
         arguments = json.loads(call.function.arguments or "{}")
     except ValueError:
         arguments = {}
-    text = " ".join(str(arguments.get("question") or "").split())[:300]
-    if not text:
+    if not isinstance(arguments, dict):
+        return None
+    raw_text = arguments.get("question")
+    if not isinstance(raw_text, str):
+        return None
+    text = " ".join(raw_text.split())
+    if not text or len(text) > 300:
+        return None
+    # A clarification can repeat a user-supplied reference, but must not
+    # introduce an unknown key. Choices still require observed references.
+    known = set(walk.urls) | set(ag.KEY_RE.findall(question.upper()))
+    if not set(ag.KEY_RE.findall(text.upper())) <= known:
         return None
     choices = []
-    for choice in arguments.get("choices") or []:
-        choice = " ".join(str(choice).split())[:80]
+    raw_choices = arguments.get("choices")
+    if raw_choices is None:
+        raw_choices = []
+    if not isinstance(raw_choices, list):
+        return None
+    for choice in raw_choices:
+        if not isinstance(choice, str):
+            continue
+        choice = " ".join(choice.split())
+        if len(choice) > 80:
+            continue
         named = set(ag.KEY_RE.findall(choice.upper()))
         if choice and choice not in choices and named <= set(walk.urls):
             choices.append(choice)
@@ -1466,7 +1501,7 @@ def _checked(text, walk):
         # From pull requests, commits or code: any ticket key it names came from a tool.
         return {"status": "ok", "answer": answer_text, "source": "github",
                 "links": list(walk.github_links.values()) + [{"key": key, "url": url} for key, url in walk.urls.items() if key in named and url]}
-    if answer_text and not named and walk.searches:
+    if answer_text and not named and walk.searches and not walk.read:
         # It searched and says it found nothing that fits. Naming no ticket, it can't name a wrong one.
         return {"status": "no_results", "answer": answer_text, "source": "agent", "links": []}
     if answer_text and not named and walk.read:

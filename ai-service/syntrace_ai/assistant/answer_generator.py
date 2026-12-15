@@ -780,7 +780,10 @@ def _open_question_result(question, ctx, search_text=None):
         shown += [t for t in named if t["key"] not in known and t["key"] in mentioned]
         shown = shown or hits
     else:
-        shown = [h for h in hits if h.get("meaning_score", h.get("score", 1)) >= SEMANTIC_STRONG_SCORE]
+        shown = [h for h in hits if h.get("meaning_score", h.get("score", 1)) >= SEMANTIC_STRONG_SCORE
+                 or (answer_was_missing and h.get("retrieval_source") == "keyword_only")]
+        # Keyword-only matches are already scoped and thresholded by retrieval.
+        # The existing unavailable-model notice labels these as search matches, not a verified answer.
         if not shown:
             return {"status": "no_results", "answer": _no_results(question), "links": []}
         answer = search_template(shown, _is_arabic(question))
