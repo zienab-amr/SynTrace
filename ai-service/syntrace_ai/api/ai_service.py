@@ -27,7 +27,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import SecretStr, field_validator
 from syntrace_ai.assistant import traceability_client, traceability_chat
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Response, Request
 from pydantic import model_serializer, AliasChoices, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
@@ -841,7 +841,8 @@ class MeetingRequest(CamelModel):
     title: Optional[str] = Field(default=None, max_length=300)
     meeting_date: Optional[str] = Field(default=None, max_length=40)
     text: Optional[str] = Field(default=None, max_length=400_000)
-    pdf_base64: Optional[str] = Field(default=None, max_length=14_000_000)
+    pdf_base64: Optional[str] = Field(default=None, max_length=13_981_016)
+    pdf_kind: Optional[Literal["transcript", "client_document"]] = None
     created_by: Optional[str] = Field(default=None, max_length=200)
     linked_source_id: Optional[str] = Field(default=None, max_length=200)
     glossary: List[str] = Field(default_factory=list, max_length=200)   # words the team adds
@@ -940,6 +941,7 @@ def _meeting_response(result, correlation):
                   "open": (source.get("scope") or {}).get("open") or []},
         "items": [{"id": i["uid"], "type": i["type"], "text": i["text"], "evidence": i["evidence"],
                    "evidenceLines": i.get("lines") or [],
+                   **({"evidencePages": i["pages"]} if i.get("pages") else {}),
                    **({"evidenceSegments": [{"segmentId": segment, "sequenceNumber": number}
                                             for segment, number in zip(i["segment_ids"], i["lines"], strict=True)]}
                       if i.get("segment_ids") else {}),
@@ -966,11 +968,35 @@ def _meeting_response(result, correlation):
                               for d in i.get("drafts") or []]} for i in items],
         "correlationId": correlation,
     }
+    if source.get("pdf_kind"):
+        body.update(pdfKind=source["pdf_kind"], pageCount=source.get("page_count"),
+                    ocrPages=source.get("ocr_pages") or [], unreadablePages=source.get("unreadable_pages") or [])
     if source.get("capture_incomplete") is not None:
         body["captureIncomplete"] = source["capture_incomplete"]
     if "indexed" in result:
         body["indexed"] = result["indexed"]
     return body
+
+
+@app.post("/internal/meeting-pdf/pages/{number}")
+async def meeting_pdf_page(number: int, request: Request, x_internal_api_key: Optional[str] = Header(default=None)):
+    from starlette.concurrency import run_in_threadpool
+    from syntrace_ai.meetings.pdf_input import MAX_PDF_BYTES, render_page
+    from syntrace_ai.meetings.errors import MeetingError
+
+    _authorize(x_internal_api_key)
+    if request.headers.get("content-type") != "application/pdf":
+        raise HTTPException(415, "Expected application/pdf")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_PDF_BYTES:
+            raise HTTPException(413, "PDF too large")
+        data.extend(chunk)
+    try:
+        png = await run_in_threadpool(render_page, bytes(data), number)
+    except MeetingError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/meetings", status_code=202)
@@ -985,7 +1011,7 @@ def create_meeting(request: MeetingRequest, x_internal_api_key: Optional[str] = 
     result = _meeting_call(ctx.tenant_id, lambda m: m.submit_source(
         ctx, request.source_id, request.project_key, request.source_type, request.title, request.meeting_date,
         request.text, request.pdf_base64, request.created_by, request.linked_source_id,
-        glossary=request.glossary), correlation)
+        glossary=request.glossary, pdf_kind=request.pdf_kind), correlation)
     return _meeting_response(result, correlation)
 
 
@@ -1053,6 +1079,7 @@ def list_meetings(project_key: str, company_id: str = Query(alias="companyId", m
     ctx = _meeting_ctx(company_id, allowed_projects.split(","))
     found = _meeting_call(ctx.tenant_id, lambda m: m.list_sources(ctx, project_key, status or None), correlation)
     return {"meetings": [{"sourceId": s["source_id"], "sourceType": s["source_type"], "title": s.get("title"),
+                          **({"pdfKind": s["pdf_kind"]} if s.get("pdf_kind") else {}),
                           "meetingDate": s.get("meeting_date"), "status": s["status"], "projectKey": s["project_key"],
                           "error": s.get("error"), "linkedSourceId": s.get("linked_source_id"),
                           "createdAt": s.get("created_at"), "createdBy": s.get("created_by"),
