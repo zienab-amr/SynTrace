@@ -98,9 +98,7 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
               'Personal authorization for your own Jira and GitHub accounts. Organization connections are managed separately.',
           icon: Icons.person_outline_rounded,
         ),
-        JiraSection(),
-        SizedBox(height: 12),
-        GitHubSection(),
+        _ProviderGrid(jira: true, github: true),
       ],
     );
     return RefreshIndicator(
@@ -116,10 +114,10 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
                   'Shared workspace connections. Connection status does not confirm synchronization or AI data readiness.',
               icon: Icons.business_outlined,
             ),
-            if (widget.companyJira) const JiraSection(),
-            if (widget.companyJira && widget.companyGitHub)
-              const SizedBox(height: 12),
-            if (widget.companyGitHub) const GitHubSection(),
+            _ProviderGrid(
+              jira: widget.companyJira,
+              github: widget.companyGitHub,
+            ),
             const Divider(height: 20),
             MultiBlocProvider(
               providers: [
@@ -136,6 +134,30 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
       ),
     );
   }
+}
+
+class _ProviderGrid extends StatelessWidget {
+  const _ProviderGrid({required this.jira, required this.github});
+  final bool jira, github;
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final columns =
+          jira &&
+          github &&
+          bounds.maxWidth >= 850 &&
+          MediaQuery.textScalerOf(context).scale(1) < 1.4;
+      final width = columns ? (bounds.maxWidth - 16) / 2 : bounds.maxWidth;
+      return Wrap(
+        spacing: 16,
+        runSpacing: 12,
+        children: [
+          if (jira) SizedBox(width: width, child: const JiraSection()),
+          if (github) SizedBox(width: width, child: const GitHubSection()),
+        ],
+      );
+    },
+  );
 }
 
 class _SectionHeading extends StatelessWidget {
