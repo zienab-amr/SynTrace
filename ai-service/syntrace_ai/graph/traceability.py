@@ -1,13 +1,17 @@
 """Requirement traceability vocabulary shared by graph schema setup and Jarvis.
 
 The public graph gateway does not expose these SQL-owned projections. Their
-population requires a backend change feed with revocations and revision order.
+worker uses a separate version label because KnowledgeEvidence is recreated
+on publication. Both writers share the stable TraceRequirement root.
 """
 # Stable entity identity is distinct from the approval of a particular version.
 # Execution identity preserves history even when the latest outcome changes.
 IDENTITIES = {
     "TraceRequirement": ("tenant_id", "requirement_id"),
     "TraceRequirementVersion": ("tenant_id", "requirement_id", "source_id", "source_version", "evidence_id"),
+    "TraceSnapshotVersion": ("tenant_id", "requirement_id", "source_id", "source_version", "evidence_id"),
+    "TraceabilityCheckpoint": ("tenant_id",),
+    "RequirementJiraLink": ("tenant_id", "link_id"),
     "RequirementGitHubLink": ("tenant_id", "link_id"),
     "RequirementTestCase": ("tenant_id", "test_case_id"),
     "RequirementTestExecution": ("tenant_id", "execution_id"),
@@ -72,4 +76,18 @@ def verification_answer(question):
         if re.search(pattern, text):
             return {"status": "no_results", "answer": translation if arabic else english,
                     "links": [], "source": "traceability"}
+    # Direct verification questions need SQL-owned records, not activity inference.
+    direct_en = re.fullmatch(
+        r"(?:is|are|was|were|has|have)\s+(?:the\s+)?requirements?(?:\s+[^?؟\r\n]+?)?\s+"
+        r"(?:been\s+)?(?:fully\s+)?(?:implemented|verified|done|completed|finished)\s*[?.]?",
+        text.strip())
+    direct_ar = re.fullmatch(
+        r"هل\s+(?:ال)?متطلب(?:ات)?(?:\s+[^?؟\r\n]+?)?\s+"
+        r"(?:اتنفذ|اتنفّذ|تم تنفيذها?|خلص|اكتمل|اتأكد|تم التحقق منه)\s*[؟?]?", text.strip())
+    if direct_en or direct_ar:
+        return {"status": "no_results", "source": "traceability", "links": [],
+                "answer": ("مش قادر أؤكد اكتمال التنفيذ أو التحقق من المتطلب من الأدلة المتاحة. "
+                           "محتاج سجلات الباك المعتمدة لنفس نسخة المتطلب والأدلة الحالية."
+                           if arabic else "I cannot verify requirement implementation or completion from the available evidence. "
+                           "Current authorized backend confirmation and verification records for this requirement version are required.")}
     return None

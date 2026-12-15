@@ -59,10 +59,19 @@ public sealed class MeetingTranscriptService(SynTraceDbContext db, ICurrentTenan
             connection.ServerUrl, connection.ParticipantToken, connection.ExpiresAt);
     }
 
-    public async Task<MeetingCapturePolicy> GetCapturePolicyAsync(Guid id, CancellationToken ct)
+    public Task<MeetingCapturePolicy> GetCapturePolicyAsync(Guid id, CancellationToken ct) =>
+        PolicyAsync(id, false, ct);
+
+    public Task<MeetingCapturePolicy> GetDrainPolicyAsync(Guid id, CancellationToken ct) =>
+        PolicyAsync(id, true, ct);
+
+    private async Task<MeetingCapturePolicy> PolicyAsync(Guid id, bool draining, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        var room = await RequireCaptureRoomAsync(id, false, ct);
+        var room = await RequireCaptureRoomAsync(id, draining, ct);
+        var cutoff = room.CaptureStopAtUtc ?? room.EndedAtUtc;
+        if (draining && (room.Status == MeetingRoomStatus.Active || cutoff is null))
+            throw new RequestFailureException(409, "Room is not draining.");
         var candidates = await db.MeetingParticipants.IgnoreQueryFilters().AsNoTracking()
             .Where(x => x.CompanyId == room.CompanyId && x.MeetingRoomId == id &&
                 x.Kind != MeetingParticipantKind.TranscriptionWorker && x.RemovedAtUtc == null &&
@@ -73,7 +82,8 @@ public sealed class MeetingTranscriptService(SynTraceDbContext db, ICurrentTenan
                 speakers.Add(new(p.Id, p.MediaIdentity, Utc(p.TranscriptionConsentAtUtc!.Value)));
         var checkedAt = DateTimeOffset.UtcNow;
         await tx.CommitAsync(ct);
-        return new(id, Utc(room.StartedAtUtc!.Value), checkedAt, speakers);
+        return new(id, Utc(room.StartedAtUtc!.Value), checkedAt, speakers,
+            draining && cutoff.HasValue ? Utc(cutoff.Value) : null);
     }
 
     public async Task<SubmitMeetingTranscriptResponse> SubmitAsync(Guid id, SubmitMeetingTranscriptRequest request, CancellationToken ct)

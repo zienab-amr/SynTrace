@@ -64,6 +64,29 @@ def service(llm, submitted=None):
 
 
 class LiveSessionTests(unittest.TestCase):
+    def test_conflict_requires_different_ordered_lines_and_no_fake_reference(self):
+        old, new = "Use ten minutes.", "Use thirty minutes."
+        row = dict(kind="conflict", text="Which limit applies?", earlier_quote=old, quote=new)
+        for transcript, change in [(old + " " + new, {}), (new + "\n" + old, {}),
+                                   (old + "\n" + new, dict(earlier_quote="Use five minutes.")),
+                                   (old + "\n" + new, dict(ref="R123")),
+                                   (old + "\n" + old, dict(quote=old))]:
+            self.assertEqual(live.check([{**row, **change}], transcript, {}, set()), [])
+
+    def test_conflict_across_batches_and_wrap_use_absolute_lines(self):
+        row = dict(kind="conflict", text="Which limit applies?",
+                   earlier_quote="Use ten minutes.", quote="Use thirty minutes.")
+        for wrap in (True, False):
+            svc = service(model([row]))
+            svc.start(CTX, "two", "SYNT")
+            if wrap:
+                result = svc.wrap_up(CTX, "two", "Use ten minutes.\nUse thirty minutes.", offset=15)
+            else:
+                result = svc.assist(CTX, "two", "Use thirty minutes.", offset=16, context=["Use ten minutes."])
+            item, = result["suggestions"]
+            self.assertEqual(item["ref"]["where"], "Meeting line 16")
+            self.assertEqual(item["lines"], [17])
+
     def test_only_new_lines_are_read_and_help_is_not_repeated(self):
         prompts = []
         rows = [{"kind": "ask_client", "text": "Ask whether cash on delivery is needed too.",
@@ -115,7 +138,7 @@ class LiveSessionTests(unittest.TestCase):
 
     def test_a_line_still_being_spoken_is_read_again_when_it_grows(self):
         prompts = []
-        svc = service(lambda p: prompts.append(p) or "{}")
+        svc = service(model([], prompts=prompts))
         svc.start(CTX, "m9", "SYNT")
         svc.assist(CTX, "m9", "Client: hello\nClient: we need the login to take under")
         svc.assist(CTX, "m9", "Client: hello\nClient: we need the login to take under two seconds")
@@ -126,7 +149,7 @@ class LiveSessionTests(unittest.TestCase):
 
     def test_nothing_new_costs_no_model_call(self):
         calls = []
-        svc = service(lambda p: calls.append(p) or "{}")
+        svc = service(model([], prompts=calls))
         svc.start(CTX, "m7", "SYNT")
         svc.assist(CTX, "m7", PART1)
         svc.assist(CTX, "m7", PART1)

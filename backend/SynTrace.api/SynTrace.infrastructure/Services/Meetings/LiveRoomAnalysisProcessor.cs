@@ -16,7 +16,7 @@ namespace SynTrace.Infrastructure.Services.Meetings;
 // SQL owns admission to an analysis attempt. The existing AI service owns
 // suggestions and evidence. No user-provided transcript or identity is used.
 public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePermissionReader permissions,
-    ProjectIntegrationAccess projects, IHttpClientFactory clients, IOptions<AiServiceOptions> options)
+    ProjectIntegrationAccess projects, LiveRoomCopilotAccess access, IHttpClientFactory clients, IOptions<AiServiceOptions> options)
 {
     private const int MaxTranscript = 400_000;
     private const int NewTextBudget = 5_800;
@@ -133,13 +133,14 @@ public sealed class LiveRoomAnalysisProcessor(SynTraceDbContext db, EmployeePerm
                 await FailClaimAsync(room, session, operationId, "Live analysis permission changed.", false, ct);
                 return;
             }
+            var evidenceScope = await access.EvidenceAsync(room, ct);
             await MeetingOperationProtocol.AdvanceAsync(db, room, session, operationId, ct);
             using var result = await SendAsync(HttpMethod.Post, path + "/assist",
                 room.UseIncrementalAiTranscript
-                    ? (object)new { companyId = room.CompanyId, allowedProjects = allowed,
+                    ? (object)new { companyId = room.CompanyId, allowedProjects = allowed, evidenceScope,
                         transcriptRef = MeetingTranscriptProtocol.Reference(room, room.AiAnalyzedSequence, through),
                         dismiss = Array.Empty<string>() }
-                    : new { companyId = room.CompanyId, allowedProjects = allowed, transcript = text.ToString(),
+                    : new { companyId = room.CompanyId, allowedProjects = allowed, evidenceScope, transcript = text.ToString(),
                         dismiss = Array.Empty<string>() },
                 ct, MeetingOperationProtocol.Key(operationId, "apply"));
             var root = result.RootElement;

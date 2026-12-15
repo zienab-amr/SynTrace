@@ -65,6 +65,8 @@ CHUNK_CHARS = int(os.getenv("MEETING_CHUNK_CHARS", "800"))
 CHUNK_OVERLAP = 100
 MAX_ITEMS_PER_PART = 40
 MAX_SOURCE_CHARS = int(os.getenv("MEETING_MAX_CHARS", "150000"))   # about 3 hours of talk
+# Only sealed, backend-paged transcripts may exceed the interactive upload budget.
+MAX_PAGED_CHARS = int(os.getenv("MEETING_MAX_PAGED_CHARS", "2000000"))
 LLM_ATTEMPTS = int(os.getenv("MEETING_LLM_ATTEMPTS", "6"))   # the worker can wait out a rate limit
 RATE_LIMIT_WAIT = int(os.getenv("MEETING_RATE_LIMIT_WAIT_SECONDS", "20"))
 SEARCH_MIN_SCORE = float(os.getenv("MEETING_SEARCH_MIN_SCORE", "0.35"))
@@ -401,6 +403,10 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
                    second=False):
     llm = llm or _llm
     size = size or part_chars()
+    if len(text) > MAX_SOURCE_CHARS:
+        # Reuse the existing overlapping extraction, global evidence index
+        # and deduplication on every pass, including retries after a restart.
+        size = min(size, max(EXTRACT_OVERLAP * 2 + 1, MAX_SOURCE_CHARS))
     whole = len(text.strip()) <= size
     index = evidence_index(text)
     items, seen, rejected = [], set(), 0
@@ -453,11 +459,15 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
                          "evidence": _clean(raw.get("evidence"), 300)})
                 continue
             key = (item["type"], normalize(item["text"]))
+            if meta and meta.get("paged"):
+                key += (normalize(item["owner"]), normalize(item["due"]))
             if key in seen:
                 continue
             seen.add(key)
             item["lines"] = evidence_lines(item["evidence"], text)
             if any(o["type"] == item["type"] and set(o["lines"]) & set(item["lines"])
+                   and (not (meta and meta.get("paged")) or
+                        (o["owner"], o["due"]) == (item["owner"], item["due"]))
                    and near_duplicate(o["text"], item["text"]) for o in items):
                 continue   # the same thing from the overlap between two parts, in other words
             items.append(item)
@@ -514,7 +524,8 @@ def suggest_links(items, ctx, embed=None):
     for item, query in zip(todo, queries):
         qnorm = math.sqrt(sum(x * x for x in query)) or 1.0
         scored = sorted(((sum(a * b for a, b in zip(query, vector)) / (qnorm * norm), row)
-                         for row, vector, norm in vectors), key=lambda pair: pair[0], reverse=True)
+                         for row, vector, norm in vectors if len(vector) == len(query)),
+                        key=lambda pair: pair[0], reverse=True)
         item["suggested"] = [{"uid": row["uid"], "key": row["rkey"], "url": row["url"], "score": round(score, 3)}
                              for score, row in scored[:MAX_SUGGESTIONS] if score >= LINK_MIN_SCORE]
 
@@ -537,7 +548,10 @@ def source_uid(tenant_id, source_id):
 
 
 def item_uid(src_uid, item):
-    digest = hashlib.sha1(f"{item['type']}\n{normalize(item['text'])}".encode("utf-8")).hexdigest()[:16]
+    identity = f"{item['type']}\n{normalize(item['text'])}"
+    if item.get("segment_ids"):
+        identity += "\n" + normalize(item.get("owner")) + "\n" + normalize(item.get("due"))
+    digest = hashlib.sha1(identity.encode("utf-8")).hexdigest()[:16]
     return f"{src_uid}:item:{digest}"
 
 
@@ -593,7 +607,21 @@ def redact(text, evidences):
     return "\n".join(kept_lines)
 
 
+def _lock_for_edit(tx, uid, ctx):
+    """Serialize source mutations with publication, including stale review requests."""
+    reserved = tx.run("""
+        MATCH (s:Source {uid:$uid, tenant_id:$tenant})
+        WHERE s.project_key IN $allowed
+        SET s._publication_lock=true REMOVE s._publication_lock
+        WITH s MATCH (s)-[:HAS_ITEM]->(:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask)
+        WHERE d.publication_state='reserved' RETURN d.uid LIMIT 1
+        """, uid=uid, tenant=ctx.tenant_id, allowed=list(ctx.allowed_projects)).single()
+    if reserved:
+        raise MeetingError("publication in progress", 409)
+
+
 def _write_submitted(tx, uid, props, ctx):
+    _lock_for_edit(tx, uid, ctx)
     existing = tx.run("MATCH (s:Source {uid: $uid}) RETURN s.status AS status, s.tenant_id AS tenant, "
                       "s.project_key AS project", uid=uid).single()
     if existing and (existing["tenant"] != ctx.tenant_id or existing["project"] not in ctx.allowed_projects):
@@ -619,7 +647,8 @@ def _write_submitted(tx, uid, props, ctx):
 
 
 def submit_source(ctx, source_id, project, source_type, title, meeting_date=None, text=None,
-                  pdf_base64=None, created_by=None, linked_source_id=None, llm=None, inline=False, glossary=()):
+                  pdf_base64=None, created_by=None, linked_source_id=None, llm=None, inline=False, glossary=(),
+                  *, live_tx=None, live_jobs=None, segment_ids=None, capture_incomplete=False):
     """Check, mask and store a source as `processing`; the extraction runs in the background so the
     caller does not wait for the model. Sending the same sourceId again restarts it, until it is approved.
     `inline` runs the extraction now (tests and scripts). -> the review view of the source."""
@@ -634,8 +663,10 @@ def submit_source(ctx, source_id, project, source_type, title, meeting_date=None
     raw = pdf_text(pdf_base64) if pdf_base64 else text
     if not raw or not raw.strip():
         raise MeetingError("the source has no text", 422)
-    if len(raw) > MAX_SOURCE_CHARS:   # every part is a model call; a huge source would use the day's tokens
-        raise MeetingError(f"the source is longer than {MAX_SOURCE_CHARS} characters; split it into parts", 413)
+    paged = live_tx is not None and segment_ids is not None and source_type == "online" and not pdf_base64
+    limit = MAX_PAGED_CHARS if paged else MAX_SOURCE_CHARS
+    if len(raw) > limit:
+        raise MeetingError(f"the source is longer than {limit} characters; split it into parts", 413)
     try:
         day = (date.fromisoformat(meeting_date[:10]) if meeting_date else date.today()).isoformat()
     except ValueError:
@@ -644,11 +675,26 @@ def submit_source(ctx, source_id, project, source_type, title, meeting_date=None
     job = uuid.uuid4().hex
     props = {"tenant_id": ctx.tenant_id, "project_key": project, "source_id": source_id,
              "source_type": source_type, "title": (title or "").strip()[:300] or None, "meeting_date": day,
-             "text": mask_sensitive(raw), "status": PROCESSING, "job_id": job, "lifecycle_revision": lifecycle.current_revision(), "error": None,
+             "text": mask_sensitive(raw) if not paged else "\n".join(mask_sensitive(line) for line in raw.split("\n")),
+             "status": PROCESSING, "job_id": job, "lifecycle_revision": lifecycle.current_revision(), "error": None,
              "scope_projects": sorted(ctx.allowed_projects), "created_at": _now(), "created_by": created_by,
              "linked_source_id": linked_source_id, "unresolved_keys": [], "rejected_items": 0,
              "removed_evidence": [],
              "glossary": [g for g in (_clean(t, 60) for t in (glossary or [])[:MAX_GLOSSARY] if isinstance(t, str)) if g]}
+    if live_tx is not None:
+        if paged:
+            # The sealed range starts at 1 and was checked for gaps and duplicate IDs.
+            # One-based position is the original sequence number, even after restart.
+            if len(segment_ids) != raw.count("\n") + 1:
+                raise MeetingError("final transcript sequence mismatch", 409)
+            props.update(segment_ids=segment_ids, capture_incomplete=capture_incomplete,
+                         transcript_through=len(segment_ids))
+        # The caller commits the source, ended session and operation atomically.
+        if live_tx.run("MATCH (s:Source {uid:$uid}) RETURN s.uid", uid=uid).single():
+            raise MeetingError("live meeting source already exists", 409)
+        _write_submitted(live_tx, uid, props, ctx)
+        live_jobs.append((uid, job))
+        return
     with get_driver().session() as session:
         lifecycle.execute_write(session, lambda tx: _write_submitted(tx, uid, props, ctx))
     if inline:
@@ -700,13 +746,19 @@ def list_sources(ctx, project, status=None, limit=200):
 
 
 def _write_items(tx, uid, job, items, unresolved, rejected, tenant, analysis=None, analysis_error=None):
-    current = tx.run("MATCH (s:Source {uid: $uid, job_id: $job, status: $processing}) RETURN s.project_key AS project",
-                     uid=uid, job=job, processing=PROCESSING).single()
+    # Two workers resuming the same durable job must recheck status after locking.
+    current = tx.run("MATCH (s:Source {uid:$uid,tenant_id:$tenant}) "
+                     "SET s._result_lock = true REMOVE s._result_lock WITH s "
+                     "WHERE s.job_id=$job AND s.status=$processing RETURN s.project_key AS project",
+                     uid=uid, tenant=tenant, job=job, processing=PROCESSING).single()
     if not current:   # deleted or sent again while the model was working
         return False
     rows = [{"props": {
         "uid": i["id"], "tenant_id": tenant, "project_key": current["project"], "source_uid": uid,
         "type": i["type"], "text": i["text"], "evidence": i["evidence"], "lines": i.get("lines") or [],
+        "segment_ids": i.get("segment_ids"),
+        "conflict_line": i.get("conflict_line"), "prior_relation": i.get("prior_relation"),
+        "prior_note": i.get("prior_note"),
         "owner": i["owner"], "due": i["due"],
         "needs_review": i["needs_review"], "jira_keys": i["jira_keys"], "status": "pending",
         "speaker": i.get("speaker"), "relation": i.get("relation"), "related_keys": i.get("related_keys") or [],
@@ -831,7 +883,8 @@ def process_job(uid, job, llm=None):
     so the backend and the app can show it; the source can then be sent again."""
     rows = run_query(
         "MATCH (s:Source {uid: $uid, job_id: $job, status: $processing}) "
-        "RETURN s {.tenant_id, .project_key, .source_type, .title, .meeting_date, .text, .scope_projects, .glossary} AS s",
+        "RETURN s {.tenant_id, .project_key, .source_type, .title, .meeting_date, .text, .scope_projects, .glossary, "
+        ".segment_ids, .transcript_through} AS s",
         uid=uid, job=job, processing=PROCESSING)
     if not rows:
         return
@@ -848,8 +901,15 @@ def process_job(uid, job, llm=None):
     try:
         glossary = project_glossary(ctx, s["project_key"], s.get("glossary") or [])
         meta = {}
-        items, rejected = extract_items(s["text"], s["project_key"], s["source_type"], s["title"],
-                                        s["meeting_date"], llm=llm, glossary=glossary, meta=meta)
+        def read(text, info):
+            return extract_items(text, s["project_key"], s["source_type"], s["title"],
+                                 s["meeting_date"], llm=llm, glossary=glossary, meta=info)
+
+        if s.get("segment_ids") is not None:
+            from syntrace_ai.meetings import final_transcript
+            items, rejected = final_transcript.extract(s, min(part_chars(), MAX_SOURCE_CHARS), read, meta)
+        else:
+            items, rejected = read(s["text"], meta)
         lap("extract")
         for item in items:
             item["id"] = item_uid(uid, item)
@@ -861,6 +921,9 @@ def process_job(uid, job, llm=None):
         suggest_links(items, ctx)
         from syntrace_ai.meetings import meeting_agent   # speakers, comparison with the project, scope and draft tasks
         analysis, analysis_error = meeting_agent.analyze(items, s["text"], ctx, s["project_key"], uid, llm)
+        if s.get("segment_ids") is not None:
+            analysis = analysis or {}
+            final_transcript.review_scope(items, analysis)
         lap("analyze")
         analysis = dict(analysis or {}, run_info=dict(run_info(seconds, injected=llm is not None),
                                                       extract_fallback=meta.get("fallback"),
@@ -934,8 +997,8 @@ def get_source(ctx, source_id):
         WITH s, collect(i) AS nodes
         RETURN s {.source_id, .source_type, .title, .meeting_date, .status, .project_key, .error,
                   .unresolved_keys, .rejected_items, .linked_source_id, .summary, .notes, .scope,
-                  .analysis_error, .run_info, .notes_edited_by, .notes_edited_at} AS source,
-               [x IN nodes | x {.uid, .type, .text, .evidence, .lines, .owner, .due, .needs_review, .status,
+                  .analysis_error, .run_info, .notes_edited_by, .notes_edited_at, .capture_incomplete} AS source,
+               [x IN nodes | x {.uid, .type, .text, .evidence, .lines, .segment_ids, .owner, .due, .needs_review, .status,
                     .speaker, .relation, .related_keys, .relation_note, .user_story, .category, .clarity,
                     .clarify_question, .priority, .priority_quote, .acceptance_said, .acceptance_suggested,
                     .added_by, .edited_by,
@@ -995,6 +1058,7 @@ def _check_draft_changes(tx, uid, approve, delete):
 
 
 def _write_review(tx, uid, ctx, approve, delete, reviewer, links, accepted=None):
+    _lock_for_edit(tx, uid, ctx)
     source = _load_source(tx, uid, ctx)
     if not source:
         raise MeetingError("source not found", 404)
@@ -1038,6 +1102,24 @@ def _write_review(tx, uid, ctx, approve, delete, reviewer, links, accepted=None)
                     "sum(CASE WHEN i.status = 'approved' THEN 1 ELSE 0 END) AS approved", uid=uid).single()
     if counts["pending"]:
         return False
+    # Only resolve a transcript conflict after explicit review of all items.
+    # Restore an independent relation to older project evidence, if present.
+    remaining = tx.run(
+        "MATCH (s:Source {uid:$uid})-[:HAS_ITEM]->(i:MeetingItem) WHERE i.conflict_line IS NOT NULL "
+        "RETURN i {.uid,.text,.owner,.due} AS item, s.scope AS scope", uid=uid).data()
+    if remaining:
+        from syntrace_ai.meetings.final_transcript import resolved_items
+        resolved = resolved_items([r["item"] for r in remaining])
+        scope = json.loads(remaining[0]["scope"] or "{}")
+        agreed = [r["id"] for r in tx.run(
+            "MATCH (s:Source {uid:$uid})-[:HAS_ITEM]->(i:MeetingItem) WHERE i.uid IN $ids "
+            "SET i.relation=i.prior_relation, i.relation_note=i.prior_note, "
+            "i.needs_review=coalesce(i.prior_relation='conflict',false) "
+            "REMOVE i.conflict_line, i.prior_relation, i.prior_note "
+            "WITH i WHERE NOT i.needs_review RETURN i.uid AS id", uid=uid, ids=resolved)]
+        scope["open"] = [key for key in scope.get("open", []) if key not in agreed]
+        scope.setdefault("agreed", []).extend(agreed)
+        tx.run("MATCH (s:Source {uid:$uid}) SET s.scope=$scope", uid=uid, scope=json.dumps(scope))
     tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(:MeetingItem)-[g:SUGGESTS]->() DELETE g", uid=uid)
     tx.run("MATCH (s:Source {uid: $uid}) SET s.status = $approved, s.approved_by = $by, s.approved_at = $at",
            uid=uid, approved=APPROVED, by=reviewer, at=_now())
@@ -1140,6 +1222,7 @@ def edit_document(ctx, source_id, text, editor=None):
               "jira_keys": [], "status": "pending", "added_by": editor, "added_at": _now()} for a in plan["added"]]
 
     def work(tx):
+        _lock_for_edit(tx, uid, ctx)
         if tx.run("MATCH (s:Source {uid: $uid, status: $pending}) RETURN s.uid", uid=uid, pending=PENDING).single() is None:
             raise MeetingError("only a meeting in review can be edited", 409)
         for c in plan["changed"]:
@@ -1245,13 +1328,14 @@ def review_draft(ctx, source_id, draft_id, revision, fields, approve, reviewer):
             WHERE s.project_key IN $allowed AND d.tenant_id=$tenant
             SET d.revision = coalesce(d.revision, 0) + 1
             RETURN s.status AS meeting, i.status AS item, i.needs_review AS needsReview,
-                   d.status AS status, d.jira_key AS published, d.stale AS stale, d.revision AS revision
+                   d.status AS status, d.jira_key AS published, d.stale AS stale, d.revision AS revision,
+                   d.publication_state AS publication
             """, uid=source_uid(ctx.tenant_id, source_id), tenant=ctx.tenant_id,
             allowed=list(ctx.allowed_projects), draft=draft_id).single()
         if not row:
             raise MeetingError("draft not found", 404)
         if (row["meeting"] != APPROVED or row["item"] != "approved" or row["needsReview"]
-                or row["status"] != "pending" or row["published"] or row["stale"]):
+                or row["status"] != "pending" or row["published"] or row["stale"] or row["publication"]):
             raise MeetingError("this draft is not available for review", 409)
         if row["revision"] != revision + 1:
             raise MeetingError("the draft changed; reload it before reviewing", 409)
@@ -1274,6 +1358,7 @@ def delete_source(ctx, source_id):
     def work(tx):
         if not _load_source(tx, uid, ctx):
             raise MeetingError("source not found", 404)
+        _lock_for_edit(tx, uid, ctx)
         requirement_memory.forget_source(tx, uid)
         tx.run("MATCH (s:Source {uid: $uid})-[:HAS_ITEM]->(:MeetingItem)-[:HAS_DRAFT]->(d:DraftTask) DETACH DELETE d",
                uid=uid)
@@ -1351,7 +1436,7 @@ def live_sessions(llm=None):
                         submit=submit_source,
                         # the wrap-up runs while the client is still there: it may use the reserved requests
                         wrap_llm=llm_client.for_step("extract", urgent=True) if injected is None else None,
-                        facts=live_facts)
+                        facts=live_facts, driver=get_driver)
 
 
 def meeting_ctx(ctx):

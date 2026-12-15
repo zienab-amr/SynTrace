@@ -1,3 +1,4 @@
+import '../../data/models/meeting_publication_models.dart' show canInspectPublication;
 import '../../data/repositories/meeting_publication_repository.dart';
 import 'meeting_publication_screen.dart';
 
@@ -1127,7 +1128,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
         !allowed() ||
         !identical(meeting, _meeting) ||
         meeting['status'] != 'approved' ||
-        draft['status'] != 'approved') {
+        !canInspectPublication(draft)) {
       return;
     }
 
@@ -1138,6 +1139,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     final revision = MeetingDraftReviewPolicy.revisionOf(draft);
     final key = draft['jiraKey'];
     final canPrepare =
+        draft['status'] == 'approved' &&
         revision != null &&
         item['status'] == 'approved' &&
         item['needsReview'] == false &&
@@ -1561,7 +1563,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                       onPressed: () => _reviewDraft(meeting, item, draft),
                     ),
                   )
-                else if (status == 'approved' && draft['status'] == 'approved')
+                else if (status == 'approved' && canInspectPublication(draft))
                   Align(
                     alignment: AlignmentDirectional.centerStart,
                     child:
@@ -1572,7 +1574,11 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                           )
                         : OutlinedButton.icon(
                             icon: const Icon(Icons.fact_check_outlined),
-                            label: const Text('Review publication'),
+                            label: Text(
+                              draft['status'] == 'published'
+                                  ? 'View publication status'
+                                  : 'Review publication',
+                            ),
                             onPressed:
                                 _busy ||
                                     !MeetingPublicationRepository.canAccess(

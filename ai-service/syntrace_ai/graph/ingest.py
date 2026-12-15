@@ -1070,18 +1070,63 @@ def upsert_issue_detailed(tx, issue, tenant_id=DEFAULT_TENANT, *, changelog=None
 DRAFT_LABEL = "syntrace-draft-"   # meeting_notes.jira_label: the backend tags the ticket it made from a draft
 
 
+def _matches_publication(draft, model, markers):
+    """Only step zero may link a parent. A webhook never completes the SQL plan."""
+    publication = draft.get("publication_id")
+    if not publication:
+        # Before the ledger, the draft label was the only correlation available.
+        return not markers and not draft.get("publication_state")
+    if markers != {"syntrace-meeting-" + publication.replace("-", "") + "-0"}:
+        return False
+    identity = json.loads(draft["publication_identity"])
+    project = model["project"]["props"]
+    prefix = identity["jiraProjectKey"] + "-"
+    suffix = model["key"][len(prefix):]
+    return (
+        draft.get("publication_state") in ("reserved", "completed")
+        and identity["companyId"] == model["tenant_id"]
+        and identity["draftId"] == draft["uid"]
+        and identity["cloudId"].lower() == model["site_id"]
+        and identity["jiraProjectKey"] == project["key"]
+        and identity["jiraProjectId"] == project.get("jira_id")
+        and model["key"].startswith(prefix) and suffix.isascii() and suffix.isdigit()
+        and model["jira_id"].isascii() and model["jira_id"].isdigit()
+        and draft.get("publication_parent_id") in (None, model["jira_id"])
+        and draft.get("publication_parent_key") in (None, model["key"])
+    )
+
+
 def link_published_draft(tx, m):
-    """A ticket the backend created from an approved meeting draft carries the draft's label: link the
-    draft to the ticket (PUBLISHED_AS) and mark it published, so the requirement shows its ticket and the
-    draft is not published again. Only drafts of the same company are matched (the label is a hash of the
-    company's draft id)."""
-    labels = [l for l in (m["props"].get("labels") or []) if isinstance(l, str) and l.startswith(DRAFT_LABEL)]
-    if not labels:
+    labels = {v for v in m["props"].get("labels", []) if isinstance(v, str)}
+    drafts = {v for v in labels if v.startswith(DRAFT_LABEL)}
+    if len(drafts) != 1 or m["props"].get("is_subtask"):
         return
-    tx.run("MATCH (w:WorkItem {uid: $uid}) "
-           "MATCH (d:DraftTask {tenant_id: $tenant}) WHERE d.jira_label IN $labels "
-           "MERGE (d)-[:PUBLISHED_AS]->(w) SET d.status = 'published', d.jira_key = w.key",
-           uid=m["uid"], tenant=m["tenant_id"], labels=labels)
+    markers = {v for v in labels if v.startswith("syntrace-meeting-")}
+    # Re-read mutable properties under the same draft lock used by reservation.
+    rows = list(tx.run("""
+        MATCH (d:DraftTask {tenant_id:$tenant, jira_label:$label})
+        SET d._publication_lock=true REMOVE d._publication_lock
+        RETURN properties(d) AS draft, elementId(d) AS node,
+               [(d)-[:PUBLISHED_AS]->(w:WorkItem) | w.uid] AS linked LIMIT 2
+        """, tenant=m["tenant_id"], label=next(iter(drafts))))
+    if len(rows) != 1:
+        return
+    row = rows[0]
+    d = row["draft"]
+    if (d.get("status") not in ("approved", "published") or d.get("stale")
+            or d.get("jira_key") not in (None, m["key"])
+            or any(uid != m["uid"] for uid in row["linked"])
+            or not _matches_publication(d, m, markers)):
+        return
+    tx.run("""
+        MATCH (w:WorkItem {uid:$uid, tenant_id:$tenant, jira_site_id:$site, jira_id:$issue})
+        MATCH (d:DraftTask {tenant_id:$tenant}) WHERE elementId(d)=$node
+        MERGE (d)-[:PUBLISHED_AS]->(w)
+        SET d.status='published', d.jira_key=w.key
+        FOREACH (_ IN CASE WHEN d.publication_id IS NULL THEN [] ELSE [1] END |
+            SET d.publication_parent_id=w.jira_id, d.publication_parent_key=w.key)
+        """, uid=m["uid"], tenant=m["tenant_id"], site=m["site_id"],
+        issue=m["jira_id"], node=row["node"]).consume()
 
 
 def upsert_issue(tx, issue, tenant_id=DEFAULT_TENANT, **kwargs):
@@ -1148,8 +1193,9 @@ def apply_issue_link(tx, link, tenant_id, site_id, remove=False):
 
 # Meeting notes are not Jira data: disconnecting Jira keeps them. Their links to tickets go with the tickets.
 # Kept when a company disconnects Jira: they come from meetings and the backend's knowledge sources.
-MEETING_LABELS = ("Source", "MeetingItem", "SourceChunk", "DraftTask",
+MEETING_LABELS = ("Source", "MeetingItem", "SourceChunk", "DraftTask", "MeetingPublicationProof",
                   "KnowledgeSource", "KnowledgeEvidence", "KnowledgeCursor", "TraceRequirement",
+                  "TraceProjection", "TraceabilityCheckpoint",
                   "GitHubRepository", "Commit", "PullRequest", "CodeFile", "CodeChunk", "GitHubRevoked",
                   "GitHubUser", "GitHubBindingState")
 

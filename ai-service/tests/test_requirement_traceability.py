@@ -19,6 +19,20 @@ class RequirementEvidenceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "no_results")
                 self.assertIn(needed, result["answer"])
 
+    def test_named_requirement_verification_needs_authorized_records(self):
+        for question in (
+            "Is requirement Login with Google implemented?",
+            "Has the requirement SSO / OAuth 2.0 been fully verified?",
+            "هل المتطلب تسجيل الدخول اتنفذ؟",
+            "هل متطلب Login باستخدام Google تم التحقق منه؟",
+            "هل المتطلبات الخاصة بالدخول تم تنفيذها؟",
+        ):
+            with self.subTest(question=question):
+                result = verification_answer(question)
+                self.assertEqual(result["status"], "no_results")
+                self.assertEqual(result["source"], "traceability")
+                self.assertEqual(result["links"], [])
+
     def test_ordinary_repository_or_jira_activity_remains_searchable(self):
         self.assertIsNone(verification_answer("What changed in PR #203?"))
         self.assertIsNone(verification_answer("Show Jira issues mentioning requirements"))

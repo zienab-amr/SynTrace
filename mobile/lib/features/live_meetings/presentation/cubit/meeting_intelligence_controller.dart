@@ -11,8 +11,10 @@ import '../../data/models/live_meeting_capabilities.dart';
 import '../../data/repositories/live_meeting_repository.dart';
 
 class MeetingIntelligenceController extends ChangeNotifier {
-  MeetingIntelligenceController({required this.meetingId})
-    : _repository = LiveMeetingRepository() {
+  MeetingIntelligenceController({
+    required this.meetingId,
+    LiveMeetingRepository? repository,
+  }) : _repository = repository ?? LiveMeetingRepository() {
     CurrentUserService.instance.userNotifier.addListener(_checkAccess);
 
     _permissions = PermissionRuntime.instance.cubit.stream.listen(
@@ -33,6 +35,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
   List<Map<String, dynamic>> suggestions = [];
   Map<String, dynamic>? answer;
+  String? _evidenceScopeId;
   String? _lastAskedQuestion;
   String? _lastAskStatus;
   bool _lastAskResponseReceived = false;
@@ -90,7 +93,8 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
   void _clearProtectedData() {
     _clearQuestionState();
-    _recoveredOperations.clear();
+    _evidenceScopeId = null;
+    // Keep consumed IDs across transient refresh errors to prevent replay.
     _segments.clear();
     _after = 0;
     transcriptSequence = 0;
@@ -107,6 +111,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
     connected = false;
     loading = false;
     _clearProtectedData();
+    _recoveredOperations.clear();
     _repository.dispose();
     unawaited(_stopRealtime());
     error = 'Meeting access revoked.';
@@ -123,6 +128,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
       error = 'Meeting access changed. Reopen the meeting.';
 
+      _recoveredOperations.clear();
       _repository.dispose();
       unawaited(_stopRealtime());
 
@@ -346,6 +352,16 @@ class MeetingIntelligenceController extends ChangeNotifier {
         .toList(growable: false);
   }
 
+  void _checkEvidenceScope(Map response) {
+    final scope = response['evidenceScopeId'] as String?;
+    if (_evidenceScopeId != scope) {
+      _clearQuestionState();
+      answer = null;
+      suggestions = [];
+      _evidenceScopeId = scope;
+    }
+  }
+
   Future<void> _loadCopilot() async {
     final data = await _repository.copilot(meetingId);
 
@@ -366,6 +382,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
     }
     transcriptSequence = received;
     analyzedSequence = analyzed;
+    _checkEvidenceScope(data);
     suggestions = _parseSuggestions(data['suggestions']);
 
     final operationId = data['recoveredAnswerOperationId'];
@@ -380,7 +397,8 @@ class MeetingIntelligenceController extends ChangeNotifier {
         throw const FormatException('Invalid recovered operation identity.');
       }
 
-      if (!_recoveredOperations.contains(operationId)) {
+      final key = operationId.toLowerCase();
+      if (!_recoveredOperations.contains(key)) {
         final recovered = await _repository.recoveredAnswer(
           meetingId,
           operationId,
@@ -392,7 +410,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
         if (rawAnswer is Map && rawAnswer['text'] is String) {
           answer = Map<String, dynamic>.from(rawAnswer);
-          _recoveredOperations.add(operationId);
+          _recoveredOperations.add(key);
         }
       }
     }
@@ -449,6 +467,8 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
       if (!canUseCopilot) return;
 
+      _checkEvidenceScope(result);
+      if (question != null) _lastAskedQuestion = question;
       suggestions = _parseSuggestions(result['suggestions']);
 
       final rawAnswer = result['answer'];
@@ -532,6 +552,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
     _clearProtectedData();
     capabilities = null;
 
+    _recoveredOperations.clear();
     _repository.dispose();
 
     unawaited(_stopRealtime());

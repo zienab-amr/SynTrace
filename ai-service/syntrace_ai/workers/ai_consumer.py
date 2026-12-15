@@ -370,9 +370,23 @@ class EventProcessor:
 
     def _delete_company(self, tenant):
         """The company was deleted in SynTrace: all of its graph goes, meetings, knowledge and GitHub included."""
+        def require_deleted():
+            try:
+                lifecycle.revision(tenant)
+            except lifecycle.Missing:
+                return
+            # A late deletion event must never erase a restored organization.
+            raise lifecycle.Inactive("organization is no longer missing")
+
+        def purge_batch(tx):
+            require_deleted()
+            removed = ingest.delete_tenant(tx, tenant)
+            require_deleted()
+            return removed
+
         while True:
             with self.session_factory() as session:
-                if not lifecycle.execute_write(session, lambda tx: ingest.delete_tenant(tx, tenant)):
+                if not lifecycle.execute_write(session, purge_batch):
                     break
         self.catalog.forget(tenant)
 

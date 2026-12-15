@@ -272,6 +272,46 @@ services:
         condition: service_healthy
     restart: "no"
 
+  ai-capture:
+    profiles: [capture]
+    logging: *bounded-logs
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile.capture
+    image: syntrace-capture
+    environment:
+      CAPTURE_ENABLED: "${CAPTURE_ENABLED:-0}"
+      CAPTURE_BACKEND_URL: http://backend:8080
+      CAPTURE_MAX_ROOMS: "${CAPTURE_MAX_ROOMS:-4}"
+      AI_API_KEY: ${AI_API_KEY:-}
+      SONIOX_API_KEY: ${SONIOX_API_KEY:-}
+      SONIOX_MODEL: ${SONIOX_MODEL:-stt-rt-v6}
+      CAPTURE_TERMS: ${CAPTURE_TERMS:-}
+      CAPTURE_STATE: /state
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${CAPTURE_RABBITMQ_USER:-}
+      RABBITMQ_PASSWORD: ${CAPTURE_RABBITMQ_PASSWORD:-}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    volumes:
+      - capture_state:/state
+    healthcheck:
+      test: ["CMD", "python", "-m", "syntrace_ai.capture", "--health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    init: true
+    cpus: "1.0"
+    mem_limit: 512m
+    pids_limit: 128
+    stop_grace_period: 35s
+    restart: unless-stopped
+
   ai-service:
     logging: *bounded-logs
     <<: *ai
@@ -307,6 +347,20 @@ services:
     environment:
       <<: *ai-env
     command: ["python", "-m", "syntrace_ai.workers.knowledge_worker"]
+    depends_on:
+      ai-setup:
+        condition: service_completed_successfully
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
+  ai-traceability-worker:
+    logging: *bounded-logs
+    <<: *ai
+    environment:
+      <<: *ai-env
+      TRACEABILITY_COMPANY_IDS: ${TRACEABILITY_COMPANY_IDS:-}
+    command: ["python", "-m", "syntrace_ai.workers.traceability_sync"]
     depends_on:
       ai-setup:
         condition: service_completed_successfully
@@ -407,6 +461,7 @@ configs:
       max_message_size = 30000000
 
 volumes:
+  capture_state:
   sqlserver_data:
   rabbitmq_data:
   dataprotection_keys:

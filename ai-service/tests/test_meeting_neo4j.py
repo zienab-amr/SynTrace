@@ -188,13 +188,15 @@ class MeetingGraphTests(unittest.TestCase):
             "project": {"key": "SYNTECH"}, "status": {"name": "To Do", "statusCategory": {"key": "new"}},
             "issuetype": {"name": "Story"}, "updated": "2026-11-26T10:00:00.000+0000"}}
         with get_driver().session() as session:
-            session.execute_write(lambda tx: ingest.upsert_issue_detailed(tx, issue, self.tenant, payload_mode="full"))
+            session.execute_write(lambda tx: ingest.upsert_issue_detailed(
+                tx, issue, self.tenant, payload_mode="full", site_id="meeting-test.invalid"))
         view = mn.get_source(self.ctx, "m1")
         draft = next(i for i in view["items"] if "Dark" in i["text"])["drafts"][0]
         self.assertEqual((draft["status"], draft["jira_key"]), ("published", "SYNTECH-77"))
-        rows = run_query("MATCH (:DraftTask {tenant_id: $t})-[:PUBLISHED_AS]->(w:WorkItem) RETURN w.key AS key",
-                         t=self.tenant)
-        self.assertEqual([r["key"] for r in rows], ["SYNTECH-77"])
+        rows = run_query("MATCH (:DraftTask {tenant_id: $t})-[:PUBLISHED_AS]->(w:WorkItem) "
+                         "RETURN w.key AS key, w.jira_site_id AS site, w.jira_id AS issue", t=self.tenant)
+        self.assertEqual([(r["key"], r["site"], r["issue"]) for r in rows],
+                         [("SYNTECH-77", "meeting-test.invalid", "9001")])
 
     def test_analysis_and_drafts_are_stored_reviewed_and_deleted(self):
         with patch("syntrace_ai.meetings.meeting_agent.analyze", self.fake_analysis):
@@ -240,6 +242,40 @@ class MeetingGraphTests(unittest.TestCase):
             view = self.process("new")
         self.assertTrue(all(i["earlier"] and i["earlier"][0]["uid"] == earlier for i in view["items"]))
         self.assertEqual(view["items"][0]["earlier"][0]["date"], "2026-11-04")
+
+    def test_pdf_evidence_rewrite_and_approved_export(self):
+        import base64
+        import io
+        from fpdf import FPDF
+        from pypdf import PdfReader
+
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_font("Helvetica", size=12)
+        pdf.multi_cell(160, 8, "Client meeting notes\nThe mobile app must support dark mode.")
+        encoded = base64.b64encode(pdf.output()).decode("ascii")
+        reply = json.dumps({"items": [{"type": "requirement", "text": "Support dark mode",
+                                       "evidence": "The mobile app must support dark mode."}]})
+        with patch.object(mn, "suggest_links", self.suggest_dark_theme):
+            view = mn.submit_source(self.ctx, "pdf1", "SYNTECH", "pdf", "Review", "2026-11-04",
+                                    pdf_base64=encoded, llm=lambda prompt: reply, inline=True)
+        self.assertEqual(view["source"]["status"], mn.PENDING)
+        item, = view["items"]
+        self.assertEqual(item["lines"], [2])
+        before = mn.document(self.ctx, "pdf1")
+        result = mn.rewrite_document(self.ctx, "pdf1", "Clarify the deadline",
+                                     llm=lambda prompt: "Support dark mode within 47 days.")
+        self.assertTrue(any("47" in w for w in result["warnings"]))
+        self.assertEqual(mn.document(self.ctx, "pdf1"), before)
+        with self.assertRaises(mn.MeetingError) as denied:
+            mn.requirements_pdf(self.ctx, "pdf1")
+        self.assertEqual(denied.exception.status, 409)
+        with patch.object(mn, "_embed_now", return_value=True):
+            mn.review_source(self.ctx, "pdf1", approve=[item["uid"]], reviewer="po", inline=True)
+        data = mn.requirements_pdf(self.ctx, "pdf1")
+        text = PdfReader(io.BytesIO(data)).pages[0].extract_text()
+        self.assertIn("dark mode", text.lower())
+        self.assertNotIn("47 days", text)
 
     def test_full_lifecycle(self):
         result = self.process()

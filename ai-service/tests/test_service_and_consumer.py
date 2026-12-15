@@ -570,7 +570,10 @@ class ProcessorTests(unittest.TestCase):
             if "size([word IN" in cypher:
                 self.assertEqual(params["words"], ["oauth"])
                 return [{"uid": "a", "found": 1}]
-            return [{"uid": "a"}, {"uid": "b"}]
+            rows = [dict(r) for r, _, _ in vectors if r["uid"] in params["uids"]]
+            if "w.summary AS summary" in cypher:
+                return rows
+            return [{"uid": r["uid"]} for r in rows]
         with patch.object(ss, "_load_vectors", lambda c: vectors), patch.object(ss, "embed_texts", lambda t: [[1.0, 0.0]]), \
                 patch.object(ss, "run_query", query):
             self.assertEqual([h["key"] for h in ss.semantic_search("tickets about OAuth", ctx, min_score=0)],
@@ -579,7 +582,10 @@ class ProcessorTests(unittest.TestCase):
         def keyword_down(cypher, **params):
             if "size([word IN" in cypher:
                 raise RuntimeError("down")
-            return [{"uid": "a"}, {"uid": "b"}]
+            rows = [dict(r) for r, _, _ in vectors if r["uid"] in params["uids"]]
+            if "w.summary AS summary" in cypher:
+                return rows
+            return [{"uid": r["uid"]} for r in rows]
         with patch.object(ss, "_load_vectors", lambda c: vectors), patch.object(ss, "embed_texts", lambda t: [[1.0, 0.0]]), \
                 patch.object(ss, "run_query", keyword_down):
             self.assertEqual(ss.semantic_search("OAuth", ctx, min_score=0)[0]["key"], "AAA-2")
