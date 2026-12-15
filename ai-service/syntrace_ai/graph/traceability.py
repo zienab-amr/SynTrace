@@ -76,4 +76,18 @@ def verification_answer(question):
         if re.search(pattern, text):
             return {"status": "no_results", "answer": translation if arabic else english,
                     "links": [], "source": "traceability"}
+    # Direct verification questions need SQL-owned records, not activity inference.
+    direct_en = re.fullmatch(
+        r"(?:is|are|was|were|has|have)\s+(?:the\s+)?requirements?(?:\s+[a-z0-9][\w-]*)?\s+"
+        r"(?:been\s+)?(?:fully\s+)?(?:implemented|verified|done|completed|finished)\s*[?.]?",
+        text.strip())
+    direct_ar = re.fullmatch(
+        r"هل\s+(?:ال)?متطلب(?:\s+[a-z0-9][\w-]*)?\s+"
+        r"(?:اتنفذ|اتنفّذ|تم تنفيذه|خلص|اكتمل|اتأكد|تم التحقق منه)\s*[؟?]?", text.strip())
+    if direct_en or direct_ar:
+        return {"status": "no_results", "source": "traceability", "links": [],
+                "answer": ("مش قادر أؤكد اكتمال التنفيذ أو التحقق من المتطلب من الأدلة المتاحة. "
+                           "محتاج سجلات الباك المعتمدة لنفس نسخة المتطلب والأدلة الحالية."
+                           if arabic else "I cannot verify requirement implementation or completion from the available evidence. "
+                           "Current authorized backend confirmation and verification records for this requirement version are required.")}
     return None
