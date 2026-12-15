@@ -85,6 +85,11 @@ for CONTAINER in "${CONTAINERS[@]}"; do
         echo "INFO: Existing worker health does not block a corrective release; final checks still require a stable worker."
         continue
     fi
+    if [[ "$MODE" == "--pre-deploy" && "$CONTAINER" == "syntrace-ai-traceability-worker-1" ]] &&
+       ! docker inspect "$CONTAINER" >/dev/null 2>&1; then
+        echo "INFO: $CONTAINER is absent before this release; first-time creation is allowed."
+        continue
+    fi
     check_container "$CONTAINER"
 done
 
