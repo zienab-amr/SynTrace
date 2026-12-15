@@ -214,7 +214,7 @@ jobs:
           SYNTRACE_SMTP_EMAIL: ${{ secrets.SYNTRACE_SMTP_EMAIL }}
           SYNTRACE_SMTP_APP_PASSWORD: ${{ secrets.SYNTRACE_SMTP_APP_PASSWORD }}
           SYNTRACE_GITHUB_PRIVATE_KEY_FILE: /tmp/github-app.pem
-          run: docker compose --profile ai --profile web --profile capture config --quiet
+        run: docker compose --profile ai --profile web --profile capture config --quiet
 
   publish-images:
     name: Publish ${{ matrix.service }} to GHCR
