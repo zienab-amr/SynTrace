@@ -67,6 +67,16 @@ namespace SynTrace.Infrastructure.Persistence.Context
             ConfigureTenantOwned<Client>(modelBuilder);
             ConfigureTenantOwned<Project>(modelBuilder);
             ConfigureTenantOwned<MeetingNote>(modelBuilder);
+            ConfigureTenantOwned<MeetingOriginalPdf>(modelBuilder);
+            modelBuilder.Entity<MeetingOriginalPdf>(pdf =>
+            {
+                pdf.ToTable("MeetingOriginalPdfs");
+                pdf.HasKey(p => p.SourceId);
+                pdf.Property(p => p.SourceId).ValueGeneratedNever();
+                pdf.Property(p => p.ProjectKey).HasMaxLength(450);
+                pdf.HasOne<Company>().WithMany().HasForeignKey(p => p.CompanyId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
             ConfigureTenantOwned<MeetingRoom>(modelBuilder);
             ConfigureTenantOwned<MeetingInvitation>(modelBuilder);
             ConfigureTenantOwned<MeetingParticipant>(modelBuilder);

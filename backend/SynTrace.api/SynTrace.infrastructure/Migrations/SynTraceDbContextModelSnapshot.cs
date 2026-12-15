@@ -2660,6 +2660,35 @@ namespace SynTrace.Infrastructure.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("SynTrace.Domain.Entities.MeetingOriginalPdf", b =>
+                {
+                    b.Property<Guid>("SourceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CompanyId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<byte[]>("Content")
+                        .IsRequired()
+                        .HasColumnType("varbinary(max)");
+
+                    b.Property<string>("ProjectKey")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTimeOffset>("UploadedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("SourceId");
+
+                    b.HasIndex("CompanyId");
+
+                    b.ToTable("MeetingOriginalPdfs", (string)null);
+                });
+
             modelBuilder.Entity("SynTrace.Domain.Entities.MeetingRoom", b =>
             {
                 b.Property<Guid>("Id")
@@ -2947,6 +2976,15 @@ namespace SynTrace.Infrastructure.Migrations
                     t.HasCheckConstraint("CK_MeetingTranscriptSegments_Offsets", "[StartOffsetMs] >= 0 AND [EndOffsetMs] >= [StartOffsetMs]");
                 });
             });
+
+            modelBuilder.Entity("SynTrace.Domain.Entities.MeetingOriginalPdf", b =>
+                {
+                    b.HasOne("SynTrace.Domain.Entities.Company", null)
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
 
             modelBuilder.Entity("SynTrace.Domain.Entities.MeetingRoom", b =>
             {

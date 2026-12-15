@@ -43,6 +43,16 @@ public sealed class MeetingsController(IMeetingGateway meetings) : ControllerBas
         CancellationToken ct) =>
         ToAction(await meetings.ReviewDraftAsync(id, draftId, request, ct));
 
+    [HttpGet("{id}/original.pdf")]
+    [HttpGet("{id}/original/pages/{page:int}")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> Original(string id, [FromRoute] int? page, CancellationToken ct)
+    {
+        var result = await meetings.OriginalAsync(id, page, ct);
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        return result.FileName is null ? File(result.Body, result.ContentType) : ToAction(result);
+    }
+
     [HttpGet("{id}/requirements.pdf")]
     public async Task<IActionResult> GetPdf(string id, CancellationToken ct) =>
         ToAction(await meetings.GetPdfAsync(id, ct));
