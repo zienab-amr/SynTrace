@@ -83,17 +83,17 @@ PHASE="Configuration Validation"
 
 "${COMPOSE[@]}" config --quiet
 
-PHASE="Pull Release Images"
-
-"${COMPOSE[@]}" pull \
-    backend worker migrate ai-service react-web flutter-web
-
 AVAILABLE_KB=$(df --output=avail -k . | tail -1)
 
 if (( AVAILABLE_KB < 5 * 1024 * 1024 )); then
     echo "ERROR: Insufficient disk space before pulling release images."
     exit 1
 fi
+
+PHASE="Pull Release Images"
+
+"${COMPOSE[@]}" pull \\
+    backend worker migrate ai-service react-web flutter-web
 
 PHASE="Pre-deployment Health Checks"
 
