@@ -204,7 +204,7 @@ class _RolesScreenState extends State<RolesScreen> {
           ),
           body: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 900),
+              constraints: const BoxConstraints(maxWidth: 1080),
               child: _body(state, cubit),
             ),
           ),
@@ -257,8 +257,7 @@ class _RolesScreenState extends State<RolesScreen> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 28),
         itemCount: state.roles.length + 1,
-        separatorBuilder: (_, index) =>
-            index == 0 ? const SizedBox(height: 12) : const Divider(height: 1),
+        separatorBuilder: (_, index) => const SizedBox(height: 10),
         itemBuilder: (context, index) {
           final theme = Theme.of(context);
           final colors = theme.colorScheme;
@@ -280,7 +279,7 @@ class _RolesScreenState extends State<RolesScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '${state.roles.length} roles',
+                  '${state.roles.length} ${state.roles.length == 1 ? "role" : "roles"}',
                   style: theme.textTheme.labelMedium,
                 ),
               ],
@@ -292,9 +291,14 @@ class _RolesScreenState extends State<RolesScreen> {
           final canRename = !reserved && cubit.canUpdate;
           final canDelete = !reserved && cubit.canDelete;
           return ListTile(
+            tileColor: colors.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: colors.outlineVariant),
+            ),
             contentPadding: const EdgeInsets.symmetric(
-              horizontal: 4,
-              vertical: 3,
+              horizontal: 16,
+              vertical: 10,
             ),
             leading: CircleAvatar(
               radius: 17,
@@ -321,7 +325,13 @@ class _RolesScreenState extends State<RolesScreen> {
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (canEdit)
+                if (canEdit && MediaQuery.sizeOf(context).width >= 900)
+                  TextButton.icon(
+                    onPressed: () => _openRolePermissions(role),
+                    icon: const Icon(Icons.tune),
+                    label: const Text('Manage permissions'),
+                  )
+                else if (canEdit)
                   IconButton(
                     tooltip: 'Manage permissions',
                     icon: const Icon(Icons.chevron_right),

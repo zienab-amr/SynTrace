@@ -47,7 +47,16 @@ class LiveParticipantTile extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               if (track != null)
-                lk.VideoTrackRenderer(track, key: ObjectKey(track))
+                lk.VideoTrackRenderer(
+                  track,
+                  key: ObjectKey(track),
+                  fit: screen != null
+                      ? lk.VideoViewFit.contain
+                      : lk.VideoViewFit.cover,
+                  mirrorMode: screen != null
+                      ? lk.VideoViewMirrorMode.off
+                      : lk.VideoViewMirrorMode.auto,
+                )
               else
                 Center(
                   child: LayoutBuilder(
@@ -109,15 +118,19 @@ class LiveParticipantTile extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          participant.connectionQuality.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: AppColors.railText,
+                        if (participant.connectionQuality !=
+                            lk.ConnectionQuality.unknown)
+                          Flexible(
+                            child: Text(
+                              participant.connectionQuality.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: AppColors.railText,
+                              ),
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   ),

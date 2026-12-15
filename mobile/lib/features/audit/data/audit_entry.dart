@@ -77,6 +77,14 @@ class AuditEntry {
   String get title => switch (operation) {
     'Authorization.RolePermissionsChanged' => 'Role permissions changed',
     'Authorization.EmployeeRolesChanged' => 'Employee roles changed',
+    'POST api/meetings/live/{sessionId}/end' => 'End live meeting',
+    'POST api/meetings/live' => 'Start live meeting',
+    'POST api/meetings/{id}/review' => 'Review meeting',
+    'POST api/meetings' => 'Create meeting',
+    'PUT api/projects/{projectId}/jira' => 'Update project Jira connection',
+    'PUT api/projects/{projectId}' => 'Update project',
+    'PUT api/integrations/github/projects/{projectId}/repository' => 'Update project GitHub repository',
+    'PUT api/projects/{projectId}/members/{employeeId}' => 'Update project member',
     _ => operation,
   };
 

@@ -13,22 +13,41 @@ class WorkspaceNotification {
     required this.description,
     required this.source,
     required this.isRead,
+    this.createdAtUtc,
   });
   final String id, eventType, title, description, source;
   final bool isRead;
+  final DateTime? createdAtUtc;
   factory WorkspaceNotification.fromJson(Map json) => WorkspaceNotification(
     id: json['id'] as String,
     eventType: json['eventType'] as String,
-    title: json['title'] as String,
-    description: json['description'] as String,
+    title: (json['title'] as String?)?.trim().isNotEmpty == true
+        ? json['title'] as String
+        : 'Workspace update',
+    description: json['description'] as String? ?? '',
     source: json['source'] as String,
     isRead: json['isRead'] as bool,
+    createdAtUtc: json['createdAtUtc'] is String
+        ? _created(json['createdAtUtc'] as String)
+        : null,
   );
+  static DateTime? _created(String value) {
+    final hasOffset = RegExp(
+      r'(Z|[+-]\d{2}:?\d{2})$',
+      caseSensitive: false,
+    ).hasMatch(value);
+    return DateTime.tryParse(hasOffset ? value : '${value}Z')?.toUtc();
+  }
+
   bool get changesAccess =>
       eventType == 'authorization.roles.changed' ||
       eventType == 'authorization.permissions.changed';
   bool get opensHistory => eventType == 'assistant.completed';
 }
+
+List<WorkspaceNotification> mergeNotifications(
+  Iterable<WorkspaceNotification> items,
+) => {for (final item in items) item.id: item}.values.toList(growable: false);
 
 class NotificationPage {
   const NotificationPage(this.items, this.nextOffset, this.unreadCount);
@@ -118,8 +137,8 @@ class NotificationRepository {
         queryParameters: {
           'offset': offset,
           'limit': 30,
-          if (source != null) 'source': source,
-          if (isRead != null) 'isRead': isRead,
+          'source': ?source,
+          'isRead': ?isRead,
         },
       ),
     );

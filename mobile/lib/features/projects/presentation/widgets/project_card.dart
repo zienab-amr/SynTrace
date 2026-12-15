@@ -65,13 +65,22 @@ class ProjectCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
-              Text(
-                description.isEmpty ? 'No description provided.' : description,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: colors.textSecondary,
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: MediaQuery.sizeOf(context).width > 760
+                      ? MediaQuery.textScalerOf(context).scale(62)
+                      : 0,
                 ),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
+                child: Text(
+                  description.isEmpty
+                      ? 'No description provided.'
+                      : description,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.textSecondary,
+                  ),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
               const SizedBox(height: 14),
               const Divider(),

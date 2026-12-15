@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:syntrace/core/permissions/permission_cubit.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/services/self_profile_session_guard.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
@@ -71,6 +72,13 @@ class _ProfileTabState extends State<ProfileTab> {
           return const Center(child: Text('Profile unavailable'));
         }
 
+        final snapshot = context.watch<PermissionCubit>().state.snapshot;
+        final roles =
+            snapshot != null &&
+                snapshot.employeeId == user.id &&
+                snapshot.companyId == user.tenantId
+            ? snapshot.roles.map((role) => role.name).toList()
+            : const <String>[];
         final name = user.name.trim();
         final parts = name.split(RegExp(r'\s+'));
 
@@ -121,45 +129,58 @@ class _ProfileTabState extends State<ProfileTab> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                _ProfileField(label: 'Full name', value: user.name),
-                const SizedBox(height: 10),
-                _ProfileField(label: 'Email address', value: user.email),
-                const SizedBox(height: 10),
-                _ProfileField(
-                  label: 'Phone number',
-                  value: user.phoneNumber ?? '',
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilledButton(
+                    onPressed: _openingEditor ? null : _editProfile,
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 10,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    child: _openingEditor
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('Edit Profile'),
+                  ),
                 ),
-                const SizedBox(height: 10),
-                _ProfileField(
-                  label: 'Organization',
-                  value: user.companyName?.trim().isNotEmpty == true
-                      ? user.companyName!
-                      : 'Organization name not provided by server',
+                LayoutBuilder(
+                  builder: (context, bounds) {
+                    final width = bounds.maxWidth >= 620
+                        ? (bounds.maxWidth - 16) / 2
+                        : bounds.maxWidth;
+                    return Wrap(
+                      spacing: 16,
+                      runSpacing: 12,
+                      children: [
+                        for (final field in [
+                          _ProfileField(label: 'Full name', value: user.name),
+                          _ProfileField(
+                            label: 'Email address',
+                            value: user.email,
+                          ),
+                          _ProfileField(
+                            label: 'Phone number',
+                            value: user.phoneNumber ?? '',
+                          ),
+                          _ProfileField(
+                            label: 'Organization',
+                            value: user.companyName ?? '',
+                          ),
+                        ])
+                          SizedBox(width: width, child: field),
+                      ],
+                    );
+                  },
                 ),
               ],
-            ),
-            const SizedBox(height: 12),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: FilledButton(
-                onPressed: _openingEditor ? null : _editProfile,
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 10,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-                child: _openingEditor
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('Edit Profile'),
-              ),
             ),
             const SizedBox(height: 16),
             _ProfileCard(
@@ -173,59 +194,57 @@ class _ProfileTabState extends State<ProfileTab> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (final role in user.roleNames)
+                    for (final role in roles)
                       Chip(label: Text(workspaceRoleLabel(role))),
                   ],
                 ),
-                if (user.roleNames.isEmpty)
-                  const Text('No verified roles available.'),
+                if (roles.isEmpty) const Text('No verified roles available.'),
                 const SizedBox(height: 20),
                 WorkspaceAccessSummary(
-                  key: ValueKey((
-                    user.tenantId,
-                    user.id,
-                    user.roleNames.join('|'),
-                  )),
+                  key: ValueKey((user.tenantId, user.id, roles.join('|'))),
                   user: user,
                 ),
               ],
             ),
             const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: () => _confirmLogout(context),
-              icon: Icon(Icons.logout_rounded, color: colors.error, size: 18),
-              label: Text('Log out', style: TextStyle(color: colors.error)),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: () => confirmAccountLogout(context),
+                icon: Icon(Icons.logout_rounded, color: colors.error, size: 18),
+                label: Text('Log out', style: TextStyle(color: colors.error)),
+              ),
             ),
           ],
         );
       },
     );
   }
+}
 
-  Future<void> _confirmLogout(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Log out?'),
-        content: const Text(
-          'You will need to sign in again to access your workspace.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Log out'),
-          ),
-        ],
+Future<void> confirmAccountLogout(BuildContext context) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Log out?'),
+      content: const Text(
+        'You will need to sign in again to access your workspace.',
       ),
-    );
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: const Text('Log out'),
+        ),
+      ],
+    ),
+  );
 
-    if (confirmed == true && context.mounted) {
-      await context.read<SettingsCubit>().logout();
-    }
+  if (confirmed == true && context.mounted) {
+    await context.read<SettingsCubit>().logout();
   }
 }
 

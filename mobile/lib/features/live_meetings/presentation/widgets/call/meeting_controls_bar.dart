@@ -166,7 +166,7 @@ class _MeetingControlsBarState extends State<MeetingControlsBar> {
       child: Center(
         heightFactor: 1,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
+          constraints: const BoxConstraints(maxWidth: 1040),
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: AppColors.brandNavy,
@@ -175,13 +175,15 @@ class _MeetingControlsBarState extends State<MeetingControlsBar> {
             ),
             child: Padding(
               padding: const EdgeInsets.all(10),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (widget.connected) ...[
-                    Wrap(
+              child: LayoutBuilder(
+                builder: (context, bounds) {
+                  if (widget.connected &&
+                      bounds.maxWidth >= 720 &&
+                      MediaQuery.textScalerOf(context).scale(1) <= 1.3) {
+                    return Wrap(
                       alignment: WrapAlignment.center,
-                      spacing: 10,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 16,
                       runSpacing: 6,
                       children: [
                         for (final action in actions)
@@ -189,34 +191,62 @@ class _MeetingControlsBarState extends State<MeetingControlsBar> {
                             action: action,
                             disabled: widget.closing,
                           ),
+                        if (showJarvis) jarvis,
+                        leave,
                       ],
-                    ),
-                    const SizedBox(height: 8),
-                    const Divider(height: 1, color: AppColors.borderDark),
-                    const SizedBox(height: 8),
-                  ],
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      if (!showJarvis)
-                        return SizedBox(width: double.infinity, child: leave);
-                      final scale =
-                          MediaQuery.textScalerOf(context).scale(14) / 14;
-                      if (constraints.maxWidth < 250 || scale > 1.5) {
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [jarvis, const SizedBox(height: 6), leave],
-                        );
-                      }
-                      return Row(
-                        children: [
-                          Expanded(child: jarvis),
-                          const SizedBox(width: 8),
-                          Expanded(child: leave),
-                        ],
-                      );
-                    },
-                  ),
-                ],
+                    );
+                  }
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.connected) ...[
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 10,
+                          runSpacing: 6,
+                          children: [
+                            for (final action in actions)
+                              _ControlButton(
+                                action: action,
+                                disabled: widget.closing,
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        const Divider(height: 1, color: AppColors.borderDark),
+                        const SizedBox(height: 8),
+                      ],
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          if (!showJarvis)
+                            return SizedBox(
+                              width: double.infinity,
+                              child: leave,
+                            );
+                          final scale =
+                              MediaQuery.textScalerOf(context).scale(14) / 14;
+                          if (constraints.maxWidth < 250 || scale > 1.5) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                jarvis,
+                                const SizedBox(height: 6),
+                                leave,
+                              ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(child: jarvis),
+                              const SizedBox(width: 8),
+                              Expanded(child: leave),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ),

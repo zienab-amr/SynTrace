@@ -168,7 +168,7 @@ class _JiraSyncDetails extends StatelessWidget {
             style: theme.textTheme.bodySmall,
           ),
           Text(
-            'AI data readiness: not confirmed by the server.',
+            'AI readiness unverified. Publication confirms delivery only. Refresh Jira status for the latest sync details.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),

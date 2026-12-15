@@ -53,7 +53,12 @@ DateTime? meetingDate(Object? value) {
     throw const FormatException('Invalid meeting date.');
   }
 
-  return DateTime.parse(value);
+  // SQL DateTime UTC fields can arrive without an explicit offset.
+  final hasZone = RegExp(
+    r'(Z|[+-]\d{2}:?\d{2})$',
+    caseSensitive: false,
+  ).hasMatch(value);
+  return DateTime.parse(hasZone ? value : '${value}Z').toUtc();
 }
 
 class LiveMeetingRoom {

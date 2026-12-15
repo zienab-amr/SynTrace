@@ -26,11 +26,33 @@ class AuditEntryCard extends StatelessWidget {
           color: success ? colors.primary : colors.error,
         ),
         title: Text(entry.title, style: theme.textTheme.titleSmall),
-        subtitle: Text('$date · HTTP ${entry.statusCode}'),
+        subtitle: Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(date),
+            Chip(
+              visualDensity: VisualDensity.compact,
+              backgroundColor: success
+                  ? colors.secondaryContainer
+                  : colors.errorContainer,
+              label: Text(
+                '${success ? 'Succeeded' : 'Not successful'} · HTTP ${entry.statusCode}',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: success
+                      ? colors.onSecondaryContainer
+                      : colors.onErrorContainer,
+                ),
+              ),
+            ),
+          ],
+        ),
         childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _Field(label: 'Operation', value: entry.operation),
+          _Field(label: 'HTTP status', value: entry.statusCode.toString()),
           _Field(
             label: 'Performed by (employee ID)',
             value: entry.employeeId ?? 'Not recorded',

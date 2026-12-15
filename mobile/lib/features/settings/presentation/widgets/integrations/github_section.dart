@@ -52,6 +52,12 @@ class GitHubSection extends StatelessWidget {
                   ? cubit.disconnectGitHub
                   : null,
             ),
+            if (cubit.usesCompanyConnection &&
+                integration.status == IntegrationStatus.connected &&
+                !integration.isFromCache)
+              const Text(
+                'Repository sync is reported per project. AI readiness is unverified.',
+              ),
             if (cleanup != null &&
                 integration.status != IntegrationStatus.unknown &&
                 integration.status != IntegrationStatus.connecting)

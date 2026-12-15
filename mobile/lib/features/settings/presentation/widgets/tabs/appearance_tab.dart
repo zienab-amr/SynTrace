@@ -54,9 +54,9 @@ class AppearanceTab extends StatelessWidget {
                             : 3;
 
                         final itemWidth =
-                            (constraints.maxWidth -
+                            ((constraints.maxWidth -
                                 (columns - 1) * AppSpacing.sm) /
-                            columns;
+                            columns).clamp(0.0, 250.0).toDouble();
 
                         return Wrap(
                           spacing: AppSpacing.sm,

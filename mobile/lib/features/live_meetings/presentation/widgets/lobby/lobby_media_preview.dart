@@ -1,5 +1,6 @@
 import 'microphone_level_meter.dart';
 import 'dart:async';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/theme/app_colors.dart';
 import 'package:syntrace/core/theme/app_radius.dart';
@@ -102,7 +103,11 @@ class LobbyMediaPreviewController extends ChangeNotifier {
         _emit();
         await previous.dispose();
       } else {
-        final track = await lk.LocalVideoTrack.createCameraTrack();
+        late lk.LocalVideoTrack track;
+        await PermissionRuntime.instance.requestCapturePermission(() async {
+          track = await lk.LocalVideoTrack.createCameraTrack();
+          return true;
+        });
         if (_disposed || generation != _generation) {
           await track.dispose();
         } else {
@@ -133,7 +138,11 @@ class LobbyMediaPreviewController extends ChangeNotifier {
           await previous.dispose();
         }
       } else {
-        final track = await lk.LocalAudioTrack.create();
+        late lk.LocalAudioTrack track;
+        await PermissionRuntime.instance.requestCapturePermission(() async {
+          track = await lk.LocalAudioTrack.create();
+          return true;
+        });
         if (_disposed || generation != _generation) {
           await track.dispose();
         } else {
