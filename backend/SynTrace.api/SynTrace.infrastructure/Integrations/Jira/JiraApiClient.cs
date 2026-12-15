@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Hosting;
 using SynTrace.Application.DTOs.Responses;
 using SynTrace.Application.Exceptions;
 using SynTrace.Domain.Entities;
@@ -31,18 +32,27 @@ public sealed class JiraApiClient
     private readonly IOptions<JiraOAuthOptions> _options;
     private readonly IJiraOAuthConnectionRepository _repository;
     private readonly IDataProtector _protector;
+    private readonly IOptions<AiServiceOptions> _aiServiceOptions;
+    private readonly IOptions<MeetingPublicationOptions> _meetingPublicationOptions;
+    private readonly IHostEnvironment _environment;
 
     public JiraApiClient(
         SynTraceDbContext db,
         IHttpClientFactory httpClientFactory,
         IOptions<JiraOAuthOptions> options,
         IJiraOAuthConnectionRepository repository,
-        IDataProtectionProvider dataProtectionProvider)
+        IDataProtectionProvider dataProtectionProvider,
+        IOptions<AiServiceOptions> aiServiceOptions,
+        IOptions<MeetingPublicationOptions> meetingPublicationOptions,
+        IHostEnvironment environment)
     {
         _db = db;
         _httpClientFactory = httpClientFactory;
         _options = options;
         _repository = repository;
+        _aiServiceOptions = aiServiceOptions;
+        _meetingPublicationOptions = meetingPublicationOptions;
+        _environment = environment;
         // MUST be the same purpose string used by JiraOAuthService when encrypting.
         _protector = dataProtectionProvider.CreateProtector("SynTrace.Integrations.Jira.Tokens.v1");
     }
@@ -255,7 +265,8 @@ public sealed class JiraApiClient
     internal async Task<MutationOutcome> DispatchMeetingCreationOnceAsync(
         MeetingDraftPublisher.PublicationDispatchPermit permit, CancellationToken ct)
     {
-        if (!MeetingDraftPublisher.PublicationDispatchReady()) return new("blockedPendingLedger");
+        if (!MeetingPublicationDispatchGate.IsEnabled(_aiServiceOptions.Value, _meetingPublicationOptions.Value, _environment))
+            return new("blockedPendingLedger");
         if (!permit.TryConsume()) return new("unknown");
         var row = permit.Publication;
         var step = permit.Step;
