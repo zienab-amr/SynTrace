@@ -3,11 +3,6 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
-import 'package:syntrace/core/cache/cache_scope.dart';
-import 'package:syntrace/core/cache/cache_session_guard.dart';
-import 'package:syntrace/core/permissions/permission_cubit.dart';
-import 'package:syntrace/core/permissions/permission_snapshot.dart';
-import 'package:syntrace/core/permissions/permission_state.dart';
 import 'package:syntrace/core/models/user_model.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/features/dashboard/data/models/dashboard_models.dart';
@@ -66,33 +61,9 @@ class _TestDashboardRepository extends DashboardRepository {
   }
 }
 
-// A local test fixture supplies a verified permission state. Production still
-// uses PermissionRuntime, whose snapshot comes from the backend.
-class _TestPermissionCubit extends PermissionCubit {
-  void grantProjectRead() {
-    final guard = CacheSessionGuard.capture(CacheScope.fromCurrentUser()!);
-    emit(
-      PermissionState.ready(
-        PermissionSnapshot.fromJson({
-          'companyId': guard.scope.tenantId,
-          'employeeId': guard.scope.userId,
-          'isCompanyAdmin': false,
-          'roles': <Object>[],
-          'permissions': ['Projects.Read'],
-          'revision': List.filled(64, 'a').join(),
-        }),
-        guard,
-      ),
-    );
-  }
-
-  void revoke() => emit(const PermissionState.loading());
-}
-
 void main() {
   final session = CacheSession.instance;
   final current = CurrentUserService.instance;
-  late _TestPermissionCubit permissions;
 
   void resetSession() {
     session.invalidate();
@@ -102,72 +73,15 @@ void main() {
   void activateTestSession() {
     session.activate();
     current.userNotifier.value = _user;
-    permissions.grantProjectRead();
   }
 
-  setUp(() {
-    resetSession();
-    permissions = _TestPermissionCubit();
-  });
-  tearDown(() async {
-    resetSession();
-    await permissions.close();
-  });
+  setUp(resetSession);
+  tearDown(resetSession);
 
   group('DashboardCubit', () {
-    test('does not read data until permissions are verified', () async {
-      session.activate();
-      current.userNotifier.value = _user;
-      final repository = _TestDashboardRepository();
-      final cubit = DashboardCubit(
-        repository: repository,
-        permissions: permissions,
-      );
-      addTearDown(cubit.close);
-
-      await cubit.loadDashboard();
-      expect(cubit.state, isA<DashboardInitial>());
-      expect(repository.cacheReads, 0);
-      expect(repository.remoteReads, 0);
-    });
-
-    test(
-      'discards in-flight data when permission verification is revoked',
-      () async {
-        activateTestSession();
-        final pending = Completer<DashboardData>();
-        final repository = _TestDashboardRepository(
-          onLoad: () => pending.future,
-        );
-        final cubit = DashboardCubit(
-          repository: repository,
-          permissions: permissions,
-        );
-        addTearDown(cubit.close);
-        final states = <DashboardState>[];
-        final subscription = cubit.stream.listen(states.add);
-        addTearDown(subscription.cancel);
-
-        final loading = cubit.loadDashboard();
-        await repository.started.future.timeout(const Duration(seconds: 3));
-        permissions.revoke();
-        await Future<void>.delayed(Duration.zero);
-        expect(repository.requestToken?.isCancelled, isTrue);
-        expect(cubit.state, isA<DashboardInitial>());
-        pending.complete(_freshData);
-        await loading;
-        await Future<void>.delayed(Duration.zero);
-        expect(cubit.state, isA<DashboardInitial>());
-        expect(states.whereType<DashboardLoaded>(), isEmpty);
-      },
-    );
-
     test('rejects a missing session without reading data', () async {
       final repository = _TestDashboardRepository();
-      final cubit = DashboardCubit(
-        repository: repository,
-        permissions: permissions,
-      );
+      final cubit = DashboardCubit(repository: repository);
       addTearDown(cubit.close);
 
       await cubit.loadDashboard();
@@ -183,10 +97,7 @@ void main() {
     test('rejects a blocked session without reading data', () async {
       current.userNotifier.value = _user;
       final repository = _TestDashboardRepository();
-      final cubit = DashboardCubit(
-        repository: repository,
-        permissions: permissions,
-      );
+      final cubit = DashboardCubit(repository: repository);
       addTearDown(cubit.close);
 
       await cubit.loadDashboard();
@@ -199,10 +110,7 @@ void main() {
     test('loads data and finishes refreshing for an active session', () async {
       activateTestSession();
       final repository = _TestDashboardRepository();
-      final cubit = DashboardCubit(
-        repository: repository,
-        permissions: permissions,
-      );
+      final cubit = DashboardCubit(repository: repository);
       addTearDown(cubit.close);
       final emissions = expectLater(
         cubit.stream,
@@ -231,17 +139,14 @@ void main() {
       activateTestSession();
       final pending = Completer<DashboardData>();
       final repository = _TestDashboardRepository(onLoad: () => pending.future);
-      final cubit = DashboardCubit(
-        repository: repository,
-        permissions: permissions,
-      );
+      final cubit = DashboardCubit(repository: repository);
       addTearDown(cubit.close);
       final states = <DashboardState>[];
       final subscription = cubit.stream.listen(states.add);
       addTearDown(subscription.cancel);
 
       final loading = cubit.loadDashboard();
-      await repository.started.future.timeout(const Duration(seconds: 3));
+      await repository.started.future;
       expect(cubit.state, isA<DashboardLoading>());
 
       resetSession();

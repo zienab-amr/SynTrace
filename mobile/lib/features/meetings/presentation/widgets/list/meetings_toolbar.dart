@@ -5,14 +5,12 @@ class MeetingsToolbar extends StatelessWidget {
   final int processingCount;
   final bool hasRefreshError;
   final VoidCallback? onRefresh;
-  final Widget? trailing;
   const MeetingsToolbar({
     super.key,
     required this.meetingCount,
     required this.processingCount,
     required this.hasRefreshError,
     this.onRefresh,
-    this.trailing,
   });
   @override
   Widget build(BuildContext context) {
@@ -26,7 +24,7 @@ class MeetingsToolbar extends StatelessWidget {
             children: [
               Text(
                 '$meetingCount Meetings',
-                style: theme.textTheme.titleSmall?.copyWith(
+                style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -60,13 +58,11 @@ class MeetingsToolbar extends StatelessWidget {
           ),
         ),
 
-        ?trailing,
-        if (MediaQuery.sizeOf(context).width > 760)
-          IconButton(
-            tooltip: 'Refresh meetings',
-            onPressed: onRefresh,
-            icon: const Icon(Icons.refresh_rounded),
-          ),
+        IconButton(
+          tooltip: 'Refresh meetings',
+          onPressed: onRefresh,
+          icon: const Icon(Icons.refresh_rounded),
+        ),
       ],
     );
   }

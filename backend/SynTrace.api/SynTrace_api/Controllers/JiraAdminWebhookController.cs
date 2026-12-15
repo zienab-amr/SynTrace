@@ -1,15 +1,12 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using SynTrace.Api.Authorization;
-using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Integrations.Jira;
 
 namespace SynTrace.Api.Controllers
 {
     [ApiController]
-    [Authorize]
-    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [Authorize(Roles = "Admin")]
     [Route("api/integrations/jira")]
     public class JiraAdminWebhookController : ControllerBase
     {
@@ -23,7 +20,6 @@ namespace SynTrace.Api.Controllers
         }
 
         /// <summary>Creates the URL and secret the admin enters in Jira. The secret is shown only once.</summary>
-        [HasPermission(PermissionKeys.Jira.ManageWebhooks)]
         [HttpPost("admin-webhook/setup")]
         public async Task<IActionResult> Setup(CancellationToken cancellationToken)
         {
@@ -31,7 +27,6 @@ namespace SynTrace.Api.Controllers
             return setup is null ? NotFound(new { message = "Connect Jira first." }) : Ok(setup);
         }
 
-        [HasPermission(PermissionKeys.Jira.ManageWebhooks)]
         [HttpGet("admin-webhook/status")]
         public async Task<IActionResult> Status(CancellationToken cancellationToken)
         {
@@ -39,7 +34,6 @@ namespace SynTrace.Api.Controllers
             return status is null ? NotFound(new { message = "Connect Jira first." }) : Ok(status);
         }
 
-        [HasPermission(PermissionKeys.Jira.ManageCompanyConnection)]
         [HttpDelete("connection")]
         public async Task<IActionResult> Disconnect(CancellationToken cancellationToken)
         {

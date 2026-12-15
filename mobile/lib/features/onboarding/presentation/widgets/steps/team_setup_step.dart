@@ -1,8 +1,4 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:syntrace/features/role/data/roles_repository.dart';
-import 'package:syntrace/features/role/data/models/role_model.dart';
-import 'package:syntrace/core/network/api_response.dart';
 import 'package:syntrace/core/theme/app_colors.dart';
 
 class TeamSetupStep extends StatefulWidget {
@@ -27,21 +23,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
   final _phoneController = TextEditingController();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-  final Set<String> _selectedRoleIds = {};
-  late Future<ApiResponse<List<RoleModel>>> _roles;
-
-  @override
-  void initState() {
-    super.initState();
-    _roles = RolesRepository().getAllRoles();
-  }
-
-  void _reloadRoles() {
-    setState(() {
-      _selectedRoleIds.clear();
-      _roles = RolesRepository().getAllRoles();
-    });
-  }
+  String _selectedRole = 'Developer';
 
   @override
   void dispose() {
@@ -68,13 +50,12 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
         lastName.isEmpty ||
         !validPhone ||
         !validEmail ||
-        password.length < 8 ||
-        _selectedRoleIds.isEmpty) {
+        password.length < 8) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
             'Enter valid member details and a password '
-            'with at least 8 characters, and select workspace roles.',
+            'with at least 8 characters.',
           ),
         ),
       );
@@ -100,7 +81,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
       'phoneNumber': phone,
       'email': email,
       'password': password,
-      'roleIds': jsonEncode(_selectedRoleIds.toList()..sort()),
+      'role': _selectedRole,
     });
 
     _firstNameController.clear();
@@ -108,7 +89,6 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
     _phoneController.clear();
     _emailController.clear();
     _passwordController.clear();
-    setState(_selectedRoleIds.clear);
   }
 
   @override
@@ -116,7 +96,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
     final theme = Theme.of(context);
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 32),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -124,19 +104,19 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
             'Add team members',
             style: TextStyle(
               color: theme.colorScheme.onSurface,
-              fontSize: 21,
+              fontSize: 24,
               fontWeight: FontWeight.bold,
             ),
           ),
           const SizedBox(height: 8),
           Text(
-            'Accounts in this list are created when you continue. Unsubmitted forms are not saved to the server.',
+            'Create accounts for your team. You can add more later.',
             style: TextStyle(
               color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
               fontSize: 14,
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 24),
 
           Row(
             children: [
@@ -159,21 +139,21 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           _buildTextField(
             _phoneController,
             'Phone Number *',
             Icons.phone,
             theme,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           _buildTextField(
             _emailController,
             'Email Address *',
             Icons.email,
             theme,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           _buildTextField(
             _passwordController,
             'Password *',
@@ -181,51 +161,36 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
             theme,
             isPassword: true,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
 
-          FutureBuilder<ApiResponse<List<RoleModel>>>(
-            future: _roles,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
-                return const LinearProgressIndicator();
-              }
-              final result = snapshot.data;
-              final roles = result?.data;
-              if (result?.success != true || roles == null) {
-                return TextButton(
-                  onPressed: _reloadRoles,
-                  child: const Text('Unable to load roles. Retry'),
-                );
-              }
-              if (roles.isEmpty) {
-                return const Text('No workspace roles available.');
-              }
-              return Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  for (final role in roles)
-                    FilterChip(
-                      label: Text(role.name),
-                      selected: _selectedRoleIds.contains(role.id),
-                      onSelected: (selected) => setState(() {
-                        if (selected) {
-                          _selectedRoleIds.add(role.id);
-                        } else {
-                          _selectedRoleIds.remove(role.id);
-                        }
-                      }),
-                    ),
-                ],
+          DropdownButtonFormField<String>(
+            value: _selectedRole,
+            dropdownColor: theme.colorScheme.surface,
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: theme.colorScheme.surface,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: theme.dividerColor),
+              ),
+            ),
+            items: ['Admin', 'Manager', 'Developer', 'Viewer'].map((role) {
+              return DropdownMenuItem(
+                value: role,
+                child: Text(
+                  role,
+                  style: TextStyle(color: theme.colorScheme.onSurface),
+                ),
               );
-            },
+            }).toList(),
+            onChanged: (val) => setState(() => _selectedRole = val!),
           ),
 
-          const SizedBox(height: 10),
+          const SizedBox(height: 16),
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
-              onPressed: _selectedRoleIds.isEmpty ? null : _addMember,
+              onPressed: _addMember,
               icon: const Icon(Icons.add),
               label: const Text('Add Member to List'),
               style: ElevatedButton.styleFrom(
@@ -237,7 +202,7 @@ class _TeamSetupStepState extends State<TeamSetupStep> {
               ),
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 24),
 
           if (widget.teamMembers.isNotEmpty)
             ...widget.teamMembers.map((member) {

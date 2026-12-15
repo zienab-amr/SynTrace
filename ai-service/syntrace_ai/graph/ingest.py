@@ -585,13 +585,9 @@ def normalize_issue(issue, tenant_id=DEFAULT_TENANT, field_meta=None,
         model["sprints"] = sprints
     if "parent" in fields or payload_mode == "full":
         p = fields.get("parent")
-        model["parent"] = p.get("key") if p else None
-        model["parent_id"] = p.get("id") if p else None
+        model["parent"] = p["key"] if p and p.get("key") else None
     if "subtasks" in fields or payload_mode == "full":
-        children = fields.get("subtasks") or []
-        model["subtasks"] = [s["key"] for s in children if s.get("key")]
-        model["unkeyed_subtask_ids"] = [s["id"] for s in children if s.get("id") and not s.get("key")]
-        model["subtask_ids"] = {s["key"]: s["id"] for s in fields.get("subtasks") or [] if s.get("key") and s.get("id")}
+        model["subtasks"] = [s["key"] for s in fields.get("subtasks") or [] if s.get("key")]
     if "issuelinks" in fields or payload_mode == "full":
         links = []
         for link in fields.get("issuelinks") or []:
@@ -642,16 +638,6 @@ def _replace_out_edges(tx, uid, rel, label="WorkItem"):
     if label not in {"WorkItem", "Comment", "Worklog", "Attachment", "ChangeEvent"}:
         raise ValueError(f"unsupported relationship owner label: {label}")
     tx.run(f"MATCH (w:{label} {{uid: $uid}}) OPTIONAL MATCH (w)-[r:{rel}]->() DELETE r", uid=uid)
-
-
-def _hierarchy_ref(tx, tenant, site, external_id, key):
-    if not external_id:
-        return _merge_stub(tx, tenant, key, site)
-    uid = workitem_uid(tenant, site, external_id)
-    tx.run("MERGE (w:WorkItem {uid:$uid}) ON CREATE SET w.tenant_id=$t, w.jira_site_id=$s, "
-           "w.jira_id=$id, w.key=$key, w.project_key=$project",
-           uid=uid, t=tenant, s=site, id=str(external_id), key=key, project=project_key_of(key) if key else None)
-    return uid
 
 
 def _merge_stub(tx, tenant_id, key, site_id=None):
@@ -904,25 +890,15 @@ def write_issue_state(tx, m):
 
     if "parent" in m:
         _replace_out_edges(tx, uid, "CHILD_OF")
-        if m["parent"] or m.get("parent_id"):
-            parent_uid = _hierarchy_ref(tx, tenant, m["site_id"], m.get("parent_id"), m["parent"])
-            if parent_uid != uid:
-                _edge(tx, "WorkItem", uid, "CHILD_OF", "WorkItem", parent_uid)
+        if m["parent"]:
+            parent_uid = _merge_stub(tx, tenant, m["parent"], m["site_id"])
+            _edge(tx, "WorkItem", uid, "CHILD_OF", "WorkItem", parent_uid)
     if "subtasks" in m:
-        child_ids = m.get("subtask_ids", {})
-        legacy_keys = [key for key in m["subtasks"] if key not in child_ids]
         tx.run("MATCH (s:WorkItem)-[r:CHILD_OF]->(p:WorkItem {uid: $uid}) "
-               "WHERE (r.from_subtask_list = true OR s.is_subtask = true) "
-               "AND NOT coalesce(s.jira_id IN $ids, false) AND NOT coalesce(s.key IN $keys, false) DELETE r",
-               uid=uid, ids=[str(i) for i in (*child_ids.values(), *m.get("unkeyed_subtask_ids", []))], keys=legacy_keys)
-    children = [(key, m.get("subtask_ids", {}).get(key)) for key in m.get("subtasks", [])]
-    children.extend((None, external_id) for external_id in m.get("unkeyed_subtask_ids", []))
-    for key, external_id in children:
-        child_uid = _hierarchy_ref(tx, tenant, m["site_id"], external_id, key)
-        if child_uid != uid:
-            _replace_out_edges(tx, child_uid, "CHILD_OF")
-            tx.run("MATCH (c:WorkItem {uid:$child}), (p:WorkItem {uid:$parent}) "
-                   "MERGE (c)-[r:CHILD_OF]->(p) SET r.from_subtask_list=true", child=child_uid, parent=uid)
+               "WHERE coalesce(s.is_subtask, false) = true AND NOT s.key IN $subtasks DELETE r", uid=uid, subtasks=m["subtasks"])
+    for sub in m.get("subtasks", []):
+        child_uid = _merge_stub(tx, tenant, sub, m["site_id"])
+        _edge(tx, "WorkItem", child_uid, "CHILD_OF", "WorkItem", uid)
 
     if "links" in m:
         tx.run("MATCH (w:WorkItem {uid: $uid})-[r]-(:WorkItem) "
@@ -1070,63 +1046,18 @@ def upsert_issue_detailed(tx, issue, tenant_id=DEFAULT_TENANT, *, changelog=None
 DRAFT_LABEL = "syntrace-draft-"   # meeting_notes.jira_label: the backend tags the ticket it made from a draft
 
 
-def _matches_publication(draft, model, markers):
-    """Only step zero may link a parent. A webhook never completes the SQL plan."""
-    publication = draft.get("publication_id")
-    if not publication:
-        # Before the ledger, the draft label was the only correlation available.
-        return not markers and not draft.get("publication_state")
-    if markers != {"syntrace-meeting-" + publication.replace("-", "") + "-0"}:
-        return False
-    identity = json.loads(draft["publication_identity"])
-    project = model["project"]["props"]
-    prefix = identity["jiraProjectKey"] + "-"
-    suffix = model["key"][len(prefix):]
-    return (
-        draft.get("publication_state") in ("reserved", "completed")
-        and identity["companyId"] == model["tenant_id"]
-        and identity["draftId"] == draft["uid"]
-        and identity["cloudId"].lower() == model["site_id"]
-        and identity["jiraProjectKey"] == project["key"]
-        and identity["jiraProjectId"] == project.get("jira_id")
-        and model["key"].startswith(prefix) and suffix.isascii() and suffix.isdigit()
-        and model["jira_id"].isascii() and model["jira_id"].isdigit()
-        and draft.get("publication_parent_id") in (None, model["jira_id"])
-        and draft.get("publication_parent_key") in (None, model["key"])
-    )
-
-
 def link_published_draft(tx, m):
-    labels = {v for v in m["props"].get("labels", []) if isinstance(v, str)}
-    drafts = {v for v in labels if v.startswith(DRAFT_LABEL)}
-    if len(drafts) != 1 or m["props"].get("is_subtask"):
+    """A ticket the backend created from an approved meeting draft carries the draft's label: link the
+    draft to the ticket (PUBLISHED_AS) and mark it published, so the requirement shows its ticket and the
+    draft is not published again. Only drafts of the same company are matched (the label is a hash of the
+    company's draft id)."""
+    labels = [l for l in (m["props"].get("labels") or []) if isinstance(l, str) and l.startswith(DRAFT_LABEL)]
+    if not labels:
         return
-    markers = {v for v in labels if v.startswith("syntrace-meeting-")}
-    # Re-read mutable properties under the same draft lock used by reservation.
-    rows = list(tx.run("""
-        MATCH (d:DraftTask {tenant_id:$tenant, jira_label:$label})
-        SET d._publication_lock=true REMOVE d._publication_lock
-        RETURN properties(d) AS draft, elementId(d) AS node,
-               [(d)-[:PUBLISHED_AS]->(w:WorkItem) | w.uid] AS linked LIMIT 2
-        """, tenant=m["tenant_id"], label=next(iter(drafts))))
-    if len(rows) != 1:
-        return
-    row = rows[0]
-    d = row["draft"]
-    if (d.get("status") not in ("approved", "published") or d.get("stale")
-            or d.get("jira_key") not in (None, m["key"])
-            or any(uid != m["uid"] for uid in row["linked"])
-            or not _matches_publication(d, m, markers)):
-        return
-    tx.run("""
-        MATCH (w:WorkItem {uid:$uid, tenant_id:$tenant, jira_site_id:$site, jira_id:$issue})
-        MATCH (d:DraftTask {tenant_id:$tenant}) WHERE elementId(d)=$node
-        MERGE (d)-[:PUBLISHED_AS]->(w)
-        SET d.status='published', d.jira_key=w.key
-        FOREACH (_ IN CASE WHEN d.publication_id IS NULL THEN [] ELSE [1] END |
-            SET d.publication_parent_id=w.jira_id, d.publication_parent_key=w.key)
-        """, uid=m["uid"], tenant=m["tenant_id"], site=m["site_id"],
-        issue=m["jira_id"], node=row["node"]).consume()
+    tx.run("MATCH (w:WorkItem {uid: $uid}) "
+           "MATCH (d:DraftTask {tenant_id: $tenant}) WHERE d.jira_label IN $labels "
+           "MERGE (d)-[:PUBLISHED_AS]->(w) SET d.status = 'published', d.jira_key = w.key",
+           uid=m["uid"], tenant=m["tenant_id"], labels=labels)
 
 
 def upsert_issue(tx, issue, tenant_id=DEFAULT_TENANT, **kwargs):
@@ -1193,9 +1124,8 @@ def apply_issue_link(tx, link, tenant_id, site_id, remove=False):
 
 # Meeting notes are not Jira data: disconnecting Jira keeps them. Their links to tickets go with the tickets.
 # Kept when a company disconnects Jira: they come from meetings and the backend's knowledge sources.
-MEETING_LABELS = ("Source", "MeetingItem", "SourceChunk", "DraftTask", "MeetingPublicationProof",
-                  "KnowledgeSource", "KnowledgeEvidence", "KnowledgeCursor", "TraceRequirement",
-                  "TraceProjection", "TraceabilityCheckpoint",
+MEETING_LABELS = ("Source", "MeetingItem", "SourceChunk", "DraftTask",
+                  "KnowledgeSource", "KnowledgeEvidence", "KnowledgeCursor",
                   "GitHubRepository", "Commit", "PullRequest", "CodeFile", "CodeChunk", "GitHubRevoked",
                   "GitHubUser", "GitHubBindingState")
 
@@ -1206,11 +1136,6 @@ def delete_tenant(tx, tenant_id, limit=1000, keep_labels=()):
     require_tenant(tenant_id)
     return tx.run("MATCH (n) WHERE n.tenant_id = $t AND none(l IN labels(n) WHERE l IN $keep) WITH n LIMIT $limit "
                   "DETACH DELETE n RETURN count(*) AS n", t=tenant_id, limit=limit, keep=list(keep_labels)).single()["n"]
-
-
-def tenants_in_graph(tx):
-    """Every company id that owns at least one node (the snapshot sweep compares them with the backend's)."""
-    return [r["t"] for r in tx.run("MATCH (n) WHERE n.tenant_id IS NOT NULL RETURN DISTINCT n.tenant_id AS t")]
 
 
 def upsert_project(tx, project, tenant_id, site_id=None):

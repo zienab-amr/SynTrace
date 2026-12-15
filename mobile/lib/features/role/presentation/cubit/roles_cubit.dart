@@ -1,5 +1,3 @@
-import 'package:syntrace/core/permissions/management_permission_policy.dart';
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
@@ -26,30 +24,7 @@ class RolesCubit extends Cubit<RolesState> {
   bool get canManage =>
       !isClosed &&
       _guard?.isValid == true &&
-      ManagementPermissionPolicy.canReadRoles(
-        PermissionRuntime.instance.cubit.allows,
-      );
-
-  bool get canCreate =>
-      canManage &&
-      ManagementPermissionPolicy.canCreateRole(
-        PermissionRuntime.instance.cubit.allows,
-      );
-  bool get canUpdate =>
-      canManage &&
-      ManagementPermissionPolicy.canUpdateRole(
-        PermissionRuntime.instance.cubit.allows,
-      );
-  bool get canDelete =>
-      canManage &&
-      ManagementPermissionPolicy.canDeleteRole(
-        PermissionRuntime.instance.cubit.allows,
-      );
-  bool get canEditPermissions =>
-      canManage &&
-      ManagementPermissionPolicy.canManageRolePermissions(
-        PermissionRuntime.instance.cubit.allows,
-      );
+      CurrentUserService.instance.user?.isAdmin == true;
 
   void _sessionChanged() {
     if (canManage) return;
@@ -60,7 +35,7 @@ class RolesCubit extends Cubit<RolesState> {
   bool _begin() {
     if (isClosed || _busy) return false;
     if (!canManage) {
-      emit(RolesError('Role read access required. Reopen this page.'));
+      emit(RolesError('Admin access required. Reopen this page.'));
       return false;
     }
     _busy = true;
@@ -99,9 +74,7 @@ class RolesCubit extends Cubit<RolesState> {
         emit(RolesError(response.message));
         // Display the actual error, then reload the authoritative role list.
         // Never replay the mutation; access failures must not reveal stale data.
-        if (response.statusCode != 401 &&
-            response.statusCode != 403 &&
-            canManage) {
+        if (response.statusCode != 401 && response.statusCode != 403 && canManage) {
           await _load();
         }
       }
@@ -110,18 +83,14 @@ class RolesCubit extends Cubit<RolesState> {
     }
   }
 
-  Future<void> createRole(String name, String description) => canCreate
-      ? _mutate(() => _repository.createRole(name, description))
-      : Future<void>.value();
+  Future<void> createRole(String name, String description) =>
+      _mutate(() => _repository.createRole(name, description));
 
   Future<void> updateRole(String id, String name, [String description = '']) =>
-      canUpdate
-      ? _mutate(() => _repository.updateRole(id, name, description))
-      : Future<void>.value();
+      _mutate(() => _repository.updateRole(id, name, description));
 
-  Future<void> deleteRole(String id) => canDelete
-      ? _mutate(() => _repository.deleteRole(id))
-      : Future<void>.value();
+  Future<void> deleteRole(String id) =>
+      _mutate(() => _repository.deleteRole(id));
 
   @override
   Future<void> close() {

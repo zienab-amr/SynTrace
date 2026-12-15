@@ -1,5 +1,3 @@
-import 'package:syntrace/core/cache/cache_authorization_fence.dart';
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'package:syntrace/core/cache/cache_session.dart';
@@ -13,25 +11,21 @@ import 'project_setup_state.dart';
 class ProjectSetupCubit extends Cubit<ProjectSetupState> {
   final ProjectSetupRepository _repository;
   final int _generation = CacheSession.instance.generation;
-  final int _authorizationEpoch = CacheAuthorizationFence.instance.epoch;
 
   ProjectSetupCubit({ProjectSetupRepository? repository})
     : _repository = repository ?? ProjectSetupRepository(),
       super(const ProjectSetupState());
 
-  bool _canAccess(UserModel? user, String permission) {
+  bool _canAccess(UserModel? user) {
     final current = CurrentUserService.instance.user;
 
     return !isClosed &&
         CacheSession.instance.generation == _generation &&
-        CacheAuthorizationFence.instance.epoch == _authorizationEpoch &&
         user != null &&
         user.tenantId?.isNotEmpty == true &&
         current?.id == user.id &&
         current?.tenantId == user.tenantId &&
-        PermissionRuntime.instance.cubit.allows(permission) &&
-        (permission != 'Projects.ManageMembers' ||
-            PermissionRuntime.instance.cubit.allows('Employees.Read'));
+        current?.role == UserRole.admin;
   }
 
   Future<void> loadEmployees() async {
@@ -39,7 +33,7 @@ class ProjectSetupCubit extends Cubit<ProjectSetupState> {
 
     final user = CurrentUserService.instance.user;
 
-    if (!_canAccess(user, 'Projects.ManageMembers')) return;
+    if (!_canAccess(user)) return;
 
     emit(
       state.copyWith(
@@ -50,7 +44,7 @@ class ProjectSetupCubit extends Cubit<ProjectSetupState> {
     try {
       final employees = await _repository.getEmployees();
 
-      if (!_canAccess(user, 'Projects.ManageMembers')) return;
+      if (!_canAccess(user)) return;
 
       emit(
         state.copyWith(
@@ -61,7 +55,7 @@ class ProjectSetupCubit extends Cubit<ProjectSetupState> {
         ),
       );
     } catch (_) {
-      if (!_canAccess(user, 'Projects.ManageMembers')) return;
+      if (!_canAccess(user)) return;
 
       emit(
         state.copyWith(
@@ -79,7 +73,7 @@ class ProjectSetupCubit extends Cubit<ProjectSetupState> {
 
     final user = CurrentUserService.instance.user;
 
-    if (!_canAccess(user, 'GitHub.ManageBindings')) return;
+    if (!_canAccess(user)) return;
 
     emit(
       state.copyWith(github: const SetupOptions(status: SetupStatus.loading)),
@@ -88,7 +82,7 @@ class ProjectSetupCubit extends Cubit<ProjectSetupState> {
     try {
       final repositories = await _repository.getGitHubRepositories();
 
-      if (!_canAccess(user, 'GitHub.ManageBindings')) return;
+      if (!_canAccess(user)) return;
 
       emit(
         state.copyWith(
@@ -99,7 +93,7 @@ class ProjectSetupCubit extends Cubit<ProjectSetupState> {
         ),
       );
     } catch (_) {
-      if (!_canAccess(user, 'GitHub.ManageBindings')) return;
+      if (!_canAccess(user)) return;
 
       emit(
         state.copyWith(
@@ -119,14 +113,14 @@ class ProjectSetupCubit extends Cubit<ProjectSetupState> {
 
     final user = CurrentUserService.instance.user;
 
-    if (!_canAccess(user, 'Jira.ManageProjectMapping')) return;
+    if (!_canAccess(user)) return;
 
     emit(state.copyWith(jira: const SetupOptions(status: SetupStatus.loading)));
 
     try {
       final projects = await _repository.getJiraProjects();
 
-      if (!_canAccess(user, 'Jira.ManageProjectMapping')) return;
+      if (!_canAccess(user)) return;
 
       emit(
         state.copyWith(
@@ -134,7 +128,7 @@ class ProjectSetupCubit extends Cubit<ProjectSetupState> {
         ),
       );
     } catch (_) {
-      if (!_canAccess(user, 'Jira.ManageProjectMapping')) return;
+      if (!_canAccess(user)) return;
 
       emit(
         state.copyWith(

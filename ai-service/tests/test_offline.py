@@ -311,14 +311,12 @@ def test_answers():
     check("رسالة no-results فيها 'jira ticket key'", "jira ticket key" in ag.NO_RESULTS_MESSAGE.lower())
 
     # open question: semantic hits -> template (LLM مقفول)
-    from syntrace_ai.graph import semantic_search as fake_mod
-    # This custom script runs last in a separate process. Stub only detailed graph reads
-    # so the assertions exercise the real semantic answer and link formatting paths.
-    ag._top_ticket_details = lambda hits, ctx: ([], [])
-    ctx = qe.AccessContext(T, ("SYNTECH",))
+    import types
+    fake_mod = types.ModuleType("semantic_search")
     fake_mod.semantic_search = lambda text, ctx: [
         {"key": "SYNTECH-12", "summary": "Login screen", "status": "Done", "assignee": "Rodaina Mohamed",
          "url": "https://x/browse/SYNTECH-12", "score": 0.71}]
+    sys.modules["semantic_search"] = fake_mod
     ag.call_llm = lambda *a, **k: None
     out = ag.answer_open_question("tickets about login?", qe.AccessContext(T, ("SYNTECH",)))
     check("open question: template + لينك من الكود", "SYNTECH-12: Login screen" in out and "https://x/browse/SYNTECH-12" in out, out)
@@ -328,15 +326,15 @@ def test_answers():
             "url": "https://x/browse/SYNTECH-17", "score": 0.5}]
     fake_mod.semantic_search = lambda text, ctx: two
     ag.call_llm = lambda *a, **k: "SYNTECH-12 (Login screen) is the relevant one."
-    out = ag.answer_open_question("login?", ctx)
+    out = ag.answer_open_question("login?", None)
     check("لينكات للتذاكر المذكورة في الإجابة بس",
           "SYNTECH-12: https://x/browse/SYNTECH-12" in out and "SYNTECH-17: https" not in out, out)
     ag.call_llm = lambda *a, **k: None
     fake_mod.semantic_search = lambda text, ctx: []
-    check("open question من غير نتايج -> رسالة", ag.answer_open_question("weather?", ctx) == ag.NO_RESULTS_MESSAGE)
+    check("open question من غير نتايج -> رسالة", ag.answer_open_question("weather?", None) == ag.NO_RESULTS_MESSAGE)
     def boom(text, ctx): raise RuntimeError("ollama down")
     fake_mod.semantic_search = boom
-    check("Ollama واقع -> رسالة مش crash", ag.answer_open_question("x", ctx) == ag.NO_RESULTS_MESSAGE)
+    check("Ollama واقع -> رسالة مش crash", ag.answer_open_question("x", None) == ag.NO_RESULTS_MESSAGE)
 
 
 # ==================================================

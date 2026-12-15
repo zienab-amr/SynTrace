@@ -19,11 +19,10 @@ namespace SynTrace.Application.Contracts.Integrations.Jira
             string pendingId
         );
 
-        public Task<PersonalLinkOutcome> CompleteCompanyJiraConnection(
+        public Task CompleteCompanyJiraConnection(
             string pendingId,
             string cloudId,
-            CancellationToken cancellationToken,
-            bool linkPersonalAccount = false
+            CancellationToken cancellationToken
         ); public Task<string> ConnectEmployeeJira(ClientPlatform platform = ClientPlatform.Flutter);
         Task DisconnectEmployeeJiraAsync(CancellationToken cancellationToken);
     }

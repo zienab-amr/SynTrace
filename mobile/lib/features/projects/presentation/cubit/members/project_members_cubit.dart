@@ -1,6 +1,3 @@
-import 'package:syntrace/core/cache/cache_session.dart';
-import 'package:syntrace/core/cache/cache_authorization_fence.dart';
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -17,8 +14,6 @@ class ProjectMembersCubit extends Cubit<ProjectMembersState> {
   final ProjectsRepository _repository;
 
   final UserModel? _owner = CurrentUserService.instance.user;
-  final int _generation = CacheSession.instance.generation;
-  final int _authorizationEpoch = CacheAuthorizationFence.instance.epoch;
 
   CancelToken? _cancelToken;
 
@@ -30,9 +25,6 @@ class ProjectMembersCubit extends Cubit<ProjectMembersState> {
     final current = CurrentUserService.instance.user;
 
     return !isClosed &&
-        CacheSession.instance.generation == _generation &&
-        CacheAuthorizationFence.instance.epoch == _authorizationEpoch &&
-        PermissionRuntime.instance.cubit.allows('Projects.Read') &&
         _owner != null &&
         _owner.id.isNotEmpty &&
         _owner.tenantId?.isNotEmpty == true &&
@@ -42,7 +34,7 @@ class ProjectMembersCubit extends Cubit<ProjectMembersState> {
 
   bool get canManage =>
       _hasValidSession &&
-      PermissionRuntime.instance.cubit.allows('Projects.ManageMembers');
+      CurrentUserService.instance.user?.role == UserRole.admin;
 
   Future<void> loadMembers() async {
     if (!_hasValidSession || state.isBusy) return;

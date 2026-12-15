@@ -60,9 +60,7 @@ enum KnowledgeMeetingSourceType {
 
   static KnowledgeMeetingSourceType? fromJson(dynamic value) {
     for (final item in values) {
-      if (item.value.toLowerCase() == value?.toString().toLowerCase()) {
-        return item;
-      }
+      if (item.value.toLowerCase() == value?.toString().toLowerCase()) return item;
     }
     return null;
   }
@@ -220,9 +218,7 @@ class KnowledgeSourceSummary extends Equatable {
       status: KnowledgeSourceStatus.fromJson(json['status']),
       meetingMode: KnowledgeMeetingMode.fromJson(json['meetingMode']),
       meetingAt: DateTime.tryParse(json['meetingAt']?.toString() ?? ''),
-      meetingSourceType: KnowledgeMeetingSourceType.fromJson(
-        json['meetingSourceType'],
-      ),
+      meetingSourceType: KnowledgeMeetingSourceType.fromJson(json['meetingSourceType']),
     );
   }
 
@@ -341,15 +337,9 @@ class KnowledgeSourceDetails extends Equatable {
     );
     return KnowledgeSourceDetails(
       source: source,
-      meetingMode:
-          KnowledgeMeetingMode.fromJson(json['meetingMode']) ??
-          source.meetingMode,
-      meetingAt:
-          DateTime.tryParse(json['meetingAt']?.toString() ?? '') ??
-          source.meetingAt,
-      meetingSourceType:
-          KnowledgeMeetingSourceType.fromJson(json['meetingSourceType']) ??
-          source.meetingSourceType,
+      meetingMode: KnowledgeMeetingMode.fromJson(json['meetingMode']) ?? source.meetingMode,
+      meetingAt: DateTime.tryParse(json['meetingAt']?.toString() ?? '') ?? source.meetingAt,
+      meetingSourceType: KnowledgeMeetingSourceType.fromJson(json['meetingSourceType']) ?? source.meetingSourceType,
       fileName: json['fileName'] as String?,
       sourceText: json['sourceText'] as String?,
       evidence: (json['evidence'] as List? ?? [])
@@ -461,16 +451,11 @@ class MeetingListFilters extends Equatable {
     this.toExclusive,
   });
 
-  bool get isActive =>
-      status != null ||
-      mode != null ||
-      sourceType != null ||
-      from != null ||
-      toExclusive != null;
+  bool get isActive => status != null || mode != null || sourceType != null ||
+      from != null || toExclusive != null;
 
   bool matches(KnowledgeSourceSummary meeting) {
-    if (!meeting.isMeeting ||
-        (status != null && meeting.status != status) ||
+    if (!meeting.isMeeting || (status != null && meeting.status != status) ||
         (mode != null && meeting.meetingMode != mode) ||
         (sourceType != null && meeting.meetingSourceType != sourceType)) {
       return false;
@@ -545,8 +530,7 @@ class CreateKnowledgeSourceRequest {
       'text': text?.trim(),
       'meetingMode': meetingMode?.value,
       'meetingAt': meetingAt?.toUtc().toIso8601String(),
-      if (meetingSourceType != null)
-        'meetingSourceType': meetingSourceType!.value,
+      if (meetingSourceType != null) 'meetingSourceType': meetingSourceType!.value,
     };
   }
 }

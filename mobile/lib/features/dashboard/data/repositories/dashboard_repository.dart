@@ -1,5 +1,3 @@
-import 'package:syntrace/core/permissions/permission_runtime.dart';
-import 'package:syntrace/core/permissions/workspace_permission_policy.dart';
 import 'package:dio/dio.dart';
 
 import 'package:syntrace/core/cache/cache_scope.dart';
@@ -11,7 +9,6 @@ import 'package:syntrace/features/projects/data/models/project_api_model.dart';
 import 'package:syntrace/features/projects/data/services/projects_sync_service.dart';
 
 import '../models/dashboard_models.dart';
-import 'dashboard_counts_repository.dart';
 import '../services/dashboard_sync_service.dart';
 
 class DashboardRepository {
@@ -22,24 +19,13 @@ class DashboardRepository {
     final guard = _capture(user);
     final scope = guard.scope;
 
-    final cachedProjects =
-        WorkspacePermissionPolicy.canReadProjects(
-          PermissionRuntime.instance.cubit.allows,
-        )
-        ? await projects.local.readProjects(scope)
-        : null;
+    final cachedProjects = await projects.local.readProjects(scope);
 
-    final cachedTeam =
-        WorkspacePermissionPolicy.canReadTeam(
-          PermissionRuntime.instance.cubit.allows,
-        )
+    final cachedTeam = user.isAdmin
         ? await dashboard.local.readTeamCount(scope)
         : null;
 
     guard.ensureValid();
-    if (PermissionRuntime.instance.cubit.state.snapshot == null) {
-      throw StateError('Access is unverified.');
-    }
 
     return DashboardData(
       projects: cachedProjects?.data,
@@ -54,32 +40,26 @@ class DashboardRepository {
     final guard = _capture(user);
     final scope = guard.scope;
 
-    final projectsFuture =
-        WorkspacePermissionPolicy.canReadProjects(
-          PermissionRuntime.instance.cubit.allows,
-        )
-        ? _loadProjects(scope: scope, guard: guard, cancelToken: cancelToken)
-        : Future.value(const _DashboardResult<List<ProjectApiModel>>());
+    final projectsFuture = _loadProjects(
+      scope: scope,
+      guard: guard,
+      cancelToken: cancelToken,
+    );
 
-    final countsFuture = DashboardCountsRepository().load(guard, cancelToken);
-    final results = await Future.wait<Object>([projectsFuture, countsFuture]);
-    final projectResult = results[0] as _DashboardResult<List<ProjectApiModel>>;
-    final counts = results[1] as DashboardCounts;
-    final team = counts.statistics!.metric('employees');
+    final teamFuture = user.isAdmin
+        ? _loadTeam(scope: scope, guard: guard, cancelToken: cancelToken)
+        : Future.value(const _DashboardResult<int>());
+
+    final projectResult = await projectsFuture;
+    final teamResult = await teamFuture;
 
     guard.ensureValid();
-    if (PermissionRuntime.instance.cubit.state.snapshot == null) {
-      throw StateError('Access is unverified.');
-    }
 
     return DashboardData(
-      counts: counts,
       projects: projectResult.data,
-      teamMembersCount: team.count('total'),
+      teamMembersCount: teamResult.data,
       projectsError: projectResult.error,
-      teamError: team.state == 'unavailable'
-          ? 'Team statistics unavailable.'
-          : null,
+      teamError: teamResult.error,
     );
   }
 
@@ -95,9 +75,6 @@ class DashboardRepository {
       );
 
       guard.ensureValid();
-      if (PermissionRuntime.instance.cubit.state.snapshot == null) {
-        throw StateError('Access is unverified.');
-      }
 
       return _DashboardResult(data: items);
     } catch (error) {
@@ -112,6 +89,40 @@ class DashboardRepository {
           return _DashboardResult(
             data: cached.data,
             error: 'Showing saved projects.',
+          );
+        }
+      }
+
+      return _DashboardResult(error: _message(error));
+    }
+  }
+
+  Future<_DashboardResult<int>> _loadTeam({
+    required CacheScope scope,
+    required CacheSessionGuard guard,
+    CancelToken? cancelToken,
+  }) async {
+    try {
+      final count = await dashboard.refreshTeamCount(
+        scope: scope,
+        cancelToken: cancelToken,
+      );
+
+      guard.ensureValid();
+
+      return _DashboardResult(data: count);
+    } catch (error) {
+      if (!guard.isValid) {
+        return const _DashboardResult();
+      }
+
+      if (_canUseCache(error)) {
+        final cached = await dashboard.local.readTeamCount(scope);
+
+        if (guard.isValid && cached != null) {
+          return _DashboardResult(
+            data: cached.data,
+            error: 'Showing saved team information.',
           );
         }
       }

@@ -1,9 +1,5 @@
-import 'package:syntrace/shared/widgets/design_system/workspace_record_row.dart';
-import 'package:syntrace/shared/widgets/design_system/app_status_badge.dart';
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import '../widgets/clients/client_session_boundary.dart';
 import 'package:flutter/material.dart';
-import 'package:syntrace/shared/widgets/layouts/compact_refresh_list.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
@@ -101,9 +97,7 @@ class _ClientsViewState extends State<_ClientsView>
               onPressed: () => Navigator.of(dialogContext).pop(),
               child: const Text('Close'),
             ),
-            if (!cached &&
-                cubit.state.canMutate &&
-                PermissionRuntime.instance.cubit.allows('Clients.Update'))
+            if (!cached && cubit.state.canMutate && session?.isAdmin == true)
               TextButton(
                 onPressed: () async {
                   Navigator.of(dialogContext).pop();
@@ -119,12 +113,7 @@ class _ClientsViewState extends State<_ClientsView>
                       child: ClientFormDialog(
                         client: client,
                         repository: cubit.repository,
-                        canSubmit: () =>
-                            guard.isValid &&
-                            cubit.state.canMutate &&
-                            PermissionRuntime.instance.cubit.allows(
-                              'Clients.Update',
-                            ),
+                        canSubmit: () => guard.isValid && cubit.state.canMutate,
                       ),
                     ),
                   );
@@ -143,8 +132,7 @@ class _ClientsViewState extends State<_ClientsView>
     builder: (context, state) {
       final cubit = context.read<ClientsCubit>();
       final canCreate =
-          state.canMutate &&
-          PermissionRuntime.instance.cubit.allows('Clients.Create');
+          state.canMutate && CurrentUserService.instance.user?.isAdmin == true;
       final items = state.clients
           ?.where(
             (c) =>
@@ -157,12 +145,11 @@ class _ClientsViewState extends State<_ClientsView>
         subtitle: 'Manage your organization’s clients',
         scrollable: false,
         actions: [
-          if (MediaQuery.sizeOf(context).width > 760)
-            IconButton(
-              tooltip: 'Refresh',
-              onPressed: state.loading ? null : cubit.load,
-              icon: const Icon(Icons.refresh),
-            ),
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: state.loading ? null : cubit.load,
+            icon: const Icon(Icons.refresh),
+          ),
           if (canCreate)
             IconButton(
               tooltip: 'New client',
@@ -211,51 +198,37 @@ class _ClientsViewState extends State<_ClientsView>
             if (state.error != null) Text(state.error!),
             Expanded(
               child: items == null
-                  ? CompactRefreshList(
-                      onRefresh: cubit.load,
-                      itemCount: 0,
-                      itemBuilder: (context, index) => const SizedBox.shrink(),
-                      empty: state.loading
+                  ? Center(
+                      child: state.loading
                           ? const CircularProgressIndicator()
                           : const Text('Clients unavailable'),
                     )
                   : items.isEmpty
-                  ? CompactRefreshList(
-                      onRefresh: cubit.load,
-                      itemCount: 0,
-                      itemBuilder: (context, index) => const SizedBox.shrink(),
-                      empty: const Text('No matching clients'),
-                    )
-                  : CompactRefreshList(
-                      onRefresh: cubit.load,
-                      itemCount: items.length,
-                      itemBuilder: (context, i) {
+                  ? const Center(child: Text('No matching clients'))
+                   : LayoutBuilder(builder: (context, constraints) {
+                      Widget tile(int i) {
                         final item = items[i];
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: WorkspaceRecordRow(
-                            key: ValueKey(item.id),
-                            title: item.name,
-                            subtitle:
-                                item.email ??
-                                item.phoneNumber ??
-                                'No contact information',
-                            icon: Icons.business_outlined,
-                            status: AppStatusBadge(
-                              label: item.status.name,
-                              showDot: false,
-                              tone: switch (item.status) {
-                                ClientStatus.active => AppStatusTone.success,
-                                ClientStatus.blocked => AppStatusTone.error,
-                                ClientStatus.archived => AppStatusTone.neutral,
-                              },
-                            ),
-                            onTap: () =>
-                                _open(item, state.cached || state.loading),
+                        return Card(
+                          child: ListTile(
+                            leading: const Icon(Icons.business_outlined),
+                            title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(item.email ?? item.phoneNumber ?? 'No contact information',
+                                maxLines: 2, overflow: TextOverflow.ellipsis),
+                            trailing: Text(item.status.name),
+                            onTap: () => _open(item, state.cached || state.loading),
                           ),
                         );
-                      },
-                      empty: const Text('No matching clients'),
+                      }
+                      if (constraints.maxWidth >= 760 && MediaQuery.textScalerOf(context).scale(14) <= 18) {
+                        return GridView.builder(
+                          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 460, mainAxisExtent: 100,
+                            mainAxisSpacing: 8, crossAxisSpacing: 8),
+                          itemCount: items.length, itemBuilder: (_, i) => tile(i),
+                        );
+                      }
+                      return ListView.builder(itemCount: items.length, itemBuilder: (_, i) => tile(i));
+                    }
                     ),
             ),
           ],

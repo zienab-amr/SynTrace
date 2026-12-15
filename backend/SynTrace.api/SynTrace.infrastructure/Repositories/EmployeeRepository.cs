@@ -5,81 +5,39 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using SynTrace.Application.Contracts;
-using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Exceptions;
 using SynTrace.Domain.Entities;
 using SynTrace.Domain.Interfaces;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Persistence.Context;
-using SynTrace.Infrastructure.Services.Authorization;
-using SynTrace.Infrastructure.Services.Notifications;
 
 namespace SynTrace.Infrastructure.Repositories;
 
 public sealed class EmployeeRepository(
     SynTraceDbContext db, UserManager<Employee> users, ICurrentTenant tenant,
-    ICurrentEmployee actor, ProjectIntegrationAccess access, NotificationPublisher notifications) : IEmployeeRepository
+    ICurrentEmployee actor, ProjectIntegrationAccess access) : IEmployeeRepository
 {
     private IQueryable<Employee> CompanyEmployees => db.Employees.Where(e => e.CompanyId == tenant.CompanyId);
     private IQueryable<Role> CompanyRoles => db.Roles.Where(r => r.CompanyId == tenant.CompanyId);
 
-    public async Task<IdentityResult> CreateEmployeeAsync(Employee employee, string password,
-        IReadOnlyList<string> roleIds, CancellationToken ct)
+    public async Task<IdentityResult> CreateEmployeeAsync(Employee employee, string password, string roleId)
     {
-        if (roleIds is null || roleIds.Count is < 1 or > 500 ||
-            roleIds.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 450 || id != id.Trim()) ||
-            roleIds.Distinct(StringComparer.Ordinal).Count() != roleIds.Count)
-            throw new RequestFailureException(400, "Provide between 1 and 500 distinct valid role IDs.");
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        await RequireAdminAsync(employee);
+        var role = await CompanyRoles.SingleOrDefaultAsync(r => r.Id == roleId)
+            ?? throw new RequestFailureException(404, "Role was not found in this company.");
 
-        var requested = roleIds.ToHashSet(StringComparer.Ordinal);
-        try
-        {
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        if (await users.FindByNameAsync(employee.UserName!) is not null)
+            throw new RequestFailureException(409, "An account already exists for this email.");
 
-            await RequirePermissionAsync(employee, PermissionKeys.Employees.Create, ct);
-            var authority = await RequirePermissionAsync(employee, PermissionKeys.Employees.AssignRoles, ct);
-
-            var roles = await CompanyRoles.AsNoTracking()
-                .Where(r => requested.Contains(r.Id)).ToListAsync(ct);
-
-            // Match exact IDs after the SQL query as well (SQL collation can be case-insensitive).
-            // Reject the entire request before creating an account if any role is missing.
-            if (!requested.SetEquals(roles.Select(r => r.Id)))
-                throw new RequestFailureException(404, "One or more roles were not found in this company.");
-            await RequireDelegationAsync(authority, requested, ct);
-
-            if (await users.FindByNameAsync(employee.UserName!) is not null)
-                throw new RequestFailureException(409, "An account already exists for this email.");
-
-            ct.ThrowIfCancellationRequested();
-            var result = await users.CreateAsync(employee, password);
-            if (!result.Succeeded)
-                return result;
-
-            // Identity's user creation and the assignments use the same scoped
-            // SynTraceDbContext and participate in the same transaction.
-            db.UserRoles.AddRange(roles.Select(role =>
-                new IdentityUserRole<string> { UserId = employee.Id, RoleId = role.Id }));
-            AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
-                "Authorization.EmployeeRolesChanged", "Employee", employee.Id,
-                Array.Empty<string>(), requested);
-
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
+        var result = await users.CreateAsync(employee, password);
+        if (!result.Succeeded)
             return result;
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            throw new RequestFailureException(409, "Employee creation conflicted with a concurrent change. Refresh and retry.");
-        }
-        catch (DbUpdateException ex) when (ex.GetBaseException() is SqlException { Number: 1205 or 2601 or 2627 })
-        {
-            throw new RequestFailureException(409, "Employee creation conflicted with a concurrent change. Refresh and retry.");
-        }
-        catch (SqlException ex) when (ex.Number == 1205)
-        {
-            throw new RequestFailureException(409, "Employee creation conflicted with a concurrent change. Refresh and retry.");
-        }
+
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = employee.Id, RoleId = role.Id });
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
+        return result;
     }
 
     public async Task<IdentityResult> UpdateEmployeeAsync(Employee employee)
@@ -91,7 +49,7 @@ public sealed class EmployeeRepository(
             return await users.UpdateAsync(employee);
 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        await RequirePermissionAsync(employee, PermissionKeys.Employees.Update);
+        await RequireAdminAsync(employee);
         var result = await users.UpdateAsync(employee);
         if (result.Succeeded)
             await transaction.CommitAsync();
@@ -101,23 +59,15 @@ public sealed class EmployeeRepository(
     public async Task<IdentityResult> DeleteEmployeeAsync(Employee employee)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        var authority = await RequirePermissionAsync(employee, PermissionKeys.Employees.Delete);
-        var assigned = await EmployeeRoles(employee.Id).AsNoTracking().ToListAsync();
-        await RequireDelegationAsync(authority, assigned.Select(x => x.Role.Id), CancellationToken.None);
-        if (assigned.Any(x => x.Role.NormalizedName == "MANAGER"))
-            await RequireAnotherManagerAsync(employee.Id);
+        await RequireAdminAsync(employee);
+        if (await EmployeeRoles(employee.Id).AnyAsync(x => x.Role.NormalizedName == "ADMIN"))
+            await RequireAnotherAdminAsync(employee.Id);
 
         try
         {
             var result = await users.DeleteAsync(employee);
             if (result.Succeeded)
-            {
-                AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
-                    "Authorization.EmployeeRolesChanged", "Employee", employee.Id,
-                    assigned.Select(x => x.Role.Id), Array.Empty<string>(), statusCode: 204);
-                await db.SaveChangesAsync();
                 await transaction.CommitAsync();
-            }
             return result;
         }
         catch (DbUpdateException)
@@ -129,7 +79,7 @@ public sealed class EmployeeRepository(
     public async Task ChangeEmployeeRole(Employee employee, string role, string? previousRoleId = null)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        var authority = await RequirePermissionAsync(employee, PermissionKeys.Employees.AssignRoles);
+        await RequireAdminAsync(employee);
         var target = await ResolveRoleAsync(role)
             ?? throw new RequestFailureException(404, "Role was not found in this company.");
         var current = await EmployeeRoles(employee.Id).ToListAsync();
@@ -140,13 +90,11 @@ public sealed class EmployeeRepository(
 
         if (previous?.Role.Id == target.Id)
             return;
-        await RequireDelegationAsync(authority,
-            new[] { target.Id, previous?.Role.Id }.OfType<string>(), CancellationToken.None);
 
         if (previous is not null)
         {
-            if (previous.Role.NormalizedName == "MANAGER")
-                await RequireAnotherManagerAsync(employee.Id);
+            if (previous.Role.NormalizedName == "ADMIN")
+                await RequireAnotherAdminAsync(employee.Id);
 
             db.UserRoles.Remove(previous.Assignment);
         }
@@ -161,13 +109,6 @@ public sealed class EmployeeRepository(
         var now = DateTime.UtcNow;
         await db.RefreshTokens.Where(x => x.EmployeeId == employee.Id && x.RevokedOn == null)
             .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RevokedOn, now));
-        var before = current.Select(x => x.Role.Id).ToArray();
-        var after = before.Where(id => id != previous?.Role.Id).Append(target.Id);
-        AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
-            "Authorization.EmployeeRolesChanged", "Employee", employee.Id, before, after);
-        await db.SaveChangesAsync();
-        await notifications.EmployeeRolesChangedAsync(employee.CompanyId, employee.Id, employee.SecurityStamp!, CancellationToken.None);
-        await db.SaveChangesAsync();
         await transaction.CommitAsync();
     }
 
@@ -176,19 +117,6 @@ public sealed class EmployeeRepository(
 
     public Task<Employee?> GetEmployeeByIdAsync(string employeeId) =>
         CompanyEmployees.SingleOrDefaultAsync(e => e.Id == employeeId);
-
-    public Task<string?> GetCurrentCompanyNameAsync(CancellationToken ct)
-    {
-        var companyId = tenant.CompanyId;
-        var employeeId = actor.EmployeeId;
-        // Resolve the company through the actual authenticated employee in SQL.
-        // No company ID or company name is accepted from the profile payload.
-        return (from employee in db.Employees.AsNoTracking()
-                join company in db.Companies.AsNoTracking()
-                    on employee.CompanyId equals company.CompanyId
-                where employee.Id == employeeId && employee.CompanyId == companyId
-                select company.CompanyName).SingleOrDefaultAsync(ct);
-    }
 
     public Task<List<Employee>> GetEmployeesByNameAsync(string name)
     {
@@ -227,7 +155,9 @@ public sealed class EmployeeRepository(
         var companyId = tenant.CompanyId;
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
-        await access.RequirePermissionAsync(companyId, actor.EmployeeId, PermissionKeys.Employees.AssignRoles, ct);
+        // Check current administrative authority inside the same transaction as the role-set read.
+        if (!await access.IsCompanyAdminAsync(companyId, actor.EmployeeId, ct))
+            throw new RequestFailureException(403, "A current company administrator is required.");
 
         var employee = await CompanyEmployees.AsNoTracking()
             .Where(e => e.Id == employeeId)
@@ -268,8 +198,8 @@ public sealed class EmployeeRepository(
             var companyId = tenant.CompanyId;
 
             // Recheck the actor in the write transaction, not from a cached permission snapshot.
-            var authority = await access.RequirePermissionAsync(companyId, actor.EmployeeId,
-                PermissionKeys.Employees.AssignRoles, ct);
+            if (!await access.IsCompanyAdminAsync(companyId, actor.EmployeeId, ct))
+                throw new RequestFailureException(403, "A current company administrator is required.");
 
             var employee = await CompanyEmployees.SingleOrDefaultAsync(e => e.Id == employeeId, ct)
                 ?? throw new RequestFailureException(404, "Employee was not found.");
@@ -290,11 +220,9 @@ public sealed class EmployeeRepository(
             if (!requested.SetEquals(targets.Select(r => r.Id)))
                 throw new RequestFailureException(404, "One or more roles were not found in this company.");
 
-            await RequireDelegationAsync(authority, currentIds.Except(requested, StringComparer.Ordinal)
-                .Concat(requested.Except(currentIds, StringComparer.Ordinal)), ct);
-            if (current.Any(x => x.Role.NormalizedName == "MANAGER") &&
-                !targets.Any(r => r.NormalizedName == "MANAGER"))
-                await RequireAnotherManagerAsync(employee.Id, ct);
+            if (current.Any(x => x.Role.NormalizedName == "ADMIN") &&
+                !targets.Any(r => r.NormalizedName == "ADMIN"))
+                await RequireAnotherAdminAsync(employee.Id, ct);
 
             if (!currentIds.SetEquals(requested))
             {
@@ -312,11 +240,6 @@ public sealed class EmployeeRepository(
                 var now = DateTime.UtcNow;
                 await db.RefreshTokens.Where(x => x.EmployeeId == employee.Id && x.RevokedOn == null)
                     .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RevokedOn, now), ct);
-                AuthorizationAudit.StageDelta(db, employee.CompanyId, actor.EmployeeId,
-                    "Authorization.EmployeeRolesChanged", "Employee", employee.Id, currentIds, requested);
-                await db.SaveChangesAsync(ct);
-                await notifications.EmployeeRolesChangedAsync(employee.CompanyId, employee.Id, employee.SecurityStamp!, ct);
-                await db.SaveChangesAsync(ct);
             }
 
             var roles = targets.OrderBy(r => r.Id, StringComparer.Ordinal)
@@ -367,39 +290,22 @@ public sealed class EmployeeRepository(
         where assignment.UserId == employeeId
         select new EmployeeRole { Assignment = assignment, Role = role };
 
-    private async Task<EffectivePermissionSnapshot> RequirePermissionAsync(Employee employee,
-        string permission, CancellationToken ct = default)
+    private async Task RequireAdminAsync(Employee employee)
     {
-        if (employee.CompanyId != tenant.CompanyId)
-            throw new RequestFailureException(404, "Employee was not found.");
-        return await access.RequirePermissionAsync(tenant.CompanyId, actor.EmployeeId, permission, ct);
+        if (employee.CompanyId != tenant.CompanyId ||
+            !await access.IsCompanyAdminAsync(tenant.CompanyId, actor.EmployeeId, CancellationToken.None))
+            throw new RequestFailureException(403, "A current company administrator is required.");
     }
 
-    private async Task RequireDelegationAsync(EffectivePermissionSnapshot authority,
-        IEnumerable<string> roleIds, CancellationToken ct)
-    {
-        var ids = roleIds.Distinct(StringComparer.Ordinal).ToArray();
-        if (ids.Length == 0 || authority.Allows(PermissionKeys.Roles.DelegateAll))
-            return;
-        var claims = await (from role in CompanyRoles.AsNoTracking()
-            join claim in db.RoleClaims.AsNoTracking() on role.Id equals claim.RoleId
-            where ids.Contains(role.Id)
-            select new { claim.ClaimType, claim.ClaimValue }).ToListAsync(ct);
-        var grants = claims.Where(c => PermissionGrantRules.IsValidStoredGrant(c.ClaimType, c.ClaimValue))
-            .Select(c => c.ClaimValue!);
-        if (!PermissionGrantRules.CanDelegate(authority, grants))
-            throw new RequestFailureException(403, "One or more roles exceed your delegation authority.");
-    }
-
-    private async Task RequireAnotherManagerAsync(string employeeId, CancellationToken ct = default)
+    private async Task RequireAnotherAdminAsync(string employeeId, CancellationToken ct = default)
     {
         var exists = await (from employee in CompanyEmployees
                             join assignment in db.UserRoles on employee.Id equals assignment.UserId
                             join role in CompanyRoles on assignment.RoleId equals role.Id
-                            where employee.Id != employeeId && role.NormalizedName == "MANAGER"
+                            where employee.Id != employeeId && role.NormalizedName == "ADMIN"
                             select employee.Id).AnyAsync(ct);
         if (!exists)
-            throw new RequestFailureException(409, "The company must keep at least one manager.");
+            throw new RequestFailureException(409, "The company must keep at least one administrator.");
     }
 
     private sealed class EmployeeRole

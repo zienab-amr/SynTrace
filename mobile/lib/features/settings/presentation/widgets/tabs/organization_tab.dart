@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:syntrace/core/permissions/permission_cubit.dart';
+import 'package:go_router/go_router.dart';
+
 import 'package:syntrace/core/models/user_model.dart';
+import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/shared/widgets/design_system/design_system.dart';
 
@@ -19,8 +20,10 @@ class OrganizationTab extends StatelessWidget {
           );
         }
 
+        final isAdmin = user.role == UserRole.admin;
+
         return SingleChildScrollView(
-          padding: const EdgeInsets.all(6),
+          padding: const EdgeInsets.all(20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -30,6 +33,33 @@ class OrganizationTab extends StatelessWidget {
               ),
               const SizedBox(height: 20),
               _OrganizationCard(user: user),
+              const SizedBox(height: 28),
+              const AppSectionHeader(
+                title: 'Workspace management',
+                subtitle: 'Manage your organization and team access.',
+              ),
+              const SizedBox(height: 16),
+              _ManagementTile(
+                icon: Icons.people_outline,
+                title: 'Team members',
+                subtitle: isAdmin
+                    ? 'Manage members and workspace access'
+                    : 'View your organization members',
+                onTap: () {
+                  context.push(AppRoutes.employees);
+                },
+              ),
+              if (isAdmin) ...[
+                const SizedBox(height: 12),
+                _ManagementTile(
+                  icon: Icons.admin_panel_settings_outlined,
+                  title: 'Roles & permissions',
+                  subtitle: 'Manage workspace permissions',
+                  onTap: () {
+                    context.push(AppRoutes.roles);
+                  },
+                ),
+              ],
             ],
           ),
         );
@@ -57,15 +87,15 @@ class _OrganizationCard extends StatelessWidget {
           Row(
             children: [
               Container(
-                width: 42,
-                height: 42,
+                width: 56,
+                height: 56,
                 decoration: BoxDecoration(
                   color: scheme.primary.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Icon(
                   Icons.business_outlined,
-                  size: 22,
+                  size: 28,
                   color: scheme.primary,
                 ),
               ),
@@ -96,16 +126,7 @@ class _OrganizationCard extends StatelessWidget {
           const SizedBox(height: 14),
           _DetailRow(
             label: 'Workspace role',
-            value: context.watch<PermissionCubit>().state.isCompanyManager
-                ? 'Organization Manager'
-                : (context
-                          .watch<PermissionCubit>()
-                          .state
-                          .snapshot
-                          ?.roles
-                          .map((r) => r.name)
-                          .join(', ') ??
-                      'Unverified'),
+            value: user.isAdmin ? 'Organization Manager' : user.roleNames.join(', '),
           ),
         ],
       ),
@@ -144,6 +165,60 @@ class _DetailRow extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _ManagementTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const _ManagementTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return AppCard(
+      onTap: onTap,
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primary.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: theme.colorScheme.primary, size: 22),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: theme.textTheme.titleSmall),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Icon(Icons.chevron_right, color: theme.colorScheme.onSurfaceVariant),
+        ],
+      ),
     );
   }
 }

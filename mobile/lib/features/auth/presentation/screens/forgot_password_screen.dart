@@ -10,7 +10,6 @@ import '../widgets/auth_button.dart';
 import '../widgets/auth_footer.dart';
 import '../widgets/auth_screen_layout.dart';
 import '../widgets/auth_text_field.dart';
-import '../widgets/auth_otp_field.dart';
 
 class ForgotPasswordScreen extends StatefulWidget {
   final String initialEmail;
@@ -157,10 +156,13 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    AuthOtpField(
+                    AuthTextField(
+                      label: 'Verification code',
+                      hint: '000000',
+                      icon: Icons.lock_outline,
                       controller: _otp,
-                      enabled: !state.busy,
-                      onSubmitted: () => _submit(state),
+                      keyboardType: TextInputType.number,
+                      validator: AuthValidators.otp,
                     ),
                     TextButton(
                       onPressed: state.busy || seconds > 0
@@ -216,7 +218,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           submitButton: AuthButton(
             label: label,
             isLoading: state.busy,
-            onPressed: state.busy || (step == _ResetStep.email && seconds > 0)
+            onPressed: state.busy ||
+                    (step == _ResetStep.email && seconds > 0)
                 ? null
                 : () => _submit(state),
           ),

@@ -26,7 +26,7 @@ class AppTheme {
             .copyWith(
               primary: isDark ? AppColors.actionDark : AppColors.actionLight,
 
-              onPrimary: isDark ? AppColors.onBrandAccent : Colors.white,
+              onPrimary: isDark ? AppColors.backgroundDark : Colors.white,
 
               secondary: isDark
                   ? AppColors.secondaryLight
@@ -124,9 +124,7 @@ class AppTheme {
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        titleTextStyle: AppTypography.heading(
-          AppTextStyles.h3.copyWith(color: colors.textPrimary),
-        ),
+        titleTextStyle: AppTextStyles.h3.copyWith(color: colors.textPrimary),
         iconTheme: IconThemeData(color: colors.textSecondary, size: 22),
       ),
 
@@ -203,7 +201,7 @@ class AppTheme {
       // Inputs
       inputDecorationTheme: InputDecorationThemeData(
         filled: true,
-        fillColor: isDark ? AppColors.authInputDark : AppColors.authInputLight,
+        fillColor: colors.surface,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.lg,
           vertical: AppSpacing.lg,
@@ -281,9 +279,7 @@ class AppTheme {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(borderRadius: AppRadius.extraLarge),
-        titleTextStyle: AppTypography.heading(
-          AppTextStyles.h3.copyWith(color: colors.textPrimary),
-        ),
+        titleTextStyle: AppTextStyles.h3.copyWith(color: colors.textPrimary),
         contentTextStyle: AppTextStyles.bodyMedium.copyWith(
           color: colors.textSecondary,
         ),

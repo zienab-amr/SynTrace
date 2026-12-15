@@ -8,7 +8,6 @@ using SynTrace.Contracts.IntegrationEvents.Jira.Payloads;
 using SynTrace.Contracts.Serialization;
 using SynTrace.Domain.Entities;
 using SynTrace.Infrastructure.Persistence.Context;
-using SynTrace.Infrastructure.Services.Notifications;
 
 namespace SynTrace.Infrastructure.Integrations.Jira;
 
@@ -16,13 +15,11 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
 {
     private readonly SynTraceDbContext _db;
     private readonly ILogger<JiraEventProcessor> _logger;
-    private readonly NotificationPublisher _notifications;
 
-    public JiraEventProcessor(SynTraceDbContext db, ILogger<JiraEventProcessor> logger, NotificationPublisher notifications)
+    public JiraEventProcessor(SynTraceDbContext db, ILogger<JiraEventProcessor> logger)
     {
         _db = db;
         _logger = logger;
-        _notifications = notifications;
     }
 
     public async Task<JiraEventProcessingResult> ProcessAsync(CanonicalJiraEvent e, CancellationToken ct)
@@ -30,13 +27,6 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var scope = new JiraProjectionScope(_db, e.CompanyId, e.JiraConnectionId);
         if (!await scope.IsActiveAsync(ct))
-            return JiraEventProcessingResult.Ignored;
-        // A queued message must still identify the current Jira cloud. The
-        // tenant/connection pair alone must not authorize another site's data.
-        var cloud = await _db.JiraConnections.AsNoTracking()
-            .Where(c => c.Id == e.JiraConnectionId && c.CompanyId == e.CompanyId && c.status)
-            .Select(c => c.CloudId).SingleOrDefaultAsync(ct);
-        if (string.IsNullOrWhiteSpace(cloud) || !string.Equals(cloud, e.CloudId, StringComparison.Ordinal))
             return JiraEventProcessingResult.Ignored;
 
         if (await _db.ProcessedJiraEvents.IgnoreQueryFilters().AnyAsync(p => p.CompanyId == e.CompanyId
@@ -68,7 +58,7 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
             {
                 var p = Read<JiraIssuePayload>(e);
                 await UpsertIssueAsync(scope, e.CompanyId, p.IssueId, p.IssueKey, p.ProjectId, p.ProjectKey, p.Summary, p.Status,
-                    p.AssigneeAccountId, (p.SourceUpdatedAtUtc?.UtcDateTime) ?? fallbackStamp, e, ct);
+                    p.AssigneeAccountId, (p.SourceUpdatedAtUtc?.UtcDateTime) ?? fallbackStamp, ct);
                 break;
             }
             case JiraEventType.IssueUpdated:
@@ -77,13 +67,13 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
                 // SYNT-178 (create/update), SYNT-181 (status) and SYNT-182 (assignment). Changes[] is kept for AI/audit.
                 var p = Read<JiraIssueUpdatedPayload>(e);
                 await UpsertIssueAsync(scope, e.CompanyId, p.IssueId, p.IssueKey, p.ProjectId, p.ProjectKey, p.Summary, p.Status,
-                    p.AssigneeAccountId, (p.SourceUpdatedAtUtc?.UtcDateTime) ?? fallbackStamp, e, ct);
+                    p.AssigneeAccountId, (p.SourceUpdatedAtUtc?.UtcDateTime) ?? fallbackStamp, ct);
                 break;
             }
             case JiraEventType.IssueDeleted:
             {
                 var p = Read<JiraIssuePayload>(e);
-                await DeleteIssuesAsync(scope, e.CompanyId, p.SubtaskIds.Append(p.IssueId).Distinct().ToList(), fallbackStamp, e, ct);
+                await DeleteIssuesAsync(scope, e.CompanyId, p.SubtaskIds.Append(p.IssueId).Distinct().ToList(), fallbackStamp, ct);
                 break;
             }
             case JiraEventType.ProjectCreated:
@@ -110,7 +100,7 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
             case JiraEventType.CommentUpdated:
             {
                 var p = Read<JiraCommentPayload>(e);
-                await UpsertCommentAsync(scope, e.CompanyId, p, fallbackStamp, e, ct);
+                await UpsertCommentAsync(scope, e.CompanyId, p, fallbackStamp, ct);
                 break;
             }
             case JiraEventType.CommentDeleted:
@@ -151,7 +141,7 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
 
     private async Task UpsertIssueAsync(
         JiraProjectionScope scope, string companyId, string issueId, string key, string? projectId, string? projectKey,
-        string? summary, string? status, string? assignee, DateTime stamp, CanonicalJiraEvent source, CancellationToken ct)
+        string? summary, string? status, string? assignee, DateTime stamp, CancellationToken ct)
     {
         if (await scope.IsDeletedAsync(JiraProjectionKind.Issue, issueId, ct))
             return;
@@ -179,62 +169,15 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
         issue.UpdatedAt = DateTime.UtcNow;
 
         issue.Summary = summary ?? issue.Summary;
-        if (status is not null && !string.Equals(issue.Status, status, StringComparison.Ordinal))
-            issue.StatusCategory = null;
         issue.Status = status ?? issue.Status;
-        var fields = source.RawWebhook?.Obj("issue")?.Obj("fields");
-        // Null clears the assignment only when Jira actually supplied the field.
-        if (assignee is not null || (fields is { } present && present.TryGetProperty("assignee", out _)))
-            issue.AssigneeAccountId = assignee;
-
-        // Use the original signed webhook for presence-aware metadata, without changing
-        // the canonical event contract consumed by AI. The active connection and source
-        // timestamp have already been checked inside this serializable transaction.
-        if (source.RawWebhook is { } raw && (fields?.Date("updated") is not null || source.OccurredAtUtc is not null))
-        {
-            var sprintFieldJson = await _db.JiraConnections.AsNoTracking()
-                .Where(c => c.Id == source.JiraConnectionId && c.CompanyId == companyId && c.status)
-                .Select(c => c.SprintFieldIdsJson).SingleOrDefaultAsync(ct);
-            JiraIssueMetadata.Apply(issue, fields, JiraIssueMetadata.ReadSprintFields(sprintFieldJson),
-                raw.Obj("changelog"));
-        }
+        issue.AssigneeAccountId = assignee;   // null is meaningful here: unassigned
 
         if (projectId is not null)
             await EnsureProjectAsync(companyId, projectId, projectKey, ct);
-
-        // Only applied, recent live webhooks generate notices; snapshots do not.
-        if (source.RawWebhook is not null)
-        {
-            var types = new HashSet<string>(StringComparer.Ordinal)
-            {
-                source.EventType == JiraEventType.IssueCreated ? "issue.created" : "issue.updated"
-            };
-            if (source.EventType == JiraEventType.IssueUpdated)
-                foreach (var change in Read<JiraIssueUpdatedPayload>(source).Changes)
-                {
-                    var field = change.Field.Trim().ToLowerInvariant();
-                    var kind = field switch
-                    {
-                        "status" => "issue.status_changed",
-                        "assignee" => "issue.assignment_changed",
-                        "priority" => "issue.priority_changed",
-                        "duedate" or "due date" => "issue.due_date_changed",
-                        "sprint" => "issue.sprint_changed",
-                        _ => null
-                    };
-                    if (kind is not null) types.Add(kind);
-                }
-            // One notification per event; a single recognized field gets the
-            // specific event name, multi-field updates remain a single generic notice.
-            var eventType = types.Count == 2 ? types.Single(t => t != "issue.updated") :
-                source.EventType == JiraEventType.IssueCreated ? "issue.created" : "issue.updated";
-            await _notifications.JiraAsync(companyId, source.JiraConnectionId, issue.ProjectExternalId,
-                source.EventId, eventType, issue.Key, stamp, ct);
-        }
     }
 
     private async Task DeleteIssuesAsync(JiraProjectionScope scope, string companyId, List<string> issueIds,
-        DateTime stamp, CanonicalJiraEvent source, CancellationToken ct)
+        DateTime stamp, CancellationToken ct)
     {
         var newerIds = await _db.JiraIssues.IgnoreQueryFilters()
             .Where(i => i.CompanyId == companyId && issueIds.Contains(i.ExternalId) && i.SourceUpdatedAt > stamp)
@@ -247,15 +190,6 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
         }
 
         if (deletedIds.Count == 0) return;
-        if (source.RawWebhook is not null)
-        {
-            var deleted = await _db.JiraIssues.IgnoreQueryFilters().AsNoTracking()
-                .Where(i => i.CompanyId == companyId && deletedIds.Contains(i.ExternalId))
-                .Select(i => new { i.ExternalId, i.ProjectExternalId, i.Key }).ToListAsync(ct);
-            foreach (var issue in deleted)
-                await _notifications.JiraAsync(companyId, source.JiraConnectionId, issue.ProjectExternalId,
-                    source.EventId + ":" + issue.ExternalId, "issue.deleted", null, stamp, ct);
-        }
         await _db.JiraComments.IgnoreQueryFilters().Where(c => c.CompanyId == companyId && deletedIds.Contains(c.IssueExternalId))
             .ExecuteDeleteAsync(ct);
         await _db.JiraIssues.IgnoreQueryFilters().Where(i => i.CompanyId == companyId && deletedIds.Contains(i.ExternalId))
@@ -305,7 +239,7 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
         _db.JiraProjects.Add(new JiraProject { CompanyId = companyId, ExternalId = projectId, Key = projectKey });
     }
 
-    private async Task UpsertCommentAsync(JiraProjectionScope scope, string companyId, JiraCommentPayload p, DateTime fallbackStamp, CanonicalJiraEvent source, CancellationToken ct)
+    private async Task UpsertCommentAsync(JiraProjectionScope scope, string companyId, JiraCommentPayload p, DateTime fallbackStamp, CancellationToken ct)
     {
         var stamp = (p.UpdatedAtUtc ?? p.CreatedAtUtc)?.UtcDateTime ?? fallbackStamp;
         if (await scope.IsDeletedAsync(JiraProjectionKind.Comment, p.CommentId, ct) ||
@@ -338,10 +272,6 @@ public sealed class JiraEventProcessor : IJiraEventProcessor
         comment.UpdatedAt = DateTime.UtcNow;
 
         comment.BodyText = p.BodyText ?? comment.BodyText;
-        if (source.RawWebhook is not null)
-            await _notifications.JiraAsync(companyId, source.JiraConnectionId, parentProjectId,
-                source.EventId, source.EventType == JiraEventType.CommentCreated ? "comment.created" : "comment.updated",
-                comment.IssueKey, stamp, ct);
     }
 
     private async Task UpsertSprintAsync(string companyId, JiraSprintPayload p, CancellationToken ct)

@@ -1,8 +1,3 @@
-import 'package:syntrace/core/permissions/permission_runtime.dart';
-import 'package:syntrace/core/permissions/permission_cubit.dart';
-import 'package:syntrace/core/permissions/permission_state.dart';
-import 'package:syntrace/core/permissions/workspace_permission_policy.dart';
-
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -22,21 +17,15 @@ import 'dashboard_state.dart';
 
 class DashboardCubit extends Cubit<DashboardState> {
   final DashboardRepository _repository;
-  final PermissionCubit _access;
 
   final _session = CurrentUserService.instance;
 
-  DashboardCubit({
-    DashboardRepository? repository,
-    PermissionCubit? permissions,
-  }) : _repository = repository ?? DashboardRepository(),
-       _access = permissions ?? PermissionRuntime.instance.cubit,
-       super(DashboardInitial()) {
+  DashboardCubit({DashboardRepository? repository})
+    : _repository = repository ?? DashboardRepository(),
+      super(DashboardInitial()) {
     _session.userNotifier.addListener(_onSessionChanged);
-    _permissions = _access.stream.listen((_) => _onPermissionsChanged());
   }
 
-  StreamSubscription<PermissionState>? _permissions;
   CacheSessionGuard? _guard;
   CancelToken? _cancelToken;
 
@@ -53,27 +42,10 @@ class DashboardCubit extends Cubit<DashboardState> {
   bool _isFromCache = false;
 
   bool _canPublish(CacheSessionGuard guard) {
-    return !isClosed &&
-        identical(_guard, guard) &&
-        guard.isValid &&
-        _access.state.snapshot != null;
+    return !isClosed && identical(_guard, guard) && guard.isValid;
   }
 
-  bool get _hasData =>
-      _data.projects != null ||
-      _data.teamMembersCount != null ||
-      _data.counts.clients != null ||
-      _data.counts.knowledge != null;
-
-  void _onPermissionsChanged() {
-    if (isClosed) return;
-    _reset();
-    if (_access.state.snapshot == null) {
-      emit(DashboardInitial());
-      return;
-    }
-    unawaited(loadDashboard());
-  }
+  bool get _hasData => _data.projects != null || _data.teamMembersCount != null;
 
   void _onSessionChanged() {
     if (isClosed) return;
@@ -124,6 +96,7 @@ class DashboardCubit extends Cubit<DashboardState> {
 
   Future<void> loadDashboard() async {
     if (isClosed || _isLoading) return;
+
     final user = _session.user;
     final scope = CacheScope.fromCurrentUser();
 
@@ -143,12 +116,6 @@ class DashboardCubit extends Cubit<DashboardState> {
       }
     }
 
-    if (_access.state.snapshot == null) {
-      _reset();
-      emit(DashboardInitial());
-      return;
-    }
-
     final guard = _guard!;
 
     final token = CancelToken();
@@ -163,7 +130,7 @@ class DashboardCubit extends Cubit<DashboardState> {
     }
 
     try {
-      _subscribe(guard: guard);
+      _subscribe(guard: guard, isAdmin: user.isAdmin);
 
       final cached = await _repository.readCachedDashboard(user: user);
 
@@ -210,11 +177,10 @@ class DashboardCubit extends Cubit<DashboardState> {
     }
   }
 
-  void _subscribe({required CacheSessionGuard guard}) {
+  void _subscribe({required CacheSessionGuard guard, required bool isAdmin}) {
     final scope = guard.scope;
 
-    if (WorkspacePermissionPolicy.canReadProjects(_access.allows) &&
-        _repository.projects.local.isAvailable) {
+    if (_repository.projects.local.isAvailable) {
       _projectsSubscription ??= _repository.projects.local
           .watchProjects(scope)
           .listen(
@@ -222,7 +188,6 @@ class DashboardCubit extends Cubit<DashboardState> {
               if (!_canPublish(guard)) return;
 
               _data = DashboardData(
-                counts: _data.counts,
                 projects: entry?.data,
                 teamMembersCount: _data.teamMembersCount,
                 projectsError: entry == null
@@ -246,8 +211,7 @@ class DashboardCubit extends Cubit<DashboardState> {
           );
     }
 
-    if (WorkspacePermissionPolicy.canReadTeam(_access.allows) &&
-        _repository.dashboard.local.isAvailable) {
+    if (isAdmin && _repository.dashboard.local.isAvailable) {
       _teamSubscription ??= _repository.dashboard.local
           .watchTeamCount(scope)
           .listen(
@@ -255,7 +219,6 @@ class DashboardCubit extends Cubit<DashboardState> {
               if (!_canPublish(guard)) return;
 
               _data = DashboardData(
-                counts: _data.counts,
                 projects: _data.projects,
                 teamMembersCount: entry?.data,
                 projectsError: _data.projectsError,
@@ -314,7 +277,6 @@ class DashboardCubit extends Cubit<DashboardState> {
 
   void _clearProjects() {
     _data = DashboardData(
-      counts: _data.counts,
       teamMembersCount: _data.teamMembersCount,
       projectsError: 'Saved projects are unavailable.',
       teamError: _data.teamError,
@@ -323,7 +285,6 @@ class DashboardCubit extends Cubit<DashboardState> {
 
   void _clearTeam() {
     _data = DashboardData(
-      counts: _data.counts,
       projects: _data.projects,
       projectsError: _data.projectsError,
       teamError: 'Saved team data is unavailable.',
@@ -337,7 +298,7 @@ class DashboardCubit extends Cubit<DashboardState> {
   }
 
   void _publish() {
-    if (isClosed || _guard?.isValid != true || _access.state.snapshot == null) {
+    if (isClosed || _guard?.isValid != true) {
       return;
     }
 
@@ -355,7 +316,6 @@ class DashboardCubit extends Cubit<DashboardState> {
   @override
   Future<void> close() async {
     _session.userNotifier.removeListener(_onSessionChanged);
-    await _permissions?.cancel();
 
     _guard = null;
 

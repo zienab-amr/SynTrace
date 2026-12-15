@@ -7,7 +7,7 @@ class ThemeController {
   static const String _themeKey = 'syntrace_theme_mode';
 
   static final ValueNotifier<ThemeMode> themeMode = ValueNotifier<ThemeMode>(
-    ThemeMode.dark,
+    ThemeMode.system,
   );
 
   static final SharedPreferencesAsync _preferences = SharedPreferencesAsync();
@@ -19,13 +19,12 @@ class ThemeController {
       themeMode.value = switch (savedMode) {
         'light' => ThemeMode.light,
         'dark' => ThemeMode.dark,
-        'system' => ThemeMode.system,
-        _ => ThemeMode.dark,
+        _ => ThemeMode.system,
       };
     } catch (error) {
       debugPrint('Unable to load theme preference: $error');
 
-      themeMode.value = ThemeMode.dark;
+      themeMode.value = ThemeMode.system;
     }
   }
 

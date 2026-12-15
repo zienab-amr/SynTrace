@@ -43,19 +43,19 @@ class MeetingEmptyView extends StatelessWidget {
                         const SizedBox(height: 8),
 
                         Text(
-                          'Meeting notes will appear here when available.',
+                          'Create your first meeting note '
+                          'to get started.',
                           style: theme.textTheme.bodyMedium,
                           textAlign: TextAlign.center,
                         ),
 
-                        if (onCreate != null) ...[
-                          const SizedBox(height: 12),
-                          OutlinedButton.icon(
-                            onPressed: onCreate,
-                            icon: const Icon(Icons.add),
-                            label: const Text('Create Meeting'),
-                          ),
-                        ],
+                        const SizedBox(height: 20),
+
+                        OutlinedButton.icon(
+                          onPressed: onCreate,
+                          icon: const Icon(Icons.add),
+                          label: const Text('Create Meeting'),
+                        ),
                       ],
                     ),
                   ),

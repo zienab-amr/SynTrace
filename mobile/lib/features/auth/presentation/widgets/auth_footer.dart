@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/theme/app_colors.dart';
 
 class AuthFooter extends StatelessWidget {
   final String question;
@@ -16,9 +17,8 @@ class AuthFooter extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    return Wrap(
-      alignment: WrapAlignment.center,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Text(
           question,
@@ -31,12 +31,13 @@ class AuthFooter extends StatelessWidget {
           onPressed: onAction,
           style: TextButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 6),
-            minimumSize: const Size(48, 44),
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
           child: Text(
             actionLabel,
-            style: TextStyle(
-              color: theme.colorScheme.primary,
+            style: const TextStyle(
+              color: AppColors.primary,
               fontSize: 14,
               fontWeight: FontWeight.w600,
             ),

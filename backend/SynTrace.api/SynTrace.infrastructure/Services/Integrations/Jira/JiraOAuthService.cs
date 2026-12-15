@@ -1,8 +1,4 @@
 ﻿using System.Net.Http.Json;
-using System.Data;
-using SynTrace.Application.Contracts.Authorization;
-using SynTrace.Infrastructure.Services.Authorization;
-using SynTrace.Infrastructure.Persistence.Context;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.SqlClient;
@@ -39,8 +35,6 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
         private readonly IJiraWebhookRegistrationService _jiraWebhookRegistrationService;
         private readonly IJiraBackfillQueue _backfillQueue;
         private readonly ILogger<JiraOAuthService> _logger;
-        private readonly EmployeePermissionReader _permissionReader;
-        private readonly SynTraceDbContext _db;
 
         private const int PendingConnectionMinutes = 5;
 
@@ -55,9 +49,7 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             IMemoryCache memoryCache,
             IJiraWebhookRegistrationService jiraWebhookRegistrationService,
             IJiraBackfillQueue backfillQueue,
-            ILogger<JiraOAuthService> logger,
-            EmployeePermissionReader permissionReader,
-            SynTraceDbContext db
+            ILogger<JiraOAuthService> logger
             )
         {
             _options = options;
@@ -71,14 +63,11 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             _jiraWebhookRegistrationService = jiraWebhookRegistrationService;
             _backfillQueue = backfillQueue;
             _logger = logger;
-            _permissionReader = permissionReader;
-            _db = db;
         }
 
         public async Task<string> ConnectJira(ClientPlatform platform = ClientPlatform.Flutter)
         {
             var companyId = _currentTenant.CompanyId;
-            await RequireLinkGrantAsync(companyId, _currentEmployee.EmployeeId, OAuthStatePurpose.Company, CancellationToken.None);
             var checkExistingConnection = await _jiraOAuthConnectionRepository.CheckConnection(companyId);
             if(checkExistingConnection)
             {
@@ -99,6 +88,9 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             if (string.IsNullOrWhiteSpace(state))
                 throw new ArgumentException("OAuth state is required.", nameof(state));
 
+            if (string.IsNullOrWhiteSpace(code))
+                throw new ArgumentException("OAuth code is required.", nameof(code));
+
             var oauthState = await _oauthStateRepository.TryConsumeAsync(
                 state, IntegrationProvider.Jira, cancellationToken: cancellationToken);
 
@@ -108,143 +100,109 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
                     "Invalid, expired, or already-used OAuth state.");
             }
 
-            try
+            var token = await ExchangeCodeForTokenAsync(
+                code, cancellationToken);
+
+            var resources = await GetAccessibleResourcesAsync(
+                token.AccessToken, cancellationToken);
+
+            if (resources.Count == 0)
             {
-                if (string.IsNullOrWhiteSpace(code) || code.Length > 4096)
-                    throw new OAuthCallbackFailureException(oauthState.Platform, "missingCode");
-                await RequireLinkGrantAsync(oauthState.CompanyId, oauthState.EmployeeId,
-                    oauthState.Purpose, cancellationToken);
+                throw new InvalidOperationException(
+                    "No accessible Jira sites were found for this account.");
+            }
 
-                var token = await ExchangeCodeForTokenAsync(
-                    code, cancellationToken);
+            var encryptedAccessToken =
+                _tokenProtector.Protect(token.AccessToken);
 
-                var resources = await GetAccessibleResourcesAsync(
-                    token.AccessToken, cancellationToken);
+            var encryptedRefreshToken =
+                string.IsNullOrWhiteSpace(token.RefreshToken)
+                    ? null
+                    : _tokenProtector.Protect(token.RefreshToken);
 
-                if (resources.Count == 0)
+            // Company: wait for the Admin to choose a Site.
+            if (oauthState.Purpose == OAuthStatePurpose.Company)
+            {
+                var pendingId =
+                    Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+
+                var pendingData = new PendingCompanyConnection(
+                    oauthState.CompanyId,
+                    oauthState.EmployeeId,
+                    JiraConnectionType.Company,
+                    encryptedAccessToken,
+                    encryptedRefreshToken,
+                    resources
+                );
+
+                _memoryCache.Set(
+                    GetPendingCacheKey(pendingId),
+                    pendingData,
+                    TimeSpan.FromMinutes(PendingConnectionMinutes));
+
+                return new JiraOAuthCallbackResponse(
+                    true,
+                    pendingId,
+                    "Choose the Jira site for your company.",
+                    oauthState.Platform
+                );
+            }
+
+            // Employee: must use the exact CloudId selected by the Admin.
+            if (oauthState.Purpose == OAuthStatePurpose.Employee)
+            {
+                var companyConnection =
+                    await _jiraOAuthConnectionRepository.GetActiveCompanyConnection(
+                        oauthState.CompanyId);
+
+                if (companyConnection is null)
                 {
                     throw new InvalidOperationException(
-                        "No accessible Jira sites were found for this account.");
+                        "The company administrator must connect Jira first.");
                 }
 
-                var encryptedAccessToken =
-                    _tokenProtector.Protect(token.AccessToken);
+                var selectedResource = resources.FirstOrDefault(
+                    r => r.Id == companyConnection.CloudId);
 
-                var encryptedRefreshToken =
-                    string.IsNullOrWhiteSpace(token.RefreshToken)
-                        ? null
-                        : _tokenProtector.Protect(token.RefreshToken);
-
-                // Company: wait for the Admin to choose a Site.
-                if (oauthState.Purpose == OAuthStatePurpose.Company)
+                if (selectedResource is null)
                 {
-                    await RequireLinkGrantAsync(oauthState.CompanyId, oauthState.EmployeeId,
-                        OAuthStatePurpose.Company, cancellationToken);
-                    var pendingId =
-                        Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-
-                    var pendingData = new PendingCompanyConnection(
-                        oauthState.CompanyId,
-                        oauthState.EmployeeId,
-                        JiraConnectionType.Company,
-                        encryptedAccessToken,
-                        encryptedRefreshToken,
-                        resources
-                    );
-
-                    _memoryCache.Set(
-                        GetPendingCacheKey(pendingId),
-                        pendingData,
-                        TimeSpan.FromMinutes(PendingConnectionMinutes));
-
-                    return new JiraOAuthCallbackResponse(
-                        true,
-                        pendingId,
-                        "Choose the Jira site for your company.",
-                        oauthState.Platform
-                    );
+                    throw new InvalidOperationException(
+                        "Your Jira account does not have access to the Jira site selected by your company.");
                 }
 
-                // Employee: must use the exact CloudId selected by the Admin.
-                if (oauthState.Purpose == OAuthStatePurpose.Employee)
+                var jiraAccountId = await GetJiraAccountIdAsync(
+                    selectedResource.Id,
+                    token.AccessToken,
+                    cancellationToken);
+
+                var employeeConnection = new JiraConnection
                 {
-                    var companyConnection =
-                        await _jiraOAuthConnectionRepository.GetActiveCompanyConnection(
-                            oauthState.CompanyId);
+                    Id = Guid.NewGuid().ToString(),
+                    JiraAccountId = jiraAccountId,
+                    CloudId = selectedResource.Id,
+                    SiteUrl = selectedResource.Url,
+                    EncryptedAccessToken = encryptedAccessToken,
+                    EncryptedRefreshToken = encryptedRefreshToken,
+                    JiraConnectionType = JiraConnectionType.Employee,
+                    ConnectedByEmployeeId = oauthState.EmployeeId,
+                    CompanyId = oauthState.CompanyId,
+                    status = true,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                };
 
-                    if (companyConnection is null)
-                    {
-                        throw new InvalidOperationException(
-                            "The company administrator must connect Jira first.");
-                    }
+                await SaveConnectionAsync(employeeConnection);
 
-                    var selectedResource = resources.FirstOrDefault(
-                        r => r.Id == companyConnection.CloudId);
-
-                    if (selectedResource is null)
-                    {
-                        throw new InvalidOperationException(
-                            "Your Jira account does not have access to the Jira site selected by your company.");
-                    }
-
-                    var jiraAccountId = await GetJiraAccountIdAsync(
-                        selectedResource.Id,
-                        token.AccessToken,
-                        cancellationToken);
-
-                    var employeeConnection = new JiraConnection
-                    {
-                        Id = Guid.NewGuid().ToString(),
-                        JiraAccountId = jiraAccountId,
-                        CloudId = selectedResource.Id,
-                        SiteUrl = selectedResource.Url,
-                        EncryptedAccessToken = encryptedAccessToken,
-                        EncryptedRefreshToken = encryptedRefreshToken,
-                        JiraConnectionType = JiraConnectionType.Employee,
-                        ConnectedByEmployeeId = oauthState.EmployeeId,
-                        CompanyId = oauthState.CompanyId,
-                        status = true,
-                        CreatedAt = DateTime.UtcNow,
-                        UpdatedAt = DateTime.UtcNow
-                    };
-
-                    await SaveAuthorizedConnectionAsync(employeeConnection, OAuthStatePurpose.Employee, cancellationToken);
-
-                    return new JiraOAuthCallbackResponse(
-                        false,
-                        null,
-                        "Employee Jira connection completed.",
-                        oauthState.Platform
-                    );
-                }
-
-                throw new InvalidOperationException(
-                    "Unsupported Jira connection type.");
+                return new JiraOAuthCallbackResponse(
+                    false,
+                    null,
+                    "Employee Jira connection completed.",
+                    oauthState.Platform
+                );
             }
-            catch (RequestFailureException ex)
-            {
-                throw new OAuthCallbackFailureException(oauthState.Platform, ex.StatusCode == 403
-                    ? "accessRestricted" : ex.StatusCode == 409 ? "connectionConflict" : "connectionFailed");
-            }
-            catch (CompanyJiraConnectionAlreadyExistsException)
-            {
-                throw new OAuthCallbackFailureException(oauthState.Platform, "connectionConflict");
-            }
-            catch (EmployeeJiraConnectionAlreadyExistsException)
-            {
-                throw new OAuthCallbackFailureException(oauthState.Platform, "connectionConflict");
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                throw new OAuthCallbackFailureException(oauthState.Platform, "providerTimeout");
-            }
-            catch (Exception ex) when (ex is HttpRequestException or UnauthorizedAccessException or
-                InvalidOperationException or ArgumentException or System.Text.Json.JsonException or DbUpdateException or SqlException)
-            {
-                // Log only the failure type; provider responses may contain credentials.
-                _logger.LogWarning("Jira OAuth callback failed ({ErrorType}).", ex.GetType().Name);
-                throw new OAuthCallbackFailureException(oauthState.Platform, "connectionFailed");
-            }
+
+            throw new InvalidOperationException(
+                "Unsupported Jira connection type.");
         }
 
         public Task DisconnectEmployeeJiraAsync(CancellationToken cancellationToken) =>
@@ -255,7 +213,6 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
         {
             var companyId = _currentTenant.CompanyId;
             var employeeId = _currentEmployee.EmployeeId;
-            await RequireLinkGrantAsync(companyId, employeeId, OAuthStatePurpose.Employee, CancellationToken.None);
 
             var companyConnection =
                 await _jiraOAuthConnectionRepository.GetActiveCompanyConnection(companyId);
@@ -311,7 +268,12 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
 
             if (!response.IsSuccessStatusCode)
             {
-                throw new HttpRequestException("Jira token exchange failed.", null, response.StatusCode);
+                // Temporary diagnostic: do not log the code or client secret.
+                throw new HttpRequestException(
+                    $"Jira token exchange failed. " +
+                    $"Status: {(int)response.StatusCode} ({response.StatusCode}). " +
+                    $"Provider response: {responseBody}"
+                );
             }
 
             var token = System.Text.Json.JsonSerializer.Deserialize<JiraOAuthTokenResponse>(
@@ -347,11 +309,10 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             return Task.FromResult(sites);
         }
 
-        public async Task<PersonalLinkOutcome> CompleteCompanyJiraConnection(
+        public async Task CompleteCompanyJiraConnection(
     string pendingId,
     string cloudId,
-    CancellationToken cancellationToken,
-    bool linkPersonalAccount = false)
+    CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(cloudId))
                 throw new ArgumentException("CloudId is required.", nameof(cloudId));
@@ -398,8 +359,7 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
                 UpdatedAt = DateTime.UtcNow
             };
 
-            var personal = await SaveCompanyWithOptionalIdentityAsync(companyConnection,
-                linkPersonalAccount, cancellationToken);
+            await SaveConnectionAsync(companyConnection);
 
             _memoryCache.Remove(GetPendingCacheKey(pendingId));
 
@@ -414,111 +374,6 @@ namespace SynTrace.Infrastructure.Services.Integrations.Jira
             }
 
             await _backfillQueue.EnqueueAsync(companyConnection.Id, cancellationToken);
-            return personal;
-        }
-
-        private async Task<PersonalLinkOutcome> SaveCompanyWithOptionalIdentityAsync(
-            JiraConnection companyConnection, bool linkPersonalAccount, CancellationToken ct)
-        {
-            try
-            {
-                await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-                var company = companyConnection.CompanyId;
-                var actor = companyConnection.ConnectedByEmployeeId;
-                await RequireLinkGrantAsync(company, actor, OAuthStatePurpose.Company, ct);
-                if (await _jiraOAuthConnectionRepository.CheckConnection(company))
-                    throw new CompanyJiraConnectionAlreadyExistsException("A Jira connection already exists for this company.");
-
-                var outcome = PersonalLinkOutcome.Skipped;
-                if (linkPersonalAccount)
-                {
-                    var authority = await _permissionReader.LoadAsync(company, actor, ct);
-                    if (authority is null || !authority.Allows(PermissionKeys.Jira.ConnectPersonal))
-                        outcome = PersonalLinkOutcome.Forbidden;
-                    else if (await _jiraOAuthConnectionRepository.CheckEmployeeConnection(company, actor))
-                        outcome = PersonalLinkOutcome.AlreadyLinked;
-                    else if (await IsJiraIdentityOwnedByAnotherAsync(companyConnection, ct))
-                        outcome = PersonalLinkOutcome.Conflict;
-                    else
-                    {
-                        // The same OAuth grant must never create two rotating refresh-token
-                        // copies. The employee row is identity-only; only the company row
-                        // owns provider credentials. Personal disconnect cannot revoke them.
-                        _db.JiraConnections.Add(new JiraConnection
-                        {
-                            Id = Guid.NewGuid().ToString(),
-                            JiraAccountId = companyConnection.JiraAccountId,
-                            CloudId = companyConnection.CloudId,
-                            SiteUrl = companyConnection.SiteUrl,
-                            CompanyId = company,
-                            ConnectedByEmployeeId = actor,
-                            JiraConnectionType = JiraConnectionType.Employee,
-                            EncryptedAccessToken = string.Empty,
-                            EncryptedRefreshToken = null,
-                            status = true,
-                            CreatedAt = DateTime.UtcNow,
-                            UpdatedAt = DateTime.UtcNow
-                        });
-                        outcome = PersonalLinkOutcome.Linked;
-                    }
-                }
-                await SaveConnectionAsync(companyConnection);
-                await tx.CommitAsync(ct);
-                return outcome;
-            }
-            catch (DbUpdateException ex) when (ex.GetBaseException() is SqlException { Number: 1205 or 2601 or 2627 })
-            {
-                throw new RequestFailureException(409, "Jira connection changed. Start the connection again.");
-            }
-            catch (SqlException ex) when (ex.Number is 1205 or 2601 or 2627)
-            {
-                throw new RequestFailureException(409, "Jira connection changed. Start the connection again.");
-            }
-        }
-
-        private Task<bool> IsJiraIdentityOwnedByAnotherAsync(JiraConnection connection, CancellationToken ct) =>
-            _db.JiraConnections.AsNoTracking().AnyAsync(c =>
-                c.CompanyId == connection.CompanyId && c.CloudId == connection.CloudId &&
-                c.JiraConnectionType == JiraConnectionType.Employee && c.status &&
-                c.ConnectedByEmployeeId != connection.ConnectedByEmployeeId &&
-                EF.Functions.Collate(c.JiraAccountId, "Latin1_General_100_BIN2") == connection.JiraAccountId, ct);
-
-        private async Task RequireLinkGrantAsync(string companyId, string employeeId,
-            OAuthStatePurpose purpose, CancellationToken ct)
-        {
-            var snapshot = await _permissionReader.LoadAsync(companyId, employeeId, ct);
-            var key = purpose == OAuthStatePurpose.Company
-                ? PermissionKeys.Jira.ManageCompanyConnection : PermissionKeys.Jira.ConnectPersonal;
-            if (snapshot is null || !snapshot.Allows(key))
-                throw new RequestFailureException(403, "You do not have permission to make this Jira connection.");
-        }
-
-        private async Task SaveAuthorizedConnectionAsync(JiraConnection connection,
-            OAuthStatePurpose purpose, CancellationToken ct)
-        {
-            try
-            {
-                await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-                await RequireLinkGrantAsync(connection.CompanyId, connection.ConnectedByEmployeeId, purpose, ct);
-                if (purpose == OAuthStatePurpose.Employee)
-                {
-                    var current = await _jiraOAuthConnectionRepository.GetActiveCompanyConnection(connection.CompanyId);
-                    if (current is null || current.CloudId != connection.CloudId)
-                        throw new RequestFailureException(409, "The company Jira connection changed. Start the connection again.");
-                    if (await IsJiraIdentityOwnedByAnotherAsync(connection, ct))
-                        throw new RequestFailureException(409, "That Jira identity is unavailable for personal linking.");
-                }
-                await SaveConnectionAsync(connection);
-                await tx.CommitAsync(ct);
-            }
-            catch (DbUpdateException ex) when (ex.GetBaseException() is SqlException { Number: 1205 })
-            {
-                throw new RequestFailureException(409, "Jira connection changed. Start the connection again.");
-            }
-            catch (SqlException ex) when (ex.Number == 1205)
-            {
-                throw new RequestFailureException(409, "Jira connection changed. Start the connection again.");
-            }
         }
 
         private async Task SaveConnectionAsync(JiraConnection connection)

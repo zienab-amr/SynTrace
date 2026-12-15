@@ -1,5 +1,3 @@
-import 'package:syntrace/core/permissions/permission_runtime.dart';
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
@@ -27,7 +25,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
   final _phoneController = TextEditingController();
   final _passwordController = TextEditingController();
 
-  final Set<String> _selectedRoles = {};
+  String? _selectedRole;
 
   bool _isSubmitting = false;
   String? _errorMessage;
@@ -35,7 +33,6 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
   List<RoleModel> _roles = [];
   CacheSessionGuard? _guard;
   bool _loadingRoles = false;
-  StreamSubscription<dynamic>? _permissions;
   bool get _sessionValid => _guard?.isValid == true;
   @override
   void initState() {
@@ -43,17 +40,11 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
     final scope = CacheScope.fromCurrentUser();
     if (scope != null) _guard = CacheSessionGuard.capture(scope);
     CurrentUserService.instance.userNotifier.addListener(_sessionChanged);
-    _permissions = PermissionRuntime.instance.cubit.stream.listen(
-      (_) => _sessionChanged(),
-    );
     _loadRoles();
   }
 
   void _sessionChanged() {
-    if (!mounted ||
-        (_sessionValid && context.read<EmployeesCubit>().canCreate)) {
-      return;
-    }
+    if (_sessionValid || !mounted) return;
     _firstNameController.clear();
     _lastNameController.clear();
     _emailController.clear();
@@ -61,7 +52,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
     _passwordController.clear();
     setState(() {
       _roles = [];
-      _selectedRoles.clear();
+      _selectedRole = null;
     });
   }
 
@@ -73,7 +64,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
       if (!mounted || !_sessionValid) return;
       setState(() {
         _roles = result.success ? (result.data ?? <RoleModel>[]) : [];
-        _selectedRoles.clear();
+        _selectedRole = null;
         _errorMessage = result.success
             ? null
             : 'Unable to load workspace roles.';
@@ -89,7 +80,6 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
 
   @override
   void dispose() {
-    _permissions?.cancel();
     CurrentUserService.instance.userNotifier.removeListener(_sessionChanged);
     _firstNameController.dispose();
     _lastNameController.dispose();
@@ -137,16 +127,13 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
     if (!_sessionValid ||
         _isSubmitting ||
         _loadingRoles ||
-        (_selectedRoles.isEmpty ||
-            !_selectedRoles.every(
-              (id) => _roles.any((role) => role.id == id),
-            ))) {
+        !_roles.any((role) => role.id == _selectedRole)) {
       return;
     }
 
     final cubit = context.read<EmployeesCubit>();
 
-    if (!cubit.canCreate || cubit.isBusy) return;
+    if (!cubit.canManage || cubit.isBusy) return;
 
     if (!(_formKey.currentState?.validate() ?? false)) {
       return;
@@ -166,7 +153,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
         email: _emailController.text,
         password: _passwordController.text,
         phoneNumber: _phoneController.text,
-        roleIds: Set<String>.of(_selectedRoles),
+        role: _selectedRole!,
       );
 
       if (!mounted || !_sessionValid) return;
@@ -202,7 +189,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    if (!_sessionValid || !context.read<EmployeesCubit>().canCreate) {
+    if (!_sessionValid || !context.read<EmployeesCubit>().canManage) {
       return Scaffold(
         appBar: AppBar(title: const Text('Add member')),
         body: const Center(
@@ -251,10 +238,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
                         label: 'Create member',
                         icon: Icons.person_add_outlined,
                         isLoading: _isSubmitting,
-                        onPressed:
-                            _isSubmitting ||
-                                _loadingRoles ||
-                                _selectedRoles.isEmpty
+                        onPressed: _isSubmitting || _selectedRole == null
                             ? null
                             : _submit,
                       ),
@@ -352,8 +336,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
         children: [
           const AppSectionHeader(
             title: 'Workspace access',
-            subtitle:
-                'Choose one or more initial roles. All selected roles are assigned together.',
+            subtitle: 'Choose the initial role. Add or remove additional roles in Team members after creating the account.',
           ),
           const SizedBox(height: 20),
           if (_loadingRoles) const LinearProgressIndicator(),
@@ -362,35 +345,26 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
               onPressed: _isSubmitting ? null : _loadRoles,
               child: const Text('Load workspace roles'),
             ),
-          if (_roles.isNotEmpty) ...[
-            Text(
-              '${_selectedRoles.length} selected',
-              style: Theme.of(context).textTheme.labelMedium,
+          DropdownButtonFormField<String>(
+            initialValue: _selectedRole,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Initial role',
+              prefixIcon: Icon(Icons.shield_outlined),
             ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final role in _roles)
-                  FilterChip(
-                    label: Text(role.name),
-                    selected: _selectedRoles.contains(role.id),
-                    onSelected: _isSubmitting || _loadingRoles
-                        ? null
-                        : (selected) => setState(() {
-                            if (selected) {
-                              if (_selectedRoles.length < 500) {
-                                _selectedRoles.add(role.id);
-                              }
-                            } else {
-                              _selectedRoles.remove(role.id);
-                            }
-                          }),
-                  ),
-              ],
-            ),
-          ],
+            items: _roles.map((role) {
+              return DropdownMenuItem(value: role.id, child: Text(role.name));
+            }).toList(),
+            onChanged: _isSubmitting || _loadingRoles
+                ? null
+                : (value) {
+                    if (value == null) return;
+
+                    setState(() {
+                      _selectedRole = value;
+                    });
+                  },
+          ),
         ],
       ),
     );

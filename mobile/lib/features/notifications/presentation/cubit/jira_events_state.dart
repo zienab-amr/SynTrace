@@ -13,17 +13,10 @@ class JiraEventsLoading extends JiraEventsState {}
 class JiraEventsLoaded extends JiraEventsState {
   final List<JiraEventModel> events;
 
-  final int? nextOffset;
-  final bool limited, loading;
-  const JiraEventsLoaded(
-    this.events, {
-    this.nextOffset,
-    this.limited = false,
-    this.loading = false,
-  });
+  const JiraEventsLoaded(this.events);
 
   @override
-  List<Object?> get props => [events, nextOffset, limited, loading];
+  List<Object?> get props => [events];
 }
 
 class JiraEventsUnavailable extends JiraEventsState {

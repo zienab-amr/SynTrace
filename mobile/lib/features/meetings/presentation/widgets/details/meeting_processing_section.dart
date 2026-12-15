@@ -1,5 +1,3 @@
-import 'package:syntrace/core/permissions/knowledge_permission_policy.dart';
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
 import '../../../data/models/knowledge_source_model.dart';
 import '../../cubit/meeting_notes_state.dart';
@@ -51,11 +49,11 @@ class MeetingProcessingSection extends StatelessWidget {
             ],
           ),
 
-          const SizedBox(height: 10),
+          const SizedBox(height: 16),
 
           MeetingStatusBadge(status: details.status),
 
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
 
           Text(
             _getStatusDescription(context, details.status),
@@ -63,7 +61,7 @@ class MeetingProcessingSection extends StatelessWidget {
           ),
 
           if (details.isProcessing) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 16),
 
             if (!state.hasDetailsRefreshError) const LinearProgressIndicator(),
 
@@ -79,7 +77,7 @@ class MeetingProcessingSection extends StatelessWidget {
 
           if (isFailed) ...[
             if (details.extractionFailureMessage != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 12),
 
               Text(
                 details.extractionFailureMessage ??
@@ -88,23 +86,13 @@ class MeetingProcessingSection extends StatelessWidget {
               ),
             ],
 
-            const SizedBox(height: 10),
+            const SizedBox(height: 16),
 
             SizedBox(
               width: double.infinity,
 
               child: OutlinedButton.icon(
-                onPressed:
-                    state.canUseSelectedMeeting &&
-                        KnowledgePermissionPolicy.canRetry(
-                          details.source,
-                          PermissionRuntime.instance.cubit.allows,
-                          isCompanyAdmin: PermissionRuntime
-                              .instance
-                              .cubit
-                              .state
-                              .isCompanyManager,
-                        )
+                onPressed: state.canUseSelectedMeeting && details.canRetry
                     ? onRetry
                     : null,
 
@@ -162,7 +150,7 @@ class MeetingProcessingSection extends StatelessWidget {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(16),
 
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,

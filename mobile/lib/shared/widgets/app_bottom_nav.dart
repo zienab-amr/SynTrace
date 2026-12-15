@@ -1,8 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:syntrace/core/permissions/permission_cubit.dart';
-import 'package:syntrace/core/permissions/permission_route_policy.dart';
 
 import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/theme/app_motion.dart';
@@ -42,32 +39,23 @@ class AppBottomNav extends StatelessWidget {
     ),
   ];
 
-  int _selectedIndex(String path, List<_NavigationDestination> destinations) {
-    for (var index = 0; index < destinations.length; index++) {
-      final destination = destinations[index];
+  int _selectedIndex(String path) {
+    for (var index = 0; index < _destinations.length; index++) {
+      final destination = _destinations[index];
 
       if (path == destination.path || path.startsWith('${destination.path}/')) {
         return index;
       }
     }
 
-    return destinations.length - 1;
+    return _destinations.length - 1;
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final path = GoRouterState.of(context).uri.path;
-    final permissions = context.watch<PermissionCubit>().state;
-    final destinations = _destinations
-        .where(
-          (destination) => PermissionRoutePolicy.canOpen(
-            destination.path,
-            permissions.allows,
-          ),
-        )
-        .toList();
-    final selectedIndex = _selectedIndex(path, destinations);
+    final selectedIndex = _selectedIndex(path);
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -83,8 +71,8 @@ class AppBottomNav extends StatelessWidget {
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 64),
               child: Row(
-                children: List.generate(destinations.length, (index) {
-                  final destination = destinations[index];
+                children: List.generate(_destinations.length, (index) {
+                  final destination = _destinations[index];
 
                   return Expanded(
                     child: _NavigationItem(

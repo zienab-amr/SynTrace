@@ -5,7 +5,7 @@ class AppTypography {
   AppTypography._();
 
   static TextTheme apply(TextTheme theme) {
-    final body = GoogleFonts.dmSansTextTheme(theme);
+    final body = GoogleFonts.interTextTheme(theme);
 
     return body.copyWith(
       displayLarge: _heading(theme.displayLarge),
@@ -21,16 +21,16 @@ class AppTypography {
   }
 
   static TextStyle heading(TextStyle style) {
-    return GoogleFonts.dmSans(textStyle: style);
+    return GoogleFonts.manrope(textStyle: style);
   }
 
   static TextStyle body(TextStyle style) {
-    return GoogleFonts.dmSans(textStyle: style);
+    return GoogleFonts.inter(textStyle: style);
   }
 
   static TextStyle? _heading(TextStyle? style) {
     if (style == null) return null;
 
-    return GoogleFonts.dmSans(textStyle: style);
+    return GoogleFonts.manrope(textStyle: style);
   }
 }

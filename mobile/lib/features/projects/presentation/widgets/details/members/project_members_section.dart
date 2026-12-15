@@ -1,4 +1,3 @@
-import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -40,7 +39,6 @@ class _ProjectMembersView extends StatelessWidget {
 
     if (!_canModify(cubit)) return;
 
-    if (!PermissionRuntime.instance.cubit.allows('Employees.Read')) return;
     final member = await AddProjectMemberDialog.show(
       context,
       existingMemberIds: cubit.state.members
@@ -181,8 +179,7 @@ class _ProjectMembersView extends StatelessWidget {
                   ),
                 ),
 
-                if (canManage &&
-                    PermissionRuntime.instance.cubit.allows('Employees.Read'))
+                if (canManage)
                   TextButton.icon(
                     onPressed: () => _addMember(context),
                     icon: const Icon(Icons.person_add_alt_1_outlined, size: 17),

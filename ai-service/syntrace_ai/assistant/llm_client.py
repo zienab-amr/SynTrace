@@ -176,18 +176,12 @@ def _groq(model, prompt, temperature):
     return completion.choices[0].message.content or ""
 
 
-# Gemini's OpenAI-compatible endpoint answers HTTP 400 "Unknown name \"seed\"" to a request with a seed:
-# every Gemini call failed and the step fell back to another provider without a word.
-NO_SEED = ("gemini",)
-
-
-def _payload(model, prompt, temperature, provider=None):
+def _payload(model, prompt, temperature):
     """The chat request. A fixed seed (MEETING_LLM_SEED, default 7; empty for none) asks the provider for
-    the same reply to the same prompt: at temperature 0 a shared free model still varies run to run.
-    Not for providers that refuse the field (NO_SEED)."""
+    the same reply to the same prompt: at temperature 0 a shared free model still varies run to run."""
     body = {"model": model, "temperature": temperature, "messages": [{"role": "user", "content": prompt}]}
     seed = os.getenv("MEETING_LLM_SEED", "7").strip()
-    if seed.isdigit() and provider not in NO_SEED:
+    if seed.isdigit():
         body["seed"] = int(seed)
     return body
 
@@ -202,7 +196,7 @@ def _openai_compatible(name, url, key_env, timeout, model, prompt, temperature, 
         response = requests.post(url, timeout=timeout,
                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                                           **(headers or {})},
-                                 json=_payload(model, prompt, temperature, provider=name))
+                                 json=_payload(model, prompt, temperature))
     except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
         # the network dropped for a moment: wait and try again, do not leave the long-context model for
         # the whole meeting (a ConnectionError sent team_meeting_1 to Groq in parts)
