@@ -16,6 +16,12 @@ public sealed class JiraWriteDispatchOptions
             cloudId.Contains(':'))
             return false;
 
+        var requestedCloudId = cloudId.Trim();
+        if (requestedCloudId.Length == 0 ||
+            requestedCloudId.Any(char.IsWhiteSpace) ||
+            requestedCloudId.Contains('*'))
+            return false;
+
         var key = projectKey.Trim();
         if (key.Length is < 2 or > 64 ||
             !char.IsAsciiLetter(key[0]) ||
@@ -25,8 +31,9 @@ public sealed class JiraWriteDispatchOptions
         var configured = AllowedJiraProjects.Split(
             ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        // This is deliberately a Cloud ID + project-key allowlist. No wildcard,
-        // project-key-only, tenant-wide, or prefix entries are accepted.
+        // Entries must be scoped to one exact Jira Cloud ID. A project key
+        // selects one project; "<Cloud ID>:*" selects all projects on that
+        // site only. Bare wildcards and tenant-wide entries are rejected.
         if (configured.Length == 0 || configured.Any(entry =>
         {
             var separator = entry.IndexOf(':');
@@ -36,16 +43,29 @@ public sealed class JiraWriteDispatchOptions
 
             var allowedCloudId = entry[..separator].Trim();
             var allowedKey = entry[(separator + 1)..].Trim();
-            return allowedCloudId.Length == 0 ||
+            if (allowedCloudId.Length == 0 ||
                 allowedCloudId.Any(char.IsWhiteSpace) ||
-                allowedKey.Length is < 2 or > 64 ||
+                allowedCloudId.Contains('*'))
+                return true;
+
+            if (allowedKey == "*")
+                return false;
+
+            return allowedKey.Length is < 2 or > 64 ||
                 !char.IsAsciiLetter(allowedKey[0]) ||
                 allowedKey.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '_'));
         }))
             return false;
 
-        var requested = cloudId.Trim() + ":" + key;
-        return configured.Contains(requested, StringComparer.OrdinalIgnoreCase);
+        return configured.Any(entry =>
+        {
+            var separator = entry.IndexOf(':');
+            var allowedCloudId = entry[..separator].Trim();
+            var allowedKey = entry[(separator + 1)..].Trim();
+
+            return string.Equals(allowedCloudId, requestedCloudId, StringComparison.OrdinalIgnoreCase) &&
+                (allowedKey == "*" || string.Equals(allowedKey, key, StringComparison.OrdinalIgnoreCase));
+        });
     }
 }
 
