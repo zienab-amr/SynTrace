@@ -92,7 +92,7 @@ fi
 
 PHASE="Pull Release Images"
 
-"${COMPOSE[@]}" pull \\
+"${COMPOSE[@]}" pull \
     backend worker migrate ai-service react-web flutter-web
 
 PHASE="Pre-deployment Health Checks"
