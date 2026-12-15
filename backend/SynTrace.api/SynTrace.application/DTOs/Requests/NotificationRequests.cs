@@ -9,8 +9,8 @@ public sealed class NotificationQuery
     [StringLength(16)] public string? Source { get; set; }
     [StringLength(450)] public string? ProjectId { get; set; }
 }
-public sealed record SetNotificationReadRequest([property: Required] bool? IsRead);
+public sealed record SetNotificationReadRequest([param: Required] bool? IsRead);
 public sealed record SetNotificationPreferencesRequest(
-    [property: Required] bool? JiraEnabled,
-    [property: Required] bool? GitHubEnabled,
-    [property: Required] bool? InternalEnabled);
+    [param: Required] bool? JiraEnabled,
+    [param: Required] bool? GitHubEnabled,
+    [param: Required] bool? InternalEnabled);
