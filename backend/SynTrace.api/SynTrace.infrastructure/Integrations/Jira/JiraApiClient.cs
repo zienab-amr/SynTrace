@@ -34,6 +34,7 @@ public sealed class JiraApiClient
     private readonly IDataProtector _protector;
     private readonly IOptions<AiServiceOptions> _aiServiceOptions;
     private readonly IOptions<MeetingPublicationOptions> _meetingPublicationOptions;
+    private readonly IOptions<JiraWriteDispatchOptions> _jiraWriteDispatchOptions;
     private readonly IHostEnvironment _environment;
 
     public JiraApiClient(
@@ -44,6 +45,7 @@ public sealed class JiraApiClient
         IDataProtectionProvider dataProtectionProvider,
         IOptions<AiServiceOptions> aiServiceOptions,
         IOptions<MeetingPublicationOptions> meetingPublicationOptions,
+        IOptions<JiraWriteDispatchOptions> jiraWriteDispatchOptions,
         IHostEnvironment environment)
     {
         _db = db;
@@ -52,6 +54,7 @@ public sealed class JiraApiClient
         _repository = repository;
         _aiServiceOptions = aiServiceOptions;
         _meetingPublicationOptions = meetingPublicationOptions;
+        _jiraWriteDispatchOptions = jiraWriteDispatchOptions;
         _environment = environment;
         // MUST be the same purpose string used by JiraOAuthService when encrypting.
         _protector = dataProtectionProvider.CreateProtector("SynTrace.Integrations.Jira.Tokens.v1");
@@ -113,17 +116,19 @@ public sealed class JiraApiClient
     internal sealed record MutationOutcome(string State, int? HttpStatus = null,
         string? IssueId = null, string? IssueKey = null, string? CommentId = null);
 
-    // Remains disabled until reconciliation, restart recovery, and live
-    // validation are implemented. No configuration override or public route.
-    internal static bool DurableMutationDispatchReady() => false;
+    // General Jira Write dispatch is restricted to explicitly allowlisted
+    // projects in Staging. Meeting publication has its own independent gate.
+    internal bool DurableMutationDispatchReady(string? projectKey) =>
+        JiraWriteDispatchGate.IsEnabled(_jiraWriteDispatchOptions.Value, _environment, projectKey);
 
     internal async Task<MutationOutcome> DispatchPreparedStepOnceAsync(
         JiraPreviewStore.ExecutionDispatchPermit permit, CancellationToken ct)
     {
-        if (!DurableMutationDispatchReady()) return new("blockedPendingLedger");
-        if (!permit.TryConsume()) return new("unknown");
         var claim = permit.Claim;
         var plan = claim.Plan;
+        if (!DurableMutationDispatchReady(plan.Authority.ProjectKey))
+            return new("notSent");
+        if (!permit.TryConsume()) return new("unknown");
         var stepIndex = claim.StepIndex;
         var durableParentIssueId = claim.DurableParentIssueId;
         if (stepIndex < 0 || stepIndex >= plan.Steps.Count) return new("notSent");
