@@ -4,8 +4,42 @@ import 'package:flutter_background/flutter_background.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 
 class MeetingScreenShareController {
+  MeetingScreenShareController() : _capture = _startCapture;
+  static Future<lk.LocalVideoTrack> _startCapture() {
+    if (!supported) throw UnsupportedError('Screen capture unavailable');
+    return lk.LocalVideoTrack.createScreenShareTrack();
+  }
+
+  @visibleForTesting
+  MeetingScreenShareController.withCapture(this._capture);
+  final Future<lk.LocalVideoTrack> Function() _capture;
   bool _ownsService = false;
   bool _closed = false;
+  int _epoch = 0;
+  lk.LocalVideoTrack? _display;
+  lk.LocalVideoTrack? get display => _display;
+
+  // An unpublished display track is invisible to Room.disconnect(). Keep
+  // ownership across capture, permission verification and publication.
+  Future<void> cancelCapture() async {
+    _epoch++;
+    final display = _display;
+    _display = null;
+    if (display != null) await stopLocalCapture(display);
+  }
+
+  static Future<void> stopLocalCapture(lk.LocalTrack track) async {
+    try {
+      await track.mediaStreamTrack.stop();
+    } catch (_) {
+      // A browser may already have ended the underlying track.
+    }
+    try {
+      await track.stop();
+    } catch (_) {
+      // Continue cleanup of the other devices and the room.
+    }
+  }
 
   static bool get supported =>
       kIsWeb || defaultTargetPlatform == TargetPlatform.android;
@@ -18,10 +52,12 @@ class MeetingScreenShareController {
     required bool Function() canContinue,
     required Future<bool> Function() verifyAccess,
   }) async {
-    if (_closed || !supported || !canContinue()) {
+    if (_closed || !canContinue()) {
       return false;
     }
 
+    final attempt = ++_epoch;
+    bool valid() => !_closed && attempt == _epoch && canContinue();
     try {
       if (_isAndroid) {
         // Required by LiveKit Android media projection integration.
@@ -65,22 +101,34 @@ class MeetingScreenShareController {
         return false;
       }
 
-      // A fresh server check is mandatory before publishing screen media,
-      // even if the system dialog only caused a temporary focus change.
-      if (!await verifyAccess() || _closed || !canContinue()) {
+      // getDisplayMedia needs a user gesture. Acquire locally in the click
+      // handler, then recheck the exact meeting before publishing any pixels.
+      late lk.LocalVideoTrack track;
+      await PermissionRuntime.instance.requestCapturePermission(() async {
+        track = await _capture();
+        return true;
+      });
+      if (!valid()) {
+        await stopLocalCapture(track);
         await releaseService();
         return false;
       }
-      await participant.setScreenShareEnabled(true);
+      _display = track;
+      if (!await verifyAccess() || !valid()) {
+        await cancelCapture();
+        await releaseService();
+        return false;
+      }
+      await participant.publishVideoTrack(track);
 
       final published = participant.videoTrackPublications.any(
         (publication) =>
             publication.source == lk.TrackSource.screenShareVideo &&
             !publication.muted &&
-            publication.track != null,
+            identical(publication.track, track),
       );
 
-      if (!published || _closed || !canContinue()) {
+      if (!published || !valid()) {
         await stop(participant);
         return false;
       }
@@ -99,6 +147,7 @@ class MeetingScreenShareController {
 
   Future<void> stop(lk.LocalParticipant participant) async {
     try {
+      await cancelCapture();
       await participant.setScreenShareEnabled(false);
     } finally {
       await releaseService();
@@ -115,6 +164,7 @@ class MeetingScreenShareController {
 
   Future<void> close() async {
     _closed = true;
+    await cancelCapture();
     await releaseService();
   }
 }

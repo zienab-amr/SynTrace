@@ -47,11 +47,34 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
   final _lifecycle = MeetingLifecycleController();
   final _screenShare = MeetingScreenShareController();
 
+  int _mediaEpoch = 0;
+
+  Future<void> _stopCapture() async {
+    _mediaEpoch++;
+    final local = _room.localParticipant;
+    final tracks = <lk.LocalTrack>{
+      if (local != null)
+        for (final pub in local.trackPublications.values)
+          if (pub.track case final lk.LocalTrack track) track,
+    };
+    final owned = _screenShare.display;
+    await Future.wait([
+      _screenShare.cancelCapture(),
+      for (final track in tracks)
+        if (!identical(track, owned))
+          MeetingScreenShareController.stopLocalCapture(track),
+    ]);
+    await _releaseScreenShareService();
+  }
+
   Future<void> _disconnectMeeting() {
     return _lifecycle.disconnect(
       disconnectRoom: () async {
-        debugPrint('[MEETING-QA] LiveKit disconnect started');
-        await _room.disconnect();
+        try {
+          await _stopCapture();
+        } finally {
+          await _room.disconnect();
+        }
         debugPrint('[MEETING-QA] LiveKit disconnect completed');
       },
       releaseMedia: _releaseScreenShareService,
@@ -162,11 +185,19 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
   }
 
   void _checkAccess() {
-    if (!_revoked && !_repository.isCurrent)
-      debugPrint("[MEETING-QA] authorization guard invalidated");
-    if (_revoked || _repository.isCurrent) return;
+    if (!_repository.isCurrent) _revokeAccess();
+  }
 
+  bool _accessDenied(Object failure) =>
+      !_repository.isCurrent ||
+      (failure is LiveMeetingException &&
+          const [401, 403, 404].contains(failure.status));
+
+  void _revokeAccess() {
+    if (!mounted || _revoked) return;
+    _intentionalDisconnect = true;
     _revoked = true;
+    _sharing = _mic = _camera = _sdkReconnecting = false;
     _lifecycle.updateConnection(false);
     _intelligence.revoke();
     _repository.dispose();
@@ -188,6 +219,19 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
   void _bindRoomEvents() {
     _roomEvents = _room.createListener();
 
+    // Participant notifications refresh a tile. Publication/subscription
+    // events must also recompute the focused stage in the parent grid.
+    _roomEvents.on<lk.LocalTrackPublishedEvent>((_) => _onRoomChanged());
+    _roomEvents.on<lk.LocalTrackUnpublishedEvent>((event) {
+      if (event.publication.source == lk.TrackSource.screenShareVideo) {
+        unawaited(_releaseScreenShareService());
+      }
+      _onRoomChanged();
+    });
+    _roomEvents.on<lk.TrackSubscribedEvent>((_) => _onRoomChanged());
+    _roomEvents.on<lk.TrackUnsubscribedEvent>((_) => _onRoomChanged());
+    _roomEvents.on<lk.TrackMutedEvent>((_) => _onRoomChanged());
+    _roomEvents.on<lk.TrackUnmutedEvent>((_) => _onRoomChanged());
     _roomEvents.on<lk.RoomReconnectingEvent>((event) {
       if (!mounted || _closing || _revoked || _localExitRequested) return;
 
@@ -202,6 +246,10 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
     _roomEvents.on<lk.RoomReconnectedEvent>((event) {
       if (!mounted || _closing || _revoked || _localExitRequested) return;
 
+      if (!_repository.isCurrent) {
+        _revokeAccess();
+        return;
+      }
       setState(() {
         _sdkReconnecting = false;
         _connected = true;
@@ -213,7 +261,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
     });
 
     _roomEvents.on<lk.RoomDisconnectedEvent>((event) {
-      unawaited(_releaseScreenShareService());
+      unawaited(_stopCapture());
       if (!mounted || _closing || _revoked || _intentionalDisconnect) {
         return;
       }
@@ -245,13 +293,13 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
 
     try {
       final latest = await _repository.get(_meeting.id);
-
+      _checkAccess();
       if (!mounted || !_repository.isCurrent || _closing || _revoked) {
         return;
       }
 
-      if (latest.projectId != _meeting.projectId) {
-        throw const FormatException('Meeting project changed.');
+      if (latest.id != _meeting.id || latest.projectId != _meeting.projectId) {
+        throw const LiveMeetingException('Meeting scope changed.', status: 403);
       }
 
       setState(() => _meeting = latest);
@@ -292,21 +340,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
       }
 
       if (latest.isActive && !caps.canJoin) {
-        debugPrint("[MEETING-QA] server capabilities denied join");
-        _intelligence.revoke();
-        _intentionalDisconnect = true;
-        await _disconnectMeeting();
-
-        if (!mounted) return;
-
-        setState(() {
-          _connected = false;
-          _revoked = true;
-          _error = 'Meeting access is no longer available.';
-        });
-
-        _repository.dispose();
-
+        _revokeAccess();
         return;
       }
 
@@ -327,18 +361,8 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
         });
       }
     } catch (failure) {
-      if (failure is LiveMeetingException &&
-          [401, 403, 404].contains(failure.status)) {
-        _intelligence.revoke();
-        _repository.dispose();
-        _intentionalDisconnect = true;
-        if (mounted)
-          setState(() {
-            _revoked = true;
-            _connected = false;
-            _error = 'Meeting access revoked.';
-          });
-        await _disconnectMeeting();
+      if (_accessDenied(failure)) {
+        _revokeAccess();
         return;
       }
       if (mounted && !_revoked && !_closing) {
@@ -387,13 +411,19 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
     }
 
     try {
-      if (!_repository.isCurrent || credentials.isExpired) {
+      if (!_repository.isCurrent ||
+          credentials.meetingId != _meeting.id ||
+          credentials.isExpired) {
         throw const LiveMeetingException(
           'Meeting credentials are no longer valid.',
         );
       }
 
-      await _room.connect(credentials.serverUrl, credentials.participantToken);
+      await _room.connect(
+        credentials.serverUrl,
+        credentials.participantToken,
+        connectOptions: const lk.ConnectOptions(autoSubscribe: true),
+      );
 
       if (!mounted ||
           !_repository.isCurrent ||
@@ -460,8 +490,11 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
       _camera = false;
 
       final latest = await _repository.get(_meeting.id);
-      if (latest.projectId != _meeting.projectId) {
-        throw const LiveMeetingException('Meeting project mismatch.');
+      if (latest.id != _meeting.id || latest.projectId != _meeting.projectId) {
+        throw const LiveMeetingException(
+          'Meeting project mismatch.',
+          status: 403,
+        );
       }
       final capabilities = await _repository.capabilities(_meeting.id);
 
@@ -470,22 +503,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
       setState(() => _meeting = latest);
 
       if (latest.isActive && !capabilities.canJoin) {
-        _intelligence.revoke();
-        _intentionalDisconnect = true;
-
-        if (mounted) {
-          setState(() {
-            _revoked = true;
-            _connected = false;
-            _mic = false;
-            _camera = false;
-            _sharing = false;
-            _error = 'Meeting access revoked or participant removed.';
-          });
-        }
-
-        _repository.dispose();
-        await _disconnectMeeting();
+        _revokeAccess();
         return;
       }
 
@@ -515,6 +533,10 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
 
       await _connect(credentials);
     } catch (error) {
+      if (_accessDenied(error)) {
+        _revokeAccess();
+        return;
+      }
       if (mounted) {
         setState(() {
           _error = error is LiveMeetingException
@@ -540,30 +562,50 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
 
     setState(() => _mediaBusy = true);
 
+    final epoch = _mediaEpoch;
+    final enabled = camera ? !_camera : !_mic;
+    bool valid() =>
+        mounted &&
+        epoch == _mediaEpoch &&
+        !_closing &&
+        !_localExitRequested &&
+        !_revoked &&
+        _repository.isCurrent &&
+        _connected &&
+        !_sdkReconnecting &&
+        identical(participant, _room.localParticipant);
+    final device = camera ? 'Camera' : 'Microphone';
     try {
-      if (camera) {
-        final enabled = !_camera;
-
-        await participant.setCameraEnabled(enabled);
-
-        if (mounted && _repository.isCurrent) {
-          setState(() => _camera = enabled);
+      Future<bool> change() async {
+        final publication = camera
+            ? await participant.setCameraEnabled(enabled)
+            : await participant.setMicrophoneEnabled(enabled);
+        if (enabled && !valid()) {
+          final track = publication?.track;
+          if (track != null) {
+            await MeetingScreenShareController.stopLocalCapture(track);
+          }
+          return false;
         }
-      } else {
-        final enabled = !_mic;
+        return !enabled || (publication?.track != null && !publication!.muted);
+      }
 
-        await participant.setMicrophoneEnabled(enabled);
-
-        if (mounted && _repository.isCurrent) {
-          setState(() => _mic = enabled);
+      final applied = enabled
+          ? await PermissionRuntime.instance.requestCapturePermission(change)
+          : await change();
+      if (valid()) {
+        _onRoomChanged();
+        if (!applied) {
+          _mediaError('$device did not start. Check device access and retry.');
         }
       }
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Media unavailable. Check device permissions.'),
-          ),
+      if (valid()) {
+        _onRoomChanged();
+        _mediaError(
+          enabled
+              ? '$device could not start. Check permissions and whether the device is in use.'
+              : '$device could not be turned off. Leave the meeting to disconnect.',
         );
       }
     } finally {
@@ -652,16 +694,21 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
             final meetingId = _meeting.id;
             final projectId = _meeting.projectId;
             final latest = await _repository.get(meetingId);
-            if (!mounted ||
-                _closing ||
-                _revoked ||
-                !_repository.isCurrent ||
-                !latest.isActive ||
+            if (!mounted || _closing || _revoked || !_repository.isCurrent) {
+              _checkAccess();
+              return false;
+            }
+            if (!latest.isActive ||
                 latest.projectId != projectId ||
                 latest.id != meetingId) {
+              _revokeAccess();
               return false;
             }
             final caps = await _repository.capabilities(meetingId);
+            if (!caps.canJoin || !_repository.isCurrent) {
+              _revokeAccess();
+              return false;
+            }
             return mounted &&
                 !_closing &&
                 !_revoked &&
@@ -693,8 +740,14 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
           );
         });
       }
-    } catch (_) {
-      _mediaError('Screen sharing was cancelled or is unavailable.');
+    } catch (error) {
+      if (_accessDenied(error)) {
+        _revokeAccess();
+        return;
+      }
+      _mediaError(
+        'Sharing did not start. Check browser permissions and select a screen or tab.',
+      );
     } finally {
       if (mounted) setState(() => _mediaBusy = false);
     }
@@ -1074,6 +1127,7 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
 
   Future<void> _disposeRoom() async {
     try {
+      await _stopCapture();
       await _screenShare.close();
     } catch (_) {
       debugPrint('Screen sharing cleanup unavailable.');
@@ -1095,7 +1149,9 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
     return Scaffold(
       backgroundColor: Theme.of(context).colorScheme.surface,
       appBar: AppBar(
-        toolbarHeight: 64,
+        toolbarHeight: MediaQuery.textScalerOf(
+          context,
+        ).scale(64).clamp(64.0, 112.0).toDouble(),
         titleSpacing: 0,
         title: Padding(
           padding: const EdgeInsets.only(right: 16),
@@ -1189,6 +1245,9 @@ class _LiveMeetingCallScreenState extends State<LiveMeetingCallScreen>
                             participants.isEmpty) {
                           return MeetingConnectionView(
                             phase: _connectionPhase,
+                            onReturnToLobby: _revoked && !_closing
+                                ? _leaveLocally
+                                : null,
                             onReconnect:
                                 _reconciling || _closing || _sdkReconnecting
                                 ? null

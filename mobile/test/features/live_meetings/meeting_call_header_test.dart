@@ -4,7 +4,7 @@ import 'package:syntrace/features/live_meetings/presentation/widgets/call/meetin
 import 'package:syntrace/features/live_meetings/presentation/widgets/call/meeting_connection_view.dart';
 
 void main() {
-  Widget page(MeetingConnectionPhase phase) {
+  Widget page(MeetingConnectionPhase phase, {bool serverTime = true}) {
     return MaterialApp(
       home: Scaffold(
         appBar: AppBar(
@@ -12,7 +12,8 @@ void main() {
             title: 'Planning',
             phase: phase,
             connectedDuration: Stopwatch(),
-            startedAt: DateTime.utc(2026, 1, 1),
+            startedAt: serverTime ? DateTime.utc(2026, 1, 1) : null,
+            endedAt: serverTime ? DateTime.utc(2026, 1, 1, 1, 12, 39) : null,
           ),
         ),
       ),
@@ -22,13 +23,25 @@ void main() {
   testWidgets('Uses connected duration instead of room creation time', (
     tester,
   ) async {
-    await tester.pumpWidget(page(MeetingConnectionPhase.connected));
+    await tester.pumpWidget(
+      page(MeetingConnectionPhase.connected, serverTime: false),
+    );
 
     expect(find.text('Connected time'), findsOneWidget);
     expect(find.text('00:00:00'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'Authoritative room time includes the interval before this client joined',
+    (tester) async {
+      await tester.pumpWidget(page(MeetingConnectionPhase.connected));
+      expect(find.text('Room duration'), findsOneWidget);
+      expect(find.text('01:12:39'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('Hides timer when disconnected', (tester) async {
     await tester.pumpWidget(page(MeetingConnectionPhase.disconnected));

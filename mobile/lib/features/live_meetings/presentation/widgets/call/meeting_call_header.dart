@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'meeting_connection_view.dart';
+import 'meeting_duration.dart';
 
 class MeetingCallHeader extends StatelessWidget {
   const MeetingCallHeader({
@@ -77,7 +78,24 @@ class MeetingCallHeader extends StatelessWidget {
         ),
         if (connected) ...[
           const SizedBox(width: 12),
-          _ConnectedTimer(stopwatch: connectedDuration),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: startedAt == null
+                  ? _ConnectedTimer(stopwatch: connectedDuration)
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          'Room duration',
+                          style: theme.textTheme.labelSmall,
+                        ),
+                        MeetingDuration(startedAt: startedAt, endedAt: endedAt),
+                      ],
+                    ),
+            ),
+          ),
         ],
       ],
     );

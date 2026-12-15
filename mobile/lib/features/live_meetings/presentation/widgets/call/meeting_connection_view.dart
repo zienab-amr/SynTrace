@@ -13,10 +13,11 @@ class MeetingConnectionView extends StatelessWidget {
     super.key,
     required this.phase,
     this.onReconnect,
+    this.onReturnToLobby,
   });
 
   final MeetingConnectionPhase phase;
-  final VoidCallback? onReconnect;
+  final VoidCallback? onReconnect, onReturnToLobby;
 
   @override
   Widget build(BuildContext context) {
@@ -95,6 +96,12 @@ class MeetingConnectionView extends StatelessWidget {
                   child: CircularProgressIndicator(strokeWidth: 2.5),
                 ),
               ],
+              if (phase == MeetingConnectionPhase.restricted &&
+                  onReturnToLobby != null)
+                FilledButton(
+                  onPressed: onReturnToLobby,
+                  child: const Text('Return to lobby'),
+                ),
               if (phase == MeetingConnectionPhase.disconnected &&
                   onReconnect != null) ...[
                 const SizedBox(height: 24),
