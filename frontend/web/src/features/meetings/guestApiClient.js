@@ -25,7 +25,19 @@ async function guestRequest(path, { method = 'POST', body, timeoutMs = 20000 } =
       referrerPolicy: 'no-referrer',
       signal: controller.signal,
     });
-    const data = await response.json().catch(() => null);
+    if (response.status === 204) return null;
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.toLowerCase().includes('json')) {
+      const bodyText = await response.text().catch(() => '');
+      const isHtml = /text\/html|application\/xhtml\+xml/i.test(contentType)
+        || /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(bodyText.slice(0, 500));
+      throw new GuestApiError(response.status >= 400 ? response.status : 502, {
+        message: isHtml
+          ? 'The guest API returned an HTML gateway page instead of JSON. Check the API origin and ngrok gateway configuration.'
+          : 'The guest API returned an unexpected response format.',
+      });
+    }
+    const data = await response.json().catch(() => { throw new GuestApiError(response.status >= 400 ? response.status : 502, { message: 'The guest API returned invalid JSON.' }); });
     if (!response.ok) throw new GuestApiError(response.status, data);
     return data;
   } catch (error) {

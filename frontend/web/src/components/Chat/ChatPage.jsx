@@ -7,7 +7,7 @@ import ChatComposer from './components/ChatComposer.jsx';
 import ContextPanel from './components/ContextPanel.jsx';
 import { chatService, interpretStreamEvent } from '../../services/chatService.js';
 import { useHubEvent, useProjectStatusEvent } from '../../realtime/RealtimeProvider.jsx';
-import { HUB_EVENTS } from '../../realtime/hubContract.js';
+import { PROJECT_HUB_EVENTS } from '../../realtime/hubContract.js';
 import { sessionScope } from '../../lib/sessionScope.js';
 import { classifyError, isSilentError } from '../../lib/errors.js';
 import { consumePendingDeepLink } from '../../lib/deepLink.js';
@@ -309,7 +309,7 @@ export default function ChatPage({ currentUser }) {
   };
   // NotificationHub only reports notification changes. Assistant completion is a separate,
   // ID-only hint on ProjectStatusHub; always reload protected conversation data over REST.
-  useProjectStatusEvent('assistantAnswerReady', (notice) => {
+  useProjectStatusEvent(PROJECT_HUB_EVENTS.assistantAnswerReady, (notice) => {
     refreshHistory().catch(() => {});
     if (!notice?.conversationId || notice.conversationId === activeId) reloadActiveMessages();
   });

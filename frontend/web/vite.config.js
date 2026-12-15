@@ -23,8 +23,13 @@ export default defineConfig(({ mode }) => {
   const base = normalizeBasePath(env.VITE_BASE_PATH || '/');
 
   const apiProxyTarget = (env.VITE_API_PROXY_TARGET || 'http://localhost:8081').trim();
+  // SignalR hubs share the backend origin with /api. Without this WebSocket-aware
+  // proxy, local development silently sends /hubs/* to Vite and realtime features fail.
   const proxy = !env.VITE_API_URL?.trim() && apiProxyTarget
-    ? { '/api': { target: apiProxyTarget, changeOrigin: true, secure: true } }
+    ? {
+        '/api': { target: apiProxyTarget, changeOrigin: true, secure: true },
+        '/hubs': { target: apiProxyTarget, changeOrigin: true, secure: true, ws: true },
+      }
     : undefined;
 
   return {

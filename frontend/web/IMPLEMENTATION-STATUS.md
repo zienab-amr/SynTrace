@@ -18,6 +18,14 @@
 | Platform Admin | Integrated at source level | Isolated `/platform` route/auth/session and cookie-based contract; it is not mounted inside Employee auth/permissions/realtime providers. Runtime MFA/session isolation still requires staging validation. |
 | Personal/company OAuth integrations | Existing UI/API integration present | Jira/GitHub connect, callbacks, identity/mapping and reconnect paths need live regression with configured test integrations; none were supplied for this review. |
 
+
+## Changes in this delivery
+
+- Fixed ngrok detection for same-origin deployments: when `VITE_API_URL` is empty, the frontend now checks the browser hostname and applies `ngrok-skip-browser-warning: true` for recognized ngrok hostnames. Explicit API origins continue to be checked as before.
+- Hardened Employee API response parsing so an HTTP 200 HTML gateway/interstitial response is surfaced as an API error instead of being treated as successful JSON data. Invalid JSON is also surfaced instead of silently becoming `null`.
+- Applied equivalent non-JSON/HTML gateway validation to the separate guest and Platform Admin API clients. The guest client still accepts the backend's documented `204 No Content` leave response. The ngrok header is also configured for both SignalR clients where the transport supports custom headers.
+- Added focused tests for ngrok hostname classification, HTML gateway response rejection, and guest leave response handling. These tests are added but could not be executed in this environment because the installed dependencies are incomplete and npm registry access timed out.
+
 ## Intelligent Live Meetings
 
 The supplied Backend source contains these contract areas: Meeting Rooms create/get/list/start/join/leave/end/cancel; invitation create/list/revoke; anonymous Guest join/consent/leave; capabilities; participant list/removal; employee consent; transcript pagination; private Copilot get/ask/dismiss/wrap-up/recovered answer; Project Status Hub `WatchMeeting` / `UnwatchMeeting` and `meetingRoomChanged`; and finalization.
@@ -60,3 +68,20 @@ The existing Meeting AI text-input flow remains available and is not the same as
 | Live API / E2E / penetration test | Not run: no authorized staging environment and test identities supplied. |
 
 **Release state:** the React source has had contract corrections and static validation, but the project is not release-complete. Do not treat this archive as production-certified until dependencies are restored, tests/build/audit/Docker checks pass, the staging security matrix is executed, and the missing Live Meetings scope is implemented and verified.
+
+## Latest backend coverage audit (current `sprint-5` HEAD)
+
+The expanded matrix is in `FRONTEND-BACKEND-GAP-AUDIT.md`. The most important status changes are:
+
+- **Live Meetings: Not implemented as a user-facing feature.** Backend room/guest/LiveKit contracts and frontend service groundwork exist, but the React host room, guest lobby/room, `/meeting/join` route, SDK integration and meeting event consumer are absent.
+- **Employee self-profile editing: Implemented in this worktree at source level.** The profile popover now opens an edit form and saves first name, last name and phone through `PUT /api/Employee/me`; email is read-only. Runtime test is pending.
+- **Company settings / workspace switching: Backend contract not found in the inspected public controllers.** Do not invent UI endpoints.
+- **Browser push:** backend push-device support exists, but web push intent/support has not been confirmed; do not silently present it as available.
+- **Realtime local development:** Vite `/hubs` WebSocket proxy was added; deployed CORS and gateway behavior still require environment verification.
+
+Static syntax validation in this environment: 55 non-test JavaScript source files and `vite.config.js` passed `node --check`. Lint, tests and production build are blocked by incomplete mounted dependencies. No live backend, OAuth, SignalR or LiveKit runtime tests are claimed.
+
+## Live Meetings frontend delivery update (2026-12-15)
+Implemented the employee Live Meetings center and public guest join surface using the pre-existing meeting-room and guest API clients. Host UI covers room creation/lifecycle, capability-gated actions, participants/removal, invitations/revocation, transcript, Copilot suggestions and finalization status. Guest route is isolated from Employee authentication/permissions/SignalR and keeps the guest session in memory. Meeting realtime watch/unwatch is connected to the existing Project Status hub event.
+
+The LiveKit media component is implemented against the official SDK's `Room`/track APIs and includes mic, camera, screen share, remote/local video and audio handling. It remains inactive until the official `livekit-client` dependency is installed and an approved module entry is configured. Npm registry access timed out during this session; the manifest and lockfile were deliberately left consistent rather than adding a missing dependency. Live media and backend runtime behavior remain unverified.

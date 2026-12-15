@@ -48,13 +48,26 @@ function abortReason(controller, fallback) {
   return reason instanceof Error || reason instanceof DOMException ? reason : fallback;
 }
 
+function looksLikeHtml(contentType, body = '') {
+  return /text\/html|application\/xhtml\+xml/i.test(contentType)
+    || /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(String(body).slice(0, 500));
+}
+
 async function parseBody(response) {
   const contentType = response.headers.get('content-type') || '';
-  if (contentType.includes('json')) return response.json().catch(() => null);
-  // OAuth connect endpoints may intentionally return a plain-text URL.
+  if (contentType.includes('json')) {
+    try { return await response.json(); }
+    catch { throw new HttpError(response.status, { message: 'The API returned an invalid JSON response.' }, response.headers); }
+  }
+  // A gateway/interstitial can return HTTP 200 with HTML. Never treat that as a successful API response.
   const text = await response.text().catch(() => '');
+  if (looksLikeHtml(contentType, text)) {
+    throw new HttpError(response.status, { message: 'The server returned an HTML gateway page instead of the expected API response. Check the API origin and ngrok gateway configuration.' }, response.headers);
+  }
+  // OAuth connect endpoints may intentionally return a plain-text URL.
   return text || null;
 }
+
 
 async function send(path, { method = 'GET', body, auth = true, signal, timeoutMs = TIMEOUT_MS, headers: extraHeaders } = {}) {
   const startedInEpoch = sessionScope.epoch();
@@ -180,6 +193,10 @@ export async function openStream(path, { method = 'POST', body, signal, accept =
       response = await attempt();
     }
     if (!sessionScope.isCurrent(startedInEpoch)) { controller.abort(); throw new StaleSessionError(); }
+    if (response.ok && !String(response.headers.get('content-type') || '').toLowerCase().includes('text/event-stream')) {
+      await parseBody(response);
+      throw new HttpError(response.status, { message: 'The server did not return an SSE stream.' }, response.headers);
+    }
     if (!response.ok) {
       const data = await parseBody(response);
       if (response.status === 403) window.dispatchEvent(new Event('st:permissions-stale'));
@@ -204,6 +221,10 @@ export async function downloadBlob(path, { accept = '*/*', signal } = {}) {
     if (response.status === 401) { await refreshSession(); response = await attempt(); }
     if (!sessionScope.isCurrent(startedInEpoch)) throw new StaleSessionError();
     if (!response.ok) throw new HttpError(response.status, await parseBody(response), response.headers);
+    const contentType = response.headers.get('content-type') || '';
+    if (looksLikeHtml(contentType, await response.clone().text().catch(() => ''))) {
+      throw new HttpError(response.status, { message: 'The server returned an HTML gateway page instead of the requested file.' }, response.headers);
+    }
     const blob = await response.blob();
     if (!blob.size) throw new Error('The server returned an empty file.');
     return blob;

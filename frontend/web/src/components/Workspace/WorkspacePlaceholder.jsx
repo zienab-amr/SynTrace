@@ -6,6 +6,7 @@ import { sessionScope } from '../../lib/sessionScope.js';
 import { navigate } from '../../router/router.jsx';
 import ChatPage from '../Chat/ChatPage.jsx';
 import MeetingAI from './MeetingAI.jsx';
+import MeetingsCenter from '../../features/meetings/MeetingsCenter.jsx';
 import MeetingNotesPage from './pages/MeetingNotesPage.jsx';
 import { getWorkspaceSnapshot, getKnowledgeSources, createProject, updateProject, createClient, updateClient, createEmployee, getCompanyRoles, createMeetingNote, addKnowledgeSourceVersion, deleteKnowledgeSource, getKnowledgeSource, retryKnowledgeExtraction, reviewKnowledgeSource, uploadMeetingNote, linkKnowledgeSourceProject, KNOWLEDGE_SNAPSHOT_CAP, setProjectMember, mapProjectJira } from '../../services/workspaceService.js';
 import { connectPersonalJira, disconnectPersonalJira, connectPersonalGitHub, disconnectPersonalGitHub, getPersonalIdentities, authorizeCompanyGitHub, connectJira, getPendingJiraSites, completeJiraConnection, startJiraSync, connectGitHub, getGitHubPending, completeGitHubConnection, getGitHubRepositories, getGitHubProjectStatus, mapGitHubRepository, unmapGitHubRepository, syncGitHubProject } from '../../integrations/integrationService.js';
@@ -67,7 +68,7 @@ function statusText(value) {
 const unwrapProject = (payload) => payload?.data ?? payload?.result ?? payload ?? {};
 
 export default function WorkspacePlaceholder() {
-  const { user, logout } = useAuth();
+  const { user, logout, updateProfile } = useAuth();
   const permissions0 = usePermissions();
   const dashboardStats = useDashboardStatistics(permissions0.can(PK.Dashboard.Read));
   const permissions = permissions0;
@@ -78,6 +79,10 @@ export default function WorkspacePlaceholder() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileMounted, setProfileMounted] = useState(false);
   const [profileClosing, setProfileClosing] = useState(false);
+  const [profileEditOpen, setProfileEditOpen] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const [profileDraft, setProfileDraft] = useState({ firstName: '', lastName: '', phoneNumber: '' });
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState('');
   const [editingRecord, setEditingRecord] = useState(null);
@@ -223,6 +228,7 @@ export default function WorkspacePlaceholder() {
   useEffect(() => sessionScope.registerCache(() => {
     setActiveView('overview'); setActiveNav('overview'); setQuery('');
     setProfileOpen(false); setProfileMounted(false); setProfileClosing(false);
+    setProfileEditOpen(false); setProfileSaving(false); setProfileError(''); setProfileDraft({ firstName: '', lastName: '', phoneNumber: '' });
     setCreateOpen(false); setCreateMode(''); setEditingRecord(null);
     setManagedEmployee(null); setManagedProject(null); setCompanyRoles([]);
     setCreating(false); setJiraSyncing(false); setJiraPending(null); setGithubPending(null); setPersonalBusy('');
@@ -269,7 +275,7 @@ export default function WorkspacePlaceholder() {
         if (activeView === 'graph') graphSearchRef.current?.focus();
         else searchRef.current?.focus();
       }
-      if (event.key === 'Escape') { setProfileOpen(false); setCreateOpen(false); }
+      if (event.key === 'Escape') { setProfileOpen(false); setCreateOpen(false); setProfileEditOpen(false); }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -289,6 +295,27 @@ export default function WorkspacePlaceholder() {
 
 
 
+  const openProfileEditor = () => {
+    setProfileDraft({ firstName: user?.firstName || '', lastName: user?.lastName || '', phoneNumber: user?.phoneNumber || '' });
+    setProfileError('');
+    setProfileOpen(false);
+    setProfileEditOpen(true);
+  };
+  const saveProfile = async (event) => {
+    event.preventDefault();
+    const firstName = profileDraft.firstName.trim();
+    const lastName = profileDraft.lastName.trim();
+    if (!firstName || !lastName) { setProfileError('First name and last name are required.'); return; }
+    setProfileSaving(true); setProfileError('');
+    try {
+      await updateProfile({ firstName, lastName, phoneNumber: profileDraft.phoneNumber });
+      setProfileEditOpen(false);
+      setToast('Your profile was updated.');
+    } catch (error) {
+      setProfileError(error?.data?.detail || error?.data?.message || error?.message || 'Your profile could not be updated.');
+    } finally { setProfileSaving(false); }
+  };
+
   const handleSignOut = async () => { try { await logout(); } catch { /* Local credentials are cleared even when the API cannot confirm revocation. */ } finally { navigate('/login', { replace: true }); } };
   const allNavItems = [
     { id: 'overview', icon: 'grid', label: 'Dashboard', group: 'WORKSPACE', visible: can(PK.Dashboard.Read) },
@@ -303,6 +330,7 @@ export default function WorkspacePlaceholder() {
     { id: 'traceability', icon: 'link', label: 'Traceability', group: 'WORKSPACE', visible: can(PK.KnowledgeGraph.Read) && can(PK.Requirements.ReadApproved) && can(PK.Projects.Read) },
     { id: 'jira-write', icon: 'plug', label: 'Jira Write', group: 'AI TOOLS', visible: can(PK.Assistant.Use) && canAny(PK.Jira.CreateIssues, PK.Jira.EditIssues, PK.Jira.AssignIssues, PK.Jira.AddComments, PK.Jira.TransitionIssues, PK.Jira.DeleteIssues) },
     { id: 'meetings', icon: 'calendar', label: 'Meeting AI', group: 'AI TOOLS', visible: can(PK.Meetings.UseAgent) || can(PK.Meetings.ReadApproved) || can(PK.Meetings.ReadPending) },
+    { id: 'live-meetings', icon: 'calendar', label: 'Live meetings', group: 'AI TOOLS', visible: can(PK.Meetings.ManageLiveSessions) },
     { id: 'assistant', icon: 'chat', label: 'AI Assistant', group: 'AI TOOLS', visible: can(PK.Assistant.Use) && can(PK.Projects.Read) },
     { id: 'integrations', icon: 'plug', label: 'Integrations', group: 'MANAGE', visible: canAny(PK.Jira.Read, PK.Jira.ManageCompanyConnection, PK.Jira.ConnectPersonal, PK.GitHub.ReadActivity, PK.GitHub.ManageCompanyConnection, PK.GitHub.ConnectPersonal) },
     { id: 'roles', icon: 'users', label: 'Roles & permissions', group: 'MANAGE', visible: can(PK.Roles.Read) },
@@ -327,6 +355,7 @@ export default function WorkspacePlaceholder() {
     traceability: can(PK.KnowledgeGraph.Read) && can(PK.Requirements.ReadApproved) && can(PK.Projects.Read),
     'jira-write': can(PK.Assistant.Use) && canAny(PK.Jira.CreateIssues, PK.Jira.EditIssues, PK.Jira.AssignIssues, PK.Jira.AddComments, PK.Jira.TransitionIssues, PK.Jira.DeleteIssues),
     meetings: can(PK.Meetings.UseAgent) || can(PK.Meetings.ReadApproved) || can(PK.Meetings.ReadPending),
+    'live-meetings': can(PK.Meetings.ManageLiveSessions),
     assistant: can(PK.Assistant.Use) && can(PK.Projects.Read),
     integrations: canAny(PK.Jira.Read, PK.Jira.ManageCompanyConnection, PK.Jira.ConnectPersonal, PK.GitHub.ReadActivity, PK.GitHub.ManageCompanyConnection, PK.GitHub.ConnectPersonal),
     roles: can(PK.Roles.Read),
@@ -706,6 +735,46 @@ export default function WorkspacePlaceholder() {
         {managedEmployee && <EmployeeManageDialog key={String(managedEmployee.id ?? managedEmployee.Id)} employee={managedEmployee} canUpdate={can(PK.Employees.Update)} canAssignRoles={can(PK.Employees.AssignRoles)} canDelete={can(PK.Employees.Delete)} companyRoles={companyRoles} currentEmployeeId={String(employees.find((item) => String(item.email ?? item.Email ?? '').toLowerCase() === String(user?.email || '').toLowerCase())?.id ?? '')} onClose={() => setManagedEmployee(null)} onChanged={async (message) => { setToast(message); await reloadWorkspace(); }}/>}
         {managedProject && <ProjectManageDialog key={projectIdOf(managedProject)} project={managedProject} employees={employees} canManageMembers={can(PK.Projects.ManageMembers)} canMapJira={can(PK.Jira.ManageProjectMapping)} canReadGitHub={can(PK.GitHub.ReadActivity)} canReadJira={can(PK.Jira.Read)} onClose={() => setManagedProject(null)} onChanged={async (message) => { setToast(message); await reloadWorkspace(); }}/>}
         {createMode && <WorkspaceCreateDialog key={`${createMode}-${editingRecord ? (editingRecord.clientId || editingRecord.ClientId || editingRecord.projectId || editingRecord.ProjectId || '') : 'new'}`} mode={createMode} initialRecord={editingRecord} clients={clients} projects={projects} roles={companyRoles} employees={employees} canSetupTeam={can(PK.Projects.ManageMembers)} canSetupJira={can(PK.Jira.ManageProjectMapping)} canSetupGitHub={can(PK.GitHub.ManageBindings)} busy={creating} onClose={() => { if (!creating) { setCreateMode(''); setEditingRecord(null); } }} onSubmit={handleCreateResource}/>}
+        {profileEditOpen && (
+          <div className="st-dialog-backdrop" role="presentation">
+            <section className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="st-profile-edit-title">
+              <header className="st-dialog__header">
+                <div>
+                  <span className="st-section-label">YOUR ACCOUNT</span>
+                  <h2 id="st-profile-edit-title">Edit profile</h2>
+                  <p>Update the profile details stored for your employee account.</p>
+                </div>
+                <button type="button" className="st-dialog__close" onClick={() => setProfileEditOpen(false)} aria-label="Close">×</button>
+              </header>
+              <form className="st-dialog__form" onSubmit={saveProfile}>
+                <label>
+                  First name
+                  <input autoComplete="given-name" maxLength={100} required value={profileDraft.firstName}
+                    onChange={(event) => setProfileDraft((current) => ({ ...current, firstName: event.target.value }))}/>
+                </label>
+                <label>
+                  Last name
+                  <input autoComplete="family-name" maxLength={100} required value={profileDraft.lastName}
+                    onChange={(event) => setProfileDraft((current) => ({ ...current, lastName: event.target.value }))}/>
+                </label>
+                <label>
+                  Phone number <span>Optional</span>
+                  <input type="tel" autoComplete="tel" maxLength={40} value={profileDraft.phoneNumber}
+                    onChange={(event) => setProfileDraft((current) => ({ ...current, phoneNumber: event.target.value }))}/>
+                </label>
+                <label>
+                  Email
+                  <input type="email" value={user?.email || ''} readOnly disabled/>
+                </label>
+                {profileError && <div className="st-dialog__error" role="alert">{profileError}</div>}
+                <footer className="st-dialog__footer">
+                  <button type="button" className="st-dialog__cancel" disabled={profileSaving} onClick={() => setProfileEditOpen(false)}>Cancel</button>
+                  <button type="submit" className="st-dialog__submit" disabled={profileSaving}>{profileSaving ? 'Saving…' : 'Save profile'}</button>
+                </footer>
+              </form>
+            </section>
+          </div>
+        )}
         {jiraPending && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog st-jira-site-dialog" role="dialog" aria-modal="true" aria-labelledby="st-jira-site-title"><header className="st-dialog__header"><div><span className="st-section-label">ATLASSIAN AUTHORIZATION</span><h2 id="st-jira-site-title">Choose your Jira site</h2><p>Select the company Jira Cloud site to finish linking this workspace.</p></div><button type="button" className="st-dialog__close" onClick={() => setJiraPending(null)} aria-label="Close">×</button></header><div className="st-dialog__form">{jiraPending.loading ? <div className="st-chat-loading">Loading available Jira sites…</div> : jiraPending.sites.length ? <label>Jira Cloud site<select value={jiraPending.selectedCloudId} onChange={(event) => setJiraPending((current) => ({ ...current, selectedCloudId: event.target.value }))}>{jiraPending.sites.map((site) => <option key={site.cloudId || site.CloudId} value={site.cloudId || site.CloudId}>{site.siteUrl || site.SiteUrl}</option>)}</select></label> : <p className="st-dialog__hint">No Jira sites were returned for this authorization.</p>}{jiraPending.error && <div className="st-dialog__error" role="alert">{jiraPending.error}</div>}<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setJiraPending(null)}>Cancel</button><button type="button" className="st-dialog__submit" disabled={jiraPending.loading || jiraPending.submitting || !jiraPending.selectedCloudId} onClick={finishJiraSiteSelection}>{jiraPending.submitting ? 'Connecting…' : 'Connect site'}</button></footer></div></section></div>}
         {githubPending && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="st-github-confirm-title"><header className="st-dialog__header"><div><span className="st-section-label">GITHUB AUTHORIZATION</span><h2 id="st-github-confirm-title">{githubPending.kind === 'employee' ? 'Confirm personal GitHub account' : 'Choose GitHub installation'}</h2><p>{githubPending.kind === 'employee' ? 'Link this GitHub identity to your SynTrace employee account' : 'Confirm the organization installation SynTrace may access'}{githubPending.githubLogin ? ` · @${githubPending.githubLogin}` : ''}.</p></div><button type="button" className="st-dialog__close" onClick={() => setGithubPending(null)} aria-label="Close">×</button></header><div className="st-dialog__form">{githubPending.loading ? <div className="st-chat-loading">Loading GitHub authorization…</div> : githubPending.kind === 'employee' ? <p className="st-dialog__hint">Only your personal GitHub identity will be linked. No organization installation or repository access is being selected here.</p> : githubPending.installations.length ? <label>GitHub installation<select value={githubPending.selectedInstallationId} onChange={(event) => setGithubPending((current) => ({ ...current, selectedInstallationId: event.target.value }))}><option value="">Choose an installation</option>{githubPending.installations.map((item) => <option key={item.installationId} value={item.installationId}>{item.accountLogin} · {item.accountType}{item.repositoryCount != null ? ` · ${item.repositoryCount} repositories` : ''}</option>)}</select></label> : <p className="st-dialog__hint">No eligible installation was returned. Install the SynTrace GitHub App for the organization, then restart the connection.</p>}{githubPending.error && <div className="st-dialog__error" role="alert">{githubPending.error}</div>}<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setGithubPending(null)}>Cancel</button><button type="button" className="st-dialog__submit" disabled={githubPending.loading || githubPending.submitting || (githubPending.kind !== 'employee' && !githubPending.selectedInstallationId)} onClick={handleGitHubComplete}>{githubPending.submitting ? 'Connecting…' : githubPending.kind === 'employee' ? 'Confirm personal account' : 'Confirm installation'}</button></footer></div></section></div>}
         {githubMapOpen && <div className="st-dialog-backdrop" role="presentation"><section className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="st-github-map-title"><header className="st-dialog__header"><div><span className="st-section-label">PROJECT REPOSITORY</span><h2 id="st-github-map-title">Map a GitHub repository</h2><p>Connect one repository to a project. SynTrace will index commits, pull requests and permitted code context.</p></div><button type="button" className="st-dialog__close" onClick={() => setGithubMapOpen(false)} aria-label="Close">×</button></header><div className="st-dialog__form">{!projects.length ? <p className="st-dialog__hint">Create a project before mapping a repository.</p> : <><label>Project<select value={githubProjectId} onChange={(event) => handleGitHubProjectChange(event.target.value)}>{projects.map((project) => { const id = projectIdOf(project); return <option key={id} value={id}>{projectLabel(project)}</option>; })}</select></label><label>GitHub repository<select value={githubRepositoryId} onChange={(event) => setGithubRepositoryId(event.target.value)} disabled={githubLoading || !githubRepositories.length}><option value="">Choose a repository</option>{githubRepositories.map((repo) => <option key={repo.repositoryId} value={repo.repositoryId}>{repo.fullName}{repo.isPrivate ? ' · Private' : ''}</option>)}</select></label>{githubLoading && <div className="st-chat-loading">Loading repository access…</div>}{githubProjectStatus?.fullName && <p className="st-dialog__hint">Current mapping: {githubProjectStatus.fullName} · Sync: {statusText(githubProjectStatus.syncStatus)} · Access: {statusText(githubProjectStatus.accessStatus || githubProjectStatus.repositoryStatus || (String(githubProjectStatus.syncStatus || '').toLowerCase() === 'unavailable' ? 'Unavailable' : 'Backend verified'))} · Cleanup: {statusText(githubProjectStatus.cleanupStatus || 'Not required')}. Cached activity is not considered valid after access revocation or while cleanup is pending.</p>}{!githubLoading && !githubRepositories.length && <p className="st-dialog__hint">No repositories were returned. Check the GitHub App installation and repository permissions.</p>}</> }<footer className="st-dialog__footer"><button type="button" className="st-dialog__cancel" onClick={() => setGithubMapOpen(false)}>Close</button>{githubProjectStatus?.repositoryId && <button type="button" className="st-dialog__cancel" disabled={githubBusy || githubLoading} onClick={handleGitHubUnmap}>Unlink</button>}{githubProjectStatus?.repositoryId && <button type="button" className="st-dialog__cancel" disabled={githubBusy || githubLoading || ['pending','running','inprogress'].includes(String(githubProjectStatus.cleanupStatus || '').toLowerCase()) || ['unavailable','revoked','suspended'].includes(String(githubProjectStatus.accessStatus || githubProjectStatus.repositoryStatus || githubProjectStatus.syncStatus || '').toLowerCase())} onClick={handleGitHubSync}>Sync now</button>}<button type="button" className="st-dialog__submit" disabled={githubBusy || githubLoading || !githubProjectId || !githubRepositoryId || !projects.length || (githubProjectStatus?.repositoryId && String(githubProjectStatus.repositoryId) !== githubRepositoryId)} onClick={handleGitHubMap}>{githubBusy ? 'Working…' : githubProjectStatus?.repositoryId ? 'Repository mapped' : 'Map repository'}</button></footer></div></section></div>}
@@ -731,7 +800,7 @@ export default function WorkspacePlaceholder() {
             {can(PK.Notifications.Read) && <NotificationBell onOpenInbox={() => openNav({ id: 'notifications' })} onToast={setToast}/>}
             <ThemeToggle className="st-theme-toggle"/>
             <div className="st-dropdown-anchor"><button type="button" className="st-profile-button" onClick={() => setProfileOpen((open) => !open)} aria-label="Open profile menu" aria-expanded={profileOpen}><span>{initials}</span></button>
-              {profileMounted && <div className={`st-popover st-profile-popover ${profileClosing ? 'is-closing' : ''}`} aria-hidden={profileClosing} inert={profileClosing}><strong>{displayName}</strong><small>{user?.email}</small><span className="st-profile-role">{roleNames.join(', ') || 'Workspace member'}</span><button type="button" onClick={handleSignOut}><Icon name="logout" size={15}/>Sign out</button></div>}
+              {profileMounted && <div className={`st-popover st-profile-popover ${profileClosing ? 'is-closing' : ''}`} aria-hidden={profileClosing} inert={profileClosing}><strong>{displayName}</strong><small>{user?.email}</small><span className="st-profile-role">{roleNames.join(', ') || 'Workspace member'}</span><button type="button" onClick={openProfileEditor}>Edit profile</button><button type="button" onClick={handleSignOut}><Icon name="logout" size={15}/>Sign out</button></div>}
             </div>
           </div>
         </header>
@@ -755,7 +824,7 @@ export default function WorkspacePlaceholder() {
                 <ClientsPage clients={clients} projects={projects} loading={loading} error={resourceErrors.clients} query={query} canCreate={can(PK.Clients.Create)} canUpdate={can(PK.Clients.Update)} onCreate={() => { setEditingRecord(null); setCreateMode('client'); }} onEdit={(client) => { setEditingRecord(client); setCreateMode('clientEdit'); }} onRefresh={reloadWorkspace}/>
               ) : activeView === 'roles' ? <RolesPermissionsPage canManage={can(PK.Roles.ManagePermissions)} canCreate={can(PK.Roles.Create)} canUpdate={can(PK.Roles.Update)} canDelete={can(PK.Roles.Delete)} onChanged={() => permissions.refresh()} onRolesChanged={setCompanyRoles} onAddEmployee={can(PK.Employees.Create) && can(PK.Employees.AssignRoles) ? async () => { try { const roles = await getCompanyRoles(); setCompanyRoles(roles); if (!roles.length) { setToast('Create a role first, then add an employee with it.'); return; } setEditingRecord(null); setCreateMode('employee'); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Roles could not be loaded.'); } } : undefined}/>
               : activeView === 'audit' ? <AuditPage employees={employees} roles={companyRoles}/>
-              : activeView === 'meetings' ? <MeetingAI projects={projects} onBack={() => openNav({ id: 'overview' })}/> : activeView === 'integrations' ? (
+              : activeView === 'meetings' ? <MeetingAI projects={projects} onBack={() => openNav({ id: 'overview' })}/> : activeView === 'live-meetings' ? <MeetingsCenter projects={projects}/> : activeView === 'integrations' ? (
                 <IntegrationHub
                   githubStatus={githubStatus}
                   jiraStatus={jiraStatus}

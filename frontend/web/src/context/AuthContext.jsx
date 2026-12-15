@@ -55,6 +55,13 @@ export function AuthProvider({ children }) {
     return user;
   }, [rememberIdentity]);
 
+  const updateProfile = useCallback(async (profile) => {
+    if (state.status !== 'authenticated') throw new Error('Sign in before updating your profile.');
+    const user = await authService.updateProfile(profile);
+    setState((current) => current.status === 'authenticated' ? { ...current, user } : current);
+    return user;
+  }, [state.status]);
+
   const logout = useCallback(async () => {
     try { await authService.logout(); }
     finally {
@@ -65,7 +72,7 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
-  const value = useMemo(() => ({ ...state, login, logout }), [state, login, logout]);
+  const value = useMemo(() => ({ ...state, login, logout, updateProfile }), [state, login, logout, updateProfile]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

@@ -111,3 +111,5 @@
   .mai-draft-editor-subtask { grid-template-columns: 1fr; }
   .mai-draft-editor > footer { flex-wrap: wrap; }
 }
+
+.mai-pdf-upload{display:grid;gap:12px}.mai-pdf-upload>label:first-child{display:grid;gap:7px;color:var(--mai-muted);font-size:10px;font-weight:650}.mai-pdf-file-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--mai-line);border-radius:9px;color:var(--mai-muted);font-size:10px}.mai-pdf-file-row>div{display:flex;gap:7px}.mai-pdf-file-row .mai-secondary{padding:7px 10px}.mai-pdf-processing{display:flex;gap:9px;flex-wrap:wrap;align-items:stretch;margin:14px 0;padding:12px;border:1px solid var(--mai-line);border-radius:10px}.mai-pdf-processing>div{display:grid;gap:4px;min-width:100px;padding:4px 8px}.mai-pdf-processing>div span,.mai-pdf-processing>small{font-size:9px;color:var(--mai-muted)}.mai-pdf-processing>div strong{font-size:12px}.mai-pdf-processing>.mai-alert{flex:1 1 100%;margin:4px 0 0}.mai-pdf-processing>small{flex:1 1 100%}@media(max-width:560px){.mai-pdf-file-row{align-items:flex-start;flex-direction:column}.mai-pdf-file-row>div{width:100%}.mai-pdf-file-row button{flex:1}}

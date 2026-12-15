@@ -45,6 +45,7 @@ function normalizeItem(raw = {}) {
     text: first(raw, 'text', 'Text') || '',
     evidence: first(raw, 'evidence', 'Evidence') || '',
     evidenceLines: first(raw, 'evidenceLines', 'EvidenceLines', 'evidence_lines') || [],
+    evidencePages: (() => { const pages = first(raw, 'evidencePages', 'EvidencePages', 'evidence_pages'); return Array.isArray(pages) ? pages : pages == null ? [] : [pages]; })(),
     status: String(first(raw, 'status', 'Status') || 'pending').toLowerCase(),
     needsReview: Boolean(first(raw, 'needsReview', 'NeedsReview', 'needs_review')),
     relatedKeys: first(raw, 'relatedKeys', 'RelatedKeys', 'related_keys') || [],
@@ -63,10 +64,17 @@ export function normalizeMeeting(value) {
   const scopeRaw = first(raw, 'scope', 'Scope') || {};
   const items = first(raw, 'items', 'Items') || [];
   const sourceId = first(raw, 'sourceId', 'SourceId', 'source_id', 'id', 'Id');
+  const unreadableRaw = first(raw, 'unreadablePages', 'UnreadablePages', 'unreadable_pages');
+  const unreadablePageNumbers = first(raw, 'unreadablePageNumbers', 'UnreadablePageNumbers', 'unreadable_page_numbers') || (Array.isArray(unreadableRaw) ? unreadableRaw : []);
   return {
     ...raw,
     sourceId,
     sourceType: first(raw, 'sourceType', 'SourceType', 'source_type') || 'note',
+    pdfKind: first(raw, 'pdfKind', 'PdfKind', 'pdf_kind') || null,
+    pageCount: first(raw, 'pageCount', 'PageCount', 'page_count') == null ? null : Number(first(raw, 'pageCount', 'PageCount', 'page_count')),
+    ocrPages: first(raw, 'ocrPages', 'OcrPages', 'ocr_pages') == null ? null : Number(first(raw, 'ocrPages', 'OcrPages', 'ocr_pages')),
+    unreadablePages: Array.isArray(unreadableRaw) ? unreadableRaw.length : (unreadableRaw ?? null),
+    unreadablePageNumbers,
     title: first(raw, 'title', 'Title') || '',
     meetingDate: first(raw, 'meetingDate', 'MeetingDate', 'meeting_date') || null,
     projectKey: first(raw, 'projectKey', 'ProjectKey', 'project_key') || '',

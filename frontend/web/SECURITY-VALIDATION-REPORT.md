@@ -40,6 +40,13 @@ This review does **not** establish release readiness. The production build and a
 - Isolated Platform Admin routing outside Employee Auth/Permissions/Realtime/Notifications providers.
 - Added an independent guest API client and secure guest-token/URL helpers as groundwork; no Guest route or LiveKit room is claimed complete.
 
+
+## Additional validation hardening in this delivery
+
+- Same-origin ngrok deployments now use the current browser hostname when `VITE_API_URL` is empty, so the ngrok interstitial-bypass header is not silently omitted in that configuration. This header does not replace gateway CORS configuration; the gateway must still allow the custom request header.
+- Employee, guest and Platform Admin clients reject HTML gateway/interstitial responses rather than interpreting HTTP 200 as a successful API response. JSON parse failures are surfaced explicitly. Guest API calls remain isolated from Employee bearer tokens and accept the backend's `204 No Content` leave response.
+- This is source-level hardening only. The ngrok header is configured on both SignalR clients for transports that support custom headers. No live ngrok request, gateway CORS preflight, staging login, guest join, or SignalR WebSocket handshake was performed. Browser WebSocket transport cannot attach arbitrary custom headers; if the ngrok gateway requires the bypass header on the WebSocket upgrade itself, that needs a gateway-supported approach and a live test.
+
 ## Release blockers
 
 1. Replace browser-stored refresh token with a backend-issued HttpOnly refresh cookie (SEC-01).
@@ -52,3 +59,13 @@ This review does **not** establish release readiness. The production build and a
 ## Release decision
 
 **Not security-complete / not ready to label Done.** No P0/P1 closure, penetration-test pass, successful production build, successful Docker build or zero-vulnerability claim is made in this report. The dependency audit was also blocked by npm registry DNS failure; Docker was unavailable in the review environment.
+
+## Latest source review update
+
+- The current backend `ProjectStatusHub` explicitly supports `WatchMeeting` and `UnwatchMeeting`; `MeetingRoomNotifier` emits only a `meetingRoomChanged` invalidation payload. The frontend has the watch primitives but still has no Live Meetings screen subscribing to this event.
+- The backend `ProjectStatusFrontend` CORS policy allows headers but requires the actual frontend origin in `Cors:FrontendOrigins`. This deployment setting was not available for verification.
+- Local Vite development previously proxied `/api` only. `/hubs` now proxies to the same backend with WebSocket support; deployed gateway configuration remains outside the allowed frontend-only scope.
+- No successful lint/test/build or live security/integration test is claimed. The current environment is missing `oxlint` and `vitest`; Vite build fails on the missing Linux Rolldown native binding; npm registry resolution for `livekit-client` fails with `EAI_AGAIN`.
+- Added a self-profile edit UI that calls backend `PUT /api/Employee/me` with only first name, last name and optional phone number; email is read-only. Runtime validation is pending. Company settings API was not found in the inspected public controllers.
+
+See `FRONTEND-BACKEND-GAP-AUDIT.md` for the complete status matrix and blockers. This report does not certify production readiness.

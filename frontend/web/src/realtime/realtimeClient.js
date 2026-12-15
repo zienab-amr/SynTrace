@@ -1,4 +1,4 @@
-import { API_BASE_URL } from '../config/api.js';
+import { API_BASE_URL, NEEDS_NGROK_HEADER } from '../config/api.js';
 import { tokenStore } from '../services/tokenStore.js';
 import { sessionScope } from '../lib/sessionScope.js';
 import { HUB_PATH } from './hubContract.js';
@@ -35,6 +35,7 @@ async function buildConnection() {
   const { HubConnectionBuilder, LogLevel, HttpTransportType } = await import('@microsoft/signalr');
   return new HubConnectionBuilder()
     .withUrl(`${API_BASE_URL}${HUB_PATH}`, {
+      headers: NEEDS_NGROK_HEADER ? { 'ngrok-skip-browser-warning': 'true' } : {},
       accessTokenFactory: () => tokenStore.get() || '',
       // WebSockets cannot send an Authorization header, SignalR sends the token as access_token for them and for SSE.
       transport: HttpTransportType.WebSockets | HttpTransportType.ServerSentEvents | HttpTransportType.LongPolling,

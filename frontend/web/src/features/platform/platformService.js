@@ -16,8 +16,22 @@ async function call(path, { method = 'GET', body, auth = true, signal } = {}) {
   signal?.addEventListener('abort', () => controller.abort(), { once: true });
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'include', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal });
-    const isJson = (response.headers.get('content-type') || '').includes('json');
-    const data = response.status === 204 || !isJson ? null : await response.json().catch(() => null);
+    const contentType = response.headers.get('content-type') || '';
+    const isJson = contentType.toLowerCase().includes('json');
+    let data = null;
+    if (response.status !== 204 && isJson) {
+      try { data = await response.json(); }
+      catch { throw new HttpError(response.status, { message: 'The platform API returned invalid JSON.' }, response.headers); }
+    } else if (response.status !== 204) {
+      const bodyText = await response.text().catch(() => '');
+      const isHtml = /text\/html|application\/xhtml\+xml/i.test(contentType)
+        || /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(bodyText.slice(0, 500));
+      if (isHtml || response.ok) {
+        throw new HttpError(response.status >= 400 ? response.status : 502, {
+          message: isHtml ? 'The platform API returned an HTML gateway page instead of JSON.' : 'The platform API returned an unexpected response format.',
+        }, response.headers);
+      }
+    }
     if (auth && platformSession.epoch() !== startedIn) throw Object.assign(new Error('Platform session changed.'), { name: 'StaleSessionError' });
     if (response.status === 401 && auth) platformSession.clear(); // expired or revoked: back to the platform login
     if (!response.ok) throw new HttpError(response.status, data, response.headers);

@@ -34,7 +34,13 @@ export const API_BASE_URL = normalizeApiOrigin(import.meta.env.VITE_API_URL);
 export const USE_MOCK_AUTH = !import.meta.env.PROD && import.meta.env.VITE_USE_MOCK_AUTH === 'true';
 
 // ngrok's browser interstitial header is only meaningful (and only allowed by CORS) for ngrok gateways.
-export const NEEDS_NGROK_HEADER = /\.ngrok(-free)?\.(dev|app|io)$/i.test(API_BASE_URL ? new URL(API_BASE_URL).hostname : '');
+// When VITE_API_URL is empty, API calls are same-origin, so inspect the browser hostname instead.
+export function isNgrokHostname(hostname) {
+  return /\.ngrok(-free)?\.(dev|app|io)$/i.test(String(hostname || '').trim().toLowerCase());
+}
+
+const apiHostname = API_BASE_URL ? new URL(API_BASE_URL).hostname : globalThis.location?.hostname;
+export const NEEDS_NGROK_HEADER = isNgrokHostname(apiHostname);
 
 export const ENDPOINTS = {
   login: '/api/Auth/login',

@@ -41,10 +41,35 @@ const statusOptions = [
   ['approved', 'Approved'], ['failed', 'Failed'],
 ];
 
-async function hasPdfSignature(file) {
-  if (!file || file.size < 5) return false;
-  const header = new Uint8Array(await file.slice(0, 5).arrayBuffer());
-  return String.fromCharCode(...header) === '%PDF-';
+const PDF_MAX_BYTES = 10 * 1024 * 1024;
+const PDF_MAX_PAGES = 100;
+
+async function inspectPdf(file) {
+  if (!file || file.size < 8) throw new Error('The selected file is empty or too small to be a valid PDF.');
+  if (file.size > PDF_MAX_BYTES) throw new Error('PDF_TOO_LARGE');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const header = new TextDecoder('latin1').decode(bytes.slice(0, 8));
+  if (!header.startsWith('%PDF-')) throw new Error('PDF_INVALID');
+  const raw = new TextDecoder('latin1').decode(bytes);
+  if (/\/Encrypt\b/.test(raw)) throw new Error('PDF_ENCRYPTED');
+  if (!raw.includes('%%EOF')) throw new Error('PDF_CORRUPT');
+  // Best-effort page count for ordinary PDFs. The AI service remains authoritative
+  // for PDFs using compressed object streams and for scanned-page classification.
+  const pageMatches = raw.match(/\/Type\s*\/Page\b/g);
+  const pageCount = pageMatches?.length || null;
+  if (pageCount && pageCount > PDF_MAX_PAGES) throw new Error('PDF_TOO_MANY_PAGES');
+  return { pageCount };
+}
+
+function pdfErrorMessage(error) {
+  const code = String(error?.message || error || '').toUpperCase();
+  if (code.includes('PDF_TOO_LARGE')) return 'The PDF exceeds the 10 MiB upload limit.';
+  if (code.includes('PDF_TOO_MANY_PAGES') || code.includes('PAGE LIMIT')) return 'The PDF exceeds the 100-page limit.';
+  if (code.includes('SCANNED') && (code.includes('LIMIT') || code.includes('12'))) return 'The PDF exceeds the limit of 12 scanned pages. Reduce the number of scanned pages and try again.';
+  if (code.includes('PDF_ENCRYPTED') || code.includes('PASSWORD')) return 'This PDF is password-protected or encrypted. Remove its protection and choose it again.';
+  if (code.includes('PDF_CORRUPT') || code.includes('INVALIDPDF') || code.includes('PDF_INVALID')) return 'This PDF appears to be corrupt or invalid. Please export or save a new copy and try again.';
+  if (code.includes('NO_READABLE_TEXT') || code.includes('NO_TEXT') || code.includes('NO TEXT') || code.includes('UNREADABLE')) return 'No readable content was found in this PDF. Check that its pages are clear and try again.';
+  return error?.message || 'The PDF could not be processed. Please choose another PDF.';
 }
 
 function fileToBase64(file) {
@@ -126,6 +151,11 @@ export default function MeetingAI({ projects = [], onBack }) {
   const [meetingDate, setMeetingDate] = useState(localDateTime());
   const [text, setText] = useState('');
   const [pdf, setPdf] = useState(null);
+  const [pdfKind, setPdfKind] = useState('transcript');
+  const [pdfPageCount, setPdfPageCount] = useState(null);
+  const [pdfInputKey, setPdfInputKey] = useState(0);
+  const pdfInputRef = useRef(null);
+  const [inspectingPdf, setInspectingPdf] = useState(false);
   const [glossary, setGlossary] = useState('');
   const [linkedSourceId, setLinkedSourceId] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -251,7 +281,7 @@ export default function MeetingAI({ projects = [], onBack }) {
 
   const resetMeeting = () => {
     setMeeting(null); setDocumentText(''); setDocumentDirty(false); setRewritePrompt(''); setRewritePart(''); setRewriteWarnings([]); setDecisions({}); setEditingDraft(null);
-    setJiraLinks({}); setLinkedSourceId(''); setText(''); setPdf(null); setTitle(''); setGlossary('');
+    setJiraLinks({}); setLinkedSourceId(''); setText(''); setPdf(null); setPdfKind('transcript'); setPdfPageCount(null); setPdfInputKey((value) => value + 1); setTitle(''); setGlossary('');
     setSourceType('online'); setMeetingDate(localDateTime());
     setNextMeetingPrompts([]); setWrapSuggestions([]);
     setError(''); setNotice('');
@@ -263,18 +293,19 @@ export default function MeetingAI({ projects = [], onBack }) {
     if (!canCreate) return setError('Your role needs Meetings.Create and Meetings.ReadPending to submit a meeting.');
     if (!projectKey) return setError('Choose one of your accessible SynTrace projects.');
     if (sourceType === 'pdf' && !pdf) return setError('Choose a PDF file to analyze.');
-    if (sourceType === 'pdf' && (pdf.size <= 0 || pdf.size > 10 * 1024 * 1024)) return setError('Choose a PDF larger than 0 bytes and smaller than 10 MB so the encoded payload stays within the Gateway limit.');
+    if (sourceType === 'pdf' && pdf.size > PDF_MAX_BYTES) return setError('The PDF exceeds the 10 MiB upload limit.');
     if (sourceType !== 'pdf' && !text.trim()) return setError('Paste the transcript or meeting notes before starting analysis.');
     const terms = glossary.split(/[\n,،]/).map((part) => part.trim()).filter(Boolean);
     if (terms.length > 200 || terms.some((term) => term.length > 60)) return setError('The glossary supports up to 200 terms, each up to 60 characters.');
     setSubmitting(true);
     try {
-      if (sourceType === 'pdf' && !(await hasPdfSignature(pdf))) return setError('The selected file does not have a valid PDF signature. Choose a real PDF file.');
+      if (sourceType === 'pdf') await inspectPdf(pdf);
       const payload = {
         projectKey, sourceType, title: title.trim() || null,
         meetingDate: meetingDate ? meetingDate.slice(0, 10) : null,
         text: sourceType === 'pdf' ? null : text,
         pdfBase64: sourceType === 'pdf' ? await fileToBase64(pdf) : null,
+        ...(sourceType === 'pdf' ? { pdfKind, sourceType: 'pdf' } : {}),
         glossary: terms, linkedSourceId: linkedSourceId || null,
       };
       const created = await createAIMeeting(payload);
@@ -285,6 +316,10 @@ export default function MeetingAI({ projects = [], onBack }) {
     } catch (err) {
       const detail = messageOf(err, 'The meeting could not be submitted.');
       const normalized = String(detail).toLowerCase();
+      if (sourceType === 'pdf' && /encrypt|password|corrupt|invalid pdf|no readable text|no text|unreadable|page limit|scanned page|10 mib|10 mb|too large/.test(normalized)) {
+        setError(pdfErrorMessage(detail));
+        return;
+      }
       setError(err?.status === 503 && (normalized.includes('meeting contract') || normalized.includes('ai service'))
         ? `${detail} The backend Meeting AI contract is disabled or its matching AI service is not ready. The backend team must deploy the matching AI service and set SYNTRACE_ENABLE_MEETING_CONTRACT=true; the flag defaults to false. Do not enable it against an older AI service.`
         : detail);
@@ -570,7 +605,7 @@ export default function MeetingAI({ projects = [], onBack }) {
         <div className="mai-layout">
           <section className="mai-main-card">
             {!meeting ? <>
-              <div className="mai-card-heading"><div><span className="mai-step">01 / INPUT</span><h2>{linkedSourceId ? 'Add a meeting correction' : 'Start with a meeting'}</h2><p>{linkedSourceId ? 'This correction is a new source linked to an approved meeting. The original record stays intact.' : 'Submit a transcript, written notes or a text-based PDF. Access is checked against your selected SynTrace project.'}</p></div><span className="mai-orb">✳</span></div>
+              <div className="mai-card-heading"><div><span className="mai-step">01 / INPUT</span><h2>{linkedSourceId ? 'Add a meeting correction' : 'Start with a meeting'}</h2><p>{linkedSourceId ? 'This correction is a new source linked to an approved meeting. The original record stays intact.' : 'Submit a transcript, written notes or a PDF document. Scanned Arabic and English pages are supported through the AI processing service.'}</p></div><span className="mai-orb">✳</span></div>
               {linkedSourceId && <div className="mai-link-banner">Linked to approved meeting <code>{linkedSourceId}</code><button type="button" onClick={() => setLinkedSourceId('')}>Remove link</button></div>}
               <form className="mai-form" onSubmit={handleSubmit}>
                 <div className="mai-source-tabs" role="group" aria-label="Meeting source type">
@@ -585,13 +620,32 @@ export default function MeetingAI({ projects = [], onBack }) {
                   </label>
                   <label>Meeting date<input type="datetime-local" value={meetingDate} onChange={(event) => setMeetingDate(event.target.value)}/></label>
                   <label className="mai-full">Meeting title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={300} placeholder="e.g. Checkout flow requirements review"/></label>
-                  {sourceType === 'pdf' ? <label className="mai-full mai-file-drop"><input type="file" accept="application/pdf,.pdf" onChange={(event) => setPdf(event.target.files?.[0] || null)}/><span className="mai-file-icon">↥</span><strong>{pdf?.name || 'Choose a PDF file'}</strong><small>Text-based PDF · up to 10 MB source size</small></label> : <label className="mai-full">Transcript or meeting notes<textarea rows={11} value={text} onChange={(event) => setText(event.target.value)} maxLength={400000} placeholder="Paste the transcript or notes here. Arabic and English can be mixed…"/></label>}
+                  {sourceType === 'pdf' ? <div className="mai-full mai-pdf-upload">
+                    <label>PDF type
+                      <select value={pdfKind} onChange={(event) => setPdfKind(event.target.value)}>
+                        <option value="transcript">Meeting Transcript</option>
+                        <option value="client_document">Client Document (BRD, SRS, Requirements)</option>
+                      </select>
+                    </label>
+                    <label className="mai-file-drop"><input ref={pdfInputRef} key={pdfInputKey} type="file" accept="application/pdf,.pdf" onChange={async (event) => {
+                      const selected = event.target.files?.[0];
+                      if (!selected) return;
+                      setError(''); setPdf(null); setPdfPageCount(null); setInspectingPdf(true);
+                      try {
+                        const metadata = await inspectPdf(selected);
+                        setPdf(selected); setPdfPageCount(metadata.pageCount);
+                      } catch (validationError) { setError(pdfErrorMessage(validationError)); event.target.value = ''; }
+                      finally { setInspectingPdf(false); }
+                    }}/><span className="mai-file-icon">↥</span><strong>{inspectingPdf ? 'Checking PDF…' : (pdf?.name || 'Choose a PDF file')}</strong><small>PDF only · maximum 10 MiB · maximum 100 pages · maximum 12 scanned pages</small></label>
+                    {pdf && <div className="mai-pdf-file-row"><span>{pdfPageCount ? `${pdfPageCount} pages detected` : 'Page count will be verified during processing'} · {(pdf.size / (1024 * 1024)).toFixed(2)} MiB</span><div><button type="button" className="mai-secondary" onClick={() => { if (pdfInputRef.current) pdfInputRef.current.value = ''; pdfInputRef.current?.click(); }}>Replace</button><button type="button" className="mai-secondary" onClick={() => { setPdf(null); setPdfPageCount(null); setPdfInputKey((value) => value + 1); }}>Remove</button></div></div>}
+                    <p className="mai-inline-hint">Scanned Arabic and English PDFs are supported. The AI service verifies the 12-scanned-page limit and extracts the text.</p>
+                  </div> : <label className="mai-full">Transcript or meeting notes<textarea rows={11} value={text} onChange={(event) => setText(event.target.value)} maxLength={400000} placeholder="Paste the transcript or notes here. Arabic and English can be mixed…"/></label>}
                   <label className="mai-full">Project glossary <small className="mai-inline-hint">Optional · up to 200 terms, comma or line separated</small><input value={glossary} onChange={(event) => setGlossary(event.target.value)} placeholder="Product names, acronyms, client terminology…"/></label>
                 </div>
                 {!projectOptions.length && <p className="mai-inline-warning">No accessible SynTrace ProjectId values were returned for this account. Ask an administrator to assign you to a project.</p>}
                 {loadingPermissions && <p className="mai-inline-hint">Checking meeting permissions…</p>}
                 {permissions && !canCreate && <p className="mai-inline-warning">Your role needs both Meetings.Create and Meetings.ReadPending to submit a meeting.</p>}
-                <div className="mai-form-footer"><span><i/> Company and project permissions are enforced by the backend.</span><button className="mai-primary" type="submit" disabled={submitting || loadingPermissions || !canCreate || !projectKey}>{submitting ? 'Submitting…' : linkedSourceId ? 'Submit correction' : 'Analyze meeting'} <b>→</b></button></div>
+                <div className="mai-form-footer"><span><i/> Company and project permissions are enforced by the backend.</span><button className="mai-primary" type="submit" disabled={submitting || inspectingPdf || loadingPermissions || !canCreate || !projectKey}>{submitting ? 'Submitting…' : linkedSourceId ? 'Submit correction' : 'Analyze meeting'} <b>→</b></button></div>
               </form>
             </> : <>
               <div className="mai-card-heading"><div><span className="mai-step">02 / ANALYSIS</span><h2>{meeting.title || 'Meeting analysis'}</h2><p>{currentProject?.name || meeting.projectKey} · {meeting.meetingDate ? new Date(meeting.meetingDate).toLocaleString() : 'Date not supplied'}</p><small className="mai-source-id">Source ID: {meeting.sourceId}{meeting.linkedSourceId ? ` · Correction of ${meeting.linkedSourceId}` : ''}</small></div><StatePill value={meeting.status}/></div>
@@ -599,6 +653,14 @@ export default function MeetingAI({ projects = [], onBack }) {
           {meeting.status === 'processing' && <div className="mai-processing"><span className="mai-spinner"/><div><strong>Analyzing the conversation</strong><p>Extracting requirements, decisions, risks and evidence. This view refreshes automatically.</p></div></div>}
               {meeting.status === 'failed' && <div className="mai-inline-warning">{meeting.error || meeting.analysisError || 'Analysis failed.'}{canCreate ? ' Use Retry to process the stored source again.' : ' Check the service and ask an administrator for retry permission.'}<button type="button" className="mai-secondary" onClick={() => handleRetry(meeting.sourceId)} disabled={!canCreate || busy === `retry:${meeting.sourceId}`}>{busy === `retry:${meeting.sourceId}` ? 'Retrying…' : 'Retry same meeting'}</button></div>}
               {meeting.analysisError && <div className="mai-alert mai-alert--warning"><strong>Analysis note</strong><span>{meeting.analysisError}</span></div>}
+              {meeting.sourceType === 'pdf' && <section className="mai-pdf-processing" aria-label="PDF extraction details">
+                <div><span>PDF type</span><strong>{(meeting.pdfKind || pdfKind) === 'client_document' ? 'Client Document' : (meeting.pdfKind || pdfKind) === 'transcript' ? 'Meeting Transcript' : pretty(meeting.pdfKind || pdfKind || 'PDF')}</strong></div>
+                {Number.isFinite(meeting.pageCount) && <div><span>Pages</span><strong>{meeting.pageCount}</strong></div>}
+                {Number.isFinite(meeting.ocrPages) && <div><span>OCR pages</span><strong>{meeting.ocrPages}</strong></div>}
+                {Number.isFinite(meeting.unreadablePages) && <div><span>Unreadable pages</span><strong>{meeting.unreadablePages}</strong></div>}
+                {(meeting.ocrPages > 0 || meeting.unreadablePages > 0) && <p className="mai-alert mai-alert--warning"><strong>Review OCR-extracted content before relying on it.</strong><span>OCR may misread text, especially in scanned pages. Verify the extracted evidence against the original PDF.</span></p>}
+                {meeting.unreadablePageNumbers?.length > 0 && <small>Pages needing review: {meeting.unreadablePageNumbers.join(', ')}</small>}
+              </section>}
               {meeting.rejectedItems > 0 && <div className="mai-alert mai-alert--warning"><strong>{meeting.rejectedItems} item(s) rejected by evidence validation.</strong><span>The AI service did not find the supplied quote in the source transcript, so those items were not added to review.</span></div>}
               {meeting.unresolvedReferences?.length > 0 && <div className="mai-alert mai-alert--warning"><strong>Unresolved references</strong><span>{meeting.unresolvedReferences.join(' · ')}</span></div>}
               {meeting.summary && <section className="mai-summary"><span>AI SUMMARY</span><p>{meeting.summary}</p></section>}
@@ -618,7 +680,7 @@ export default function MeetingAI({ projects = [], onBack }) {
                   <div className="mai-item-top"><span className={`mai-kind mai-kind--${item.type}`}>{pretty(item.type)}</span><span className="mai-item-state">{pretty(item.status)}{isProposal ? ' · Proposal to review' : ''}</span></div>
                   <h4>{item.text}</h4>
                   {item.userStory && <p className="mai-user-story">{item.userStory}</p>}
-                  {item.evidence && <blockquote>{item.evidence}{item.evidenceLines?.length > 0 && <small> · Lines {item.evidenceLines.join(', ')}</small>}</blockquote>}
+                  {(item.evidence || item.evidenceLines?.length > 0 || item.evidencePages?.length > 0) && <blockquote>{item.evidence}{item.evidenceLines?.length > 0 && <small> · Lines {item.evidenceLines.join(', ')}</small>}{item.evidencePages?.length > 0 && <small> · Pages {item.evidencePages.join(', ')}</small>}</blockquote>}
                   <div className="mai-item-meta">
                     {item.speaker && <span>Speaker · {item.speaker}</span>}{item.owner && <span>Owner · {item.owner}</span>}{item.due && <span>Due · {item.due}</span>}
                     {item.priority && <span>Priority · {pretty(item.priority)}</span>}{item.category && <span>Scope · {pretty(item.category)}</span>}{item.clarity && <span>Clarity · {pretty(item.clarity)}</span>}

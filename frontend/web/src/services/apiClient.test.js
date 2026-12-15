@@ -68,3 +68,14 @@ describe('apiClient', () => {
     window.removeEventListener('st:permissions-stale', stale);
   });
 });
+
+it('rejects an HTTP 200 HTML gateway page instead of treating it as API success', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('<!doctype html><html><body>ERR_NGROK_6024</body></html>', {
+    status: 200,
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+  })));
+  await expect(request('/api/Employee/me', { retryOn401: false })).rejects.toMatchObject({
+    status: 200,
+    message: expect.stringContaining('HTML gateway page'),
+  });
+});
