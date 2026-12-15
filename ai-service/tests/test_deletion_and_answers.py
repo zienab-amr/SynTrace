@@ -69,10 +69,20 @@ class SearchAfterDeleteTests(unittest.TestCase):
         self.live = {"u1", "u2"}
 
     def fake_query(self, query, **p):
-        if "w.embedding" in query:
+        if "w.embedding AS emb" in query:
             return [{"uid": u, "rkey": k, "summary": k, "status": "s", "url": None, "project": "FIX",
                      "assignee": None, "emb": [1.0, 0.0]} for u, k in (("u1", "FIX-1"), ("u2", "FIX-2"))]
-        return [{"uid": u} for u in p["uids"] if u in self.live]
+        if "found > 0" in query:
+            return []
+        if "w.uid IN $uids" not in query:
+            raise AssertionError("Unexpected query in deletion fixture")
+        rows = [{"uid": u, "rkey": k, "summary": k, "status": "s", "url": None,
+                 "project": "FIX", "assignee": None, "missing_embedding": False}
+                for u, k in (("u1", "FIX-1"), ("u2", "FIX-2"))
+                if u in self.live and u in p["uids"]]
+        if "w.summary AS summary" in query:
+            return rows
+        return [{"uid": r["uid"]} for r in rows]
 
     def test_issue_deleted_while_cache_is_warm_is_not_returned(self):
         with patch.object(ss, "run_query", self.fake_query), patch.object(ss, "embed_texts", lambda t: [[1.0, 0.0]]):

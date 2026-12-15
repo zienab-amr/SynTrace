@@ -314,13 +314,17 @@ _UNAVAILABLE = "[unavailable ticket]"
 
 
 def accepted_suggestion(question, turns):
-    """ "yes" right after "No ticket X. Did you mean SYNT-2635?": the earlier question about that ticket.
-    The earlier question's unknown key was redacted (authorized_references) and the answer kept only
-    the key it suggested."""
-    if not turns or not _YES.fullmatch(question.strip()):
+    if not turns or not _YES.fullmatch(question.strip()) or not asked_back(turns):
         return None
-    _, previous, _, keys = turns[-1]
+    _, previous, answer, keys = turns[-1]
     if len(keys) != 1:
+        return None
+    closing = [line.strip() for line in answer.splitlines() if line.strip()][-1]
+    suggestions = list(_SUGGESTED.finditer(closing))
+    if not suggestions:
+        return None
+    named = set(ag.KEY_RE.findall(closing[suggestions[-1].end():].upper()))
+    if named != {keys[0].upper()}:
         return None
     if _UNAVAILABLE in previous:
         return previous.replace(_UNAVAILABLE, keys[0], 1)
@@ -372,15 +376,30 @@ _DOUBLE_CHECK = re.compile(r"(?:can you |please )?(?:double[- ]check|check again
 
 
 def chat_ticket(turns, back=3):
-    """The one ticket the chat is on: the last turn's single key, or the single key a recent question named."""
-    if not turns:
+    """Keep an explicit parent through child-list replies, not a new comparison."""
+    if not turns or back <= 0:
         return None
-    if len(turns[-1][3]) == 1:
-        return turns[-1][3][0]
-    for _, q, _, _ in reversed(list(turns)[-back:]):
-        named = list(dict.fromkeys(ag.KEY_RE.findall((q or "").upper())))
+    for _, q, _, keys in reversed(list(turns)[-back:]):
+        named = list(dict.fromkeys(ag.KEY_RE.findall((q or '').upper())))
+        current = list(dict.fromkeys(keys or ()))
+        # Explicit singular question names its parent, even if the answer lists children.
+        if len(named) > 1:
+            return None
         if len(named) == 1:
-            return named[0]
+            return named[0] if not current or named[0] in current else None
+        # The doctor-chat case: an implicit request to list children refers to the
+        # prior parent, not to a random child. Only this narrow continuation may
+        # cross a multi-key answer. Do not cross a general multi-ticket query.
+        child_list = re.fullmatch(
+            r"\s*(?:(?:and )?(?:(?:list|show(?: me)?|give me|what are) )?(?:the |its )?"
+            r"(?:sub-?tasks|children|child tickets)|(?:السب ?تاسك[سز]?|السب ?تاسكس))\s*[?؟.!]*\s*",
+            q or '', re.I)
+        if child_list:
+            continue
+        if len(current) == 1:
+            return current[0]
+        if len(current) > 1:
+            return None
     return None
 
 
@@ -522,15 +541,26 @@ VECTOR_CACHE_SIZE = 4000
 
 
 def _embed(texts):
-    """Vectors of the texts, the old turns from the cache: only the new ones go to Ollama."""
     from syntrace_ai.graph.embeddings import embed_texts
-    missing = [t for t in dict.fromkeys(texts) if t not in _VECTORS]
+    texts = list(texts)
+    # Hold local copies so evictions cannot remove values needed by this call.
+    with _VECTOR_LOCK:
+        values = {t: _VECTORS[t] for t in dict.fromkeys(texts) if t in _VECTORS}
+    missing = [t for t in dict.fromkeys(texts) if t not in values]
     if missing:
-        for text, vector in zip(missing, embed_texts(missing)):
-            if len(_VECTORS) >= VECTOR_CACHE_SIZE:
-                _VECTORS.pop(next(iter(_VECTORS)))
-            _VECTORS[text] = vector
-    return [_VECTORS[t] for t in texts]
+        vectors = list(embed_texts(missing))
+        if len(vectors) != len(missing):
+            raise ValueError('embedding batch count mismatch')
+        values.update(zip(missing, vectors))
+        with _VECTOR_LOCK:
+            for text in missing:
+                if VECTOR_CACHE_SIZE <= 0:
+                    continue
+                if text not in _VECTORS:
+                    while len(_VECTORS) >= VECTOR_CACHE_SIZE:
+                        _VECTORS.pop(next(iter(_VECTORS)))
+                _VECTORS[text] = values[text]
+    return [values[t] for t in texts]
 
 
 def history_text(question, turns):
@@ -560,3 +590,6 @@ def history_text(question, turns):
     if parts:
         text += "\n".join(parts) + "\n"
     return text + "Latest turns:\n" + "\n".join(f"Q: {q}\nA: {a}" for _, q, a, _ in recent_turns)
+
+# Candidate cache synchronization (threading already imported).
+_VECTOR_LOCK = threading.Lock()

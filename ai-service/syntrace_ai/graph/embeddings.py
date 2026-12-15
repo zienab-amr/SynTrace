@@ -29,11 +29,31 @@ def _post(batch):
         raise EmbeddingError(f"Ollama embed failed: {e}") from e
     if not r.ok:
         raise EmbeddingError(f"Ollama embed failed: HTTP {r.status_code}: {r.text[:300]}", r.status_code)
-    embs = r.json().get("embeddings")
-    if not embs or len(embs) != len(batch):
+    try:
+        payload = r.json()
+    except ValueError as e:
+        raise EmbeddingError("Ollama returned invalid JSON", r.status_code) from e
+    embs = payload.get("embeddings") if isinstance(payload, dict) else None
+    if not isinstance(embs, list) or not embs or len(embs) != len(batch):
         raise EmbeddingError("Ollama returned an unexpected embeddings payload", r.status_code)
-    if not all(math.isfinite(x) for v in embs for x in v):
-        raise EmbeddingError("Ollama returned a non-finite embedding", r.status_code)
+    dimension = None
+    for vector in embs:
+        if not isinstance(vector, list) or not vector:
+            raise EmbeddingError("Ollama returned an empty or malformed embedding", r.status_code)
+        if dimension is None:
+            dimension = len(vector)
+        elif len(vector) != dimension:
+            raise EmbeddingError("Ollama returned inconsistent embedding dimensions", r.status_code)
+        if any(type(x) not in (int, float) for x in vector):
+            raise EmbeddingError("Ollama returned a non-numeric embedding", r.status_code)
+        try:
+            finite = all(math.isfinite(x) for x in vector)
+        except OverflowError:
+            finite = False
+        if not finite:
+            raise EmbeddingError("Ollama returned a non-finite embedding", r.status_code)
+        if not any(vector):
+            raise EmbeddingError("Ollama returned a zero embedding", r.status_code)
     return embs
 
 
