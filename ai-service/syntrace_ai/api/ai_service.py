@@ -510,23 +510,29 @@ async def stream_ask(request: AskRequest, x_internal_api_key: Optional[str] = He
         raise cancel.Cancelled(cid)
 
     def produce():
-        emitted = []
+        buffered = []
+        size = 0
         def emit(part):
+            nonlocal size
             cancel.check()
-            # Backend measures strings in UTF-16 units.
-            for i in range(0, len(part), 8000):
-                chunk = part[i:i+8000]
-                put("delta", {"text": chunk})
-                emitted.append(chunk)
+            size += len(part)
+            if size > 100_000:
+                raise ValueError("stream too long")
+            buffered.append(part)
         token = streaming.sink.set(emit)
         try:
             response = _guarded_answer(request, cid, ASK_BACKGROUND_SECONDS, expected=revision)
-            if not emitted:
-                # Templates and exact database lookups have no provider generation.
-                emit(response.answer)
-            elif "".join(emitted) != response.answer:
-                raise ValueError("generation changed after delivery")
-            put("completed", response.model_dump(mode="json", by_alias=True, exclude_none=True))
+            # Provider deltas are provisional until the complete guarded result succeeds.
+            # No text reaches the event queue if generation or final validation fails.
+            if buffered and "".join(buffered) != response.answer:
+                raise ValueError("generation changed before delivery")
+            payload = response.model_dump(mode="json", by_alias=True, exclude_none=True)
+            cancel.check()
+            # Templates and provider answers use the same final delivery path.
+            for i in range(0, len(response.answer), 8000):
+                cancel.check()
+                put("delta", {"text": response.answer[i:i+8000]})
+            put("completed", payload)
         except (Exception, cancel.TimeUp, cancel.Cancelled) as exc:
             if not closed.is_set():
                 cancelled = isinstance(exc, cancel.Cancelled) or getattr(exc, "status_code", None) == 409
