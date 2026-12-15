@@ -161,7 +161,15 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
     final cubit = context.read<EmployeesCubit>();
 
     final scope = CacheScope.fromCurrentUser();
-    if (scope == null || !cubit.canDelete || cubit.isBusy) return;
+    if (scope == null ||
+        !cubit.canDelete ||
+        cubit.isBusy ||
+        employee.id.isEmpty ||
+        scope.userId == employee.id ||
+        cubit.state is! EmployeesLoaded ||
+        (cubit.state as EmployeesLoaded).isFromCache) {
+      return;
+    }
     final guard = CacheSessionGuard.capture(scope);
 
     final confirmed = await showDialog<bool>(
@@ -231,66 +239,100 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
             ),
             title: const Text('Team members'),
           ),
-          body: SafeArea(
-            child: BlocBuilder<EmployeesCubit, EmployeesState>(
-              builder: (context, state) {
-                return Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(11, 8, 11, 10),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          AppSectionHeader(
-                            title: 'Your team',
-                            subtitle: state is EmployeesLoaded
-                                ? '${state.employees.length} '
-                                      'workspace members'
-                                : 'Manage workspace access',
-                          ),
-                          if (canCreate) ...[
-                            const SizedBox(height: 8),
-                            AppButton(
-                              label: 'Add member',
-                              icon: Icons.person_add_outlined,
-                              onPressed:
-                                  state is EmployeesLoaded && !state.isFromCache
-                                  ? _openAddMember
-                                  : null,
-                            ),
-                          ],
-                          const SizedBox(height: 9),
-                          TextField(
-                            controller: _searchController,
-                            onChanged: (value) {
-                              setState(() {
-                                _query = value.trim().toLowerCase();
-                              });
-                            },
-                            decoration: InputDecoration(
-                              hintText: 'Search members...',
-                              prefixIcon: const Icon(Icons.search),
-                              suffixIcon: _query.isEmpty
-                                  ? null
-                                  : IconButton(
-                                      icon: const Icon(Icons.close),
-                                      onPressed: () {
-                                        _searchController.clear();
-
-                                        setState(() {
-                                          _query = '';
-                                        });
-                                      },
+          body: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1100),
+              child: SafeArea(
+                child: BlocBuilder<EmployeesCubit, EmployeesState>(
+                  builder: (context, state) {
+                    return Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(11, 8, 11, 10),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              AppSectionHeader(
+                                title: 'Your team',
+                                subtitle: state is EmployeesLoaded
+                                    ? '${state.employees.length} workspace members'
+                                    : 'Manage workspace access',
+                                action: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      tooltip: 'Refresh members',
+                                      onPressed:
+                                          context.read<EmployeesCubit>().isBusy
+                                          ? null
+                                          : context
+                                                .read<EmployeesCubit>()
+                                                .refresh,
+                                      icon: const Icon(Icons.refresh),
                                     ),
-                            ),
+                                    if (canCreate &&
+                                        MediaQuery.sizeOf(context).width > 760)
+                                      AppButton(
+                                        fullWidth: false,
+                                        label: 'Add member',
+                                        icon: Icons.person_add_outlined,
+                                        onPressed:
+                                            state is EmployeesLoaded &&
+                                                !state.isFromCache
+                                            ? _openAddMember
+                                            : null,
+                                      ),
+                                    if (canCreate &&
+                                        MediaQuery.sizeOf(context).width <= 760)
+                                      IconButton.filled(
+                                        tooltip: 'Add member',
+                                        icon: const Icon(
+                                          Icons.person_add_outlined,
+                                        ),
+                                        onPressed:
+                                            state is EmployeesLoaded &&
+                                                !state.isFromCache
+                                            ? _openAddMember
+                                            : null,
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 9),
+                              TextField(
+                                controller: _searchController,
+                                onChanged: (value) {
+                                  setState(() {
+                                    _query = value.trim().toLowerCase();
+                                  });
+                                },
+                                decoration: InputDecoration(
+                                  hintText: 'Search members...',
+                                  prefixIcon: const Icon(Icons.search),
+                                  suffixIcon: _query.isEmpty
+                                      ? null
+                                      : IconButton(
+                                          tooltip: 'Clear search',
+                                          icon: const Icon(Icons.close),
+                                          onPressed: () {
+                                            _searchController.clear();
+
+                                            setState(() {
+                                              _query = '';
+                                            });
+                                          },
+                                        ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                    ),
-                    Expanded(child: _buildContent(state, user)),
-                  ],
-                );
-              },
+                        ),
+                        Expanded(child: _buildContent(state, user)),
+                      ],
+                    );
+                  },
+                ),
+              ),
             ),
           ),
         );
