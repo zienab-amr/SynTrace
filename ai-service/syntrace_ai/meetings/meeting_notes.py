@@ -36,6 +36,7 @@ from datetime import date, datetime, timezone
 from syntrace_ai.graph.embeddings import EMBED_MODEL, EmbeddingError, embed_batches, embed_texts, text_hash
 from syntrace_ai.graph.query_engine import AccessContext, extract_keys, get_driver, run_query
 from syntrace_ai.meetings.errors import BadReply, ExtractionUnavailable, MeetingError
+from syntrace_ai.meetings.pdf_input import read_pdf, evidence_pages
 from syntrace_ai.meetings.prompts import (CONTEXT_RULE, proposal_rule, EARLIER_NOTE, EARLIER_SUMMARY, EXTRACT_PROMPT, GLOSSARY_NOTE, KIND_NAMES, PROMPT_VERSIONS, SPOKEN_NOTE,
                               SUMMARY_RULE, with_rules)
 from syntrace_ai.meetings.text import (  # pure text and evidence checks; names kept here for older callers
@@ -648,7 +649,7 @@ def _write_submitted(tx, uid, props, ctx):
 
 def submit_source(ctx, source_id, project, source_type, title, meeting_date=None, text=None,
                   pdf_base64=None, created_by=None, linked_source_id=None, llm=None, inline=False, glossary=(),
-                  *, live_tx=None, live_jobs=None, segment_ids=None, capture_incomplete=False):
+                  *, pdf_kind=None, live_tx=None, live_jobs=None, segment_ids=None, capture_incomplete=False):
     """Check, mask and store a source as `processing`; the extraction runs in the background so the
     caller does not wait for the model. Sending the same sourceId again restarts it, until it is approved.
     `inline` runs the extraction now (tests and scripts). -> the review view of the source."""
@@ -660,7 +661,16 @@ def submit_source(ctx, source_id, project, source_type, title, meeting_date=None
         raise MeetingError("send exactly one of text or pdfBase64")
     if pdf_base64 and source_type != "pdf":
         raise MeetingError("pdfBase64 needs sourceType pdf")
-    raw = pdf_text(pdf_base64) if pdf_base64 else text
+    pdf_meta = {}
+    if source_type == "pdf":
+        if not pdf_base64 or pdf_kind not in (None, "transcript", "client_document"):
+            raise MeetingError("A PDF file and valid document type are required")
+        raw, pdf_meta = read_pdf(pdf_base64, MAX_SOURCE_CHARS)
+        pdf_meta["pdf_kind"] = pdf_kind or "client_document"
+    elif pdf_kind is not None:
+        raise MeetingError("pdfKind requires a PDF")
+    else:
+        raw = text
     if not raw or not raw.strip():
         raise MeetingError("the source has no text", 422)
     paged = live_tx is not None and segment_ids is not None and source_type == "online" and not pdf_base64
@@ -673,9 +683,14 @@ def submit_source(ctx, source_id, project, source_type, title, meeting_date=None
         raise MeetingError("meetingDate must be YYYY-MM-DD") from None
     uid = source_uid(ctx.tenant_id, source_id)
     job = uuid.uuid4().hex
+    if paged:
+        raw = "\n".join(mask_sensitive(line) for line in raw.split("\n"))
+    elif not pdf_meta:
+        raw = mask_sensitive(raw)
     props = {"tenant_id": ctx.tenant_id, "project_key": project, "source_id": source_id,
              "source_type": source_type, "title": (title or "").strip()[:300] or None, "meeting_date": day,
-             "text": mask_sensitive(raw) if not paged else "\n".join(mask_sensitive(line) for line in raw.split("\n")),
+             **pdf_meta,
+             "text": raw,
              "status": PROCESSING, "job_id": job, "lifecycle_revision": lifecycle.current_revision(), "error": None,
              "scope_projects": sorted(ctx.allowed_projects), "created_at": _now(), "created_by": created_by,
              "linked_source_id": linked_source_id, "unresolved_keys": [], "rejected_items": 0,
@@ -737,7 +752,7 @@ def list_sources(ctx, project, status=None, limit=200):
         WHERE $status IS NULL OR s.status = $status
         OPTIONAL MATCH (s)-[:HAS_ITEM]->(i:MeetingItem)
         WITH s, count(i) AS items, sum(CASE WHEN i.needs_review THEN 1 ELSE 0 END) AS to_review
-        RETURN s {.source_id, .source_type, .title, .meeting_date, .status, .project_key, .error,
+        RETURN s {.source_id, .source_type, .pdf_kind, .title, .meeting_date, .status, .project_key, .error,
                   .linked_source_id, .created_at, .created_by} AS source, items, to_review
         ORDER BY s.meeting_date DESC, s.created_at DESC
         LIMIT $limit
@@ -756,7 +771,7 @@ def _write_items(tx, uid, job, items, unresolved, rejected, tenant, analysis=Non
     rows = [{"props": {
         "uid": i["id"], "tenant_id": tenant, "project_key": current["project"], "source_uid": uid,
         "type": i["type"], "text": i["text"], "evidence": i["evidence"], "lines": i.get("lines") or [],
-        "segment_ids": i.get("segment_ids"),
+        "segment_ids": i.get("segment_ids"), "pages": i.get("pages"),
         "conflict_line": i.get("conflict_line"), "prior_relation": i.get("prior_relation"),
         "prior_note": i.get("prior_note"),
         "owner": i["owner"], "due": i["due"],
@@ -884,7 +899,7 @@ def process_job(uid, job, llm=None):
     rows = run_query(
         "MATCH (s:Source {uid: $uid, job_id: $job, status: $processing}) "
         "RETURN s {.tenant_id, .project_key, .source_type, .title, .meeting_date, .text, .scope_projects, .glossary, "
-        ".segment_ids, .transcript_through} AS s",
+        ".segment_ids, .transcript_through, .pdf_kind, .page_starts} AS s",
         uid=uid, job=job, processing=PROCESSING)
     if not rows:
         return
@@ -901,8 +916,9 @@ def process_job(uid, job, llm=None):
     try:
         glossary = project_glossary(ctx, s["project_key"], s.get("glossary") or [])
         meta = {}
+        kind = "online" if s.get("pdf_kind") == "transcript" else s["source_type"]
         def read(text, info):
-            return extract_items(text, s["project_key"], s["source_type"], s["title"],
+            return extract_items(text, s["project_key"], kind, s["title"],
                                  s["meeting_date"], llm=llm, glossary=glossary, meta=info)
 
         if s.get("segment_ids") is not None:
@@ -912,6 +928,8 @@ def process_job(uid, job, llm=None):
             items, rejected = read(s["text"], meta)
         lap("extract")
         for item in items:
+            if s.get("page_starts"):
+                item["pages"] = evidence_pages(s["page_starts"], item.get("lines") or [])
             item["id"] = item_uid(uid, item)
         # the second step: user story, category, clarity, priority, acceptance criteria
         write_llm = llm.get("write") if isinstance(llm, dict) else llm
@@ -995,10 +1013,11 @@ def get_source(ctx, source_id):
         MATCH (s:Source {uid: $uid, tenant_id: $tenant}) WHERE s.project_key IN $allowed
         OPTIONAL MATCH (s)-[:HAS_ITEM]->(i:MeetingItem)
         WITH s, collect(i) AS nodes
-        RETURN s {.source_id, .source_type, .title, .meeting_date, .status, .project_key, .error,
+        RETURN s {.source_id, .source_type, .pdf_kind, .title, .meeting_date, .status, .project_key, .error,
                   .unresolved_keys, .rejected_items, .linked_source_id, .summary, .notes, .scope,
-                  .analysis_error, .run_info, .notes_edited_by, .notes_edited_at, .capture_incomplete} AS source,
-               [x IN nodes | x {.uid, .type, .text, .evidence, .lines, .segment_ids, .owner, .due, .needs_review, .status,
+                  .analysis_error, .run_info, .notes_edited_by, .notes_edited_at, .capture_incomplete, .ocr_pages, .unreadable_pages,
+                  page_count: size(s.page_starts)} AS source,
+               [x IN nodes | x {.uid, .type, .text, .evidence, .lines, .pages, .segment_ids, .owner, .due, .needs_review, .status,
                     .speaker, .relation, .related_keys, .relation_note, .user_story, .category, .clarity,
                     .clarify_question, .priority, .priority_quote, .acceptance_said, .acceptance_suggested,
                     .added_by, .edited_by,

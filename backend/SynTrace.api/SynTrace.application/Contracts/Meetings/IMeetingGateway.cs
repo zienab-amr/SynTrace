@@ -5,7 +5,8 @@ namespace SynTrace.Application.Contracts.Meetings;
 
 // LinkedSourceId: a correction of an approved meeting (the AI links the new note to the original).
 public sealed record CreateMeetingRequest(string ProjectKey, string SourceType, string? Title,
-    string? MeetingDate, string? Text, string? PdfBase64, JsonElement? Glossary, string? LinkedSourceId = null);
+    string? MeetingDate, string? Text, string? PdfBase64, JsonElement? Glossary, string? LinkedSourceId = null,
+    string? PdfKind = null);
 public sealed record ReviewMeetingRequest(IReadOnlyList<string>? Approve, IReadOnlyList<string>? Delete,
     IReadOnlyDictionary<string, string[]>? Links);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -54,6 +55,7 @@ public interface IMeetingGateway
     Task<MeetingGatewayResult> RewriteDocumentAsync(string id, RewriteMeetingDocumentRequest input, CancellationToken ct);
     Task<MeetingGatewayResult> ReviewAsync(string id, ReviewMeetingRequest input, CancellationToken ct);
     Task<MeetingGatewayResult> ReviewDraftAsync(string id, string draftId, ReviewMeetingDraftRequest input, CancellationToken ct);
+    Task<MeetingGatewayResult> OriginalAsync(string id, int? page, CancellationToken ct);
     Task<MeetingGatewayResult> GetPdfAsync(string id, CancellationToken ct);
     Task<MeetingGatewayResult> RetryAsync(string id, CancellationToken ct);
     Task<MeetingGatewayResult> DeleteAsync(string id, CancellationToken ct);

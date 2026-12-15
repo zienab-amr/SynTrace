@@ -1,4 +1,8 @@
 using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
+using SynTrace.Domain.Entities;
+using SynTrace.Infrastructure.Persistence.Context;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
@@ -13,14 +17,14 @@ namespace SynTrace.Infrastructure.Services.Meetings;
 /// <summary>Tenant and permission boundary for the internal AI meeting API. AI owns the document and extraction state.</summary>
 public sealed class MeetingGateway(
     ICurrentTenant tenant, ICurrentEmployee actor, IMeetingPermissionService permissionService,
-    AssistantProjectAccess projectAccess, IHttpClientFactory clients, IOptions<AiServiceOptions> options)
+    AssistantProjectAccess projectAccess, IHttpClientFactory clients, IOptions<AiServiceOptions> options,
+    SynTraceDbContext db)
     : IMeetingGateway
 {
     private sealed record Context(string CompanyId, string EmployeeId, string[] Projects,
         string[] JiraKeys, IReadOnlySet<string> Grants);
     private sealed record Source(MeetingGatewayResult Result, string Status, string ProjectKey);
     private const int MaxText = 400_000;
-    private const int MaxPdfBase64 = 14_000_000;
     // The AI's own limits, so the user gets a clear message instead of a generic rejection.
     private const int MaxDocument = 40_000;
     private const int MaxInstruction = 500;
@@ -36,15 +40,9 @@ public sealed class MeetingGateway(
             ?? throw new RequestFailureException(403, "Project is not accessible.");
         if (input.SourceType is not ("online" or "offline" or "note" or "pdf") ||
             input.Title?.Length > 300 || input.MeetingDate?.Length > 40 ||
-            input.Text?.Length > MaxText || input.PdfBase64?.Length > MaxPdfBase64)
+            input.Text?.Length > MaxText)
             throw new RequestFailureException(400, "Invalid meeting source or field length.");
-        if (input.SourceType == "pdf")
-        {
-            if (string.IsNullOrWhiteSpace(input.PdfBase64) || !string.IsNullOrWhiteSpace(input.Text))
-                throw new RequestFailureException(400, "A PDF source requires pdfBase64 only.");
-        }
-        else if (string.IsNullOrWhiteSpace(input.Text) || !string.IsNullOrWhiteSpace(input.PdfBase64))
-            throw new RequestFailureException(400, "A text source requires text only.");
+        MeetingSourceInput.Validate(input);
         if (input.Glossary is { } glossary && glossary.GetRawText().Length > 20_000)
             throw new RequestFailureException(400, "Glossary is too long.");
         string? linked = null;
@@ -61,14 +59,29 @@ public sealed class MeetingGateway(
         }
 
         var sourceId = Guid.NewGuid().ToString("D");
-        return await SendAsync(HttpMethod.Post, "/meetings", new
+        // Keep the original out of Neo4j. Roll back the SQL insert on AI rejection.
+        await using var transaction = input.SourceType == "pdf"
+            ? await db.Database.BeginTransactionAsync(ct) : null;
+        if (transaction is not null)
+        {
+            db.Add(new MeetingOriginalPdf
+            {
+                SourceId = Guid.Parse(sourceId), CompanyId = ctx.CompanyId, ProjectKey = project,
+                Content = Convert.FromBase64String(input.PdfBase64!)
+            });
+            await db.SaveChangesAsync(ct);
+        }
+        var result = await SendAsync(HttpMethod.Post, "/meetings", new
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects,
             sourceId, projectKey = project,
             sourceType = input.SourceType, title = input.Title, meetingDate = input.MeetingDate,
-            text = input.Text, pdfBase64 = input.PdfBase64, createdBy = ctx.EmployeeId,
-            glossary = input.Glossary, linkedSourceId = linked
+            text = input.Text, pdfBase64 = input.PdfBase64, pdfKind = input.PdfKind, createdBy = ctx.EmployeeId,
+            glossary = input.Glossary ?? JsonSerializer.SerializeToElement(Array.Empty<string>()), linkedSourceId = linked
         }, ct, expectedSourceId: sourceId, expectedProject: project);
+        if (transaction is not null)
+            await transaction.CommitAsync(CancellationToken.None);
+        return result;
     }
 
     public async Task<MeetingGatewayResult> RetryAsync(string id, CancellationToken ct)
@@ -205,7 +218,10 @@ public sealed class MeetingGateway(
         var source = await ReadSourceAsync(ctx, id, ct);
         if (source.Status == "approved")
             Require(ctx, MeetingPermission.Approve);
-        return await SendAsync(HttpMethod.Delete, Path(id) + Query(ctx), null, ct);
+        var deleted = await SendAsync(HttpMethod.Delete, Path(id) + Query(ctx), null, ct);
+        if (Guid.TryParseExact(id, "D", out var key))
+            await Originals(ctx, source, key).ExecuteDeleteAsync(CancellationToken.None);
+        return deleted;
     }
 
     public async Task<MeetingGatewayResult> ListAsync(string projectKey, string? status, CancellationToken ct)
@@ -346,7 +362,35 @@ public sealed class MeetingGateway(
         RequireReadPermission(ctx);
         var source = await ReadSourceAsync(ctx, id, ct);
         RequireRead(ctx, source.Status);
-        return source.Result;
+        var data = JsonNode.Parse(source.Result.Body)!.AsObject();
+        if (data["sourceType"]?.GetValue<string>() != "pdf") return source.Result;
+        data["hasOriginalPdf"] = ctx.Grants.Contains(MeetingPermission.ExportPdf)
+            && Guid.TryParseExact(id, "D", out var key) && await Originals(ctx, source, key).AnyAsync(ct);
+        return source.Result with { Body = JsonSerializer.SerializeToUtf8Bytes(data) };
+    }
+
+    private IQueryable<MeetingOriginalPdf> Originals(Context ctx, Source source, Guid key) =>
+        db.Set<MeetingOriginalPdf>().AsNoTracking().Where(p => p.CompanyId == ctx.CompanyId &&
+            p.ProjectKey == source.ProjectKey && p.SourceId == key);
+
+    public async Task<MeetingGatewayResult> OriginalAsync(string id, int? page, CancellationToken ct)
+    {
+        var ctx = await GetContextAsync(ct);
+        RequireReadPermission(ctx);
+        Require(ctx, MeetingPermission.ExportPdf);
+        if (!Guid.TryParseExact(id, "D", out var key) || page is < 1 or > 100)
+            throw new RequestFailureException(404, "PDF not found.");
+        var source = await ReadSourceAsync(ctx, id, ct);
+        RequireRead(ctx, source.Status);
+        using var doc = JsonDocument.Parse(source.Result.Body);
+        if (!doc.RootElement.TryGetProperty("sourceType", out var kind) || kind.GetString() != "pdf" ||
+            (page.HasValue && (!doc.RootElement.TryGetProperty("pageCount", out var count)
+                || !count.TryGetInt32(out var pages) || page.Value > pages)))
+            throw new RequestFailureException(404, "PDF page not found.");
+        var bytes = await Originals(ctx, source, key).Select(p => p.Content).SingleOrDefaultAsync(ct)
+            ?? throw new RequestFailureException(404, "Original PDF unavailable.");
+        if (page is null) return new(200, bytes, "application/pdf", $"meeting-{key:D}.pdf");
+        return await SendAsync(HttpMethod.Post, $"/internal/meeting-pdf/pages/{page}", bytes, ct);
     }
 
     public async Task<MeetingGatewayResult> GetDocumentAsync(string id, CancellationToken ct)
@@ -726,7 +770,13 @@ public sealed class MeetingGateway(
         request.Headers.Add("X-Internal-Api-Key", config.ApiKey);
         var correlation = Guid.NewGuid().ToString("N");
         request.Headers.Add("X-Correlation-Id", correlation);
-        if (payload is not null) request.Content = JsonContent.Create(payload);
+        var preview = payload is byte[];
+        if (payload is byte[] pdf)
+        {
+            request.Content = new ByteArrayContent(pdf);
+            request.Content.Headers.ContentType = new("application/pdf");
+        }
+        else if (payload is not null) request.Content = JsonContent.Create(payload);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(config.TimeoutSeconds, 1, 180)));
         try
@@ -754,11 +804,16 @@ public sealed class MeetingGateway(
                 return new(code, [], "application/json");
             }
             var media = response.Content.Headers.ContentType?.MediaType;
-            var expected = fileName is null ? "application/json" : "application/pdf";
+            var expected = preview ? "image/png" : fileName is null ? "application/json" : "application/pdf";
             if (!string.Equals(media, expected, StringComparison.OrdinalIgnoreCase))
                 throw new RequestFailureException(503, "Unexpected AI response type.");
             var data = await response.Content.ReadAsByteArrayAsync(timeout.Token);
-            if (fileName is null)
+            if (preview)
+            {
+                if (code != 200 || !data.AsSpan().StartsWith(new byte[] {137,80,78,71,13,10,26,10}))
+                    throw MeetingResultValidator.Invalid();
+            }
+            else if (fileName is null)
                 MeetingResultValidator.Gateway(method, path, data, correlation, tenant.CompanyId, expectedSourceId, expectedProject);
             else if (data.Length < 5 || !data.AsSpan(0, 5).SequenceEqual("%PDF-"u8))
                 throw MeetingResultValidator.Invalid();

@@ -32,6 +32,7 @@ class MeetingContractRepository {
     required DateTime date,
     String? text,
     String? pdfBase64,
+    String? pdfKind,
     List<String> glossary = const [],
     String? linkedSourceId,
   }) async => _body(
@@ -45,6 +46,7 @@ class MeetingContractRepository {
         'meetingDate': date.toIso8601String().split('T').first,
         'text': ?text,
         'pdfBase64': ?pdfBase64,
+        'pdfKind': ?pdfKind,
         'glossary': glossary,
         'linkedSourceId': ?linkedSourceId,
       },
@@ -154,9 +156,29 @@ class MeetingContractRepository {
     ),
   );
 
-  Future<Uint8List> requirementsPdf(String id) async {
+  Future<Uint8List> originalPage(String id, int page) async {
     final response = await _api.get(
-      '${_meetingPath(id)}/requirements.pdf',
+      '${_meetingPath(id)}/original/pages/$page',
+      options: _requestOptions.copyWith(
+        responseType: ResponseType.bytes,
+        headers: {'Accept': 'image/png'},
+      ),
+    );
+    _ensureSuccess(response);
+    if (response.headers.value('content-type')?.split(';').first != 'image/png' ||
+        response.data is! List<int>) {
+      throw const FormatException('Invalid page preview.');
+    }
+    return Uint8List.fromList(response.data as List<int>);
+  }
+
+  Future<Uint8List> originalPdf(String id) => _pdf(id, 'original.pdf');
+
+  Future<Uint8List> requirementsPdf(String id) => _pdf(id, 'requirements.pdf');
+
+  Future<Uint8List> _pdf(String id, String name) async {
+    final response = await _api.get(
+      '${_meetingPath(id)}/$name',
       options: _requestOptions.copyWith(
         responseType: ResponseType.bytes,
         headers: {'Accept': 'application/pdf'},
@@ -168,7 +190,7 @@ class MeetingContractRepository {
         ?.split(';')
         .first;
     if (contentType != 'application/pdf' || response.data is! List<int>) {
-      throw const FormatException('Invalid requirements PDF response.');
+      throw const FormatException('Invalid PDF response.');
     }
     return Uint8List.fromList(response.data as List<int>);
   }

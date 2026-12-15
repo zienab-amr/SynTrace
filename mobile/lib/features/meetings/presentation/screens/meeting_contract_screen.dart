@@ -3,6 +3,8 @@ import '../../data/repositories/meeting_publication_repository.dart';
 import 'meeting_publication_screen.dart';
 
 import 'package:dio/dio.dart';
+import '../widgets/meeting_pdf_input.dart';
+import '../widgets/original_pdf_page.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 
 import '../../data/models/meeting_draft_review_policy.dart';
@@ -83,7 +85,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   final _glossary = TextEditingController();
   Uint8List? _pdfBytes;
   String? _pdfName;
-  static const _maxPdfBytes = 10500000;
+  MeetingPdfKind _pdfKind = MeetingPdfKind.clientDocument;
   final _publishedKeys = <String, String>{};
   final _approve = <String>{};
   final _remove = <String>{};
@@ -120,6 +122,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   void initState() {
     super.initState();
     if (widget._page == _MeetingPage.offline) _type = 'offline';
+    if (widget._page == _MeetingPage.online) {
+      _pdfKind = MeetingPdfKind.transcript;
+    }
     final note = widget.savedNote;
     if (note != null) {
       _title.text = note.title;
@@ -220,7 +225,16 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
       await action();
     } catch (error) {
       if (mounted) {
-        setState(() => _error = MeetingNotesRepository.getErrorMessage(error));
+        setState(() {
+          _error = switch (error) {
+            FormatException e => e.message,
+            DioException e when _type == 'pdf' && e.response?.statusCode == 413 =>
+              'Split this PDF into smaller files. Use up to 10 MiB, 100 pages and 12 scanned pages.',
+            DioException e when _type == 'pdf' && e.response?.statusCode == 422 =>
+              'Check that the PDF is unlocked and readable. Try a clearer scan or paste the text.',
+            _ => MeetingNotesRepository.getErrorMessage(error),
+          };
+        });
       }
     } finally {
       if (mounted) {
@@ -242,9 +256,16 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     final id = meeting['sourceId'] as String;
     setState(() {
       if (_meeting?['sourceId'] != id) _section = 'Overview';
-      _meeting = meeting;
+      // Review and retry responses omit the backend-only availability flag.
+      _meeting = {
+        if (_meeting?['sourceId'] == id && _meeting?['hasOriginalPdf'] == true)
+          'hasOriginalPdf': true,
+        ...meeting,
+      };
       _recent[id] = meeting['title']?.toString() ?? id;
       if (reset) {
+        _pdfBytes = null;
+        _pdfName = null;
         _id.text = id;
         _approve.clear();
         _remove.clear();
@@ -268,24 +289,19 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
       type: FileType.custom,
       allowedExtensions: const ['pdf'],
       withReadStream: true,
+      withData: false,
     );
     if (!mounted || picked == null || picked.files.isEmpty) return;
     final file = picked.files.single;
-    if (file.size <= 0 || file.size > _maxPdfBytes) {
-      setState(() => _error = 'Choose a PDF smaller than 10.5 MB.');
-      return;
-    }
-    final stream = file.readStream;
+    // Never submit an older attachment after a failed replacement.
+    setState(() {
+      _pdfBytes = null;
+      _pdfName = null;
+    });
+    final stream = file.readStream ??
+        (file.bytes == null ? null : Stream<List<int>>.value(file.bytes!));
     if (stream == null) throw const FormatException('Could not read the PDF.');
-    final data = BytesBuilder(copy: false);
-    await for (final chunk in stream) {
-      if (data.length + chunk.length > _maxPdfBytes) {
-        throw const FormatException('Choose a PDF no larger than 10.5 MB.');
-      }
-      data.add(chunk);
-    }
-    final bytes = data.takeBytes();
-    if (bytes.isEmpty) throw const FormatException('The PDF is empty.');
+    final bytes = await readMeetingPdf(stream, file.size);
     if (!mounted) return;
     setState(() {
       _pdfBytes = bytes;
@@ -316,11 +332,11 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     if (mounted && result != null) _show(result, reset: true);
   }
 
-  Future<void> _downloadPdf(String id) => _perform(() async {
-    final bytes = await _api.requirementsPdf(id);
+  Future<void> _downloadPdf(String id, {bool original = false}) => _perform(() async {
+    final bytes = original ? await _api.originalPdf(id) : await _api.requirementsPdf(id);
     if (!mounted) return;
     await FilePicker.platform.saveFile(
-      fileName: 'requirements-$id.pdf',
+      fileName: original ? 'meeting-$id.pdf' : 'requirements-$id.pdf',
       bytes: bytes,
       type: FileType.custom,
       allowedExtensions: const ['pdf'],
@@ -345,6 +361,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
             date: _date,
             text: bytes == null ? _text.text.trim() : null,
             pdfBase64: bytes == null ? null : base64Encode(bytes),
+            pdfKind: bytes == null ? null : _pdfKind.value,
             glossary: _glossary.text
                 .split(',')
                 .map((term) => term.trim())
@@ -835,7 +852,11 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                   [
                     _statusLabel(m['status']?.toString() ?? ''),
                     if (m['sourceType'] case final String type)
-                      type == 'offline' ? 'In person' : type,
+                      switch (m['pdfKind']) {
+                        'transcript' => 'Transcript PDF',
+                        'client_document' => 'Client PDF',
+                        _ => type == 'offline' ? 'In person' : type,
+                      },
                     if ((m['conflicts'] as num? ?? 0) > 0)
                       "${m['conflicts']} conflict${m['conflicts'] == 1 ? '' : 's'}",
                     if ((m['draftCount'] as num? ?? 0) > 0)
@@ -1215,7 +1236,13 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                 selected: _type == option.$1,
                 onSelected: _busy
                     ? null
-                    : (_) => setState(() => _type = option.$1),
+                    : (_) => setState(() {
+                        _type = option.$1;
+                        if (_type != 'pdf') {
+                          _pdfBytes = null;
+                          _pdfName = null;
+                        }
+                      }),
               ),
           ],
         ),
@@ -1245,10 +1272,16 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
               value?.trim().isNotEmpty == true ? null : 'Enter a title',
         ),
         if (_type == 'pdf')
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _pickPdf,
-            icon: const Icon(Icons.attach_file),
-            label: Text(_pdfName ?? 'Choose PDF'),
+          MeetingPdfInput(
+            kind: _pdfKind,
+            fileName: _pdfName,
+            busy: _busy,
+            onChange: (kind) => setState(() => _pdfKind = kind),
+            onPick: _pickPdf,
+            onRemove: () => setState(() {
+              _pdfBytes = null;
+              _pdfName = null;
+            }),
           )
         else
           TextFormField(
@@ -1343,6 +1376,20 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
           meeting['title']?.toString() ?? 'Meeting',
           style: Theme.of(context).textTheme.titleLarge,
         ),
+        if (meeting['sourceType'] == 'pdf') MeetingPdfSummary(meeting),
+        if (meeting['hasOriginalPdf'] == true)
+          Wrap(children: [
+            TextButton.icon(
+              onPressed: () => _showPage(1),
+              icon: const Icon(Icons.picture_as_pdf_outlined),
+              label: const Text('View original PDF'),
+            ),
+            TextButton.icon(
+              onPressed: _busy ? null : () => _downloadPdf(id, original: true),
+              icon: const Icon(Icons.download_outlined),
+              label: const Text('Save original'),
+            ),
+          ]),
         Semantics(
           liveRegion: true,
           child: Text(switch (status) {
@@ -1649,9 +1696,23 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     ];
   }
 
+  void _showPage(int number) {
+    final meeting = _meeting!;
+    final id = meeting['sourceId'] as String;
+    showDialog<void>(
+      context: context,
+      builder: (_) => OriginalPdfPage(
+        initial: number,
+        count: meeting['pageCount'] as int? ?? number,
+        load: (page) => _api.originalPage(id, page),
+      ),
+    );
+  }
+
   Widget _item(Map<String, dynamic> item, bool canReview) {
     final id = item['id'] as String;
     final pending = canReview && item['status'] == 'pending';
+    final pages = (item['evidencePages'] as List? ?? const []).join(', ');
     final lines = (item['evidenceLines'] as List? ?? const []).join(', ');
     return Card(
       child: Padding(
@@ -1674,6 +1735,17 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
             SelectableText(item['text'].toString()),
             if (item['evidence'] case final evidence?)
               SelectableText(evidence.toString()),
+            if (pages.isNotEmpty && _meeting?['hasOriginalPdf'] != true)
+              Text('PDF pages: $pages'),
+            if (pages.isNotEmpty && _meeting?['hasOriginalPdf'] == true)
+              Wrap(children: [
+                for (final n in (item['evidencePages'] as List).whereType<int>())
+                  TextButton.icon(
+                    onPressed: () => _showPage(n),
+                    icon: const Icon(Icons.find_in_page_outlined),
+                    label: Text('View page $n'),
+                  ),
+              ]),
             if (lines.isNotEmpty) Text('Evidence lines: $lines'),
             if (item['owner'] case final owner?) Text('Owner: $owner'),
             if (item['due'] case final due?) Text('Due: $due'),
