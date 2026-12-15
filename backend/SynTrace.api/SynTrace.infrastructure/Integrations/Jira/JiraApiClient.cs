@@ -265,11 +265,11 @@ public sealed class JiraApiClient
     internal async Task<MutationOutcome> DispatchMeetingCreationOnceAsync(
         MeetingDraftPublisher.PublicationDispatchPermit permit, CancellationToken ct)
     {
+        var row = permit.Publication;
         if (!MeetingPublicationDispatchGate.IsEnabled(_aiServiceOptions.Value, _meetingPublicationOptions.Value,
             _environment, row.JiraProjectKey))
             return new("blockedPendingLedger");
         if (!permit.TryConsume()) return new("unknown");
-        var row = permit.Publication;
         var step = permit.Step;
         if (step.PublicationId != row.Id || step.AttemptId is not Guid attempt ||
             step.Operation is not ("create" or "createSubtask") ||
