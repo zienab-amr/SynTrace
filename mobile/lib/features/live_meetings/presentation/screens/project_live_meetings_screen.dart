@@ -159,15 +159,16 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
   Future<void> _create() async {
     if (_creating || _revoked || !_canCreate) return;
 
-    final controller = TextEditingController(text: _pendingTitle);
+    var draftTitle = _pendingTitle ?? '';
 
     final title = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         icon: const Icon(Icons.video_call_outlined),
         title: const Text('Create live meeting'),
-        content: TextField(
-          controller: controller,
+        content: TextFormField(
+          initialValue: draftTitle,
+          onChanged: (value) => draftTitle = value,
           autofocus: true,
           maxLength: 200,
           decoration: const InputDecoration(
@@ -182,7 +183,7 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
           ),
           FilledButton(
             onPressed: () {
-              final text = controller.text.trim();
+              final text = draftTitle.trim();
 
               if (text.isNotEmpty) {
                 Navigator.pop(dialogContext, text);
@@ -193,8 +194,6 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
         ],
       ),
     );
-
-    controller.dispose();
 
     if (!mounted ||
         title == null ||
