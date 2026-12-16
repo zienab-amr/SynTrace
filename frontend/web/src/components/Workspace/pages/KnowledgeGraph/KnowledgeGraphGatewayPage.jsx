@@ -11,15 +11,15 @@ const EMPTY_GRAPH = { nodes: [], edges: [], truncated: false, partial: false, wa
  * Data layer for the Knowledge Graph page. Nodes and edges come from the real Knowledge Graph Gateway
  * (GET /api/knowledge-graph, /neighbors); the existing visualization is reused for rendering.
  */
-export default function KnowledgeGraphGatewayPage({ searchRef }) {
+export default function KnowledgeGraphGatewayPage({ searchRef, initialQuery = '' }) {
   const [graph, setGraph] = useState(EMPTY_GRAPH);
   const [status, setStatus] = useState('loading'); // loading | ready | error | forbidden
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [expandingId, setExpandingId] = useState('');
   const [expandError, setExpandError] = useState('');
-  const [query, setQuery] = useState('');
-  const [serverQuery, setServerQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
+  const [serverQuery, setServerQuery] = useState(initialQuery.trim().length >= 3 ? initialQuery.trim() : '');
   const [category, setCategory] = useState('All');
   const [selectedId, setSelectedId] = useState('');
   const [zoom, setZoom] = useState(1);

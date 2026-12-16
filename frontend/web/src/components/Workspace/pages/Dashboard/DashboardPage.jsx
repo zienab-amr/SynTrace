@@ -1,34 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
 import WorkspaceIcon from '../../common/WorkspaceIcon.jsx';
 import './dashboard-page.css';
 const Icon = WorkspaceIcon;
-
-// Counts up to the new value (600 ms, ease-out). Non-numeric values such as "—" keep their text and "1000+" keeps its suffix;
-// reduced motion jumps straight to the value.
-function AnimatedValue({ value }) {
-  const match = /^(\d+)(\D*)$/.exec(String(value ?? ''));
-  const target = match ? Number(match[1]) : null;
-  const suffix = match ? match[2] : '';
-  const [shown, setShown] = useState(0);
-  const previous = useRef(0);
-  useEffect(() => {
-    if (target === null) return undefined;
-    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const from = previous.current;
-    previous.current = target;
-    if (reduced || from === target) { setShown(target); return undefined; }
-    let frame = 0;
-    const start = performance.now();
-    const tick = (now) => {
-      const progress = Math.min(1, (now - start) / 600);
-      setShown(Math.round(from + (target - from) * (1 - (1 - progress) ** 3)));
-      if (progress < 1) frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [target]);
-  return target === null ? <>{value}</> : <>{shown}{suffix}</>;
-}
 
 const shortcuts = [
   { id: 'projects', icon: 'folder', title: 'Projects', description: 'Project portfolio and delivery records', action: 'Open projects', tone: 'blue' },
@@ -103,133 +75,50 @@ function numericValue(value) {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-export default function DashboardPage({ displayName, loading, failures, metrics, projects = [], knowledgeSources = [], integrations = {}, onNavigate, onRefresh, onOpenSource, meetingDataAvailable = true, projectDataAvailable = true, allowedViews }) {
-  const knownMetrics = metrics.map((metric) => ({ ...metric, numeric: numericValue(metric.value) }));
-  const maxCount = Math.max(1, ...knownMetrics.map((metric) => metric.numeric ?? 0));
-  const dataState = loading ? 'Syncing workspace data' : failures?.length ? 'Some data is unavailable' : 'Workspace data is up to date';
-  const projectHealth = projectHealthSummary(projects);
-  const healthSegments = LIFECYCLE.filter((item) => projectHealth[item.id] > 0);
-  const pipeline = meetingPipeline(knowledgeSources);
-  const attention = pipeline.awaitingReview + pipeline.failed;
-
-  return (
-    <div className="st-page st-overview-page st-view-enter">
-      <header className="st-page-heading st-overview-heading">
-        <div>
-          <span className="st-eyebrow">COMPANY WORKSPACE / OVERVIEW</span>
-          <h1>Welcome back, {displayName}</h1>
-          <p>Your workspace, organized in one place. Jump into any area when you need the full detail.</p>
-        </div>
-        <div className="st-page-heading__actions">
-          <span className={`st-data-state ${loading ? 'is-loading' : failures?.length ? 'is-warning' : 'is-live'}`}><i/>{dataState}</span>
-          <button type="button" className="st-page-action" onClick={onRefresh} disabled={loading}><Icon name="refresh" size={15}/>{loading ? 'Updating' : 'Refresh'}</button>
-        </div>
-      </header>
-
-      <section className="st-overview-metrics" aria-label="Workspace statistics" data-loading={loading ? 'true' : 'false'}>
-        {knownMetrics.map((metric, index) => (
-          <article className={`st-overview-metric st-overview-metric--${metric.tone || 'blue'}`} key={metric.id}>
-            <div className="st-overview-metric__top">
-              <span className="st-overview-metric__icon"><Icon name={metric.icon} size={18}/></span>
-              <span className="st-overview-metric__index">0{index + 1}</span>
-            </div>
-            <div className="st-overview-metric__body">
-              <small>{metric.label}</small>
-              <strong><AnimatedValue value={metric.value}/></strong>
-              <em>{metric.caption}</em>
-            </div>
-            <div className="st-overview-metric__spark" aria-hidden="true"><span style={{ width: metric.numeric === null ? '0%' : `${Math.max(metric.numeric > 0 ? 3 : 0, (metric.numeric / maxCount) * 100)}%` }}/></div>
-          </article>
-        ))}
-      </section>
-
-      <section className="st-overview-insights" aria-label="Workspace data insights">
-        <article className="st-overview-chart">
-          <header className="st-overview-card-heading">
-            <div><span className="st-section-label">LIVE WORKSPACE SNAPSHOT</span><h2>Workspace footprint</h2><p>Accessible records by area</p></div>
-            <span className="st-overview-chart__badge"><i/> API counts</span>
-          </header>
-          <div className="st-overview-chart__rows">
-            {knownMetrics.map((metric) => {
-              const width = metric.numeric === null ? 0 : Math.max(metric.numeric > 0 ? 3 : 0, (metric.numeric / maxCount) * 100);
-              return (
-                <div className="st-overview-chart__row" key={metric.id}>
-                  <span className="st-overview-chart__label"><Icon name={metric.icon} size={14}/>{metric.label.replace('ACCESSIBLE ', '').replace('KNOWLEDGE ', '')}</span>
-                  <div className="st-overview-chart__track" role="img" aria-label={`${metric.label}: ${metric.value}`}><span className={`is-${metric.tone || 'blue'}`} style={{ width: `${width}%` }}/></div>
-                  <strong>{metric.value}</strong>
-                </div>
-              );
-            })}
-          </div>
-          <footer className="st-overview-chart__foot">Bars compare the current record counts. No historical or estimated values are shown.</footer>
-        </article>
-
-        <article className="st-overview-health st-project-health-card">
-          <div className="st-overview-card-heading"><div><span className="st-section-label">PROJECT PORTFOLIO</span><h2>Project lifecycle</h2><p>Status distribution from accessible projects</p></div><Icon name="target" size={19}/></div>
-          <div className="st-project-health-card__content">
-            <div className="st-project-health-donut" style={{ '--project-health-gradient': healthGradient(projectHealth) }} role="img" aria-label={`${projectHealth.reported} projects have a reported status out of ${projectHealth.total}`}>
-              <div><strong>{projectDataAvailable ? projectHealth.total : '—'}</strong><small>projects</small></div>
-            </div>
-            <div className="st-project-health-legend">
-              {projectDataAvailable && healthSegments.map((segment) => <div className="st-project-health-legend__row" key={segment.id}><i style={{ background: segment.color }}/><span>{segment.label}</span><strong>{projectHealth[segment.id]}</strong></div>)}
-              {!projectDataAvailable ? <p className="st-project-health-empty">Project data is unavailable or restricted.</p> : !projectHealth.total && <p className="st-project-health-empty">No accessible projects have been returned yet.</p>}
-            </div>
-          </div>
-          <p className="st-overview-health__note">{loading ? 'Refreshing project status…' : !projectDataAvailable ? 'Project status is unavailable for this account.' : projectHealth.reported ? `${projectHealth.reported} of ${projectHealth.total} projects returned a status. Missing statuses are shown separately.` : projectHealth.total ? 'The projects endpoint did not return health or status fields yet. No health scores are being estimated.' : 'Project health will appear when accessible project records are available.'}</p>
-        </article>
-      </section>
-
-      <section className="st-overview-ops" aria-label="Meeting notes and integrations">
-        <article className="st-overview-chart st-ops-card">
-          <header className="st-overview-card-heading">
-            <div><span className="st-section-label">MEETING NOTES</span><h2>Review pipeline</h2><p>{!meetingDataAvailable ? 'Meeting data unavailable or restricted' : attention ? `${attention} ${attention === 1 ? 'note needs' : 'notes need'} your attention` : 'Nothing is waiting for review'}</p></div>
-            <button type="button" className="st-page-action" onClick={() => onNavigate('meeting-notes')}>Open meeting notes <Icon name="arrow" size={14}/></button>
-          </header>
-          <div className="st-ops-stats">
-            <div className={pipeline.awaitingReview ? 'is-attention' : ''}><strong>{loading || !meetingDataAvailable ? '—' : pipeline.awaitingReview}</strong><span>Awaiting review</span></div>
-            <div className={pipeline.failed ? 'is-danger' : ''}><strong>{loading || !meetingDataAvailable ? '—' : pipeline.failed}</strong><span>Extraction failed</span></div>
-            <div><strong>{loading || !meetingDataAvailable ? '—' : pipeline.processing}</strong><span>Processing</span></div>
-            <div><strong>{loading || !meetingDataAvailable ? '—' : pipeline.published}</strong><span>Published</span></div>
-          </div>
-          <div className="st-ops-recent">
-            <h3>Recent meetings</h3>
-            {meetingDataAvailable && pipeline.recent.length ? pipeline.recent.map((note) => {
-              const id = read(note, 'id', 'Id');
-              return <button type="button" key={id} className="st-ops-recent__row" onClick={() => onOpenSource?.(note)}>
-                <span><strong>{read(note, 'title', 'Title') || 'Untitled meeting'}</strong><small>{formatMeetingDate(read(note, 'meetingAt', 'MeetingAt'))} · {humanize(read(note, 'meetingMode', 'MeetingMode'))}</small></span>
-                <em className="st-inline-status is-muted">{humanize(read(note, 'status', 'Status'))}</em>
-              </button>;
-            }) : <p className="st-ops-empty">{loading ? 'Loading meeting notes…' : !meetingDataAvailable ? 'Meeting records are unavailable.' : 'No meeting notes have been saved yet.'}</p>}
-          </div>
-        </article>
-        <article className="st-overview-chart st-ops-card">
-          <header className="st-overview-card-heading">
-            <div><span className="st-section-label">CONNECTIONS</span><h2>Integrations</h2><p>Company-level connection state</p></div>
-            <button type="button" className="st-page-action" onClick={() => onNavigate('integrations')}>Manage <Icon name="arrow" size={14}/></button>
-          </header>
-          <div className="st-ops-integrations">
-            {[['Jira', integrations.jira], ['GitHub', integrations.github]].map(([name, state]) => {
-              const value = state || 'Unavailable';
-              const tone = value === 'Connected' ? 'is-good' : value === 'Suspended' || value === 'Unavailable' ? 'is-failed' : 'is-muted';
-              return <div key={name} className="st-ops-integrations__row"><strong>{name}</strong><em className={`st-inline-status ${tone}`}>{loading ? 'Checking…' : value}</em></div>;
-            })}
-          </div>
-          {integrations.jira === 'Restricted' || integrations.github === 'Restricted' ? <p className="st-ops-empty">Company connection status is visible to Admins. Your personal connections are under Integrations.</p> : null}
-        </article>
-      </section>
-
-      <section className="st-overview-shortcuts" aria-label="Workspace sections">
-        <div className="st-overview-section-heading"><div><span className="st-section-label">WORKSPACE MODULES</span><h2>Go to a section</h2></div><span>Open each area for its full tools and details</span></div>
-        <div className="st-shortcut-grid">
-          {shortcuts.filter(item => !allowedViews || allowedViews.includes(item.id)).map((item) => (
-            <article className={`st-shortcut-card st-shortcut-card--${item.tone}`} key={item.id}>
-              <span className="st-shortcut-card__icon"><Icon name={item.icon} size={19}/></span>
-              <div className="st-shortcut-card__copy"><h3>{item.title}</h3><p>{item.description}</p></div>
-              <button type="button" onClick={() => onNavigate(item.id)}>{item.action}<Icon name="arrow" size={14}/></button>
-            </article>
-          ))}
-        </div>
-      </section>
-    </div>
-  );
+const countOf = (record, key) => {
+  const value = read(record,key,key[0].toUpperCase()+key.slice(1));
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+};
+const groupRows = (value) => (Array.isArray(value) ? value : []).map(row => ({label: String(read(row,'key','Key') ?? 'Unspecified'), count: countOf(row,'count')})).filter(row=>row.count !== null).sort((a,b)=>b.count-a.count);
+function PanelHeader({label,title,description,children}) { return <header className="st-overview-card-heading"><div><span className="st-section-label">{label}</span><h2>{title}</h2>{description && <p>{description}</p>}</div>{children}</header>; }
+function Empty({children}) {return <div className="st-saas-empty"><Icon name="info" size={20}/><p>{children}</p></div>;}
+function Navigate({view,allowed,onNavigate,children}) {return allowed(view) ? <button type="button" className="st-page-action" onClick={()=>onNavigate(view)}>{children}<Icon name="arrow" size={14}/></button> : null;}
+function Distribution({rows}) {
+  const total=rows.reduce((sum,row)=>sum+row.count,0);
+  return rows.length && total>0 ? <div className="st-saas-distribution">{rows.slice(0,6).map((row,i)=><div key={`${row.label}-${i}`}><div><span>{row.label}</span><strong>{row.count.toLocaleString()}</strong></div><div className="st-saas-bar"><span style={{width:`${row.count/total*100}%`}}/></div></div>)}{rows.length>6 && <small>Showing the six largest categories</small>}</div> : <Empty>No categorized records returned.</Empty>;
+}
+export default function DashboardPage({displayName,loading,failures,metrics=[],statistics,statisticsStatus,projects=[],knowledgeSources=[],integrations={},onNavigate,onRefresh,onOpenSource,meetingDataAvailable=true,projectDataAvailable=true,allowedViews}) {
+  const allowed = id => !allowedViews || allowedViews.includes(id);
+  const busy = loading || statisticsStatus === 'loading';
+  const groups=statistics?.groups || {};
+  const projectGroup=groups.projects;
+  const serverProjects=projectGroup?.data;
+  const localHealth=projectHealthSummary(projects);
+  const serverHealth=serverProjects ? {total:countOf(serverProjects,'total'),inProgress:countOf(serverProjects,'active'),notStarted:countOf(serverProjects,'notStarted'),onHold:countOf(serverProjects,'onHold'),completed:countOf(serverProjects,'completed'),cancelled:countOf(serverProjects,'cancelled'),archived:countOf(serverProjects,'archived'),unreported:0}:null;
+  const fullHealth=serverHealth && serverHealth.total !== null && LIFECYCLE.every(item=>serverHealth[item.id]!==null) && LIFECYCLE.reduce((sum,item)=>sum+serverHealth[item.id],0)===serverHealth.total;
+  const health=fullHealth?serverHealth:localHealth;
+  const healthAvailable=fullHealth||projectDataAvailable;
+  const pipeline=meetingPipeline(knowledgeSources);
+  const taskGroup=groups.tasks || groups.myTasks;
+  const taskData=taskGroup?.data;
+  const issueRows=groupRows(read(taskData,'byStatus','ByStatus'));
+  const priorityRows=groupRows(read(taskData,'byPriority','ByPriority'));
+  const visibleMetrics=metrics.filter(m=>m.state!=='forbidden');
+  const validMetrics=visibleMetrics.filter(m=>numericValue(m.value)!==null);
+  const timestamp=statistics?.generatedAt?new Date(statistics.generatedAt):null;
+  const updated=timestamp&&!Number.isNaN(timestamp.getTime())?timestamp.toLocaleString():null;
+  const state=busy?'Refreshing':statisticsStatus==='forbidden'?'Restricted':statisticsStatus==='error'||statisticsStatus==='notFound'?'Statistics unavailable':!validMetrics.length?'No statistics available':statistics?.partial||failures?.length||visibleMetrics.some(m=>numericValue(m.value)===null)?'Partial data':'Current snapshot';
+  return <div className="st-page st-overview-page st-saas-overview st-view-enter">
+    <header className="st-page-heading st-overview-heading st-saas-heading"><div><span className="st-eyebrow">WORKSPACE / OVERVIEW</span><h1>Welcome back, {displayName}</h1><p>Monitor delivery, knowledge and team operations in one place.</p></div><div className="st-page-heading__actions"><span className={`st-data-state ${busy?'is-loading':state==='Current snapshot'?'is-live':'is-warning'}`} role="status"><i/>{state}</span><button className="st-page-action" type="button" disabled={busy} onClick={onRefresh}><Icon name="refresh" size={16}/>{busy?'Refreshing…':'Refresh'}</button></div></header>
+    <div className="st-saas-section-title"><div><h2>Workspace at a glance</h2><p>{updated?`Server snapshot · ${updated}`:'Permission-scoped metrics from SynTrace'}</p></div></div>
+    {visibleMetrics.length ? <section className="st-saas-kpis" aria-label="Key performance indicators">{visibleMetrics.map(metric=><article className={`st-saas-kpi st-saas-kpi--${metric.tone}`} key={metric.id}><div className="st-saas-kpi-top"><span className="st-saas-kpi-icon"><Icon name={metric.icon} size={19}/></span>{metric.view&&allowed(metric.view)&&<button type="button" className="st-saas-kpi-link" aria-label={`Open ${metric.label}`} onClick={()=>onNavigate(metric.view)}><Icon name="arrow" size={17}/></button>}</div><span className="st-saas-kpi-label">{metric.label}</span><strong>{typeof metric.value==='number'?metric.value.toLocaleString():metric.value??'—'}</strong><small>{metric.caption}</small></article>)}</section>:<section className="st-saas-notice" role="status"><Icon name="database" size={24}/><div><strong>{busy?'Loading workspace statistics':statisticsStatus==='forbidden'?'Statistics access is restricted':'Workspace statistics are not available yet'}</strong><p>{busy?'Retrieving the current authorized snapshot.':'Other workspace modules below use their own authorized records. Missing counts are not shown as zero.'}</p></div></section>}
+    <section className="st-saas-grid" aria-label="Delivery overview">
+      <article className="st-overview-chart st-saas-panel"><PanelHeader label="DELIVERY" title="Project portfolio" description={fullHealth?'Server-reported lifecycle distribution':'Status of the project records returned to this view'}><Navigate view="projects" allowed={allowed} onNavigate={onNavigate}>Projects</Navigate></PanelHeader>{healthAvailable&&health.total>0?<><div className="st-saas-portfolio"><div className="st-project-health-donut" style={{'--project-health-gradient':healthGradient(health)}} role="img" aria-label={`${health.total} projects`}><div><strong>{health.total}</strong><small>{fullHealth?'projects':'loaded projects'}</small></div></div><div className="st-project-health-legend">{LIFECYCLE.filter(item=>health[item.id]>0).map(item=><div className="st-project-health-legend__row" key={item.id}><i style={{background:item.color}}/><span>{item.label}</span><strong>{health[item.id]}</strong></div>)}</div></div><div className="st-saas-progress"><div><span>Completed</span><strong>{Math.round(health.completed/health.total*100)}%</strong></div><div className="st-saas-bar"><span style={{width:`${health.completed/health.total*100}%`}}/></div></div></>:<Empty>{healthAvailable?'No accessible projects have been returned.':'Project data is unavailable or restricted.'}</Empty>}</article>
+      <article className="st-overview-chart st-saas-panel"><PanelHeader label="EXECUTION" title="Task status" description={taskGroup===groups.myTasks?'Your assigned work':'Authorized Jira task snapshot'}><Navigate view="tasks" allowed={allowed} onNavigate={onNavigate}>Tasks</Navigate></PanelHeader>{taskData?<><div className="st-saas-inline-stats">{[['total','Total'],['bugs','Bugs'],['overdue','Overdue']].map(([key,label])=><div key={key}><span>{label}</span><strong>{countOf(taskData,key)??'—'}</strong></div>)}</div><Distribution rows={issueRows}/></>:<Empty>{taskGroup?'Task statistics unavailable. Check your Jira connection and sync.':'No task statistics available to this account.'}</Empty>}</article>
+      {priorityRows.length>0&&<article className="st-overview-chart st-saas-panel"><PanelHeader label="EXECUTION" title="Task priority" description="Current issue priority distribution"/><Distribution rows={priorityRows}/></article>}
+      <article className="st-overview-chart st-saas-panel"><PanelHeader label="KNOWLEDGE" title="Meeting review" description="Status of the meeting notes returned to this view"><Navigate view="meeting-notes" allowed={allowed} onNavigate={onNavigate}>Meeting notes</Navigate></PanelHeader><div className="st-ops-stats">{[['awaitingReview','Awaiting review'],['failed','Extraction failed'],['processing','Processing'],['published','Published']].map(([key,label])=><div key={key} className={pipeline[key]&&key==='failed'?'is-danger':pipeline[key]&&key==='awaitingReview'?'is-attention':''}><strong>{!meetingDataAvailable||loading?'—':pipeline[key]}</strong><span>{label}</span></div>)}</div><div className="st-ops-recent"><h3>Recent records</h3>{meetingDataAvailable&&pipeline.recent.length?pipeline.recent.map((note,i)=><button type="button" className="st-ops-recent__row" key={read(note,'id','Id')??i} disabled={!allowed('meeting-notes')} onClick={()=>onOpenSource?.(note)}><span><strong>{read(note,'title','Title')||'Untitled meeting'}</strong><small>{formatMeetingDate(read(note,'meetingAt','MeetingAt'))}</small></span><em className="st-inline-status is-muted">{humanize(read(note,'status','Status'))}</em></button>):<p className="st-ops-empty">{loading?'Loading meeting notes…':meetingDataAvailable?'No meeting notes returned.':'Meeting records are unavailable or restricted.'}</p>}</div></article>
+      <article className="st-overview-chart st-saas-panel"><PanelHeader label="CONNECTED WORKSPACE" title="Integrations" description="Company connection status"><Navigate view="integrations" allowed={allowed} onNavigate={onNavigate}>Manage</Navigate></PanelHeader><div className="st-ops-integrations">{[['Jira',integrations.jira],['GitHub',integrations.github]].map(([name,value])=><div className="st-ops-integrations__row" key={name}><span className="st-saas-integration-icon"><Icon name="plug" size={18}/></span><strong>{name}</strong><em className={`st-inline-status ${value==='Connected'?'is-good':'is-muted'}`}>{loading?'Checking…':value||'Unavailable'}</em></div>)}</div><p className="st-ops-empty">Connection status is separate from synchronization and data availability.</p></article>
+    </section>
+    <section className="st-overview-shortcuts" aria-label="Quick actions"><div className="st-saas-section-title"><div><h2>Quick access</h2><p>Continue working in your available modules.</p></div></div><div className="st-shortcut-grid">{shortcuts.filter(item=>allowed(item.id)).map(item=><button type="button" className={`st-shortcut-card st-saas-shortcut st-shortcut-card--${item.tone}`} key={item.id} onClick={()=>onNavigate(item.id)}><span className="st-shortcut-card__icon"><Icon name={item.icon} size={19}/></span><span className="st-shortcut-card__copy"><strong>{item.title}</strong><small>{item.description}</small></span><Icon name="arrow" size={15}/></button>)}</div></section>
+  </div>;
 }

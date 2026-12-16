@@ -17,7 +17,7 @@ export default function useResource(loader, deps) {
       setState({ status: classifyError(error) === 'forbidden' ? 'forbidden' : classifyError(error) === 'notFound' ? 'notFound' : 'error', data: null, error });
     }
   }, deps); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { run(); }, [run]);
+  useEffect(() => { run(); return () => { seq.current += 1; }; }, [run]);
   useEffect(() => sessionScope.registerCache(() => { seq.current += 1; setState({ status: 'loading', data: null, error: null }); }), []);
   useEffect(() => { const again = () => run(); window.addEventListener('st:permissions-changed', again); return () => window.removeEventListener('st:permissions-changed', again); }, [run]);
   return { ...state, reload: run };

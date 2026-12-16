@@ -126,6 +126,7 @@ export default function WorkspacePlaceholder() {
   const [loadError, setLoadError] = useState('');
   const searchRef = useRef(null);
   const graphSearchRef = useRef(null);
+  const [graphQuery, setGraphQuery] = useState('');
   const workspaceScrollRef = useRef(null);
 
   useEffect(() => {
@@ -377,7 +378,7 @@ export default function WorkspacePlaceholder() {
     { id: 'jira-write', icon: 'plug', label: 'Jira Write', group: 'AI TOOLS', visible: can(PK.Assistant.Use) && canAny(PK.Jira.CreateIssues, PK.Jira.EditIssues, PK.Jira.AssignIssues, PK.Jira.AddComments, PK.Jira.TransitionIssues, PK.Jira.DeleteIssues) },
     { id: 'meetings', icon: 'calendar', label: 'Meeting AI', group: 'AI TOOLS', visible: can(PK.Meetings.UseAgent) || can(PK.Meetings.ReadApproved) || can(PK.Meetings.ReadPending) },
     { id: 'live-meetings', icon: 'calendar', label: 'Live meetings', group: 'AI TOOLS', visible: can(PK.Meetings.ManageLiveSessions) },
-    { id: 'assistant', icon: 'chat', label: 'AI Assistant', group: 'AI TOOLS', visible: can(PK.Assistant.Use) && can(PK.Projects.Read) },
+    { id: 'assistant', icon: 'chat', label: 'AI Assistant', group: 'AI TOOLS', visible: can(PK.Assistant.Use) },
     { id: 'integrations', icon: 'plug', label: 'Integrations', group: 'MANAGE', visible: canAny(PK.Jira.Read, PK.Jira.ManageCompanyConnection, PK.Jira.ConnectPersonal, PK.GitHub.ReadActivity, PK.GitHub.ManageCompanyConnection, PK.GitHub.ConnectPersonal) },
     { id: 'roles', icon: 'users', label: 'Roles & permissions', group: 'MANAGE', visible: can(PK.Roles.Read) },
     { id: 'audit', icon: 'book', label: 'Audit log', group: 'MANAGE', visible: can(PK.Audit.Read) },
@@ -404,7 +405,7 @@ export default function WorkspacePlaceholder() {
     'jira-write': can(PK.Assistant.Use) && canAny(PK.Jira.CreateIssues, PK.Jira.EditIssues, PK.Jira.AssignIssues, PK.Jira.AddComments, PK.Jira.TransitionIssues, PK.Jira.DeleteIssues),
     meetings: can(PK.Meetings.UseAgent) || can(PK.Meetings.ReadApproved) || can(PK.Meetings.ReadPending),
     'live-meetings': can(PK.Meetings.ManageLiveSessions),
-    assistant: can(PK.Assistant.Use) && can(PK.Projects.Read),
+    assistant: can(PK.Assistant.Use),
     integrations: canAny(PK.Jira.Read, PK.Jira.ManageCompanyConnection, PK.Jira.ConnectPersonal, PK.GitHub.ReadActivity, PK.GitHub.ManageCompanyConnection, PK.GitHub.ConnectPersonal),
     roles: can(PK.Roles.Read),
     audit: can(PK.Audit.Read),
@@ -768,10 +769,12 @@ export default function WorkspacePlaceholder() {
     catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Knowledge sources could not be filtered.'); }
   };
 
-  // Dashboard numbers are the backend's permission-scoped statistics: never recomputed from locally loaded lists.
-  const serverMetrics = dashboardStats.status === 'ready' && dashboardStats.data?.metrics?.length
-    ? dashboardStats.data.metrics.map((metric, index) => ({ id: metric.id, label: String(metric.label || metric.id).toUpperCase(), value: metric.value, caption: metric.caption || (dashboardStats.data?.partial ? 'Partial: scoped to your access' : 'Permission-scoped'), icon: ['folder', 'link', 'users', 'database'][index % 4], tone: ['blue', 'mint', 'navy', 'teal'][index % 4] }))
-    : [{ id: 'statistics', label: 'WORKSPACE STATISTICS', value: '—', caption: dashboardStats.status === 'loading' ? 'Loading…' : dashboardStats.status === 'forbidden' ? 'Restricted for your account' : dashboardStats.status === 'ready' ? 'No statistics returned' : 'Statistics unavailable', icon: 'database', tone: 'blue' }];
+  // Never turn unavailable/forbidden metrics into synthetic counts.
+  const metricMeta = {projects:['folder','blue','projects'], employees:['users','mint','team'], clients:['users','navy','clients'], tasks:['check','blue','tasks'], myTasks:['check','teal','tasks'], sprints:['calendar','mint','tasks'], gitHub:['link','navy','integrations'], Commits:['graph','teal','integrations'], PullRequests:['graph','blue','integrations']};
+  const serverMetrics = can(PK.Dashboard.Read) && dashboardStats.status === 'ready' ? (dashboardStats.data?.metrics || []).map(metric => {
+    const [icon,tone,view] = metricMeta[metric.id] || ['database','blue',null];
+    return {...metric, icon, tone, view};
+  }) : [];
 
   const jiraConnectionLabel = jiraStatus.connected === true ? 'Connected' : jiraStatus.connected === false ? 'Not connected' : (jiraStatus.error?.includes('restricted') ? 'Restricted' : 'Unavailable');
   const jiraSite = jiraStatus.site || jiraStatus.siteUrl || jiraStatus.jiraSiteUrl;
@@ -905,11 +908,11 @@ export default function WorkspacePlaceholder() {
                   onDisconnectPersonal={handlePersonalDisconnect}
                 />
               ) : activeView === 'graph' ? (
-                <KnowledgeGraphGatewayPage searchRef={graphSearchRef}/>
+                <KnowledgeGraphGatewayPage searchRef={graphSearchRef} initialQuery={graphQuery}/>
               ) : activeView === 'team' ? (
                 <TeamPage employees={employees} loading={loading} error={resourceErrors.employees} query={query} canCreate={can(PK.Employees.Create) && can(PK.Employees.AssignRoles)} canManage={canManageEmployees} onManageEmployee={async (employee) => { try { if (!companyRoles.length) setCompanyRoles(await getCompanyRoles()); setManagedEmployee(employee); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } }} onAddEmployee={can(PK.Employees.Create) && can(PK.Employees.AssignRoles) ? async () => { try { const roles = await getCompanyRoles(); setCompanyRoles(roles); if (!roles.length) { setToast('No company roles were returned. Check Admin access and create a role before adding an employee.'); return; } setEditingRecord(null); setCreateMode('employee'); } catch (error) { setToast(error?.data?.detail || error?.data?.message || error?.message || 'Could not load company roles.'); } } : undefined}/>
               ) : activeView === 'projects' ? (
-                <ProjectsPage projects={projects} clients={clients} sourceCounts={projectSourceCounts} loading={loading} query={query} canCreateProject={can(PK.Projects.Create)} canCreateClient={can(PK.Clients.Create)} canUpdateProject={can(PK.Projects.Update)} onCreate={() => { setEditingRecord(null); setCreateMode('project'); }} onCreateClient={() => { setEditingRecord(null); setCreateMode('client'); }} onEditProject={(project) => { setEditingRecord(project); setCreateMode('projectEdit'); }} onManageProject={(project) => setManagedProject(project)} onRefresh={reloadWorkspace} onOpenProject={(project) => { setGraphQuery(projectLabel(project)); openNav({ id: 'graph' }); }}/>
+                <ProjectsPage projects={projects} clients={clients} sourceCounts={projectSourceCounts} loading={loading} query={query} canCreateProject={can(PK.Projects.Create)} canCreateClient={can(PK.Clients.Create)} canUpdateProject={can(PK.Projects.Update)} onCreate={() => { setEditingRecord(null); setCreateMode('project'); }} onCreateClient={() => { setEditingRecord(null); setCreateMode('client'); }} onEditProject={(project) => { setEditingRecord(project); setCreateMode('projectEdit'); }} onManageProject={(project) => setManagedProject(project)} onRefresh={reloadWorkspace} onOpenProject={viewAllowed.graph ? (project) => { setGraphQuery(projectLabel(project)); openNav({ id: 'graph' }); } : undefined}/>
               ) : activeView === 'knowledge' ? (
                 <KnowledgePage sources={knowledgePageSources} projects={projects} clients={clients} loading={loading} query={query} filters={knowledgeFilters} onFiltersChange={loadKnowledgeWithFilters} knowledgeAvailable={resourceStates.knowledge === 'Available'} onOpenSource={handleOpenMeetingNote} onOpenGraph={() => openNav({ id: 'graph' })} onStartMeeting={() => openNav({ id: 'meetings' })}/>
               ) : (
@@ -918,13 +921,15 @@ export default function WorkspacePlaceholder() {
                     displayName={displayName}
                     projects={projects}
                     knowledgeSources={knowledgeSources}
-                    integrations={{ jira: resourceStates.jira, github: resourceStates.github }}
+                    integrations={{ jira: resourceStates.jira === 'Available' ? jiraConnectionLabel : resourceStates.jira, github: resourceStates.github === 'Available' ? githubConnectionLabel : resourceStates.github }}
                     onOpenSource={handleOpenMeetingNote}
                     loading={loading}
                     failures={snapshot.failures}
                     onNavigate={(id) => openNav({ id })}
                     onRefresh={() => { reloadWorkspace(); dashboardStats.reload(); }}
                     metrics={serverMetrics}
+                    statistics={can(PK.Dashboard.Read) && dashboardStats.status === 'ready' ? dashboardStats.data : null}
+                    statisticsStatus={dashboardStats.status}
                     allowedViews={allNavItems.filter(item => item.visible).map(item => item.id)}
                     meetingDataAvailable={resourceStates.knowledge === 'Available'}
                     projectDataAvailable={resourceStates.projects === 'Available'}

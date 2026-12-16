@@ -5,7 +5,7 @@ import JarvisModel from './JarvisModel.jsx';
 const captions = { idle: 'Ready when you are.', listening: 'I’m listening.', thinking: 'Working on your request…', responding: 'Your answer is arriving.', success: 'All set!', error: 'Something went wrong. Check the chat.' };
 
 // Original low-power vector fallback for browsers without a WebGL context.
-function JarvisAvatar({ state }) {
+export function JarvisAvatar({ state = 'idle' }) {
   const id = useId();
   const paint = (name) => `url(#${id}-${name})`;
   return <svg className="jarvis-avatar" viewBox="0 0 160 170" aria-hidden="true">
@@ -26,6 +26,13 @@ function JarvisAvatar({ state }) {
       </g>
     </g>
   </svg>;
+}
+
+// Reuse the exact same original character in the chat welcome view.
+export function JarvisPortrait({ state = 'idle' }) {
+  return <div className={`jarvis-portrait is-${state}`} aria-hidden="true">
+    <JarvisModel state={state} fallback={<JarvisAvatar state={state}/>}/>
+  </div>;
 }
 
 export default function JarvisCompanion({ state = 'idle', expanded, onToggle }) {

@@ -8,3 +8,22 @@
 @media(max-width:850px){.is-expanded .jarvis-name,.is-expanded .jarvis-status{display:none}.is-expanded .jarvis-avatar{width:30px;height:32px}}
 
 .jarvis-model{filter:drop-shadow(0 6px 5px #06172e40)}
+
+/* The companion is visible in the viewport and in the actual chat, not only a tiny header icon. */
+.jarvis-companion:not(.is-expanded) { z-index: 35; right: max(24px, env(safe-area-inset-right)); bottom: max(24px, env(safe-area-inset-bottom)); }
+.jarvis-portrait { display: grid; place-items: center; flex: 0 0 auto; pointer-events: none; }
+.st-chat-welcome > .jarvis-portrait { width: 132px; height: 142px; margin: 0 auto 5px; border-radius: 50%; background: radial-gradient(ellipse at center, color-mix(in srgb, var(--chat-blue) 13%, transparent), transparent 72%); }
+.st-chat-welcome > .jarvis-portrait .jarvis-avatar { width: 128px; height: 137px; }
+.st-chat-message__avatar.jarvis-message-avatar .jarvis-avatar { width: 100%; height: 100%; }
+.st-chat-message__avatar.jarvis-message-avatar--thinking { width: 70px; height: 76px; background: transparent; border-color: transparent; }
+.jarvis-message-avatar--thinking > .jarvis-portrait { width: 100%; height: 100%; }
+/* Historical messages use a lightweight rendering of the same character, not a WebGL context per message. */
+.jarvis-message-avatar:not(.jarvis-message-avatar--thinking) .jarvis-avatar * { animation: none; }
+.jarvis-companion.is-expanded .jarvis-avatar { width: 48px; height: 51px; }
+@media (max-width: 850px) {
+  .jarvis-companion:not(.is-expanded) { right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom)); }
+  .jarvis-companion.is-expanded .jarvis-avatar { width: 34px; height: 37px; }
+  .st-chat-welcome > .jarvis-portrait { width: 102px; height: 110px; }
+  .st-chat-welcome > .jarvis-portrait .jarvis-avatar { width: 98px; height: 105px; }
+  .st-chat-message__avatar.jarvis-message-avatar--thinking { width: 58px; height: 64px; }
+}

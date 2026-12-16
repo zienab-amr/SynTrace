@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 
 const COMPACT_SOURCE_COUNT = 3;
-import ChatIcon, { SynTraceMark } from './ChatIcons.jsx';
+import ChatIcon from './ChatIcons.jsx';
+import { JarvisAvatar, JarvisPortrait } from '../../Jarvis/JarvisCompanion.jsx';
 import MessageContent from './MessageContent.jsx';
 
 function copyFallback(text) {
@@ -55,7 +56,7 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
   if (message.kind === 'pending') {
     return (
       <article className={`st-chat-message st-chat-message--assistant ${animateIn ? 'st-chat-message--arrive' : ''}`} aria-live="polite" style={style}>
-        <div className="st-chat-message__avatar"><SynTraceMark size={23}/></div>
+        <div className="st-chat-message__avatar jarvis-message-avatar jarvis-message-avatar--thinking"><JarvisPortrait state="thinking"/></div>
         <div className="st-chat-message__body">
           <div className="st-chat-message__byline"><strong>Jarvis</strong><span className="st-chat-message__mode">Working</span></div>
           <div className="st-chat-thinking"><span className="st-chat-thinking__dots" aria-hidden="true"><i/><i/><i/></span><span>{message.text || 'Searching your workspace…'}</span></div>
@@ -67,7 +68,7 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
   if (message.kind === 'restricted') {
     return (
       <article className={`st-chat-message st-chat-message--assistant ${animateIn ? 'st-chat-message--arrive' : ''}`} style={style}>
-        <div className="st-chat-message__avatar"><SynTraceMark size={23}/></div>
+        <div className="st-chat-message__avatar jarvis-message-avatar"><JarvisAvatar/></div>
         <div className="st-chat-message__body">
           <div className="st-chat-message__byline"><strong>Jarvis</strong><span className="st-chat-message__mode">Restricted</span></div>
           <div className="st-chat-local-notice" role="note"><ChatIcon name="shield" size={16}/><p>This answer is no longer available to your account because the records it used are outside your current permissions.</p></div>
@@ -79,7 +80,7 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
   if (message.kind === 'error') {
     return (
       <article className={`st-chat-message st-chat-message--assistant ${animateIn ? 'st-chat-message--arrive' : ''}`} style={style}>
-        <div className="st-chat-message__avatar"><SynTraceMark size={23}/></div>
+        <div className="st-chat-message__avatar jarvis-message-avatar"><JarvisAvatar/></div>
         <div className="st-chat-message__body">
           <div className="st-chat-message__byline"><strong>Jarvis</strong><span className="st-chat-message__mode st-chat-message__mode--error">Couldn’t complete</span></div>
           <div className="st-chat-local-notice st-chat-error-notice"><ChatIcon name="info" size={16}/><p>{plainText}</p></div>
@@ -94,7 +95,7 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
 
   return (
     <article className={`st-chat-message st-chat-message--assistant ${animateIn ? 'st-chat-message--arrive' : ''}`} style={style}>
-      <div className="st-chat-message__avatar"><SynTraceMark size={23}/></div>
+      <div className="st-chat-message__avatar jarvis-message-avatar"><JarvisAvatar state={message.kind === 'streaming' ? 'responding' : 'idle'}/></div>
       <div className="st-chat-message__body">
         <div className="st-chat-message__byline">
           <strong>Jarvis</strong>

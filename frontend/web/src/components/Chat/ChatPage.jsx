@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import ChatIcon, { SynTraceMark } from './components/ChatIcons.jsx';
+import ChatIcon from './components/ChatIcons.jsx';
+import { JarvisPortrait } from '../Jarvis/JarvisCompanion.jsx';
 import ChatSidebar from './components/ChatSidebar.jsx';
 import ChatHeader from './components/ChatHeader.jsx';
 import MessageThread from './components/MessageThread.jsx';
 import ChatComposer from './components/ChatComposer.jsx';
 import ContextPanel from './components/ContextPanel.jsx';
 import { chatService, interpretStreamEvent } from '../../services/chatService.js';
-import { useHubEvent, useProjectStatusEvent } from '../../realtime/RealtimeProvider.jsx';
+import { useProjectStatusEvent } from '../../realtime/RealtimeProvider.jsx';
 import { PROJECT_HUB_EVENTS } from '../../realtime/hubContract.js';
 import { sessionScope } from '../../lib/sessionScope.js';
 import { classifyError, isSilentError } from '../../lib/errors.js';
@@ -40,7 +41,7 @@ function unwrapPayload(value) {
   let current = value;
   for (let depth = 0; depth < 3; depth += 1) {
     if (!current || typeof current !== 'object' || Array.isArray(current)) break;
-    const nested = current.data ?? current.result ?? current.payload;
+    const nested = current.data ?? current.Data ?? current.result ?? current.Result ?? current.payload ?? current.Payload;
     if (!nested || nested === current) break;
     current = nested;
   }
@@ -50,7 +51,8 @@ function unwrapItems(value, keys = []) {
   const current = unwrapPayload(value);
   if (Array.isArray(current)) return current;
   for (const key of [...keys, 'items', 'results']) {
-    if (Array.isArray(current?.[key])) return current[key];
+    const items = current?.[key] ?? current?.[key[0].toUpperCase()+key.slice(1)];
+    if (Array.isArray(items)) return items;
   }
   return [];
 }
@@ -145,8 +147,10 @@ function mapServerMessages(items) {
   const messages = [];
   unwrapItems(items, ['messages', 'conversationMessages']).forEach((raw) => {
     const id = read(raw, 'id', 'Id');
-    const decodedQuestion = decodeReplyPrompt(read(raw, 'question', 'Question') || '');
-    const question = decodedQuestion.text;
+    if (!id) return;
+    const question = String(read(raw, 'question', 'Question') || '');
+    const rawExcerpts = read(raw, 'quotedExcerpts', 'QuotedExcerpts');
+    const replies = Array.isArray(rawExcerpts) ? rawExcerpts.filter(value => typeof value === 'string').slice(0,5).map(text=>({role:'assistant',label:'Quoted context',text:text.slice(0,220)})) : [];
     const answer = read(raw, 'answer', 'Answer') || '';
     const status = String(read(raw, 'status', 'Status') || 'pending').toLowerCase();
     const createdAt = read(raw, 'createdAt', 'CreatedAt');
@@ -159,7 +163,7 @@ function mapServerMessages(items) {
     }
     const links = mapLinks(read(raw, 'links', 'Links'), id);
     links.forEach((source) => { sourceMap[source.id] = source; });
-    messages.push({ id: `${id}-question`, persistedMessageId: id, role: 'user', text: question, status, time: formatTime(createdAt), replyTo: decodedQuestion.replies });
+    messages.push({ id: `${id}-question`, persistedMessageId: id, role: 'user', text: question, status, time: formatTime(createdAt), replyTo: replies });
     const meeting = read(raw, 'meeting', 'Meeting') || null;
     const choices = read(raw, 'choices', 'Choices') || read(meeting, 'choices', 'Choices') || [];
     messages.push({
@@ -215,15 +219,19 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
   const pendingRequestRef = useRef({ firstClientMessageId: null, clientMessageId: null, conversationId: null, messageId: null, controller: null, version: 0 });
   const inFlightKeysRef = useRef(new Set());
   const [stopping, setStopping] = useState(false);
+  const scopeEpoch = useRef(0);
+  const [drafts, setDrafts] = useState({});
+  const [draftEpoch, setDraftEpoch] = useState(0);
 
-  useEffect(() => () => pendingRequestRef.current.controller?.abort(), []);
+  useEffect(() => () => { scopeEpoch.current += 1; pendingRequestRef.current.controller?.abort(); pendingRequestRef.current.version += 1; }, []);
 
   // Logout, account/organization switch or permission change: nothing from the previous scope may stay on screen.
   useEffect(() => sessionScope.registerCache(() => {
+    scopeEpoch.current += 1;
     pendingRequestRef.current.controller?.abort();
     pendingRequestRef.current = { firstClientMessageId: null, clientMessageId: null, conversationId: null, messageId: null, controller: null, version: pendingRequestRef.current.version + 1 };
     inFlightKeysRef.current.clear();
-    setConversations([]); setSourceMap({}); setSelectedSourceId(''); setActiveId(null); setReplyTargets([]); setSending(false); setStopping(false);
+    setDrafts({}); setDraftEpoch(n=>n+1); setConversations([]); setSourceMap({}); setSelectedSourceId(''); setActiveId(null); setReplyTargets([]); setSending(false); setStopping(false);
   }), []);
 
   // Keep the sources drawer mounted briefly after closing so it can animate out.
@@ -288,7 +296,9 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
 
   const refreshHistory = async () => {
     if (!can(PK.Assistant.ReadHistory)) return [];
+    const epoch=scopeEpoch.current;
     const raw = await listConversations();
+    if(epoch!==scopeEpoch.current) return [];
     const mapped = unwrapItems(raw, ['conversations']).map(mapConversation).filter((item) => item.id);
     setConversations((current) => {
       const drafts = current.filter((item) => item.isDraft);
@@ -301,8 +311,11 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
   const reloadActiveMessages = async () => {
     if (!can(PK.Assistant.ReadHistory) || !activeId || activeConversation?.isDraft) return;
     const id = activeId;
+    const epoch=scopeEpoch.current;
+    if(pendingRequestRef.current.controller) return;
     try {
       const mapped = mapServerMessages(await getConversationMessages(id));
+      if(epoch!==scopeEpoch.current || pendingRequestRef.current.controller) return;
       setSourceMap((current) => ({ ...current, ...mapped.sourceMap }));
       setConversations((current) => current.map((item) => (item.id === id ? { ...item, messages: mapped.messages } : item)));
     } catch (error) { if (!isSilentError(error)) setLoadError(errorText(error)); }
@@ -326,12 +339,14 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
   // Effective permissions changed: drop every cached answer and source, then reload what the account may still read.
   useEffect(() => {
     const onChanged = () => {
+      scopeEpoch.current += 1;
       pendingRequestRef.current.controller?.abort();
+      pendingRequestRef.current = {controller:null,version:pendingRequestRef.current.version+1};
+      inFlightKeysRef.current.clear(); setSending(false); setStopping(false); setReplyTargets([]); setDrafts({}); setDraftEpoch(n=>n+1);
       setConversations((items) => items.filter((item) => !item.isDraft || (item.messages || []).length === 0).map((item) => (item.isDraft ? item : { ...item, messages: [] })));
       setSourceMap({});
       setSelectedSourceId('');
       setPermissionsVersion((value) => value + 1);
-      refreshHistory().catch(() => {});
     };
     window.addEventListener('st:permissions-changed', onChanged);
     return () => window.removeEventListener('st:permissions-changed', onChanged);
@@ -357,7 +372,7 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
   }, [permissions.loading, permissions.revision]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!activeId || activeConversation?.isDraft) {
+    if (!can(PK.Assistant.ReadHistory) || !activeId || activeConversation?.isDraft) {
       setLoadingMessages(false);
       return undefined;
     }
@@ -370,6 +385,7 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
       try {
         const raw = await getConversationMessages(activeId);
         if (!alive) return;
+        if (pendingRequestRef.current.controller) { pollTimer=window.setTimeout(()=>loadMessages(attempt),1000); return; }
         const mapped = mapServerMessages(raw);
         setSourceMap((current) => ({ ...current, ...mapped.sourceMap }));
         setConversations((current) => current.map((item) => item.id === activeId ? { ...item, messages: mapped.messages } : item));
@@ -386,7 +402,7 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
 
     loadMessages();
     return () => { alive = false; if (pollTimer) window.clearTimeout(pollTimer); };
-  }, [activeId, permissionsVersion]);
+  }, [activeId, permissionsVersion, permissions.revision]);
 
   const companionRequestRef = useRef(false);
   const lastAssistant = activeConversation?.messages?.findLast((entry) => entry.role === 'assistant');
@@ -420,7 +436,7 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
   };
   const scrollToLatest = () => {
     shouldStickToBottomRef.current = true;
-    threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: 'smooth' });
+    threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.reducedMotion === 'true' ? 'auto' : 'smooth' });
     setShowLatestButton(false);
   };
 
@@ -441,6 +457,7 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
   }, [visibleSources, selectedSourceId]);
 
   const selectConversation = (id) => {
+    if (pendingRequestRef.current.controller) { setHistoryActionNotice('Wait for the current answer or stop generation before switching chats.'); return; }
     pendingRequestRef.current.controller?.abort();
     pendingRequestRef.current = { firstClientMessageId: null, clientMessageId: null, conversationId: null, messageId: null, controller: null, version: pendingRequestRef.current.version + 1 };
     setSending(false);
@@ -455,6 +472,7 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
   };
 
   const createConversation = () => {
+    if (pendingRequestRef.current.controller) { setHistoryActionNotice('Wait for the current answer or stop generation before starting a new chat.'); return; }
     pendingRequestRef.current.controller?.abort();
     pendingRequestRef.current = { firstClientMessageId: null, clientMessageId: null, conversationId: null, messageId: null, controller: null, version: pendingRequestRef.current.version + 1 };
     setSending(false);
@@ -473,12 +491,12 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
 
   const sendMessage = async (text, replyOverride = null, requestOptions = {}) => {
     const question = text.trim();
-    if (!question) return;
+    if (!question || question.length>2000 || !can(PK.Assistant.Use) || pendingRequestRef.current.controller || loadingHistory || loadingMessages || stopping) return false;
     const selectedReplies = Array.isArray(replyOverride) ? replyOverride : replyTargets;
     const transcriptPart = meetingMode ? meetingTranscript.trim() : '';
     if (transcriptPart && !canUseMeetingAgent) {
       setLoadError(meetingPermissionError || 'Your role does not have Meetings.UseAgent. The transcript was not sent.');
-      return;
+      return false;
     }
 
     let conversation = activeConversation;
@@ -491,7 +509,7 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
     // Duplicate-submit guard: the same text for the same conversation/edit target cannot be in flight twice
     // (double click, Enter held down, retry while a request is still running).
     const dedupeKey = `${conversation.id}|${requestOptions.editedMessageId || ''}|${question}`;
-    if (inFlightKeysRef.current.has(dedupeKey)) return;
+    if (inFlightKeysRef.current.has(dedupeKey)) return false;
     inFlightKeysRef.current.add(dedupeKey);
 
     const tempId = `pending-${uuid()}`;
@@ -538,6 +556,7 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
 
     // Turns a final payload (stream `done` event or POST /ask response) into the persisted conversation state.
     const finalize = async (rawResult) => {
+      if (!isCurrent()) return;
       const result = unwrapPayload(rawResult);
       const nestedConversation = read(result, 'conversation', 'Conversation');
       const serverId = read(result, 'conversationId', 'ConversationId') || read(nestedConversation, 'conversationId', 'ConversationId') || read(nestedConversation, 'id', 'Id') || pendingRequestRef.current.conversationId;
@@ -575,7 +594,9 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
       if (carriedOver?.customTitle) chatService.renameConversation(serverId, carriedOver.customTitle).catch(() => {});
       if (carriedOver?.pinned) chatService.setPinned(serverId, true).catch(() => {});
       try {
+        if (!can(PK.Assistant.ReadHistory)) return;
         await refreshHistory();
+        if (!isCurrent()) return;
         const mappedHistory = mapServerMessages(await getConversationMessages(serverId));
         if (isCurrent()) {
           setSourceMap((current) => ({ ...current, ...mappedHistory.sourceMap }));
@@ -589,7 +610,9 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
       const serverId = pendingRequestRef.current.conversationId;
       if (!serverId) throw new Error('The connection was interrupted before the server confirmed the question. Nothing is retried automatically; check your history before sending it again.');
       patchAssistant({ text: 'Connection interrupted. Reconnecting to the saved answer…' });
+      if (!can(PK.Assistant.ReadHistory)) throw new Error('History access is required to recover this response.');
       const mapped = mapServerMessages(await getConversationMessages(serverId));
+      if (!isCurrent()) return;
       setSourceMap((current) => ({ ...current, ...mapped.sourceMap }));
       setConversations((items) => {
         const target = items.find((item) => item.id === serverId) || items.find((item) => item.id === draftId);
@@ -635,8 +658,6 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
       if (finalResult) {
         const merged = unwrapPayload(finalResult) || {};
         await finalize({ ...merged, ...(streamed && !read(merged, 'answer', 'Answer') ? { answer: streamed } : {}), ...(streamLinks && !read(merged, 'links', 'Links') ? { links: streamLinks } : {}), conversationId: read(merged, 'conversationId', 'ConversationId') || pendingRequestRef.current.conversationId, messageId: read(merged, 'messageId', 'MessageId') || pendingRequestRef.current.messageId });
-      } else if (streamed) {
-        await finalize({ answer: streamed, links: streamLinks || [], conversationId: pendingRequestRef.current.conversationId, messageId: pendingRequestRef.current.messageId, status: 'answered' });
       } else await recoverFromServer();
     } catch (error) {
       if (!isCurrent() || isSilentError(error)) return;
@@ -674,6 +695,7 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
       // 404/409: already finished or already cancelled server-side. Anything else: we could not confirm the cancel.
       if (![404, 409].includes(error?.status)) confirmed = false;
     }
+    if (pendingRequestRef.current.version !== state.version) return;
     state.controller.abort();
     const { tempId: stoppedTempId, draftId: stoppedDraftId } = state;
     setConversations((items) => items.map((item) => item.id === stoppedDraftId || item.id === state.conversationId ? { ...item, messages: (item.messages || []).map((message) => (message.id === stoppedTempId ? { ...message, kind: 'error', text: confirmed ? 'Generation was stopped. Your question is saved; you can send it again.' : 'Stop was requested but the server could not confirm it. Refresh the conversation to see whether an answer was saved.' } : message)) } : item));
@@ -684,8 +706,8 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
   };
 
   const replyToMessage = (message) => {
-    if (!message?.text) return;
-    setReplyTargets((current) => current.some((item) => item.id === message.id) ? current : [...current, message]);
+    if (!message?.text || message.restricted) return;
+    setReplyTargets((current) => current.some((item) => item.id === message.id) || current.length >= 5 ? current : [...current, message]);
     setComposerFocusKey((key) => key + 1);
   };
   const removeReplyTarget = (id) => setReplyTargets((current) => current.filter((item) => item.id !== id));
@@ -761,14 +783,17 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
   };
 
   const retryCurrentLoad = async () => {
+    if(pendingRequestRef.current.controller) return;
     setLoadError('');
-    if (!activeId || activeConversation?.isDraft) {
+    if (!can(PK.Assistant.ReadHistory) || !activeId || activeConversation?.isDraft) {
       try { await refreshHistory(); } catch (error) { setLoadError(errorText(error)); }
       return;
     }
+    const epoch=scopeEpoch.current;
     setLoadingMessages(true);
     try {
       const raw = await getConversationMessages(activeId);
+      if(epoch!==scopeEpoch.current) return;
       const mapped = mapServerMessages(raw);
       setSourceMap((current) => ({ ...current, ...mapped.sourceMap }));
       setConversations((current) => current.map((item) => item.id === activeId ? { ...item, messages: mapped.messages } : item));
@@ -777,12 +802,13 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
   };
 
   const requestDeleteConversation = (conversation) => {
+    if(pendingRequestRef.current.controller) {setHistoryActionNotice('Stop generation before deleting a conversation.');return;}
     setDeleteTarget(conversation);
     setDeleteError('');
   };
 
   const confirmDeleteConversation = async () => {
-    if (!deleteTarget || deleteBusy) return;
+    if (!deleteTarget || deleteBusy || pendingRequestRef.current.controller) return;
     const id = deleteTarget.id;
     setDeleteBusy(true);
     setDeleteError('');
@@ -821,8 +847,14 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
     setContextOpen(true);
   };
 
+  const composerKey=activeId || 'new';
+  const composerBlocked = sending || stopping || loadingHistory || loadingMessages || !can(PK.Assistant.Use);
+  const submitComposer = text => {
+    if(composerBlocked || pendingRequestRef.current.controller || (meetingMode && meetingTranscript.trim() && !canUseMeetingAgent)) return false;
+    sendMessage(text); return true;
+  };
   return (
-    <section className={`st-chat-page ${contextOpen ? 'st-chat-page--context-open' : ''} ${historyOpen ? 'st-chat-page--history-open' : ''} ${sidebarHidden ? 'st-chat-page--sidebar-hidden' : ''}`} aria-label="Jarvis 5.1">
+    <section className={`st-chat-page ${contextOpen ? 'st-chat-page--context-open' : ''} ${historyOpen ? 'st-chat-page--history-open' : ''} ${sidebarHidden ? 'st-chat-page--sidebar-hidden' : ''}`} aria-label="Jarvis workspace AI">
       <ChatSidebar
         conversations={conversations}
         activeId={activeId}
@@ -854,7 +886,7 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
         />
 
         <div className="st-chat-main__body" ref={threadRef} onScroll={handleThreadScroll}>
-          {loadError && !activeConversation?.messages?.length && (
+          {loadError && (
             <div className="st-chat-load-error" role="alert"><ChatIcon name="info" size={16}/><span>{loadError}</span><button type="button" onClick={retryCurrentLoad}>Retry</button></div>
           )}
           {loadingHistory || loadingMessages ? (
@@ -863,13 +895,13 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
             <MessageThread messages={activeConversation.messages} sourceMap={sourceMap} onSourceSelect={openSource} onChoice={sendMessage} onRetry={(text, replies) => sendMessage(text, replies)} onReply={replyToMessage} onEdit={editAndResendMessage} selectedReplyIds={replyTargets.map((item) => item.id)} retrying={sending} userInitials={userInitials}/>
           ) : (
             <div className="st-chat-welcome">
-              <div className="st-chat-welcome__orb"><span><SynTraceMark size={38}/></span></div>
-              <span className="st-chat-welcome__eyebrow">JARVIS 5.1</span>
-              <h2>See the context<br/><em>behind the work.</em></h2>
+              <JarvisPortrait state="greeting"/>
+              <span className="st-chat-welcome__eyebrow">YOUR WORKSPACE AI</span>
+              <h2>How can I help you <em>today?</em></h2>
               <p>Ask about the projects and knowledge records you are authorized to access. Answers are generated from your company-scoped workspace.</p>
               <div className="st-chat-suggestions" aria-label="Suggested questions">
                 {suggestedPrompts.map((item) => (
-                  <button type="button" className="st-chat-suggestion" key={item.title} onClick={() => sendMessage(item.prompt)} disabled={sending}>
+                  <button type="button" className="st-chat-suggestion" key={item.title} onClick={() => sendMessage(item.prompt)} disabled={composerBlocked}>
                     <span className="st-chat-suggestion__icon"><ChatIcon name={item.icon} size={16}/></span>
                     <span><strong>{item.title}</strong><small>{item.prompt}</small></span>
                     <ChatIcon name="arrow" size={15}/>
@@ -898,7 +930,7 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
               </div>
             </div>}
           </div>}
-          <ChatComposer onSend={sendMessage} disabled={false} sending={false} generating={sending} onStop={stopGeneration} stopping={stopping} scope={projectName} focusKey={composerFocusKey} replyTargets={replyTargets} onRemoveReply={removeReplyTarget} onClearReplies={() => setReplyTargets([])}/>
+          <ChatComposer key={draftEpoch} value={drafts[composerKey] || ''} onValueChange={value=>setDrafts(current=>({...current,[composerKey]:value}))} onSend={submitComposer} disabled={composerBlocked} sending={sending} generating={sending} onStop={stopGeneration} stopping={stopping} scope={projectName} focusKey={composerFocusKey} replyTargets={replyTargets} onRemoveReply={removeReplyTarget} onClearReplies={() => setReplyTargets([])}/>
           <div className="st-chat-service-note"><span className="st-chat-status-dot"/> Company-scoped context <i/> Answers use the access granted by your backend role</div>
         </div>
       </main>

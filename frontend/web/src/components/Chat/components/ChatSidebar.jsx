@@ -79,7 +79,7 @@ export default function ChatSidebar({ conversations, activeId, search, setSearch
       <div className="st-chat-sidebar__top">
         <div className="st-chat-sidebar__brand">
           <span className="st-chat-sidebar__brand-mark"><img src={assetUrl('assets/syntrace-mark.webp')} alt="" aria-hidden="true" draggable="false"/></span>
-          <span><strong>Jarvis</strong><small>Jarvis 5.1 · AI Assistant</small></span>
+          <span><strong>Jarvis</strong><small>Workspace AI assistant</small></span>
           <button type="button" className="st-chat-icon-btn st-chat-sidebar__close" aria-label="Close conversation list" onClick={onClose}><ChatIcon name="close" size={16}/></button>
         </div>
         <button type="button" className="st-chat-new-btn" onClick={onNew}><ChatIcon name="plus" size={16}/><span>New conversation</span></button>
