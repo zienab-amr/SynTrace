@@ -1,39 +1,45 @@
-# Live Meetings — frontend integration notes
+# Live Meetings — React integration
 
-## What is now present
+## Live media implementation
 
-- Employee navigation entry: **Live meetings**, visible only when the verified permission snapshot contains `Meetings.ManageLiveSessions`.
-- Project-scoped meeting list and room creation.
-- Room capability checks and host lifecycle actions (start, cancel, end).
-- Explicit transcription consent before employee join.
-- Participant list and capability-gated participant removal.
-- Guest invitations with expiration/use limits, revocation and public link generation.
-- Public `/meeting/join` route, outside employee authentication/permission/realtime providers.
-- Guest join/leave through the isolated guest API client; invitation token fragment is consumed and stripped from browser history, and the guest session token remains in component memory only.
-- Transcript, private Copilot suggestions/actions and finalization status from the existing meeting-room API.
-- `WatchMeeting`/`UnwatchMeeting` lifecycle and `meetingRoomChanged` refreshes through the existing Project Status hub.
-- LiveKit room connection and media controls (microphone, camera, screen share, remote/local audio/video rendering) in the media panel.
+The React meeting room imports the official `livekit-client` package directly from the project's npm dependencies. No separately hosted ESM bundle or `VITE_LIVEKIT_CLIENT_MODULE_URL` is required.
 
-## LiveKit dependency/configuration blocker
+The employee and guest join APIs must return:
+- `serverUrl`: a secure LiveKit WebSocket URL (`wss://...`)
+- `participantToken`: a short-lived participant token issued by the backend
 
-The current `package.json` and `package-lock.json` do not include `livekit-client`. Installing it was attempted, but npm registry access timed out in the build environment. No partial dependency or inconsistent lockfile was committed into this delivery.
+Only the short-lived participant token is sent to the LiveKit server. Never expose LiveKit API keys or API secrets in Vite variables or browser code.
 
-The media panel therefore remains fail-closed until the team installs the official `livekit-client` package, builds/serves an approved ESM module entry, and sets:
+## Included in the React room
 
-```env
-VITE_LIVEKIT_CLIENT_MODULE_URL=/assets/livekit-client.esm.js
-```
+- LiveKit connection with automatic subscription to published tracks.
+- Local and remote audio/video rendering.
+- Microphone and camera enable/disable controls.
+- Screen sharing through the browser's native screen-share permission flow.
+- Participant join/leave and track subscription updates.
+- Reconnecting/reconnected/disconnected states.
+- Responsive meeting stage and device controls for desktop, tablet and mobile.
+- Disconnecting media does not end the meeting; the backend lifecycle remains authoritative.
 
-The configured module must export `Room`, `RoomEvent`, and the official LiveKit room/track APIs used by the panel. Serve it from the same trusted origin or another origin explicitly approved by the deployment's CSP/CORS policy. Do not put LiveKit API keys or API secrets in Vite environment variables or browser code. Only the short-lived participant token returned by the backend is passed to `Room.connect`.
+## Required runtime configuration
 
-After the SDK is installed/configured, validate in a non-production environment:
+The backend must have LiveKit enabled and configured with the correct server URL, API key and API secret. These are backend-only secrets.
 
-1. Employee room creation/listing and host lifecycle actions.
-2. Employee join with both consent choices.
-3. Guest join with a valid invitation; then expired, revoked and exhausted invitations.
-4. Employee/guest microphone and camera permissions, remote tracks, screen sharing and disconnect/reconnect behavior.
-5. Participant removal and revoked guest behavior (must not auto-rejoin).
-6. SignalR meeting events and transcript/Copilot/finalization refresh.
-7. HTTPS, CSP, CORS and WebSocket reachability for the LiveKit server.
+For local and production environments:
+1. Set the backend `LiveKit:Enabled` setting to `true`.
+2. Configure `LiveKit:Url`, `LiveKit:ApiKey` and `LiveKit:ApiSecret` on the backend host/container.
+3. Ensure the browser can reach the LiveKit server over secure WebSockets and the required media ports.
+4. Use HTTPS for deployed web clients so camera, microphone and screen capture APIs are available.
+5. Ensure the backend join endpoint returns a valid LiveKit `serverUrl` and `participantToken`.
 
-The frontend must not end a meeting because a tab closes or a participant loses network connectivity.
+## Validation checklist
+
+- Join the same meeting from a React browser and the Flutter app.
+- Confirm both clients see and hear each other.
+- Test microphone and camera permissions, mute/unmute and camera on/off.
+- Test screen sharing and remote screen-share playback.
+- Test a participant joining late and a participant leaving.
+- Test reconnect after a temporary network interruption.
+- Test guest invitations and transcription consent separately from media permissions.
+
+A successful API join does not by itself prove media connectivity. If the API returns credentials but LiveKit does not connect, inspect browser console/network errors, backend LiveKit configuration, WebSocket reachability, TURN/STUN/media firewall rules and token grants.
