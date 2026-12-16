@@ -334,6 +334,7 @@ services:
     <<: *ai
     environment:
       <<: *ai-env
+      SYNTRACE_JIRA_AI_SPLIT_QUEUES: "${SYNTRACE_JIRA_AI_SPLIT_QUEUES:-false}"
       GITHUB_CONSUMER: "1"
     command: ["python", "-m", "syntrace_ai.workers.ai_consumer"]
     depends_on:
