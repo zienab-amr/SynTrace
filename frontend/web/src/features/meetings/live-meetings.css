@@ -45,3 +45,15 @@
 @media(max-width:980px){.lm-media-room{grid-template-columns:minmax(0,1fr)}.lm-session-details{position:static;grid-template-columns:1fr 2fr;align-items:center}.lm-room-footer{grid-column:auto}}
 @media(max-width:620px){.lm-media-stage{min-height:calc(100svh - 210px);padding:15px;border-radius:16px}.lm-stage-topbar{margin-bottom:14px}.lm-video-grid{grid-template-columns:1fr}.lm-video-tile{min-height:190px}.lm-device-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;padding:9px}.lm-device-controls button{width:100%;padding:10px 7px;font-size:10px}.lm-session-details{grid-template-columns:1fr;padding:16px}.lm-room-footer{align-items:stretch}.lm-room-footer button{width:100%}}
 @media(prefers-reduced-motion:reduce){.lm-device-controls button,.lm-primary,.lm-secondary{transition:none!important}}
+
+
+/* Connection-first meeting entry: show progress and a clear retry without a second join step. */
+.lm-connect-actions{display:grid;justify-items:center;gap:10px;margin-top:16px;width:min(100%,360px)}
+.lm-connect-actions .lm-primary{min-width:190px;margin-top:0}
+.lm-connect-actions>span{color:rgba(255,255,255,.62);font-size:10px;line-height:1.5}
+.lm-media-room{min-width:0;align-items:start}
+.lm-media-main{min-width:0}
+.lm-media-stage{position:relative;min-width:0;overflow:hidden}
+.lm-session-details{min-width:0;overflow-wrap:anywhere}
+@media(max-width:900px){.lm-media-room{grid-template-columns:minmax(0,1fr)}.lm-session-details{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.lm-session-details span{margin-top:0}.lm-room-footer{grid-column:auto}}
+@media(max-width:560px){.lm-media-stage{min-height:330px;padding:22px 14px}.lm-session-details{grid-template-columns:minmax(0,1fr)}.lm-device-controls{flex-wrap:wrap;justify-content:center}.lm-room-footer{align-items:stretch;flex-direction:column}.lm-room-footer .lm-secondary{width:100%}}

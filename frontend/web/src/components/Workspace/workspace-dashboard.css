@@ -1202,3 +1202,62 @@
   background: rgba(49, 185, 255, .16) !important;
   color: #ffffff !important;
 }
+
+
+/* Independent navigation/content scrolling: keep the app shell fixed to the viewport. */
+@media (min-width: 761px) {
+  .st-stage.st-executive-shell {
+    box-sizing: border-box;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .st-stage.st-executive-shell .st-frame {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .st-stage.st-executive-shell .st-topbar { flex: 0 0 auto; }
+  .st-stage.st-executive-shell .st-frame__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 0;
+    overflow: hidden;
+  }
+  .st-stage.st-executive-shell .st-rail {
+    min-height: 0;
+    height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--st-ws-line-strong) transparent;
+  }
+  .st-stage.st-executive-shell .st-rail::-webkit-scrollbar { width: 6px; }
+  .st-stage.st-executive-shell .st-rail::-webkit-scrollbar-thumb { border-radius: 8px; background: var(--st-ws-line-strong); }
+  .st-stage.st-executive-shell .st-rail__primary,
+  .st-stage.st-executive-shell .st-rail__bottom { flex: 0 0 auto; }
+  .st-stage.st-executive-shell .st-workspace,
+  .st-stage.st-executive-shell .st-workspace__scroll { min-height: 0; height: 100%; }
+  .st-stage.st-executive-shell .st-workspace__scroll {
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+@media (max-width: 760px) {
+  .st-stage.st-executive-shell { min-height: 100dvh; height: auto; overflow: visible; }
+  .st-stage.st-executive-shell .st-frame { height: auto; min-height: 100dvh; overflow: visible; }
+  .st-stage.st-executive-shell .st-frame__body { height: auto; min-height: 0; overflow: visible; }
+  .st-stage.st-executive-shell .st-rail { overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+  .st-stage.st-executive-shell .st-workspace,
+  .st-stage.st-executive-shell .st-workspace__scroll { height: auto; min-height: 0; }
+  .st-stage.st-executive-shell .st-workspace__scroll { overflow: visible; }
+}

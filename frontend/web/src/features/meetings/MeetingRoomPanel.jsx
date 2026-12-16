@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Room, RoomEvent } from 'livekit-client';
 import './live-meetings.css';
 
 export default function MeetingRoomPanel({ joinDetails, onLeave, onError }) {
   const [mediaState, setMediaState] = useState('pending');
-  const [message, setMessage] = useState('Your meeting access is ready. Connect your devices when you are ready.');
+  const [message, setMessage] = useState('Joining the live meeting securely…');
   const [tracks, setTracks] = useState([]);
   const [micEnabled, setMicEnabled] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(false);
@@ -14,6 +14,7 @@ export default function MeetingRoomPanel({ joinDetails, onLeave, onError }) {
   const mounted = useRef(true);
   const trackElements = useRef(new Map());
   const connectLock = useRef(false);
+  const autoConnectToken = useRef('');
 
   useEffect(() => {
     mounted.current = true;
@@ -38,7 +39,7 @@ export default function MeetingRoomPanel({ joinDetails, onLeave, onError }) {
     });
   }, [tracks]);
 
-  const connect = async () => {
+  const connect = useCallback(async () => {
     if (connectLock.current || roomRef.current) return;
     connectLock.current = true;
     setMediaBusy(true); setMediaState('connecting');
@@ -54,6 +55,7 @@ export default function MeetingRoomPanel({ joinDetails, onLeave, onError }) {
         publishDefaults: { simulcast: true },
       });
       pendingRoom = room;
+      roomRef.current = room;
       const addTrack = (track, participant, isLocal = false) => {
         const key = `${participant?.identity || 'local'}:${track.sid || track.mediaStreamTrack?.id || Math.random()}`;
         setTracks((current) => current.some((item) => item.key === key) ? current : [...current, { key, track, identity: participant?.name || participant?.identity || 'Participant', kind: track.kind, isLocal }]);
@@ -80,7 +82,6 @@ export default function MeetingRoomPanel({ joinDetails, onLeave, onError }) {
       room.on(RoomEvent.Disconnected, () => { if (mounted.current) { setMediaState('disconnected'); setMessage('The media connection ended. You can reconnect while the meeting remains available.'); roomRef.current = null; setTracks([]); setMicEnabled(false); setCameraEnabled(false); setScreenEnabled(false); } });
       await room.connect(joinDetails.serverUrl, joinDetails.participantToken, { autoSubscribe: true });
       if (!mounted.current) { await room.disconnect(); return; }
-      roomRef.current = room;
       setMediaState('connected');
       setMessage('Connected to the live room. Enable your microphone or camera when ready.');
       const localParticipant = room.localParticipant;
@@ -92,11 +93,21 @@ export default function MeetingRoomPanel({ joinDetails, onLeave, onError }) {
         });
       });
     } catch (error) {
-      if (pendingRoom && roomRef.current !== pendingRoom) { try { await pendingRoom.disconnect(); } catch { /* Connection setup may already have closed the room. */ } }
+      if (pendingRoom) {
+        if (roomRef.current === pendingRoom) roomRef.current = null;
+        try { await pendingRoom.disconnect(); } catch { /* Connection setup may already have closed the room. */ }
+      }
       if (mounted.current) { setMediaState('error'); setMessage(error?.message || 'LiveKit connection failed. Check the network, camera/microphone permissions and meeting service credentials.'); }
       onError?.(error?.message || 'LiveKit connection failed.');
     } finally { connectLock.current = false; if (mounted.current) setMediaBusy(false); }
-  };
+  }, [joinDetails, onError]);
+
+  useEffect(() => {
+    const token = joinDetails?.participantToken;
+    if (!token || autoConnectToken.current === token) return;
+    autoConnectToken.current = token;
+    connect();
+  }, [joinDetails?.participantToken, connect]);
 
   const toggleMicrophone = async () => {
     const room = roomRef.current; if (!room || mediaBusy) return;
@@ -142,7 +153,7 @@ export default function MeetingRoomPanel({ joinDetails, onLeave, onError }) {
         {tracks.some((item) => item.kind === 'video') ? <div className="lm-video-grid">{tracks.filter((item) => item.kind === 'video').map((item) => <div className="lm-video-tile" key={item.key}><video autoPlay playsInline muted={item.isLocal} ref={(node) => { if (node) trackElements.current.set(item.key, node); else trackElements.current.delete(item.key); }}/><span>{item.identity}{item.isLocal ? ' · You' : ''}</span></div>)}</div> : <div className="lm-media-orb">◉</div>}
         <span className={`lm-media-state lm-media-state--${mediaState}`}>{mediaState === 'connected' ? 'Connected securely' : mediaState === 'connecting' ? 'Connecting' : mediaState === 'error' ? 'Connection error' : mediaState === 'unavailable' ? 'Media unavailable' : 'Not connected'}</span>
         <h2>{joinDetails.displayName || 'You'} are in the meeting</h2><p>{message}</p>
-        {mediaState !== 'connected' ? <button className="lm-primary" type="button" onClick={connect} disabled={mediaBusy}>{mediaBusy ? 'Connecting…' : mediaState === 'disconnected' ? 'Reconnect media' : 'Connect media'}</button> : <div className="lm-device-controls"><button type="button" className={micEnabled ? 'is-on' : ''} onClick={toggleMicrophone} disabled={mediaBusy}>{micEnabled ? 'Mute microphone' : 'Enable microphone'}</button><button type="button" className={cameraEnabled ? 'is-on' : ''} onClick={toggleCamera} disabled={mediaBusy}>{cameraEnabled ? 'Turn camera off' : 'Turn camera on'}</button><button type="button" className={screenEnabled ? 'is-on' : ''} onClick={toggleScreen} disabled={mediaBusy}>{screenEnabled ? 'Stop sharing' : 'Share screen'}</button><button type="button" className="is-danger" onClick={disconnect} disabled={mediaBusy}>Disconnect</button></div>}
+        {mediaState !== 'connected' ? <div className="lm-connect-actions"><button className="lm-primary" type="button" onClick={connect} disabled={mediaBusy || mediaState === 'connecting'}>{mediaBusy || mediaState === 'connecting' ? 'Connecting…' : mediaState === 'disconnected' ? 'Reconnect to meeting' : 'Try connection again'}</button><span>{mediaState === 'connecting' ? 'Establishing secure audio/video connection' : mediaState === 'error' ? 'Your meeting access is valid, but the media server could not be reached.' : 'Preparing your meeting room'}</span></div> : <div className="lm-device-controls"><button type="button" className={micEnabled ? 'is-on' : ''} onClick={toggleMicrophone} disabled={mediaBusy}>{micEnabled ? 'Mute microphone' : 'Enable microphone'}</button><button type="button" className={cameraEnabled ? 'is-on' : ''} onClick={toggleCamera} disabled={mediaBusy}>{cameraEnabled ? 'Turn camera off' : 'Turn camera on'}</button><button type="button" className={screenEnabled ? 'is-on' : ''} onClick={toggleScreen} disabled={mediaBusy}>{screenEnabled ? 'Stop sharing' : 'Share screen'}</button><button type="button" className="is-danger" onClick={disconnect} disabled={mediaBusy}>Disconnect</button></div>}
       </div>
       {tracks.some((item) => item.kind === 'audio') && <div className="lm-audio-tracks">{tracks.filter((item) => item.kind === 'audio').map((item) => <audio key={item.key} autoPlay playsInline muted={item.isLocal} ref={(node) => { if (node) trackElements.current.set(item.key, node); else trackElements.current.delete(item.key); }}/>)}</div>}
     </div>

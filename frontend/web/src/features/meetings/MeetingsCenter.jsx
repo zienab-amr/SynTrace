@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   cancelMeetingRoom, createMeetingInvitation, createMeetingRoom, endMeetingRoom,
   getMeetingCapabilities, getMeetingCopilot, getMeetingFinalization, getMeetingRoom, getMeetingTranscript, joinMeetingRoom, leaveMeetingRoom, listMeetingInvitations, listMeetingParticipants,
-  listMeetingRooms, normalizeJoinResponse, removeMeetingParticipant, startMeetingRoom,
+  listMeetingRooms, removeMeetingParticipant, startMeetingRoom,
   revokeMeetingInvitation, wrapUpMeetingCopilot,
 } from './meetingRoomService.js';
 import { buildPublicGuestJoinUrl } from './guestLink.js';
@@ -123,7 +123,7 @@ export default function MeetingsCenter({ projects = [] }) {
   const join = async () => {
     if (!activeRoom || consent === '') { setRoomError('Choose whether you consent to meeting transcription before joining.'); return; }
     setBusyId(activeRoom.id); setRoomError('');
-    try { setJoinDetails(normalizeJoinResponse(await joinMeetingRoom(activeRoom.id, consent === 'yes'))); }
+    try { setJoinDetails(await joinMeetingRoom(activeRoom.id, consent === 'yes')); }
     catch (err) { setRoomError(errorText(err)); }
     finally { setBusyId(''); }
   };
