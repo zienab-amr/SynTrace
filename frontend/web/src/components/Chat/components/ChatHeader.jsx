@@ -1,6 +1,6 @@
 import ChatIcon from './ChatIcons.jsx';
 
-export default function ChatHeader({ title, sourceCount = 0, onToggleSources, sourcesOpen, onToggleHistory, sidebarExpanded = true, onNew }) {
+export default function ChatHeader({ title, sourceCount = 0, onToggleSources, sourcesOpen, onToggleHistory, sidebarExpanded = true, onNew, companion }) {
   return (
     <header className="st-chat-header">
       <div className="st-chat-header__title-group">
@@ -21,6 +21,7 @@ export default function ChatHeader({ title, sourceCount = 0, onToggleSources, so
         </div>
       </div>
       <div className="st-chat-header__actions">
+        {companion}
         <span className="st-chat-scope" title="The backend limits assistant context to projects accessible to your account">
           <ChatIcon name="folder" size={15}/><span>Accessible workspace</span><ChatIcon name="shield" size={14}/>
         </span>

@@ -126,6 +126,7 @@ export const normalizeCopilot = (payload) => {
     analyzedSequence: num(pick(raw, 'analyzedSequence', 'AnalyzedSequence')),
     recoveredAnswerOperationId: str(pick(raw, 'recoveredAnswerOperationId', 'RecoveredAnswerOperationId')),
     error: str(pick(raw, 'error', 'Error')),
+    evidenceScopeId: str(pick(raw, 'evidenceScopeId', 'EvidenceScopeId')),
     suggestions: listOf(raw, 'suggestions').map((item) => ({
       id: str(pick(item, 'id', 'Id')),
       kind: str(pick(item, 'kind', 'Kind')),
@@ -137,6 +138,13 @@ export const normalizeCopilot = (payload) => {
     })),
   };
 };
+export const normalizeCopilotAnswer = (payload) => {
+  const raw = unwrap(payload) || {};
+  const answer = pick(raw, 'answer', 'Answer');
+  const text = pick(answer, 'text', 'Text');
+  return typeof text === 'string' && text.trim() ? text : '';
+};
+export const normalizeCopilotAction = (payload) => ({ ...normalizeCopilot(payload), answer: normalizeCopilotAnswer(payload) });
 export const normalizeFinalization = (payload) => {
   const raw = unwrap(payload) || {};
   return {
@@ -187,9 +195,9 @@ export const revokeMeetingInvitation = (id, invitationId) => request(path(id, `/
 
 export const getMeetingTranscript = (id, after = 0, take = 100) => request(path(id, `/transcript?${query({ after, take })}`), { retryOn401: false }).then(normalizeTranscript);
 export const getMeetingCopilot = (id) => request(path(id, '/copilot'), { retryOn401: false }).then(normalizeCopilot);
-export const askMeetingCopilot = (id, question) => request(path(id, '/copilot/ask'), { method: 'POST', body: { question }, retryOn401: false }).then(normalizeCopilot);
-export const dismissMeetingSuggestion = (id, suggestionId) => request(path(id, '/copilot/dismiss'), { method: 'POST', body: { suggestionId }, retryOn401: false }).then(normalizeCopilot);
-export const wrapUpMeetingCopilot = (id) => request(path(id, '/copilot/wrap-up'), { method: 'POST', retryOn401: false }).then(normalizeCopilot);
+export const askMeetingCopilot = (id, question) => request(path(id, '/copilot/ask'), { method: 'POST', body: { question }, retryOn401: false }).then(normalizeCopilotAction);
+export const dismissMeetingSuggestion = (id, suggestionId) => request(path(id, '/copilot/dismiss'), { method: 'POST', body: { suggestionId }, retryOn401: false }).then(normalizeCopilotAction);
+export const wrapUpMeetingCopilot = (id) => request(path(id, '/copilot/wrap-up'), { method: 'POST', retryOn401: false }).then(normalizeCopilotAction);
 export const getRecoveredCopilotAnswer = (id, operationId) => request(path(id, `/copilot/recovered-answer/${encodeURIComponent(operationId)}`), { retryOn401: false });
 
 export const getMeetingFinalization = (id) => request(path(id, '/finalization'), { retryOn401: false }).then(normalizeFinalization);

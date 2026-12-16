@@ -177,7 +177,7 @@ function mapServerMessages(items) {
   return { messages, sourceMap };
 }
 
-export default function ChatPage({ currentUser }) {
+export default function ChatPage({ currentUser, onCompanionState, companion }) {
   const [conversations, setConversations] = useState([]);
   const [replyTargets, setReplyTargets] = useState([]);
   const [activeId, setActiveId] = useState(null);
@@ -388,11 +388,27 @@ export default function ChatPage({ currentUser }) {
     return () => { alive = false; if (pollTimer) window.clearTimeout(pollTimer); };
   }, [activeId, permissionsVersion]);
 
+  const companionRequestRef = useRef(false);
+  const lastAssistant = activeConversation?.messages?.findLast((entry) => entry.role === 'assistant');
+  useEffect(() => {
+    if (!onCompanionState) return;
+    const wasSending = companionRequestRef.current;
+    companionRequestRef.current = sending;
+    if (sending && !wasSending && lastAssistant?.kind !== 'streaming') {
+      onCompanionState('listening');
+      const timer = window.setTimeout(() => onCompanionState('thinking'), 320);
+      return () => window.clearTimeout(timer);
+    }
+    if (sending) onCompanionState(lastAssistant?.kind === 'streaming' ? 'responding' : 'thinking');
+    else if (wasSending) onCompanionState(lastAssistant?.kind === 'error' ? 'error' : lastAssistant?.kind === 'backend' ? 'success' : 'idle');
+    else onCompanionState('idle');
+  }, [sending, lastAssistant?.kind, lastAssistant?.id, onCompanionState]);
+  useEffect(() => () => onCompanionState?.('idle'), [onCompanionState]);
   const lastMessageText = activeConversation?.messages?.[activeConversation.messages.length - 1]?.text;
   useEffect(() => {
     const root = threadRef.current;
     if (!root || !shouldStickToBottomRef.current) return;
-    root.scrollTo({ top: root.scrollHeight, behavior: 'smooth' });
+    root.scrollTop = root.scrollHeight;
     setShowLatestButton(false);
   }, [activeId, activeConversation?.messages?.length, lastMessageText, sending]);
 
@@ -834,6 +850,7 @@ export default function ChatPage({ currentUser }) {
           onToggleHistory={toggleHistorySidebar}
           sidebarExpanded={historySidebarExpanded}
           onNew={createConversation}
+          companion={companion}
         />
 
         <div className="st-chat-main__body" ref={threadRef} onScroll={handleThreadScroll}>

@@ -1,0 +1,16 @@
+/* One scrolling owner per region; preserve existing sizing, colors and navigation. */
+@media (min-width: 761px) {
+ .st-stage.st-executive-shell > .st-frame { height: auto; flex: 1 1 0%; min-height: 0; }
+ .st-stage.st-executive-shell > .st-frame > .st-frame__body { flex: 1 1 0%; min-height: 0; height: auto; grid-template-rows: minmax(0,1fr); }
+ .st-stage.st-executive-shell .st-rail { overflow: hidden; }
+ .st-stage.st-executive-shell .st-rail__primary { flex: 1 1 0%; min-height: 0; overflow-y: auto; }
+ .st-stage.st-executive-shell .st-rail__bottom { flex: 0 0 auto; }
+ .st-stage.st-executive-shell .st-workspace { min-height: 0; min-width: 0; }
+ .st-stage.st-executive-shell .st-workspace__scroll { height: 100%; min-height: 0; box-sizing: border-box; }
+}
+@media (max-width:760px) {
+ .st-stage.st-executive-shell:has(.st-chat-page) > .st-frame > .st-frame__body { grid-template-rows: auto minmax(0,1fr) !important; }
+ .st-stage.st-executive-shell:has(.st-chat-page) > .st-frame > .st-frame__body.is-sidebar-hidden { grid-template-rows: 0 minmax(0,1fr) !important; }
+ .st-stage.st-executive-shell:has(.st-chat-page) .st-rail { grid-row: 1; }
+ .st-stage.st-executive-shell:has(.st-chat-page) .st-workspace { grid-row: 2; }
+}

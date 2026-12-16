@@ -106,3 +106,13 @@
 .st-ops-integrations__row strong { color: var(--st-ws-text); font-size: 12px; }
 @media (max-width: 960px) { .st-overview-ops { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 580px) { .st-ops-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Data typography only: keep the existing dashboard hierarchy and palette. */
+.st-overview-page .st-overview-metric small { font-size: 10px; line-height: 1.4; }
+.st-overview-page .st-overview-metric em { font-size: 11px; white-space: normal; line-height: 1.4; }
+.st-overview-page .st-overview-metric strong { font-size: clamp(24px, 2.6vw, 34px); }
+.st-overview-page .st-overview-chart__row { grid-template-columns: minmax(80px, 1fr) minmax(36px, 1.3fr) minmax(35px, max-content); gap: 10px; }
+.st-overview-page .st-overview-chart__label { font-size: 11px; white-space: normal; overflow-wrap: anywhere; }
+.st-overview-page .st-overview-chart__row > strong { font-size: 12px; }
+.st-overview-page .st-overview-chart__track { height: 9px; }
+.st-overview-page .st-overview-chart__foot { font-size: 11px; }

@@ -148,7 +148,7 @@ const SETTINGS_SECTIONS = [
   { id: 'privacy', label: 'Privacy', description: 'Your account data', icon: 'info' },
 ];
 
-export function SettingsPage({ user, roleNames = [], onOpenProfile, onSignOut }) {
+export function SettingsPage({ user, roleNames = [], avatar, onOpenProfile, onSignOut }) {
   const { theme, set: setTheme } = useTheme();
   const [activeSection, setActiveSection] = useState('general');
   const [motionReduced, setMotionReduced] = useState(false);
@@ -240,7 +240,7 @@ export function SettingsPage({ user, roleNames = [], onOpenProfile, onSignOut })
               </button>
             ))}
           </div>
-          <div className="st-settings-nav__footer"><span className="st-settings-nav__avatar">{initialsForName(name)}</span><span><strong>{name}</strong><small>{user?.email || 'Signed-in account'}</small></span></div>
+          <div className="st-settings-nav__footer"><span className="st-settings-nav__avatar">{avatar ? <img src={avatar} alt=""/> : initialsForName(name)}</span><span><strong>{name}</strong><small>{user?.email || 'Signed-in account'}</small></span></div>
         </nav>
 
         <div className="st-settings-content" key={activeSection}>
@@ -249,7 +249,7 @@ export function SettingsPage({ user, roleNames = [], onOpenProfile, onSignOut })
           {activeSection === 'general' && <>
             <section className="st-account-card st-settings-panel">
               <SectionHeading eyebrow="YOUR ACCOUNT" title="Account overview" description="A snapshot of the identity currently signed in to SynTrace." icon="users"/>
-              <div className="st-settings-account-summary"><span className="st-settings-account-avatar">{initialsForName(name)}</span><div><strong>{name}</strong><small>{user?.email || 'Email not available'}</small><span className="st-account-status"><i/> Active session</span></div><button type="button" className="st-account-secondary" onClick={onOpenProfile}>View profile <WorkspaceIcon name="arrow" size={13}/></button></div>
+              <div className="st-settings-account-summary"><span className="st-settings-account-avatar">{avatar ? <img src={avatar} alt=""/> : initialsForName(name)}</span><div><strong>{name}</strong><small>{user?.email || 'Email not available'}</small><span className="st-account-status"><i/> Active session</span></div><button type="button" className="st-account-secondary" onClick={onOpenProfile}>View profile <WorkspaceIcon name="arrow" size={13}/></button></div>
               <div className="st-account-details-grid st-settings-general-grid">
                 <Detail label="First name" value={user?.firstName} icon="users"/>
                 <Detail label="Last name" value={user?.lastName} icon="users"/>

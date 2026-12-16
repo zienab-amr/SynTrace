@@ -39,6 +39,8 @@ import ClientsPage from './pages/Clients/ClientsPage.jsx';
 import TeamPage from './pages/Team/TeamPage.jsx';
 import KnowledgePage from './pages/Knowledge/KnowledgePage.jsx';
 import KnowledgeSourceDetailDialog from './pages/Knowledge/Details/KnowledgeSourceDetailDialog.jsx';
+import JarvisCompanion from '../Jarvis/JarvisCompanion.jsx';
+import './workspace-scroll-fix.css';
 import { ProfilePage, SettingsPage } from './pages/Account/AccountPages.jsx';
 const Icon = WorkspaceIcon;
 
@@ -75,6 +77,8 @@ export default function WorkspacePlaceholder() {
   const dashboardStats = useDashboardStatistics(permissions0.can(PK.Dashboard.Read));
   const permissions = permissions0;
   const [activeView, setActiveView] = useState('overview');
+  const [jarvisState, setJarvisState] = useState('idle');
+  const jarvisReturnView = useRef('overview');
   const [activeNav, setActiveNav] = useState('overview');
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [query, setQuery] = useState('');
@@ -164,7 +168,7 @@ export default function WorkspacePlaceholder() {
   const profileAvatarKey = `st-profile-photo:${encodeURIComponent(String(user?.id || user?.email || 'current'))}`;
   const accountMotionKey = `st-account-motion:${encodeURIComponent(String(user?.id || user?.email || 'current'))}`;
   useEffect(() => {
-    try { setProfileAvatar(localStorage.getItem(profileAvatarKey) || ''); }
+    try { const saved = localStorage.getItem(profileAvatarKey) || ''; setProfileAvatar(/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(saved) && saved.length <= 900000 ? saved : ''); }
     catch { setProfileAvatar(''); }
   }, [profileAvatarKey]);
   useEffect(() => {
@@ -335,6 +339,7 @@ export default function WorkspacePlaceholder() {
     if (typeof createImageBitmap !== 'function') throw new Error('This browser cannot resize profile photos. Try a modern browser.');
     const bitmap = await createImageBitmap(file);
     try {
+      if (bitmap.width * bitmap.height > 24_000_000) throw new Error('Choose a photo with fewer than 24 megapixels.');
       const maxSide = 640;
       const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
       const canvas = document.createElement('canvas');
@@ -383,7 +388,7 @@ export default function WorkspacePlaceholder() {
   const openNav = (item) => {
     setActiveNav(item.id); setActiveView(item.id); setProfileOpen(false); setCreateOpen(false);
     setQuery('');
-    if (item.id === 'overview') workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    if (window.matchMedia('(max-width: 760px)').matches) window.scrollTo({ top: 0, behavior: 'instant' });
   };
   const viewAllowed = {
     overview: can(PK.Dashboard.Read),
@@ -765,7 +770,7 @@ export default function WorkspacePlaceholder() {
 
   // Dashboard numbers are the backend's permission-scoped statistics: never recomputed from locally loaded lists.
   const serverMetrics = dashboardStats.status === 'ready' && dashboardStats.data?.metrics?.length
-    ? dashboardStats.data.metrics.slice(0, 4).map((metric, index) => ({ id: metric.id, label: String(metric.label || metric.id).toUpperCase(), value: metric.value, caption: metric.caption || (dashboardStats.data?.partial ? 'Partial: scoped to your access' : 'Permission-scoped'), icon: ['folder', 'link', 'users', 'database'][index % 4], tone: ['blue', 'mint', 'navy', 'teal'][index % 4] }))
+    ? dashboardStats.data.metrics.map((metric, index) => ({ id: metric.id, label: String(metric.label || metric.id).toUpperCase(), value: metric.value, caption: metric.caption || (dashboardStats.data?.partial ? 'Partial: scoped to your access' : 'Permission-scoped'), icon: ['folder', 'link', 'users', 'database'][index % 4], tone: ['blue', 'mint', 'navy', 'teal'][index % 4] }))
     : [{ id: 'statistics', label: 'WORKSPACE STATISTICS', value: '—', caption: dashboardStats.status === 'loading' ? 'Loading…' : dashboardStats.status === 'forbidden' ? 'Restricted for your account' : dashboardStats.status === 'ready' ? 'No statistics returned' : 'Statistics unavailable', icon: 'database', tone: 'blue' }];
 
   const jiraConnectionLabel = jiraStatus.connected === true ? 'Connected' : jiraStatus.connected === false ? 'Not connected' : (jiraStatus.error?.includes('restricted') ? 'Restricted' : 'Unavailable');
@@ -869,7 +874,7 @@ export default function WorkspacePlaceholder() {
 
           <section className="st-workspace" aria-label="SynTrace workspace">
             <div className="st-workspace__scroll" ref={workspaceScrollRef} key={activeView}>
-              {permissions.loading && !['profile', 'settings'].includes(activeView) ? <LoadingState label="Verifying effective permissions…"/> : permissions.failed && !['profile', 'settings'].includes(activeView) ? <ForbiddenState title="Permissions could not be verified" message="Private workspace data stays hidden until the backend permissions endpoint is available." onRetry={permissions.refresh}/> : !viewAllowed[activeView] ? <ForbiddenState title="Access restricted" message="Your current backend permissions do not allow this workspace view."/> : activeView === 'notifications' ? <NotificationCenterPage onToast={setToast}/> : activeView === 'tasks' ? <TasksPage projects={projects} canReadProject={can(PK.Tasks.Read)} canReadOwn={can(PK.Tasks.ReadOwn)} canReadJira={can(PK.Jira.Read)}/> : activeView === 'traceability' ? <TraceabilityPage projects={projects} permissions={{ canEdit: can(PK.Requirements.Edit) && can(PK.Requirements.Approve), canDecide: can(PK.Requirements.Edit) && can(PK.Requirements.Approve), canReadJira: can(PK.Jira.Read) && can(PK.Tasks.Read), canReadGitHub: can(PK.GitHub.ReadActivity) && can(PK.GitHub.ReadCode) }}/> : activeView === 'jira-write' ? <JiraWritePage projects={projects} permissions={{ canCreateIssues: can(PK.Jira.CreateIssues), canEditIssues: can(PK.Jira.EditIssues), canAssignIssues: can(PK.Jira.AssignIssues), canAddComments: can(PK.Jira.AddComments), canTransitionIssues: can(PK.Jira.TransitionIssues), canDeleteIssues: can(PK.Jira.DeleteIssues), canBulkOperations: can(PK.Jira.BulkOperations) }} canReauthorize={can(PK.Jira.ConnectPersonal) || can(PK.Jira.ManageCompanyConnection)}/> : activeView === 'profile' ? <ProfilePage user={user} roleNames={roleNames} avatar={profileAvatar} onPhotoChange={handleProfilePhotoChange} onPhotoRemove={handleProfilePhotoRemove} onEditProfile={openProfileEditor} onOpenSettings={() => openNav({ id: 'settings' })}/> : activeView === 'settings' ? <SettingsPage user={user} roleNames={roleNames} onOpenProfile={() => openNav({ id: 'profile' })} onSignOut={handleSignOut}/> : activeView === 'assistant' ? <ChatPage currentUser={user}/> : activeView === 'meeting-notes' ? (
+              {permissions.loading && !['profile', 'settings'].includes(activeView) ? <LoadingState label="Verifying effective permissions…"/> : permissions.failed && !['profile', 'settings'].includes(activeView) ? <ForbiddenState title="Permissions could not be verified" message="Private workspace data stays hidden until the backend permissions endpoint is available." onRetry={permissions.refresh}/> : !viewAllowed[activeView] ? <ForbiddenState title="Access restricted" message="Your current backend permissions do not allow this workspace view."/> : activeView === 'notifications' ? <NotificationCenterPage onToast={setToast}/> : activeView === 'tasks' ? <TasksPage projects={projects} canReadProject={can(PK.Tasks.Read)} canReadOwn={can(PK.Tasks.ReadOwn)} canReadJira={can(PK.Jira.Read)}/> : activeView === 'traceability' ? <TraceabilityPage projects={projects} permissions={{ canEdit: can(PK.Requirements.Edit) && can(PK.Requirements.Approve), canDecide: can(PK.Requirements.Edit) && can(PK.Requirements.Approve), canReadJira: can(PK.Jira.Read) && can(PK.Tasks.Read), canReadGitHub: can(PK.GitHub.ReadActivity) && can(PK.GitHub.ReadCode) }}/> : activeView === 'jira-write' ? <JiraWritePage projects={projects} permissions={{ canCreateIssues: can(PK.Jira.CreateIssues), canEditIssues: can(PK.Jira.EditIssues), canAssignIssues: can(PK.Jira.AssignIssues), canAddComments: can(PK.Jira.AddComments), canTransitionIssues: can(PK.Jira.TransitionIssues), canDeleteIssues: can(PK.Jira.DeleteIssues), canBulkOperations: can(PK.Jira.BulkOperations) }} canReauthorize={can(PK.Jira.ConnectPersonal) || can(PK.Jira.ManageCompanyConnection)}/> : activeView === 'profile' ? <ProfilePage user={user} roleNames={roleNames} avatar={profileAvatar} onPhotoChange={handleProfilePhotoChange} onPhotoRemove={handleProfilePhotoRemove} onEditProfile={openProfileEditor} onOpenSettings={() => openNav({ id: 'settings' })}/> : activeView === 'settings' ? <SettingsPage user={user} roleNames={roleNames} avatar={profileAvatar} onOpenProfile={() => openNav({ id: 'profile' })} onSignOut={handleSignOut}/> : activeView === 'assistant' ? <ChatPage currentUser={user} companion={<JarvisCompanion state={jarvisState} expanded onToggle={() => { const previous = allNavItems.find(item => item.id === jarvisReturnView.current && item.visible) || allNavItems.find(item => item.id !== 'assistant' && item.visible); if (previous) openNav(previous); }}/>} onCompanionState={setJarvisState}/> : activeView === 'meeting-notes' ? (
                 <MeetingNotesPage sources={meetingNoteSources} projects={projects} clients={clients} loading={meetingNotesLoading} error={meetingNotesError} query={query} canCreate={meetingCaps.canCreate} onCreate={() => { setEditingRecord(null); setCreateMode('meeting'); }} onRefresh={loadAllMeetingNotes} onOpenSource={handleOpenMeetingNote}/>
               ) : activeView === 'clients' ? (
                 <ClientsPage clients={clients} projects={projects} loading={loading} error={resourceErrors.clients} query={query} canCreate={can(PK.Clients.Create)} canUpdate={can(PK.Clients.Update)} onCreate={() => { setEditingRecord(null); setCreateMode('client'); }} onEdit={(client) => { setEditingRecord(client); setCreateMode('clientEdit'); }} onRefresh={reloadWorkspace}/>
@@ -918,8 +923,11 @@ export default function WorkspacePlaceholder() {
                     loading={loading}
                     failures={snapshot.failures}
                     onNavigate={(id) => openNav({ id })}
-                    onRefresh={reloadWorkspace}
+                    onRefresh={() => { reloadWorkspace(); dashboardStats.reload(); }}
                     metrics={serverMetrics}
+                    allowedViews={allNavItems.filter(item => item.visible).map(item => item.id)}
+                    meetingDataAvailable={resourceStates.knowledge === 'Available'}
+                    projectDataAvailable={resourceStates.projects === 'Available'}
                   />
                   {can(PK.Onboarding.Manage) && <OnboardingPanel
                     onNavigate={(id) => openNav({ id })}
@@ -936,6 +944,7 @@ export default function WorkspacePlaceholder() {
           </section>
         </div>
       </div>
+      {!permissions.loading && !permissions.failed && viewAllowed.assistant && !profileEditOpen && !createMode && !managedEmployee && !managedProject && !jiraPending && !githubPending && !meetingDetail && !['assistant', 'meetings', 'live-meetings'].includes(activeView) && <JarvisCompanion key={profileAvatarKey} state="idle" expanded={false} onToggle={() => { jarvisReturnView.current = activeView; setJarvisState('idle'); openNav({ id: 'assistant' }); }}/>}
     </main>
   );
 }

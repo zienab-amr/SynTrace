@@ -103,7 +103,7 @@ function numericValue(value) {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-export default function DashboardPage({ displayName, loading, failures, metrics, projects = [], knowledgeSources = [], integrations = {}, onNavigate, onRefresh, onOpenSource }) {
+export default function DashboardPage({ displayName, loading, failures, metrics, projects = [], knowledgeSources = [], integrations = {}, onNavigate, onRefresh, onOpenSource, meetingDataAvailable = true, projectDataAvailable = true, allowedViews }) {
   const knownMetrics = metrics.map((metric) => ({ ...metric, numeric: numericValue(metric.value) }));
   const maxCount = Math.max(1, ...knownMetrics.map((metric) => metric.numeric ?? 0));
   const dataState = loading ? 'Syncing workspace data' : failures?.length ? 'Some data is unavailable' : 'Workspace data is up to date';
@@ -138,7 +138,7 @@ export default function DashboardPage({ displayName, loading, failures, metrics,
               <strong><AnimatedValue value={metric.value}/></strong>
               <em>{metric.caption}</em>
             </div>
-            <div className="st-overview-metric__spark" aria-hidden="true"><span style={{ width: metric.numeric === null ? '0%' : `${Math.max(7, (metric.numeric / maxCount) * 100)}%` }}/></div>
+            <div className="st-overview-metric__spark" aria-hidden="true"><span style={{ width: metric.numeric === null ? '0%' : `${Math.max(metric.numeric > 0 ? 3 : 0, (metric.numeric / maxCount) * 100)}%` }}/></div>
           </article>
         ))}
       </section>
@@ -168,38 +168,38 @@ export default function DashboardPage({ displayName, loading, failures, metrics,
           <div className="st-overview-card-heading"><div><span className="st-section-label">PROJECT PORTFOLIO</span><h2>Project lifecycle</h2><p>Status distribution from accessible projects</p></div><Icon name="target" size={19}/></div>
           <div className="st-project-health-card__content">
             <div className="st-project-health-donut" style={{ '--project-health-gradient': healthGradient(projectHealth) }} role="img" aria-label={`${projectHealth.reported} projects have a reported status out of ${projectHealth.total}`}>
-              <div><strong>{projectHealth.total}</strong><small>projects</small></div>
+              <div><strong>{projectDataAvailable ? projectHealth.total : '—'}</strong><small>projects</small></div>
             </div>
             <div className="st-project-health-legend">
-              {healthSegments.map((segment) => <div className="st-project-health-legend__row" key={segment.id}><i style={{ background: segment.color }}/><span>{segment.label}</span><strong>{projectHealth[segment.id]}</strong></div>)}
-              {!projectHealth.total && <p className="st-project-health-empty">No accessible projects have been returned yet.</p>}
+              {projectDataAvailable && healthSegments.map((segment) => <div className="st-project-health-legend__row" key={segment.id}><i style={{ background: segment.color }}/><span>{segment.label}</span><strong>{projectHealth[segment.id]}</strong></div>)}
+              {!projectDataAvailable ? <p className="st-project-health-empty">Project data is unavailable or restricted.</p> : !projectHealth.total && <p className="st-project-health-empty">No accessible projects have been returned yet.</p>}
             </div>
           </div>
-          <p className="st-overview-health__note">{loading ? 'Refreshing project status…' : projectHealth.reported ? `${projectHealth.reported} of ${projectHealth.total} projects returned a status. Missing statuses are shown separately.` : projectHealth.total ? 'The projects endpoint did not return health or status fields yet. No health scores are being estimated.' : 'Project health will appear when accessible project records are available.'}</p>
+          <p className="st-overview-health__note">{loading ? 'Refreshing project status…' : !projectDataAvailable ? 'Project status is unavailable for this account.' : projectHealth.reported ? `${projectHealth.reported} of ${projectHealth.total} projects returned a status. Missing statuses are shown separately.` : projectHealth.total ? 'The projects endpoint did not return health or status fields yet. No health scores are being estimated.' : 'Project health will appear when accessible project records are available.'}</p>
         </article>
       </section>
 
       <section className="st-overview-ops" aria-label="Meeting notes and integrations">
         <article className="st-overview-chart st-ops-card">
           <header className="st-overview-card-heading">
-            <div><span className="st-section-label">MEETING NOTES</span><h2>Review pipeline</h2><p>{attention ? `${attention} ${attention === 1 ? 'note needs' : 'notes need'} your attention` : 'Nothing is waiting for review'}</p></div>
+            <div><span className="st-section-label">MEETING NOTES</span><h2>Review pipeline</h2><p>{!meetingDataAvailable ? 'Meeting data unavailable or restricted' : attention ? `${attention} ${attention === 1 ? 'note needs' : 'notes need'} your attention` : 'Nothing is waiting for review'}</p></div>
             <button type="button" className="st-page-action" onClick={() => onNavigate('meeting-notes')}>Open meeting notes <Icon name="arrow" size={14}/></button>
           </header>
           <div className="st-ops-stats">
-            <div className={pipeline.awaitingReview ? 'is-attention' : ''}><strong>{loading ? '—' : pipeline.awaitingReview}</strong><span>Awaiting review</span></div>
-            <div className={pipeline.failed ? 'is-danger' : ''}><strong>{loading ? '—' : pipeline.failed}</strong><span>Extraction failed</span></div>
-            <div><strong>{loading ? '—' : pipeline.processing}</strong><span>Processing</span></div>
-            <div><strong>{loading ? '—' : pipeline.published}</strong><span>Published</span></div>
+            <div className={pipeline.awaitingReview ? 'is-attention' : ''}><strong>{loading || !meetingDataAvailable ? '—' : pipeline.awaitingReview}</strong><span>Awaiting review</span></div>
+            <div className={pipeline.failed ? 'is-danger' : ''}><strong>{loading || !meetingDataAvailable ? '—' : pipeline.failed}</strong><span>Extraction failed</span></div>
+            <div><strong>{loading || !meetingDataAvailable ? '—' : pipeline.processing}</strong><span>Processing</span></div>
+            <div><strong>{loading || !meetingDataAvailable ? '—' : pipeline.published}</strong><span>Published</span></div>
           </div>
           <div className="st-ops-recent">
             <h3>Recent meetings</h3>
-            {pipeline.recent.length ? pipeline.recent.map((note) => {
+            {meetingDataAvailable && pipeline.recent.length ? pipeline.recent.map((note) => {
               const id = read(note, 'id', 'Id');
               return <button type="button" key={id} className="st-ops-recent__row" onClick={() => onOpenSource?.(note)}>
                 <span><strong>{read(note, 'title', 'Title') || 'Untitled meeting'}</strong><small>{formatMeetingDate(read(note, 'meetingAt', 'MeetingAt'))} · {humanize(read(note, 'meetingMode', 'MeetingMode'))}</small></span>
                 <em className="st-inline-status is-muted">{humanize(read(note, 'status', 'Status'))}</em>
               </button>;
-            }) : <p className="st-ops-empty">{loading ? 'Loading meeting notes…' : 'No meeting notes have been saved yet.'}</p>}
+            }) : <p className="st-ops-empty">{loading ? 'Loading meeting notes…' : !meetingDataAvailable ? 'Meeting records are unavailable.' : 'No meeting notes have been saved yet.'}</p>}
           </div>
         </article>
         <article className="st-overview-chart st-ops-card">
@@ -221,7 +221,7 @@ export default function DashboardPage({ displayName, loading, failures, metrics,
       <section className="st-overview-shortcuts" aria-label="Workspace sections">
         <div className="st-overview-section-heading"><div><span className="st-section-label">WORKSPACE MODULES</span><h2>Go to a section</h2></div><span>Open each area for its full tools and details</span></div>
         <div className="st-shortcut-grid">
-          {shortcuts.map((item) => (
+          {shortcuts.filter(item => !allowedViews || allowedViews.includes(item.id)).map((item) => (
             <article className={`st-shortcut-card st-shortcut-card--${item.tone}`} key={item.id}>
               <span className="st-shortcut-card__icon"><Icon name={item.icon} size={19}/></span>
               <div className="st-shortcut-card__copy"><h3>{item.title}</h3><p>{item.description}</p></div>

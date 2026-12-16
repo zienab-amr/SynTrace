@@ -327,3 +327,5 @@
 @media (prefers-reduced-motion: reduce) {
   .st-account-page *, .st-account-page *::before, .st-account-page *::after { animation-duration:.01ms !important; transition-duration:.01ms !important; }
 }
+
+.st-settings-nav__avatar,.st-settings-account-avatar{overflow:hidden}.st-settings-nav__avatar img,.st-settings-account-avatar img{width:100%;height:100%;object-fit:cover;border-radius:inherit}

@@ -2,17 +2,9 @@ import { request } from '../../services/apiClient.js';
 import { listOf, num, pick, safeHttpsUrl, str, unwrap } from '../../lib/unwrap.js';
 import { isJiraKey } from '../shared/executionModel.js';
 
-// Backend-authoritative work metrics. The UI NEVER derives dashboard numbers from locally loaded lists.
-const humanize = (key) => key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ').replace(/^./, (c) => c.toUpperCase());
-
+import { normalizeDashboardStatistics } from './dashboardContract.js';
 export async function getDashboardStatistics({ signal } = {}) {
-  const data = unwrap(await request('/api/dashboard/statistics', { signal })) || {};
-  const declared = pick(data, 'metrics', 'Metrics', 'cards', 'Cards');
-  const base = { scope: str(pick(data, 'scope', 'Scope')), partial: Boolean(pick(data, 'partial', 'Partial')), generatedAt: str(pick(data, 'generatedAtUtc', 'GeneratedAtUtc')) };
-  if (Array.isArray(declared)) {
-    return { ...base, metrics: declared.map((m) => ({ id: str(pick(m, 'key', 'Key', 'id', 'Id', 'label', 'Label')), label: str(pick(m, 'label', 'Label', 'name', 'Name')), value: pick(m, 'value', 'Value'), caption: str(pick(m, 'caption', 'Caption', 'description', 'Description')) })).filter((m) => m.id && m.value !== undefined) };
-  }
-  return { ...base, metrics: Object.entries(data).filter(([, value]) => typeof value === 'number').map(([key, value]) => ({ id: key, label: humanize(key), value, caption: '' })) };
+  return normalizeDashboardStatistics(await request('/api/dashboard/statistics', { signal }));
 }
 
 export function normalizeIssue(raw = {}) {
