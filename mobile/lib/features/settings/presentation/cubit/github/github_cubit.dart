@@ -7,6 +7,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:syntrace/core/cache/cache_scope.dart';
+import 'package:syntrace/core/cache/cache_session.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/sync/services/connectivity_service.dart';
@@ -46,6 +47,7 @@ class GitHubCubit extends Cubit<GitHubState> {
   bool _loading = false;
   bool _mutating = false;
   bool _awaitingSelection = false;
+  final Set<String> _attemptedCompletions = {};
 
   GitHubCubit({
     GitHubRepository? repository,
@@ -58,12 +60,14 @@ class GitHubCubit extends Cubit<GitHubState> {
       state,
     ) {
       if (isClosed) return;
-      if (state.snapshot == null || !canReadStatus) {
+      if (state.snapshot == null ||
+          (!callbackOnly && !canReadStatus) ||
+          (_guard != null && _adminAtCapture != isAdmin)) {
         // Invalidate the view immediately. Old responses cannot publish.
         _invalidatePermissionView();
       } else if (_guard?.isValid != true) {
         if (!callbackOnly) unawaited(loadIntegrations());
-      } else {
+      } else if (!callbackOnly) {
         _emitLoaded();
       }
     });
@@ -75,7 +79,7 @@ class GitHubCubit extends Cubit<GitHubState> {
         return;
       }
 
-      if (_mutating || _awaitingSelection) return;
+      if (callbackOnly || _mutating || _awaitingSelection) return;
 
       if (connected) {
         unawaited(loadIntegrations());
@@ -85,7 +89,8 @@ class GitHubCubit extends Cubit<GitHubState> {
     });
 
     _refreshTimer = Timer.periodic(const Duration(minutes: 5), (_) {
-      if (!isClosed &&
+      if (!callbackOnly &&
+          !isClosed &&
           !_mutating &&
           !_awaitingSelection &&
           _guard?.isValid == true) {
@@ -499,7 +504,12 @@ class GitHubCubit extends Cubit<GitHubState> {
     try {
       final connected = await _connectivity.hasNetworkConnection();
 
-      if (!_canPublish(guard)) return null;
+      if (!_canPublish(guard)) {
+        if (identical(_guard, guard) || _guard == null) {
+          _mutating = false;
+        }
+        return null;
+      }
 
       if (!connected) {
         _mutating = false;
@@ -522,7 +532,7 @@ class GitHubCubit extends Cubit<GitHubState> {
   }
 
   void _endOperation(CacheSessionGuard guard) {
-    if (_canPublish(guard)) {
+    if (_canPublish(guard) || identical(_guard, guard) || _guard == null) {
       _mutating = false;
     }
   }
@@ -583,7 +593,16 @@ class GitHubCubit extends Cubit<GitHubState> {
         }
 
         if (_canPublish(guard)) {
-          await loadIntegrations(publishIntermediate: false);
+          if (canReadStatus) {
+            await loadIntegrations(publishIntermediate: false);
+          }
+          if (_canPublish(guard) && state is! GitHubError) {
+            emit(
+              GitHubConnectionCompleted(
+                List<IntegrationModel>.unmodifiable(_current),
+              ),
+            );
+          }
         }
 
         return;
@@ -598,7 +617,39 @@ class GitHubCubit extends Cubit<GitHubState> {
     }
   }
 
-  Future<void> _fetchGitHubPending(String completionId) async {
+  Future<bool> _canRetryPendingRead(CacheSessionGuard oldGuard) async {
+    bool sameSession() =>
+        !isClosed &&
+        CacheSession.instance.isValid(
+          scope: oldGuard.scope,
+          generation: oldGuard.generation,
+        );
+    if (!callbackOnly || !sameSession()) return false;
+    final ready = await PermissionRuntime.instance.ensureReady();
+    final allows = PermissionRuntime.instance.cubit.allows;
+    final canCompleteAny =
+        IntegrationPermissionPolicy.canConnect(
+          'GitHub',
+          company: true,
+          allows: allows,
+        ) ||
+        IntegrationPermissionPolicy.canConnect(
+          'GitHub',
+          company: false,
+          allows: allows,
+        );
+    return ready &&
+        sameSession() &&
+        canCompleteAny &&
+        !_mutating &&
+        !_loading &&
+        !_awaitingSelection;
+  }
+
+  Future<void> _fetchGitHubPending(
+    String completionId, {
+    bool retryAfterRefresh = true,
+  }) async {
     final guard = await _beginOperation();
 
     if (guard == null) return;
@@ -613,7 +664,15 @@ class GitHubCubit extends Cubit<GitHubState> {
         completionId,
       );
 
-      if (!_canPublish(guard)) return;
+      if (!_canPublish(guard)) {
+        if (identical(_guard, guard) || _guard == null) {
+          _mutating = false;
+        }
+        if (retryAfterRefresh && await _canRetryPendingRead(guard)) {
+          await _fetchGitHubPending(completionId, retryAfterRefresh: false);
+        }
+        return;
+      }
 
       ensureIntegrationSuccess(response);
 
@@ -647,7 +706,15 @@ class GitHubCubit extends Cubit<GitHubState> {
         );
       }
     } catch (error) {
-      if (!_canPublish(guard)) return;
+      if (!_canPublish(guard)) {
+        if (identical(_guard, guard) || _guard == null) {
+          _mutating = false;
+        }
+        if (retryAfterRefresh && await _canRetryPendingRead(guard)) {
+          await _fetchGitHubPending(completionId, retryAfterRefresh: false);
+        }
+        return;
+      }
 
       _emitError(
         'Failed to load GitHub installation options: '
@@ -673,10 +740,14 @@ class GitHubCubit extends Cubit<GitHubState> {
       return;
     }
 
+    final trimmedCompletionId = completionId.trim();
+    if (_attemptedCompletions.contains(trimmedCompletionId)) return;
+
     final guard = await _beginOperation(allowSelection: true);
 
     if (guard == null) return;
 
+    _attemptedCompletions.add(trimmedCompletionId);
     _awaitingSelection = false;
 
     emit(const GitHubLoading());
@@ -716,7 +787,16 @@ class GitHubCubit extends Cubit<GitHubState> {
     }
 
     if (completed && _canPublish(guard)) {
-      await loadIntegrations(publishIntermediate: false);
+      if (canReadStatus) {
+        await loadIntegrations(publishIntermediate: false);
+      }
+      if (_canPublish(guard) && state is! GitHubError) {
+        emit(
+          GitHubConnectionCompleted(
+            List<IntegrationModel>.unmodifiable(_current),
+          ),
+        );
+      }
     }
   }
 
@@ -877,7 +957,7 @@ class GitHubCubit extends Cubit<GitHubState> {
 
     emit(GitHubError(message));
 
-    if (_guard?.isValid == true) {
+    if (!callbackOnly && _guard?.isValid == true) {
       _emitLoaded();
     }
   }

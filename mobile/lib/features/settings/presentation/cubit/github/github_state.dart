@@ -23,6 +23,15 @@ class GitHubLoaded extends GitHubState {
   List<Object?> get props => [integrations];
 }
 
+class GitHubConnectionCompleted extends GitHubState {
+  final List<IntegrationModel> integrations;
+
+  const GitHubConnectionCompleted(this.integrations);
+
+  @override
+  List<Object?> get props => [integrations];
+}
+
 class GitHubError extends GitHubState {
   final String message;
 
