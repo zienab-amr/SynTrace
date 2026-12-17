@@ -22,6 +22,15 @@ class JiraLoaded extends JiraState {
   List<Object?> get props => [integrations];
 }
 
+class JiraConnectionCompleted extends JiraState {
+  final List<IntegrationModel> integrations;
+
+  const JiraConnectionCompleted(this.integrations);
+
+  @override
+  List<Object?> get props => [integrations];
+}
+
 class JiraError extends JiraState {
   final String message;
 

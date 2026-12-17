@@ -7,6 +7,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:syntrace/core/cache/cache_scope.dart';
+import 'package:syntrace/core/cache/cache_session.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/sync/services/connectivity_service.dart';
@@ -40,6 +41,7 @@ class JiraCubit extends Cubit<JiraState> {
   bool _mutating = false;
   bool _awaitingSelection = false;
   bool _jiraIdentityAmbiguous = false;
+  final Set<String> _attemptedCompletions = {};
   JiraSyncSnapshot? _companySyncSnapshot;
 
   JiraSyncSnapshot? get companySyncSnapshot =>
@@ -60,12 +62,14 @@ class JiraCubit extends Cubit<JiraState> {
       state,
     ) {
       if (isClosed) return;
-      if (state.snapshot == null || !canReadStatus) {
+      if (state.snapshot == null ||
+          (!callbackOnly && !canReadStatus) ||
+          (_guard != null && _adminAtCapture != isAdmin)) {
         // Invalidate the view immediately. Old responses cannot publish.
         _invalidatePermissionView();
       } else if (_guard?.isValid != true) {
         if (!callbackOnly) unawaited(loadIntegrations());
-      } else {
+      } else if (!callbackOnly) {
         _emitLoaded();
       }
     });
@@ -77,7 +81,7 @@ class JiraCubit extends Cubit<JiraState> {
         return;
       }
 
-      if (_mutating || _awaitingSelection) return;
+      if (callbackOnly || _mutating || _awaitingSelection) return;
 
       if (connected) {
         unawaited(loadIntegrations());
@@ -87,7 +91,8 @@ class JiraCubit extends Cubit<JiraState> {
     });
 
     _refreshTimer = Timer.periodic(const Duration(minutes: 5), (_) {
-      if (!isClosed &&
+      if (!callbackOnly &&
+          !isClosed &&
           !_mutating &&
           !_awaitingSelection &&
           _guard?.isValid == true) {
@@ -407,7 +412,12 @@ class JiraCubit extends Cubit<JiraState> {
     try {
       final connected = await _connectivity.hasNetworkConnection();
 
-      if (!_canPublish(guard)) return null;
+      if (!_canPublish(guard)) {
+        if (identical(_guard, guard) || _guard == null) {
+          _mutating = false;
+        }
+        return null;
+      }
 
       if (!connected) {
         _mutating = false;
@@ -430,7 +440,7 @@ class JiraCubit extends Cubit<JiraState> {
   }
 
   void _endOperation(CacheSessionGuard guard) {
-    if (_canPublish(guard)) {
+    if (_canPublish(guard) || identical(_guard, guard) || _guard == null) {
       _mutating = false;
     }
   }
@@ -455,14 +465,24 @@ class JiraCubit extends Cubit<JiraState> {
     _awaitingSelection = false;
 
     if (status == 'success') {
-      await loadIntegrations(publishIntermediate: false);
+      if (canReadStatus) {
+        await loadIntegrations(publishIntermediate: false);
+      }
+      if (_canPublish(guard) && state is! JiraError) {
+        emit(
+          JiraConnectionCompleted(
+            List<IntegrationModel>.unmodifiable(_current),
+          ),
+        );
+      }
       return;
     }
 
-    if (usesCompanyConnection &&
-        status == 'select-site' &&
-        pendingId != null &&
-        pendingId.isNotEmpty) {
+    if (status == 'select-site' && pendingId != null && pendingId.isNotEmpty) {
+      if (!usesCompanyConnection) {
+        _emitError('You do not have permission to connect Company Jira.');
+        return;
+      }
       await _fetchPendingSites(pendingId);
       return;
     }
@@ -470,7 +490,28 @@ class JiraCubit extends Cubit<JiraState> {
     _emitError('Jira authorization was cancelled or denied.');
   }
 
-  Future<void> _fetchPendingSites(String pendingId) async {
+  Future<bool> _canRetryPendingRead(CacheSessionGuard oldGuard) async {
+    bool sameSession() =>
+        !isClosed &&
+        CacheSession.instance.isValid(
+          scope: oldGuard.scope,
+          generation: oldGuard.generation,
+        );
+    if (!callbackOnly || !sameSession()) return false;
+    final ready = await PermissionRuntime.instance.ensureReady();
+    return ready &&
+        sameSession() &&
+        usesCompanyConnection &&
+        canConnect &&
+        !_mutating &&
+        !_loading &&
+        !_awaitingSelection;
+  }
+
+  Future<void> _fetchPendingSites(
+    String pendingId, {
+    bool retryAfterRefresh = true,
+  }) async {
     final guard = await _beginOperation();
 
     if (guard == null) return;
@@ -480,7 +521,15 @@ class JiraCubit extends Cubit<JiraState> {
     try {
       final response = await repository.fetchJiraPendingSites(pendingId);
 
-      if (!_canPublish(guard)) return;
+      if (!_canPublish(guard)) {
+        if (identical(_guard, guard) || _guard == null) {
+          _mutating = false;
+        }
+        if (retryAfterRefresh && await _canRetryPendingRead(guard)) {
+          await _fetchPendingSites(pendingId, retryAfterRefresh: false);
+        }
+        return;
+      }
 
       ensureIntegrationSuccess(response);
 
@@ -515,7 +564,15 @@ class JiraCubit extends Cubit<JiraState> {
 
       emit(JiraSiteSelectionRequired(sites: sites, pendingId: pendingId));
     } catch (error) {
-      if (!_canPublish(guard)) return;
+      if (!_canPublish(guard)) {
+        if (identical(_guard, guard) || _guard == null) {
+          _mutating = false;
+        }
+        if (retryAfterRefresh && await _canRetryPendingRead(guard)) {
+          await _fetchPendingSites(pendingId, retryAfterRefresh: false);
+        }
+        return;
+      }
 
       _emitError(
         'Failed to fetch Jira sites: '
@@ -535,10 +592,14 @@ class JiraCubit extends Cubit<JiraState> {
       return;
     }
 
+    final trimmedPendingId = pendingId.trim();
+    if (_attemptedCompletions.contains(trimmedPendingId)) return;
+
     final guard = await _beginOperation(allowSelection: true);
 
     if (guard == null) return;
 
+    _attemptedCompletions.add(trimmedPendingId);
     _awaitingSelection = false;
 
     emit(const JiraLoading());
@@ -568,7 +629,16 @@ class JiraCubit extends Cubit<JiraState> {
     }
 
     if (completed && _canPublish(guard)) {
-      await loadIntegrations(publishIntermediate: false);
+      if (canReadStatus) {
+        await loadIntegrations(publishIntermediate: false);
+      }
+      if (_canPublish(guard) && state is! JiraError) {
+        emit(
+          JiraConnectionCompleted(
+            List<IntegrationModel>.unmodifiable(_current),
+          ),
+        );
+      }
     }
   }
 
@@ -727,7 +797,7 @@ class JiraCubit extends Cubit<JiraState> {
 
     emit(JiraError(message));
 
-    if (_guard?.isValid == true) {
+    if (!callbackOnly && _guard?.isValid == true) {
       _emitLoaded();
     }
   }
