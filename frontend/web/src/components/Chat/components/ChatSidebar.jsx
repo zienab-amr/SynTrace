@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { assetUrl } from '../../../lib/assetUrl.js';
+import { JarvisAvatar } from '../../Jarvis/JarvisCompanion.jsx';
 import ChatIcon from './ChatIcons.jsx';
 
 const groups = ['Today', 'Yesterday', 'Earlier'];
@@ -78,7 +78,7 @@ export default function ChatSidebar({ conversations, activeId, search, setSearch
     <aside id="st-chat-conversation-history" className="st-chat-sidebar" aria-label="Conversation history" aria-hidden={!isVisible} inert={!isVisible}>
       <div className="st-chat-sidebar__top">
         <div className="st-chat-sidebar__brand">
-          <span className="st-chat-sidebar__brand-mark"><img src={assetUrl('assets/syntrace-mark.webp')} alt="" aria-hidden="true" draggable="false"/></span>
+          <span className="st-chat-sidebar__brand-mark"><JarvisAvatar/></span>
           <span><strong>Jarvis</strong><small>Workspace AI assistant</small></span>
           <button type="button" className="st-chat-icon-btn st-chat-sidebar__close" aria-label="Close conversation list" onClick={onClose}><ChatIcon name="close" size={16}/></button>
         </div>

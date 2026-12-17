@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ChatIcon from './components/ChatIcons.jsx';
-import { JarvisPortrait } from '../Jarvis/JarvisCompanion.jsx';
+import JarvisHero from '../Jarvis/JarvisHero.jsx';
 import ChatSidebar from './components/ChatSidebar.jsx';
 import ChatHeader from './components/ChatHeader.jsx';
 import MessageThread from './components/MessageThread.jsx';
@@ -181,7 +181,7 @@ function mapServerMessages(items) {
   return { messages, sourceMap };
 }
 
-export default function ChatPage({ currentUser, onCompanionState, companion }) {
+export default function ChatPage({ currentUser, userAvatar, companionState = 'idle', onCompanionState, companion }) {
   const [conversations, setConversations] = useState([]);
   const [replyTargets, setReplyTargets] = useState([]);
   const [activeId, setActiveId] = useState(null);
@@ -892,13 +892,10 @@ export default function ChatPage({ currentUser, onCompanionState, companion }) {
           {loadingHistory || loadingMessages ? (
             <div className="st-chat-loading"><span className="st-chat-loading__spinner"/><span>{loadingMessages ? 'Loading conversation…' : 'Loading your conversations…'}</span></div>
           ) : activeConversation?.messages?.length ? (
-            <MessageThread messages={activeConversation.messages} sourceMap={sourceMap} onSourceSelect={openSource} onChoice={sendMessage} onRetry={(text, replies) => sendMessage(text, replies)} onReply={replyToMessage} onEdit={editAndResendMessage} selectedReplyIds={replyTargets.map((item) => item.id)} retrying={sending} userInitials={userInitials}/>
+            <><JarvisHero name={currentUser?.name} state={companionState} compact/><MessageThread messages={activeConversation.messages} sourceMap={sourceMap} onSourceSelect={openSource} onChoice={sendMessage} onRetry={(text, replies) => sendMessage(text, replies)} onReply={replyToMessage} onEdit={editAndResendMessage} selectedReplyIds={replyTargets.map((item) => item.id)} retrying={sending} userInitials={userInitials} userAvatar={userAvatar}/></>
           ) : (
             <div className="st-chat-welcome">
-              <JarvisPortrait state="greeting"/>
-              <span className="st-chat-welcome__eyebrow">YOUR WORKSPACE AI</span>
-              <h2>How can I help you <em>today?</em></h2>
-              <p>Ask about the projects and knowledge records you are authorized to access. Answers are generated from your company-scoped workspace.</p>
+              <JarvisHero name={currentUser?.name} state="greeting"/>
               <div className="st-chat-suggestions" aria-label="Suggested questions">
                 {suggestedPrompts.map((item) => (
                   <button type="button" className="st-chat-suggestion" key={item.title} onClick={() => sendMessage(item.prompt)} disabled={composerBlocked}>

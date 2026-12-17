@@ -8,7 +8,7 @@ const captions = { idle: 'Ready when you are.', listening: 'I’m listening.', t
 export function JarvisAvatar({ state = 'idle' }) {
   const id = useId();
   const paint = (name) => `url(#${id}-${name})`;
-  return <svg className="jarvis-avatar" viewBox="0 0 160 170" aria-hidden="true">
+  return <svg className={`jarvis-avatar is-${state}`} viewBox="0 0 160 170" aria-hidden="true">
     <defs>
       <linearGradient id={`${id}-shell`} x1="0" y1="0" x2="1" y2="1"><stop stopColor="#f5faff"/><stop offset=".43" stopColor="#a5c1d9"/><stop offset="1" stopColor="#46617f"/></linearGradient>
       <radialGradient id={`${id}-glass`} cx="35%" cy="20%" r="90%"><stop stopColor="#315471"/><stop offset=".54" stopColor="#10263e"/><stop offset="1" stopColor="#060e1b"/></radialGradient>

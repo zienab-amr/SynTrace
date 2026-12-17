@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import MessageBubble from './MessageBubble.jsx';
 
-export default function MessageThread({ messages, sourceMap, onSourceSelect, onChoice, onRetry, onReply, onEdit, selectedReplyIds = [], retrying = false, userInitials }) {
+export default function MessageThread({ messages, sourceMap, onSourceSelect, onChoice, onRetry, onReply, onEdit, selectedReplyIds = [], retrying = false, userInitials, userAvatar }) {
   const lastMessage = messages[messages.length - 1];
   const previousLastMessageId = useRef(null);
   const [animatedMessageId, setAnimatedMessageId] = useState(null);
@@ -31,6 +31,7 @@ export default function MessageThread({ messages, sourceMap, onSourceSelect, onC
             onEdit={onEdit}
             retrying={retrying}
             userInitials={userInitials}
+            userAvatar={userAvatar}
             animateIn={message.id === animatedMessageId}
             replySelected={selectedReplyIds.includes(message.id)}
           />

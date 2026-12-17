@@ -133,7 +133,7 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
   );
 }
 
-export default function MessageBubble({ message, sourceMap, onSourceSelect, onChoice, onRetry, onReply, onEdit, retrying = false, userInitials = 'ST', style, animateIn = false, replySelected = false }) {
+export default function MessageBubble({ message, sourceMap, onSourceSelect, onChoice, onRetry, onReply, onEdit, retrying = false, userInitials = 'ST', userAvatar, style, animateIn = false, replySelected = false }) {
   const [copyStatus, copyText] = useCopyStatus();
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(message.text || '');
@@ -171,7 +171,7 @@ export default function MessageBubble({ message, sourceMap, onSourceSelect, onCh
           <ReplyAction selected={replySelected} onReply={onReply ? () => onReply(message) : undefined}/>
         </div>}
       </div>
-      <div className="st-chat-user-avatar">{userInitials}</div>
+      <div className="st-chat-user-avatar">{userAvatar ? <img src={userAvatar} alt=""/> : userInitials}</div>
     </article>
   );
 }
