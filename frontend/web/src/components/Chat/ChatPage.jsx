@@ -191,7 +191,7 @@ export default function ChatPage({ currentUser, userAvatar, companionState = 'id
   const [contextMounted, setContextMounted] = useState(false);
   const [contextClosing, setContextClosing] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [sidebarHidden, setSidebarHidden] = useState(false);
+  const [sidebarHidden, setSidebarHidden] = useState(true);
   const [isCompactChatLayout, setIsCompactChatLayout] = useState(() => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 850px)').matches));
   const [selectedSourceId, setSelectedSourceId] = useState('');
   const [sourceMap, setSourceMap] = useState({});
@@ -854,7 +854,7 @@ export default function ChatPage({ currentUser, userAvatar, companionState = 'id
     sendMessage(text); return true;
   };
   return (
-    <section className={`st-chat-page ${contextOpen ? 'st-chat-page--context-open' : ''} ${historyOpen ? 'st-chat-page--history-open' : ''} ${sidebarHidden ? 'st-chat-page--sidebar-hidden' : ''}`} aria-label="Jarvis workspace AI">
+    <section className={`st-chat-page ${contextOpen ? 'st-chat-page--context-open' : ''} ${historyOpen ? 'st-chat-page--history-open' : ''} ${sidebarHidden && !isCompactChatLayout ? 'st-chat-page--sidebar-hidden' : ''}`} aria-label="Jarvis workspace AI">
       <ChatSidebar
         conversations={conversations}
         activeId={activeId}
@@ -885,6 +885,7 @@ export default function ChatPage({ currentUser, userAvatar, companionState = 'id
           companion={companion}
         />
 
+        <div className="jarvis-chat-hero-slot"><JarvisHero name={(currentUser?.name || [currentUser?.firstName,currentUser?.lastName].filter(Boolean).join(' '))} state={activeConversation?.messages?.length ? companionState : 'greeting'}/></div>
         <div className="st-chat-main__body" ref={threadRef} onScroll={handleThreadScroll}>
           {loadError && (
             <div className="st-chat-load-error" role="alert"><ChatIcon name="info" size={16}/><span>{loadError}</span><button type="button" onClick={retryCurrentLoad}>Retry</button></div>
@@ -892,10 +893,9 @@ export default function ChatPage({ currentUser, userAvatar, companionState = 'id
           {loadingHistory || loadingMessages ? (
             <div className="st-chat-loading"><span className="st-chat-loading__spinner"/><span>{loadingMessages ? 'Loading conversation…' : 'Loading your conversations…'}</span></div>
           ) : activeConversation?.messages?.length ? (
-            <><JarvisHero name={currentUser?.name} state={companionState} compact/><MessageThread messages={activeConversation.messages} sourceMap={sourceMap} onSourceSelect={openSource} onChoice={sendMessage} onRetry={(text, replies) => sendMessage(text, replies)} onReply={replyToMessage} onEdit={editAndResendMessage} selectedReplyIds={replyTargets.map((item) => item.id)} retrying={sending} userInitials={userInitials} userAvatar={userAvatar}/></>
+            <MessageThread messages={activeConversation.messages} sourceMap={sourceMap} onSourceSelect={openSource} onChoice={sendMessage} onRetry={(text, replies) => sendMessage(text, replies)} onReply={replyToMessage} onEdit={editAndResendMessage} selectedReplyIds={replyTargets.map((item) => item.id)} retrying={sending} userInitials={userInitials} userAvatar={userAvatar}/>
           ) : (
             <div className="st-chat-welcome">
-              <JarvisHero name={currentUser?.name} state="greeting"/>
               <div className="st-chat-suggestions" aria-label="Suggested questions">
                 {suggestedPrompts.map((item) => (
                   <button type="button" className="st-chat-suggestion" key={item.title} onClick={() => sendMessage(item.prompt)} disabled={composerBlocked}>

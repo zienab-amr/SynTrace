@@ -9,13 +9,15 @@ export function JarvisWave({ active = false }) {
 export default function JarvisHero({ name, state = 'greeting', compact = false, dashboard = false, children }) {
   const firstName = typeof name === 'string' && name.trim() ? name.trim().split(/\s+/)[0] : '';
   const busy = ['listening','thinking','responding'].includes(state);
-  return <section className={`jarvis-experience-hero ${compact ? 'is-compact' : ''} ${dashboard ? 'is-dashboard' : ''} is-${state}`} aria-label="Jarvis introduction">
+  const fullName = typeof name === 'string' ? name.trim() : '';
+  const greeting = dashboard ? `Welcome back${fullName ? ', ' + fullName : ''}` : `Good to see you${firstName ? ', ' + firstName : ''}. Ready to make something brilliant today?`;
+  return <section className={`jarvis-experience-hero ${compact ? 'is-compact' : ''} ${dashboard ? 'is-dashboard' : ''} is-${state}`} aria-label="Jarvis introduction"><div className="jarvis-neon-waves" aria-hidden="true"/>
     <div className="jarvis-hero-art" aria-hidden="true"><div className="jarvis-hero-halo"/><div className="jarvis-hero-orbit orbit-back"/><JarvisPortrait state={state}/><div className="jarvis-hero-orbit orbit-front"/><span className="jarvis-hero-star star-one"/><span className="jarvis-hero-star star-two"/></div>
-    <div className="jarvis-hero-copy"><div className="jarvis-hero-kicker"><JarvisWave active={busy}/><span>{dashboard ? 'WORKSPACE INTELLIGENCE' : 'YOUR AI COMPANION'}</span></div>
-      <h2>{dashboard ? <>Welcome back{firstName ? ', ' : ''}<em>{firstName}</em></> : <>Meet <em>Jarvis</em></>}</h2>
-      <p>{dashboard ? 'Your projects, delivery and knowledge in one connected workspace.' : 'Your intelligent project assistant for analysis, planning and delivery.'}</p>
-      {!compact && <div className="jarvis-hero-greeting"><span className="jarvis-hero-greeting-dot"/>{dashboard ? 'Explore your workspace or ask Jarvis a question.' : `Good to see you${firstName ? ', ' + firstName : ''}! What would you like to work on today?`}</div>}
-      {compact && <span className="jarvis-hero-phase">{labels[state] || labels.idle}</span>}
+    <div className="jarvis-hero-copy"><div className="jarvis-hero-kicker"><JarvisWave active={busy}/><span>{dashboard ? 'JARVIS — YOUR AI WORKSPACE ASSISTANT' : 'JARVIS / WORKSPACE AI'}</span></div>
+      <h2>{dashboard ? <>Welcome back{fullName ? ', ' : ''}<em>{fullName}</em></> : <>Meet <em>Jarvis</em></>}</h2>
+      <p>{dashboard ? 'Monitor delivery, capture knowledge, and run team operations with Jarvis.' : greeting}</p>
+      
+      {!dashboard && state !== 'idle' && state !== 'greeting' && <span className="jarvis-hero-phase"><JarvisWave active={busy}/>{labels[state] || labels.idle}</span>}
       {children && <div className="jarvis-hero-actions">{children}</div>}
     </div>
   </section>;

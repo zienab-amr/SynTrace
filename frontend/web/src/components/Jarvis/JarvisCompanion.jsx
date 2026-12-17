@@ -1,11 +1,12 @@
 import { useEffect, useId, useState } from 'react';
 import './Jarvis.css';
 import JarvisModel from './JarvisModel.jsx';
+import approvedArt from './assets/jarvis-approved.webp';
 
 const captions = { idle: 'Ready when you are.', listening: 'I’m listening.', thinking: 'Working on your request…', responding: 'Your answer is arriving.', success: 'All set!', error: 'Something went wrong. Check the chat.' };
 
 // Original low-power vector fallback for browsers without a WebGL context.
-export function JarvisAvatar({ state = 'idle' }) {
+function JarvisVector({ state = 'idle' }) {
   const id = useId();
   const paint = (name) => `url(#${id}-${name})`;
   return <svg className={`jarvis-avatar is-${state}`} viewBox="0 0 160 170" aria-hidden="true">
@@ -28,10 +29,14 @@ export function JarvisAvatar({ state = 'idle' }) {
   </svg>;
 }
 
-// Reuse the exact same original character in the chat welcome view.
+// Artwork from the approved design; CSS moves the portrait and visual effects.
+export function JarvisAvatar({ state = 'idle' }) {
+  return <span className={`jarvis-avatar jarvis-approved-art is-${state}`} aria-hidden="true"><img src={approvedArt} alt="" draggable="false"/><span className="jarvis-art-shine"/></span>;
+}
+// The original articulated renderer remains available for the actual coffee gesture.
 export function JarvisPortrait({ state = 'idle' }) {
   return <div className={`jarvis-portrait is-${state}`} aria-hidden="true">
-    <JarvisModel state={state} fallback={<JarvisAvatar state={state}/>}/>
+    {state === 'thinking' ? <JarvisModel state={state} fallback={<JarvisVector state={state}/>}/> : <JarvisAvatar state={state}/>}
   </div>;
 }
 
@@ -44,7 +49,7 @@ export default function JarvisCompanion({ state = 'idle', expanded, onToggle }) 
   return <aside className={`jarvis-companion ${expanded ? 'is-expanded' : ''} is-${current}`} aria-label="Jarvis companion">
     {!expanded && greeting && <div className="jarvis-speech">Good to see you! I'm Jarvis. Ready to make something brilliant today?<button type="button" onClick={() => setGreeting(false)} aria-label="Dismiss greeting">×</button></div>}
     <button className="jarvis-launch" type="button" onClick={() => { setGreeting(false); onToggle(); }} aria-label={expanded ? 'Close Jarvis assistant' : 'Open Jarvis assistant'} aria-expanded={expanded}>
-      <JarvisModel state={current} fallback={<JarvisAvatar state={current}/>}/><span className="jarvis-name">JARVIS <small>{expanded ? 'Close chat' : 'AI companion'}</small></span>
+      {current === 'thinking' ? <JarvisModel state={current} fallback={<JarvisVector state={current}/>}/> : <JarvisAvatar state={current}/>}<span className="jarvis-name">JARVIS <small>{expanded ? 'Close chat' : 'AI companion'}</small></span>
     </button>
     {expanded && <span className="jarvis-status" role="status">{captions[current] || captions.idle}</span>}
   </aside>;

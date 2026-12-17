@@ -4,6 +4,7 @@ const COMPACT_SOURCE_COUNT = 3;
 import ChatIcon from './ChatIcons.jsx';
 import { JarvisAvatar, JarvisPortrait } from '../../Jarvis/JarvisCompanion.jsx';
 import MessageContent from './MessageContent.jsx';
+import { JarvisWave } from '../../Jarvis/JarvisHero.jsx';
 
 function copyFallback(text) {
   const textarea = document.createElement('textarea');
@@ -59,7 +60,7 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
         <div className="st-chat-message__avatar jarvis-message-avatar jarvis-message-avatar--thinking"><JarvisPortrait state="thinking"/></div>
         <div className="st-chat-message__body">
           <div className="st-chat-message__byline"><strong>Jarvis</strong><span className="st-chat-message__mode">Working</span></div>
-          <div className="st-chat-thinking"><span className="st-chat-thinking__dots" aria-hidden="true"><i/><i/><i/></span><span>{message.text || 'Searching your workspace…'}</span></div>
+          <div className="st-chat-thinking"><JarvisWave active/><span>{message.text || 'Searching your workspace…'}</span></div>
         </div>
       </article>
     );
@@ -102,7 +103,7 @@ function AssistantMessage({ message, sourceMap, onSourceSelect, onChoice, onRetr
           <span className="st-chat-message__mode">{message.kind === 'streaming' ? 'Generating…' : 'Workspace answer'}</span>
         </div>
         <div className="st-chat-answer">
-          <MessageContent content={plainText}/>
+          <MessageContent content={plainText}/>{message.kind === 'streaming' && <div className="jarvis-answer-wave"><JarvisWave active/><span>Receiving response…</span></div>}
           {citedSources.length > 0 && message.kind !== 'streaming' && (
             <div className="st-chat-citations">
               <span className="st-chat-citations__label">Sources</span>
