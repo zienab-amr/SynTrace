@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ChatIcon from './components/ChatIcons.jsx';
 import JarvisHero from '../Jarvis/JarvisHero.jsx';
+import { JarvisWave } from '../Jarvis/JarvisHero.jsx';
+import { useJarvisVoice } from '../Jarvis/useJarvisVoice.js';
+import './jarvis-active-chat.css';
 import ChatSidebar from './components/ChatSidebar.jsx';
 import ChatHeader from './components/ChatHeader.jsx';
 import MessageThread from './components/MessageThread.jsx';
@@ -406,6 +409,8 @@ export default function ChatPage({ currentUser, userAvatar, companionState = 'id
 
   const companionRequestRef = useRef(false);
   const lastAssistant = activeConversation?.messages?.findLast((entry) => entry.role === 'assistant');
+  const voice = useJarvisVoice(lastAssistant, sending, activeId);
+  const greetingName = (currentUser?.name || currentUser?.firstName || '').trim().split(/\s+/)[0];
   useEffect(() => {
     if (!onCompanionState) return;
     const wasSending = companionRequestRef.current;
@@ -882,10 +887,12 @@ export default function ChatPage({ currentUser, userAvatar, companionState = 'id
           onToggleHistory={toggleHistorySidebar}
           sidebarExpanded={historySidebarExpanded}
           onNew={createConversation}
-          companion={companion}
+          companion={<>{companion}<button type="button" className="jarvis-voice-control" aria-pressed={voice.enabled} onClick={()=>voice.toggle(greetingName)} title={voice.enabled?'Disable Jarvis voice':'Enable device-local Jarvis voice'}><span aria-hidden="true">{voice.enabled?'◖))':'◖'}</span> <span>{voice.enabled?'Voice on':'Voice off'}</span></button></>}
         />
 
-        <div className="jarvis-chat-hero-slot"><JarvisHero name={(currentUser?.name || [currentUser?.firstName,currentUser?.lastName].filter(Boolean).join(' '))} state={activeConversation?.messages?.length ? companionState : 'greeting'}/></div>
+        {!loadingHistory && !loadingMessages && !sending && !drafts[composerKey]?.trim() && !activeConversation?.messages?.length && <div className="jarvis-chat-hero-slot"><JarvisHero name={(currentUser?.name || [currentUser?.firstName,currentUser?.lastName].filter(Boolean).join(' '))} state="greeting"/></div>}
+        {(voice.speaking || sending) && <div className="jarvis-live-status" role="status"><JarvisWave active/><span>{voice.speaking?'Jarvis is speaking':companionState==='responding'?'Jarvis is responding':'Jarvis is thinking…'}</span>{voice.speaking && <button type="button" onClick={voice.stop}>Stop audio</button>}</div>}
+        {voice.notice && <div className="jarvis-voice-notice" role="status">{voice.notice}</div>}
         <div className="st-chat-main__body" ref={threadRef} onScroll={handleThreadScroll}>
           {loadError && (
             <div className="st-chat-load-error" role="alert"><ChatIcon name="info" size={16}/><span>{loadError}</span><button type="button" onClick={retryCurrentLoad}>Retry</button></div>
