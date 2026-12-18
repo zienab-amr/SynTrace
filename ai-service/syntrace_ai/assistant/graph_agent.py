@@ -1254,7 +1254,9 @@ def _ask(messages, last_step):
                 completion = client.chat.completions.create(
                     model=model, messages=messages, temperature=0, tools=tools,
                     tool_choice="auto", timeout=ag.call_timeout(len(models) > 1))
+            cancel.check()
             ag.count_tokens(completion, "agent")
+            cancel.check()
             message = completion.choices[0].message
             if last_step and message.tool_calls:
                 return None
@@ -1263,6 +1265,10 @@ def _ask(messages, last_step):
             label = timing.error_label(error)
             timing.error(label)
             log.warning("LLM call failed: %s", label)
+            cancel.check()
+            status = getattr(error, "status_code", None)
+            if status in (401, 403):
+                return None
             if type(error).__name__ == "RateLimitError":
                 ag.note_limit(error, models[0])
                 route = models[0]
@@ -1288,7 +1294,8 @@ def _ask(messages, last_step):
                 models.pop(0)
                 if models:
                     log.warning("rate limited: moving to the fallback %s", models[0])
-            elif type(error).__name__ in ("APITimeoutError", "APIConnectionError"):
+            elif (type(error).__name__ in ("APITimeoutError", "APIConnectionError")
+                  or status in (408, 500, 502, 503, 504)):
                 models.pop(0)
             elif retried:
                 return None

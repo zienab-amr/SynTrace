@@ -29,6 +29,19 @@ def test_bounded_vector_cache(monkeypatch):
     assert len(ss._CACHE) <= 32
 
 
+def test_blank_provider_retries(monkeypatch):
+    monkeypatch.setattr(ag, 'routes', lambda: ['first', 'second'])
+    monkeypatch.setattr(ag, 'pick_ready_route', lambda pending: pending[0])
+    monkeypatch.setattr(ag, 'count_tokens', lambda *a: None)
+    def client(route):
+        text = " " if route == 'first' else "verified"
+        def create(**kw):
+            return NS(choices=[NS(message=NS(content=text))])
+        return NS(chat=NS(completions=NS(create=create))), route
+    monkeypatch.setattr(ag, 'client_for', client)
+    assert ag._complete('test') == 'verified'
+
+
 @pytest.mark.parametrize('text,ok', [
     ('APP-42 is Open and assigned to Nadia.', True),
     ('APP-42 is Closed.', False),
@@ -73,6 +86,26 @@ def test_real_walk_concurrency(monkeypatch):
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(request, range(4)))
 
+
+@pytest.mark.parametrize("status,expected", [(401, ["first"]), (403, ["first"]), (503, ["first","second"])])
+def test_agent_route_policy(monkeypatch, status, expected):
+    calls = []
+    monkeypatch.setattr(ag, "routes", lambda: ["first","second"])
+    monkeypatch.setattr(ag, "pick_ready_route", lambda pending: pending[0])
+    monkeypatch.setattr(ag, "count_tokens", lambda *a: None)
+    def client(route):
+        def create(**kwargs):
+            calls.append(route)
+            if route == "first":
+                exc = RuntimeError("provider")
+                exc.status_code = status
+                raise exc
+            return NS(choices=[NS(message=NS(content="answer", tool_calls=[]))])
+        return NS(chat=NS(completions=NS(create=create))), route
+    monkeypatch.setattr(ag, "client_for", client)
+    reply = ga._ask([], False)
+    assert calls == expected
+    assert bool(reply) == (status == 503)
 
 def test_dependency_wording_is_not_status():
     assert ag.is_grounded("WEB-19 is blocked by API-5.", ["WEB-19","API-5"])

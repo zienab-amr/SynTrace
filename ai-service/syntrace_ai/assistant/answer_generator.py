@@ -502,14 +502,28 @@ def _complete(prompt, *, json_object=False):
                     model=model, messages=[{"role": "user", "content": prompt}], temperature=0,
                     timeout=call_timeout(bool(pending)),
                     **({"response_format": {"type": "json_object"}} if json_object else {}))
+            # A request can be cancelled or expire while the provider is blocked.
+            cancel.check()
             count_tokens(completion, _STAGE)
-            content = completion.choices[0].message.content or ""
+            try:
+                content = completion.choices[0].message.content
+            except (AttributeError, IndexError, TypeError):
+                log.warning("Malformed provider completion")
+                continue
+            if not isinstance(content, str) or not content.strip():
+                log.warning("Empty or invalid provider content")
+                continue
+            cancel.check()
             return content if json_object else content.translate(_TYPOGRAPHY)
         except Exception as e:
             label = timing.error_label(e)
             timing.error(label)
             log.warning("LLM call failed: %s", label)
-            if type(e).__name__ in ("APITimeoutError", "APIConnectionError") and pending:
+            cancel.check()
+            # Retry only on a different available route for transient provider failures.
+            status = getattr(e, "status_code", None)
+            if pending and (type(e).__name__ in ("APITimeoutError", "APIConnectionError")
+                            or status in (408, 500, 502, 503, 504)):
                 continue
             if type(e).__name__ != "RateLimitError":
                 return None
