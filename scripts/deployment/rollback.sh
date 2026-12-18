@@ -21,6 +21,7 @@ printf 'services:\n' > "$OVERRIDE"
 SERVICES=()
 ABSENT_SERVICES=()
 MANIFEST_ENTRIES=0
+declare -A SEEN=()
 
 while IFS=$'\t' read -r SERVICE IMAGE_ID TAG; do
     [[ -z "${SERVICE:-}" || "$SERVICE" == "Service" ]] && continue
@@ -28,7 +29,7 @@ while IFS=$'\t' read -r SERVICE IMAGE_ID TAG; do
     MANIFEST_ENTRIES=$((MANIFEST_ENTRIES + 1))
 
     case "$SERVICE" in
-        backend|worker|ai-service|ai-consumer|ai-knowledge-worker|ai-traceability-worker|react-web|flutter-web|gateway)
+        backend|worker|ai-service|ai-consumer|ai-knowledge-worker|ai-traceability-worker|ai-capture|react-web|flutter-web|gateway)
             ;;
         *)
             echo "ERROR: Unexpected service in rollback manifest: $SERVICE"
@@ -36,9 +37,14 @@ while IFS=$'\t' read -r SERVICE IMAGE_ID TAG; do
             ;;
     esac
 
+    if [[ -n "${SEEN[$SERVICE]:-}" ]]; then
+        echo "ERROR: Duplicate rollback service: $SERVICE"
+        exit 1
+    fi
+    SEEN[$SERVICE]=1
     if [[ "$IMAGE_ID" == "ABSENT" ]]; then
-        if [[ "$SERVICE" != "ai-traceability-worker" ]]; then
-            echo "ERROR: Only ai-traceability-worker may be absent in this release manifest."
+        if [[ "$SERVICE" != "ai-traceability-worker" && "$SERVICE" != "ai-capture" ]]; then
+            echo "ERROR: Only optional workers may be absent in this release manifest."
             exit 1
         fi
         ABSENT_SERVICES+=("$SERVICE")
@@ -61,7 +67,12 @@ while IFS=$'\t' read -r SERVICE IMAGE_ID TAG; do
     SERVICES+=("$SERVICE")
 done < "$MANIFEST"
 
-if [[ "$MANIFEST_ENTRIES" -ne 9 || "${#SERVICES[@]}" -ne 8 || "${#ABSENT_SERVICES[@]}" -ne 1 ]]; then
+# Legacy manifests predate capture and list all nine original services.
+if [[ -z "${SEEN[ai-capture]:-}" ]]; then
+    ABSENT_SERVICES+=(ai-capture)
+    MANIFEST_ENTRIES=$((MANIFEST_ENTRIES + 1))
+fi
+if [[ "$MANIFEST_ENTRIES" -ne 10 ]]; then
     echo "ERROR: Incomplete or unexpected rollback manifest."
     exit 1
 fi
@@ -77,8 +88,15 @@ COMPOSE=(
     -f "$OVERRIDE"
     --profile ai
     --profile web
+    --profile capture
 )
 
+export CAPTURE_REQUIRED=0 TRACE_REQUIRED=1
+if [[ " ${ABSENT_SERVICES[*]} " == *" ai-traceability-worker "* ]]; then TRACE_REQUIRED=0; fi
+if [[ " ${SERVICES[*]} " == *" ai-capture "* ]]; then
+    CAPTURE_REQUIRED=$("${COMPOSE[@]}" config --format json | python3 scripts/deployment/capture_config.py)
+    [[ "$CAPTURE_REQUIRED" == 1 ]] || { echo "Restore previous capture settings before rollback."; exit 1; }
+fi
 "${COMPOSE[@]}" config --quiet
 echo "===== Rollback Configuration Validated ====="
 
@@ -130,4 +148,14 @@ done
     --force-recreate gateway
 
 ./scripts/deployment/health-check.sh
+if [[ "$TRACE_REQUIRED" == 0 ]]; then
+    touch "$STATE_DIR/trace-absent"
+else
+    rm -f "$STATE_DIR/trace-absent"
+fi
+if [[ "$CAPTURE_REQUIRED" == 1 ]]; then
+    touch "$STATE_DIR/capture-required"
+else
+    rm -f "$STATE_DIR/capture-required"
+fi
 echo "===== APPLICATION ROLLBACK SUCCESSFUL ====="

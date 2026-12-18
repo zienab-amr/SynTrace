@@ -9,7 +9,12 @@ exec 9>"$state/deployment.lock"
 flock -n 9 || { echo "Health check skipped: deployment or maintenance active."; exit 0; }
 issues=()
 add() { issues+=("$1"); }
-for service in syntrace-backend-1 syntrace-worker-1 syntrace-ai-service-1 syntrace-ai-consumer-1 syntrace-ai-knowledge-worker-1 syntrace-react-web-1 syntrace-flutter-web-1 syntrace-gateway-1 syntrace-sqlserver syntrace-rabbitmq syntrace-neo4j-1 syntrace-ollama-1; do
+if [[ -f "$state/capture-required" ]]; then
+    capture_status=$(docker inspect -f '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{end}}' syntrace-ai-capture-1 2>/dev/null || true)
+    [[ "$capture_status" == running/healthy ]] || add "container:syntrace-ai-capture-1"
+fi
+for service in syntrace-ai-traceability-worker-1 syntrace-backend-1 syntrace-worker-1 syntrace-ai-service-1 syntrace-ai-consumer-1 syntrace-ai-knowledge-worker-1 syntrace-react-web-1 syntrace-flutter-web-1 syntrace-gateway-1 syntrace-sqlserver syntrace-rabbitmq syntrace-neo4j-1 syntrace-ollama-1; do
+    if [[ "$service" == syntrace-ai-traceability-worker-1 && -f "$state/trace-absent" ]]; then continue; fi
     status=$(docker inspect -f '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$service" 2>/dev/null || true)
     [[ "$status" == running/healthy || "$status" == running/none ]] || add "container:$service"
 done

@@ -3,6 +3,9 @@
 set -Eeuo pipefail
 
 MODE="${1:-final}"
+state="$HOME/.syntrace-deployment"
+if [[ -z "${CAPTURE_REQUIRED:-}" && -f "$state/capture-required" ]]; then CAPTURE_REQUIRED=1; fi
+if [[ -z "${TRACE_REQUIRED:-}" && -f "$state/trace-absent" ]]; then TRACE_REQUIRED=0; fi
 if [[ "$MODE" != "final" && "$MODE" != "--pre-deploy" ]]; then
     echo "ERROR: Unknown health-check mode." >&2
     exit 2
@@ -36,7 +39,7 @@ check_container() {
 
         STATUS=$(docker inspect "$NAME"             --format '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'             2>/dev/null || true)
 
-        if [[ "$STATUS" == "running/healthy" || "$STATUS" == "running/none" ]]; then
+        if [[ "$STATUS" == "running/healthy" || ( "$STATUS" == "running/none" && "$NAME" != syntrace-ai-capture-1 ) ]]; then
             echo "PASS: $NAME ($STATUS)"
             return 0
         fi
@@ -80,7 +83,14 @@ CONTAINERS=(
     syntrace-ollama-1
 )
 
+if [[ "$MODE" == final && "${CAPTURE_REQUIRED:-0}" == 1 ]]; then
+    CONTAINERS+=(syntrace-ai-capture-1)
+fi
+
 for CONTAINER in "${CONTAINERS[@]}"; do
+    if [[ "$CONTAINER" == syntrace-ai-traceability-worker-1 && "${TRACE_REQUIRED:-1}" == 0 ]]; then
+        continue
+    fi
     if [[ "$MODE" == "--pre-deploy" && "$CONTAINER" == "syntrace-worker-1" ]]; then
         echo "INFO: Existing worker health does not block a corrective release; final checks still require a stable worker."
         continue
