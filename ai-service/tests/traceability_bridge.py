@@ -30,16 +30,26 @@ def main():
     backend = Backend()
     try:
         store.ensure_schema(driver)
+        last = None
         for expected in (1, 1, 0):
             if not expected:
                 requests.post(url + "/fixture/withdraw", headers=headers, timeout=15).raise_for_status()
+            # Migrations install change triggers. One business operation can
+            # advance the global identity sequence by more than one.
+            snapshot = backend.get("contract", companyId=tenant)
+            assert snapshot["companyId"] == tenant and snapshot["contractVersion"] == 1
+            cursor = snapshot["highWatermark"]
+            assert type(cursor) is int and cursor > 0
+            if last is not None:
+                assert (cursor == last if expected else cursor > last), (last, cursor)
             store.sync_company(backend, driver, tenant)
             with driver.session() as session:
                 row = session.run(
                     "MATCH (c:TraceabilityCheckpoint {tenant_id:$t}) "
                     "OPTIONAL MATCH (r:TraceCurrent {tenant_id:$t}) "
                     "RETURN c.cursor AS cursor,count(r) AS total", t=tenant).single()
-                assert row and row["total"] == expected and row["cursor"] == 2 - expected, row
+                assert row and row["total"] == expected and row["cursor"] == cursor, row
+                last = cursor
         print("PASS publication, replay and withdrawal through the internal HTTP contract")
     finally:
         backend.close()
