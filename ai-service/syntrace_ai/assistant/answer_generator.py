@@ -502,14 +502,28 @@ def _complete(prompt, *, json_object=False):
                     model=model, messages=[{"role": "user", "content": prompt}], temperature=0,
                     timeout=call_timeout(bool(pending)),
                     **({"response_format": {"type": "json_object"}} if json_object else {}))
+            # A request can be cancelled or expire while the provider is blocked.
+            cancel.check()
             count_tokens(completion, _STAGE)
-            content = completion.choices[0].message.content or ""
+            try:
+                content = completion.choices[0].message.content
+            except (AttributeError, IndexError, TypeError):
+                log.warning("Malformed provider completion")
+                continue
+            if not isinstance(content, str) or not content.strip():
+                log.warning("Empty or invalid provider content")
+                continue
+            cancel.check()
             return content if json_object else content.translate(_TYPOGRAPHY)
         except Exception as e:
             label = timing.error_label(e)
             timing.error(label)
             log.warning("LLM call failed: %s", label)
-            if type(e).__name__ in ("APITimeoutError", "APIConnectionError") and pending:
+            cancel.check()
+            # Retry only on a different available route for transient provider failures.
+            status = getattr(e, "status_code", None)
+            if pending and (type(e).__name__ in ("APITimeoutError", "APIConnectionError")
+                            or status in (408, 500, 502, 503, 504)):
                 continue
             if type(e).__name__ != "RateLimitError":
                 return None
@@ -535,14 +549,14 @@ def call_llm(question, context, style="short"):
 
 # ---------- 5. Grounding ----------
 
-def _accepted(answer, facts, question):
+def _accepted(answer, facts, question, records=None):
     """Grounded, and in the language of the question. Otherwise the template is used."""
     if _is_arabic(question) and not _is_arabic(answer):
         return False
-    return is_grounded(answer, facts)
+    return is_grounded(answer, facts, records)
 
 
-def is_grounded(answer, facts):
+def is_grounded(answer, facts, records=None):
     """
     1) أي ticket key في الإجابة لازم يكون في الداتا.
     2) لازم الإجابة تذكر fact حقيقي واحد على الأقل.
@@ -552,6 +566,9 @@ def is_grounded(answer, facts):
     allowed = {str(f).upper() for f in facts if f}
     keys_in_answer = set(KEY_RE.findall(answer.upper()))
     if not keys_in_answer <= allowed:
+        return False
+    from syntrace_ai.assistant.ticket_claims import consistent
+    if not consistent(answer, records or {}, facts):
         return False
     low = answer.lower()
     return any(str(f).lower() in low for f in facts if f)
@@ -773,7 +790,7 @@ def _open_question_result(question, ctx, search_text=None):
     if answer and (answer.strip().upper().strip(".") == "NONE" or not KEY_RE.search(answer.upper())):
         return {"status": "no_results", "answer": _no_results(question), "links": []}
     facts = search_facts(hits) + detail_facts
-    if _accepted(answer, facts, question):
+    if _accepted(answer, facts, question, {h["key"].upper(): h for h in hits}):
         # لينكات للتذاكر اللي الإجابة ذكرتها بس (مش كل نتايج البحث)
         mentioned = set(KEY_RE.findall(answer.upper()))
         shown = [h for h in hits if h["key"].upper() in mentioned]
@@ -1538,7 +1555,7 @@ def _generate_answer_result(question, ctx):
                     templates.append(relation_template(card["key"], result, name))
                 related_links.extend({"key": i["key"], "url": i["url"]} for i in result["items"] if i.get("url"))
         answer = call_llm(question, "\n\n".join(contexts)[:MAX_CONTEXT_CHARS])
-        grounded = _accepted(answer, facts, question)
+        grounded = _accepted(answer, facts, question, {c["key"].upper(): c for c in found_cards})
         final_answer = answer if grounded else "\n".join(templates)
         # Links only for tickets the reply actually names, not everything that was retrieved.
         named = set(KEY_RE.findall(final_answer.upper()))

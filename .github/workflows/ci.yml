@@ -322,6 +322,9 @@ jobs:
   publish-images:
     name: Publish ${{ matrix.service }} to GHCR
     needs:
+      - trace-integration
+      - flutter-tests
+      - web-tests
       - ai-validation
       - backend-validation
       - docker-build

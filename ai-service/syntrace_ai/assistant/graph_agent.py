@@ -45,7 +45,33 @@ Lines:
 {lines}"""
 SEARCH_HITS = 5
 TIE_SCORE = 0.03
-TRACE = []   # this question's tool calls, for measuring only
+from contextvars import ContextVar
+
+_trace_entries = ContextVar("graph_agent_trace_entries", default=())
+_trace_active = ContextVar("graph_agent_trace_active", default=False)
+
+
+class _RequestTrace:
+    """List-like diagnostic view; the data belongs to the current execution context."""
+
+    def clear(self):
+        _trace_entries.set(())
+
+    def append(self, entry):
+        # Immutable outer storage avoids sharing list mutations across copied contexts.
+        _trace_entries.set(_trace_entries.get() + (dict(entry),))
+
+    def __iter__(self):
+        return iter([dict(entry) for entry in _trace_entries.get()])
+
+    def __len__(self):
+        return len(_trace_entries.get())
+
+    def __getitem__(self, index):
+        return list(self)[index]
+
+
+TRACE = _RequestTrace()  # diagnostic compatibility: clear, append, iterate, len, slice
 # A question about commits, pull requests or code gets its GitHub lookup before the model's first step:
 # left to choose, the model answered from the Jira ticket instead.
 # SYNT-918: the asker's own progress or a task to explain: the agent's my_tasks / explain_task answer it
@@ -374,6 +400,7 @@ class Walk:
         self.ctx = ctx
         self.question = question or ""
         self.urls = {}
+        self.ticket_evidence = {}
         self.mentioned_keys = set()  # text is not proof that a ticket was read
         self.knowledge_links = {}
         self.github_links = {}
@@ -384,7 +411,12 @@ class Walk:
         self.prs_by = {}        # GitHub login -> pull request numbers the tools returned, to name them in the reply
         self.read = 0        # graph tools that answered (not search): "nothing is recorded" is an answer
 
-    def _saw(self, key, url=None):
+    def _saw(self, key, url=None, record=None):
+        if record and not record.get("restricted") and not record.get("incomplete"):
+            saved = self.ticket_evidence.setdefault(key.upper(), {})
+            for name in ("status", "assignee", "blockers"):
+                if name in record:
+                    saved[name] = record[name]
         self.urls[key.upper()] = url or self.urls.get(key.upper())
         self.mentioned_keys.discard(key.upper())
 
@@ -400,7 +432,7 @@ class Walk:
         self.empty_searches += not hits
         self.searches[seen] = bool(hits)
         for hit in hits:
-            self._saw(hit["key"], hit.get("url"))
+            self._saw(hit["key"], hit.get("url"), hit)
         if not hits:
             return "No tickets found."
         text = ag.build_search_context(hits)
@@ -413,7 +445,7 @@ class Walk:
         card = get_workitem_card(key, self.ctx) if key else None
         if not card or card.get("incomplete"):
             return None, None, f"Ticket {arguments.get('key')} was not found. It may be text from a title, so search for the ticket."
-        self._saw(key, card.get("url"))
+        self._saw(key, card.get("url"), card)
         return key, card, None
 
     def get_ticket(self, arguments):
@@ -429,7 +461,7 @@ class Walk:
         # get_children returns structured, scoped rows; arbitrary field text does not.
         for child in items:
             if child.get("key") and not child.get("restricted") and not child.get("incomplete"):
-                self._saw(child["key"], child.get("url"))
+                self._saw(child["key"], child.get("url"), child)
         return "\n".join(lines)
 
     def get_comments(self, arguments):
@@ -500,7 +532,7 @@ class Walk:
             return f"No changes, comments or time logged by {person}" + (f" from {since}" if since else "") + \
                 (f" before {until}" if until else "") + "."
         for r in rows:
-            self._saw(r["key"], r.get("url"))
+            self._saw(r["key"], r.get("url"), r)
         return "\n".join([f"{person}, newest first:"] +
                          [f"{str(r['at'])[:16]} | {r['kind']} | {r['key']} {r['summary']} | {' '.join(str(r['what']).split())}"
                           for r in rows])
@@ -516,7 +548,7 @@ class Walk:
         if not rows:
             return "No ticket has more time spent than its original estimate."
         for r in rows:
-            self._saw(r["key"], r.get("url"))
+            self._saw(r["key"], r.get("url"), r)
         return "\n".join(f"{r['key']} | estimate {r['estimate_h']}h, spent {r['spent_h']}h, over by {r['over_h']}h | "
                          f"{r['status']} | {r['assignee']} | {r['summary']}" for r in rows)
 
@@ -551,7 +583,7 @@ class Walk:
             return self._tagged_tickets(str(arguments["tag"])[:50], filters)
         result = find_tickets(self.ctx, limit=LISTED_TICKETS, **filters)
         for item in result["items"]:
-            self._saw(item["key"], item.get("url"))
+            self._saw(item["key"], item.get("url"), item)
         if not result["total"]:
             return "No tickets match these filters."
         lines = [f"{result['total']} tickets match" + (f", the first {len(result['items'])} shown:" if result["total"] > len(result["items"]) else ":")]
@@ -569,7 +601,7 @@ class Walk:
             return missing or f"{key} has no links."
         self._saw(key)
         for item in items:
-            self._saw(item["key"], item.get("url"))
+            self._saw(item["key"], item.get("url"), item)
         return "\n".join(ag.relation_lines(key, items))
 
     def search_meetings(self, arguments):
@@ -632,7 +664,7 @@ class Walk:
         if not items:
             return f"No tickets are tagged {tag} with these filters."
         for i in items[:LISTED_TICKETS]:
-            self._saw(i["key"], i.get("url"))
+            self._saw(i["key"], i.get("url"), i)
             if i.get("parent"):
                 self._saw(i["parent"])
         lines = [f"{len(items)} tickets tagged {tag}" +
@@ -654,7 +686,7 @@ class Walk:
         if not result["total"]:
             return "Every open ticket matching these filters has a description, assignee and estimate."
         for i in result["items"]:
-            self._saw(i["key"], i.get("url"))
+            self._saw(i["key"], i.get("url"), i)
         lines = [f"{result['total']} open tickets miss something" +
                  (f", the first {len(result['items'])} shown:" if result["total"] > len(result["items"]) else ":")]
         lines += [f"{i['key']} | {i['type']} | {i['status']} | {i['assignee']} | missing: {', '.join(i['missing'])}"
@@ -671,7 +703,7 @@ class Walk:
         if not result["total"]:
             return f"No open ticket has stayed in the same status for {days} days or more."
         for i in result["items"]:
-            self._saw(i["key"], i.get("url"))
+            self._saw(i["key"], i.get("url"), i)
         lines = [f"{result['total']} open tickets unchanged for {days}+ days, longest first:"]
         lines += [f"{i['key']} | {i['status']} for {i['days']} days | {i['assignee']} | {i['summary']}"
                   for i in result["items"]]
@@ -717,7 +749,7 @@ class Walk:
             lines.append("Overdue open tickets: " + "; ".join(f"{r['key']} (due {str(r['due'])[:10]}, {r['status']})"
                                                            for r in result["overdue"][:10]))
         for r in result["done"] + result["open"]:
-            self._saw(r["key"], r.get("url"))
+            self._saw(r["key"], r.get("url"), r)
         lines.append("Done (first 10):")
         lines += [f"{r['key']} | {r['summary']} | {r['assignee']}"
                   + (f" | moved to {r['status']} by {r['moved_by']} on {str(r['moved_at'])[:10]}" if r.get("moved_by") else "")
@@ -727,9 +759,9 @@ class Walk:
         return "\n".join(lines)
 
     def _blocked_line(self, r):
-        self._saw(r["key"], r.get("url"))
+        self._saw(r["key"], r.get("url"), r)
         for b in r["by"]:
-            self._saw(b["key"], b.get("url"))
+            self._saw(b["key"], b.get("url"), b)
         parts = [f"{b['key']} ({b['status']}{', done' if b['done'] else ''}) {b['summary']}" for b in r["by"]]
         if r["hidden"]:
             parts.append(f"{r['hidden']} unfinished ticket(s) outside your projects")
@@ -853,7 +885,7 @@ class Walk:
         if left:
             lines.append(f"Left ({len(left)}):")
         for i in left:
-            self._saw(i["key"], i.get("url"))
+            self._saw(i["key"], i.get("url"), i)
             line = f"{i['key']} | {i['status']} | {i['priority'] or '-'} | {i['type']} | {i['summary']}"
             if i["due"]:
                 line += f" | due {str(i['due'])[:10]}"
@@ -864,7 +896,7 @@ class Walk:
         if done:
             lines.append(f"Done ({len(done)}), latest first:")
             for i in sorted(done, key=lambda i: str(i["resolved"] or i["updated"] or ""), reverse=True)[:10]:
-                self._saw(i["key"], i.get("url"))
+                self._saw(i["key"], i.get("url"), i)
                 lines.append(f"{i['key']} | {i['status']} | {i['summary']}")
         try:
             from syntrace_ai.github import github_graph
@@ -1222,7 +1254,9 @@ def _ask(messages, last_step):
                 completion = client.chat.completions.create(
                     model=model, messages=messages, temperature=0, tools=tools,
                     tool_choice="auto", timeout=ag.call_timeout(len(models) > 1))
+            cancel.check()
             ag.count_tokens(completion, "agent")
+            cancel.check()
             message = completion.choices[0].message
             if last_step and message.tool_calls:
                 return None
@@ -1231,6 +1265,10 @@ def _ask(messages, last_step):
             label = timing.error_label(error)
             timing.error(label)
             log.warning("LLM call failed: %s", label)
+            cancel.check()
+            status = getattr(error, "status_code", None)
+            if status in (401, 403):
+                return None
             if type(error).__name__ == "RateLimitError":
                 ag.note_limit(error, models[0])
                 route = models[0]
@@ -1256,7 +1294,8 @@ def _ask(messages, last_step):
                 models.pop(0)
                 if models:
                     log.warning("rate limited: moving to the fallback %s", models[0])
-            elif type(error).__name__ in ("APITimeoutError", "APIConnectionError"):
+            elif (type(error).__name__ in ("APITimeoutError", "APIConnectionError")
+                  or status in (408, 500, 502, 503, 504)):
                 models.pop(0)
             elif retried:
                 return None
@@ -1269,6 +1308,19 @@ def _ask(messages, last_step):
 
 
 def answer(question, ctx):
+    """Keep one diagnostic trace per execution context; restore an outer nested answer."""
+    nested = _trace_active.get()
+    active_token = _trace_active.set(True)
+    trace_token = _trace_entries.set(())
+    try:
+        return _answer(question, ctx)
+    finally:
+        if nested:
+            _trace_entries.reset(trace_token)
+        _trace_active.reset(active_token)
+
+
+def _answer(question, ctx):
     """-> the same result shape as generate_answer_result, or None to use the normal path."""
     walk = Walk(ctx, question)
     TRACE.clear()
@@ -1293,6 +1345,9 @@ def answer(question, ctx):
             ready = message and (not message.tool_calls or any(c.function.name == "finish_answer" for c in message.tool_calls))
             if live and (terminal or ready) and (walk.urls or walk.github or walk.meetings or walk.read or walk.searches):
                 def validate(text):
+                    from syntrace_ai.assistant.ticket_claims import consistent
+                    if not consistent(text, walk.ticket_evidence):
+                        raise ValueError("unverified ticket field")
                     if not set(ag.KEY_RE.findall(text.upper())) <= set(walk.urls):
                         raise ValueError("unverified issue reference")
                     if "</think>" in text or "<think>" in text:
@@ -1494,6 +1549,9 @@ def _clarify(call, walk, question):
 
 def _checked(text, walk):
     answer_text = _with_pr_numbers((text or "").translate(ag._TYPOGRAPHY).strip(), walk)
+    from syntrace_ai.assistant.ticket_claims import consistent
+    if not consistent(answer_text, getattr(walk, "ticket_evidence", {})):
+        return None
     named = set(ag.KEY_RE.findall(answer_text.upper()))
     if answer_text and walk.meetings and named <= set(walk.urls):
         # An answer from meeting notes may name no ticket; any key it names must still be one it read.

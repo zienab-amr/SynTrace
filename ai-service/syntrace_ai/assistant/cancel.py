@@ -20,6 +20,41 @@ _lock = threading.RLock()
 _providers = {}
 _cancelled = {}   # correlation id -> when it was cancelled
 _latest = {}  # conversation scope -> (correlation, started_at)
+# Active request references protect correctness-critical entries from idle-history eviction.
+_active_ids = {}
+_active_scopes = {}
+
+
+def _retain(counts, key):
+    counts[key] = counts.get(key, 0) + 1
+
+
+def _release(counts, key):
+    count = counts[key] - 1
+    if count:
+        counts[key] = count
+    else:
+        del counts[key]
+
+
+def _trim(history, active, timestamp, now):
+    """Bound idle history only; active entries live until their last finish().
+
+    Called under _lock. The total may exceed MAX_IDS by the number of
+    distinct active keys; never evict a live cancellation/supersession marker.
+    """
+    idle = [key for key in history if key not in active]
+    for key in idle:
+        if now - timestamp(history[key]) > KEEP_SECONDS:
+            del history[key]
+    idle = [key for key in idle if key in history]
+    for key in idle[:max(0, len(idle) - MAX_IDS)]:
+        del history[key]
+
+
+def _prune(now):
+    _trim(_cancelled, _active_ids, lambda value: value, now)
+    _trim(_latest, _active_scopes, lambda value: value[1], now)
 _scope = contextvars.ContextVar("syntrace_conversation_scope", default=None)
 _current = contextvars.ContextVar("syntrace_request", default=None)
 
@@ -36,11 +71,9 @@ class TimeUp(BaseException):
 def cancel(correlation_id):
     now = time.monotonic()
     with _lock:
-        for old in [k for k, t in _cancelled.items() if now - t > KEEP_SECONDS]:
-            del _cancelled[old]
-        if len(_cancelled) >= MAX_IDS:
-            _cancelled.pop(next(iter(_cancelled)))
+        _cancelled.pop(correlation_id, None)  # refresh insertion order
         _cancelled[correlation_id] = now
+        _prune(now)
         close = _providers.get(correlation_id)
     if close:
         try:
@@ -54,17 +87,17 @@ _deadline = contextvars.ContextVar("syntrace_deadline", default=None)
 
 def start(correlation_id, seconds=None, scope=None, register=True):
     """Latest request wins for one tenant/employee/conversation in this process."""
-    if scope is not None and register:
-        now = time.monotonic()
-        with _lock:
-            for key, (_, ts) in list(_latest.items()):
-                if now - ts > KEEP_SECONDS:
-                    del _latest[key]
-            if len(_latest) >= MAX_IDS and scope not in _latest:
-                _latest.pop(next(iter(_latest)))
-            # A request cancelled before arrival must not supersede the current one.
-            if correlation_id not in _cancelled:
+    now = time.monotonic()
+    with _lock:
+        _prune(now)
+        _retain(_active_ids, correlation_id)
+        if scope is not None:
+            _retain(_active_scopes, scope)
+            # A pre-cancelled request must not supersede the current one.
+            if register and correlation_id not in _cancelled:
+                _latest.pop(scope, None)
                 _latest[scope] = (correlation_id, now)
+        _prune(now)
     return (_current.set(correlation_id),
             _deadline.set(time.monotonic() + seconds if seconds else None),
             _scope.set(scope), _partial.set(None))
@@ -99,11 +132,17 @@ def patient():
 
 
 def finish(token):
+    correlation_id, active_scope = _current.get(), _scope.get()
     current, deadline, scope, found = token
     _partial.reset(found)
     _scope.reset(scope)
     _deadline.reset(deadline)
     _current.reset(current)
+    with _lock:
+        _release(_active_ids, correlation_id)
+        if active_scope is not None:
+            _release(_active_scopes, active_scope)
+        _prune(time.monotonic())
 
 
 from contextlib import contextmanager

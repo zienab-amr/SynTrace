@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+import threading
 
 from syntrace_ai.graph.embeddings import embed_texts
 from syntrace_ai.graph.query_engine import AccessContext, build_item, default_context, run_query
@@ -31,7 +32,55 @@ KEYWORD_ONLY_SCORE = 0.50
 STOP_WORDS = {"the", "and", "for", "are", "about", "which", "what", "who", "tickets", "ticket", "with",
               "that", "this", "from", "have", "has", "show", "list", "any"}
 
+# Bounds apply to retained cache entries, not the transient result of a graph query.
+# Count scopes and vector cells (a proxy for memory, not a byte limit).
+CACHE_MAX_SCOPES = 32
+CACHE_MAX_CELLS = 4_194_304
 _CACHE = {}
+_CACHE_LOCK = threading.RLock()
+
+
+def _cache_prune(now):
+    for key in [key for key, (created, _, _) in _CACHE.items()
+                if now - created >= CACHE_TTL]:
+        del _CACHE[key]
+
+
+def _cache_weight(items):
+    # Charge at least one unit per row even for an empty/invalid vector.
+    return sum(max(1, len(v)) for _, v, _ in items)
+
+
+def _cache_lookup(key, version):
+    with _CACHE_LOCK:
+        now = time.monotonic()
+        _cache_prune(now)
+        if version is None:
+            return None
+        hit = _CACHE.get(key)
+        if hit is None:
+            return None
+        if hit[2] != version:
+            del _CACHE[key]
+            return None
+        _CACHE[key] = _CACHE.pop(key)
+        return hit[1]
+
+
+def _cache_store(key, items, version):
+    weight = _cache_weight(items)
+    with _CACHE_LOCK:
+        now = time.monotonic()
+        _cache_prune(now)
+        _CACHE.pop(key, None)
+        if CACHE_MAX_SCOPES <= 0 or weight > CACHE_MAX_CELLS:
+            return
+        total = sum(_cache_weight(entry[1]) for entry in _CACHE.values())
+        while _CACHE and (len(_CACHE) >= CACHE_MAX_SCOPES or
+                          total + weight > CACHE_MAX_CELLS):
+            entry = _CACHE.pop(next(iter(_CACHE)))
+            total -= _cache_weight(entry[1])
+        _CACHE[key] = (now, items, version)
 
 
 def _load_vectors(ctx: AccessContext):
@@ -40,9 +89,9 @@ def _load_vectors(ctx: AccessContext):
     fresh = getattr(ctx, "require_fresh", False)
     from syntrace_ai.assistant import cache_version
     version = None if fresh else cache_version.token(ctx.tenant_id, run_query)
-    hit = _CACHE.get(cache_key) if version is not None else None
-    if hit and hit[2] == version and time.time() - hit[0] < CACHE_TTL:
-        return hit[1]
+    hit = _cache_lookup(cache_key, version)
+    if hit is not None:
+        return hit
     rows = run_query(
         """
         MATCH (w:WorkItem {tenant_id: $tenant})
@@ -57,7 +106,7 @@ def _load_vectors(ctx: AccessContext):
         norm = math.sqrt(sum(x * x for x in v)) or 1.0
         items.append((r, v, norm))
     if version is not None:
-        _CACHE[cache_key] = (time.time(), items, version)
+        _cache_store(cache_key, items, version)
     return items
 
 
