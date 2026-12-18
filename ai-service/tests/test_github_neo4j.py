@@ -642,10 +642,13 @@ class GitHubNeo4jTests(unittest.TestCase):
         self.assertEqual(self.count("GitHubRepository"), 1)
 
 
-LAB_DIR = os.getenv("GITHUB_LAB_DIR", r"B:\graphrag_lab\github_lab")
+LAB_DIR = os.getenv("GITHUB_LAB_DIR", "")
 
 
-@unittest.skipUnless(READY and os.path.isdir(LAB_DIR), "needs the lab Neo4j and its GitHub dataset")
+# A discovered directory on a developer machine need not belong to the
+# disposable graph used by the integration suite. Run the benchmark explicitly.
+@unittest.skipUnless(READY and os.getenv("GITHUB_LAB_DIR") and os.path.isdir(LAB_DIR),
+                     "set GITHUB_LAB_DIR to the dataset indexed in this lab Neo4j")
 class LabRetrievalReport(unittest.TestCase):
     """Search quality on the lab's real repositories, no LLM: a ticket's summary should find its GitHub work."""
 

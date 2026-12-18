@@ -34,6 +34,10 @@ def evaluate(lab_dir, tenant, run_query, embed, projects=None, k=5, per_project=
                             allowed_github_binding_ids=(binding["bindingId"],),
                             can_read_github_code=True, can_read_github_activity=True)
         gg._VECTORS.clear()
+        if keys and not gg._vectors(ctx, run_query):
+            raise RuntimeError(
+                f"{project}: no indexed GitHub vectors for the fixture binding. "
+                "Replay the matching dataset and embed it before measuring recall.")
         hits, ranks = 0, []
         for key in keys[:per_project]:
             found = gg.search_code(summaries[key]["summary"].strip('"'), ctx, run_query, embed, k=k, min_score=0.0)
