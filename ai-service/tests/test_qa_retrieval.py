@@ -75,3 +75,21 @@ def test_refill_past_three_removed_candidates(scope):
     assert ss.semantic_search("q", ctx, k=1)[0]["key"] == "QA-1"
     run_query("MATCH (w:WorkItem {tenant_id:$t}) WHERE w.key <> 'QA-4' DETACH DELETE w", t=ctx.tenant_id)
     assert [x["key"] for x in ss.semantic_search("q", ctx, k=1)] == ["QA-4"]
+
+
+def test_scoped_keyword_without_vector_and_nonfresh_cache(scope, monkeypatch):
+    ctx, add = scope
+    add(91, None)
+    add(92, None, project="ZZ")
+    add(93, None, other=True)
+    calls = []
+    def observed(query, **params):
+        if "w.embedding AS emb" in query:
+            calls.append(1)
+        return run_query(query, **params)
+    monkeypatch.setattr(ss, "run_query", observed)
+    for _ in range(2):
+        hits = ss.semantic_search("initial", ctx)
+        assert [r["key"] for r in hits] == ["QA-91"]
+        assert hits[0]["retrieval_source"] == "keyword_only"
+    assert len(calls) == 1
