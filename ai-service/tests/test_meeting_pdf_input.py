@@ -146,3 +146,15 @@ def test_private_original_page_preview(monkeypatch):
     assert b.headers["cache-control"] == "no-store"
     for n in ("0", "3", "101"):
         assert client.post(path + n, content=raw, headers=headers).status_code in (404, 422)
+
+
+def test_reader_releases_capacity_after_timeout(monkeypatch):
+    import subprocess
+    from syntrace_ai.meetings import pdf_input
+    def slow(*args, **kwargs):
+        raise subprocess.TimeoutExpired("reader", kwargs["timeout"])
+    monkeypatch.setattr(pdf_input.subprocess, "run", slow)
+    for _ in range(4):
+        with pytest.raises(MeetingError, match="timed out") as failure:
+            pdf_input.render_page(b"%PDF-1", 1)
+        assert failure.value.status == 503

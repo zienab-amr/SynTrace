@@ -16,7 +16,7 @@ Meeting detail returns hasOriginalPdf for PDFs. Access requires project membersh
 
 ## Limits and deployment
 
-- Each PDF can contain up to 10 MiB, 100 pages and 12 pages needing OCR. The existing default text ceiling is 150,000 characters. Reading has a 45-second wall timeout and one slot per API process. Large scans may need splitting.
+- Each PDF can contain up to 10 MiB, 100 pages and 12 pages needing OCR. The existing default text ceiling is 150,000 characters. Reading has a 65-second wall timeout. Preview rendering has 25 seconds. Each process permits one active reader and up to two callers waiting at most four seconds. Large scans may need splitting.
 - PDFium reads embedded text. Pages with an image and fewer than 20 extracted characters use Tesseract with Arabic and English data. Images on pages with a substantial text layer are not separately interpreted. Tables, multi-column ordering, handwriting and diagrams require manual checking. Encrypted files must be unlocked before upload.
 - Rebuild and deploy the AI image, backend and Flutter together. The AI Dockerfile installs both language packs. Outside Docker install the Python requirements and point TESSDATA_PREFIX at the directory containing ara.traineddata and eng.traineddata. No paid OCR key is required. Keep the existing meeting feature flag and permission checks. Apply the MeetingOriginalPdfs migration before enabling uploads and redeploy the web client.
 - Keep knowledge library uploads separate. These changes apply to meeting analysis only.
