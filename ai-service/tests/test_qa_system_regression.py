@@ -21,6 +21,14 @@ def test_active_cancel_survives_pressure(monkeypatch):
         cancel.finish(token)
 
 
+def test_bounded_vector_cache(monkeypatch):
+    monkeypatch.setattr(ss, '_CACHE', type(ss._CACHE)())
+    monkeypatch.setattr(ss, 'run_query', lambda *a, **kw: [])
+    for i in range(45):
+        ss._load_vectors(NS(tenant_id=str(i), allowed_projects=('X',)))
+    assert len(ss._CACHE) <= 32
+
+
 def test_real_walk_concurrency(monkeypatch):
     gate = Barrier(4, timeout=12)
     def scripted(messages, terminal):
