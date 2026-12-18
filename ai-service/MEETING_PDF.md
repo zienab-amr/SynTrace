@@ -10,7 +10,7 @@ The service extracts and masks text before saving it. Neo4j holds masked text an
 
 ## Original and evidence
 
-The SQL row uses the generated source ID, company and project. A rejected upload rolls back its insert. Deleting the meeting removes its original. Company deletion cascades. Avoid direct source deletion in Neo4j. SQL and Neo4j do not share a transaction. Reconcile by source ID if a connection fails between writes. Apply sensitive file retention and backup controls.
+The SQL row uses the generated source ID, company and project. A validation rejection removes the staged bytes. On an uncertain outcome the backend checks the scoped graph source after ten minutes and requires two successful absence confirmations at least ten minutes apart before deleting an original. Deleting the meeting removes its original. Company deletion cascades. Avoid direct source deletion in Neo4j. SQL and Neo4j do not share a transaction. Reconcile by source ID if a connection fails between writes. Apply sensitive file retention and backup controls.
 
 Meeting detail returns hasOriginalPdf for PDFs. Access requires project membership or equivalent scope, Meetings.ExportPdf and Meetings.ReadPending or Meetings.ReadApproved according to status. Older uploads without bytes retain page numbers only. GET /api/meetings/{id}/original.pdf returns the original. GET /api/meetings/{id}/original/pages/{number} returns a no-store PNG rendered by the private AI service without OCR or model calls. Both are separate from the approved requirements PDF.
 
@@ -25,3 +25,9 @@ Meeting detail returns hasOriginalPdf for PDFs. Access requires project membersh
 ## Staging check
 
 Use a synthetic PDF with a text page and a scanned page. Confirm both form variants, reviewer access, correct page references, OCR warning and masking. Try an unauthorized project, a damaged PDF, a replacement and a file over the size limit. Verify review, approval and export with permitted accounts. Do not use a real client document for the smoke test.
+
+## Recovery
+
+Apply the RecoverMeetingOriginalPdf migration before starting the new API. SQL stores the original before submission. If an upload or deletion loses its acknowledgement, the API checks up to 20 pending records each minute. It waits ten minutes before the first check and between retries. Only two explicit absence results matching company, project and source allow background deletion. A successful presence check clears the pending marker. HTTP errors, timeouts and mismatched replies retain the file. Reconciliation needs the meeting contract and internal API key. Existing unmarked rows are never swept.
+
+From the repository root, run `dotnet run --project backend/tests/MeetingPdfChecks` for the local recovery checks. Use a disposable graph for integration. The trace-integration CI job initializes constraints and runs a temporary SQL Server with the real migrations and the internal traceability controllers. It verifies publication, replay and withdrawal. GitHub retrieval quality is a separate benchmark. Set GITHUB_LAB_DIR only when the corresponding repositories have been indexed in that lab with the same embedding model.

@@ -72,6 +72,7 @@ namespace SynTrace.Infrastructure.Persistence.Context
             {
                 pdf.ToTable("MeetingOriginalPdfs");
                 pdf.HasKey(p => p.SourceId);
+                pdf.HasIndex(p => p.CheckAfterUtc).HasFilter("[CheckAfterUtc] IS NOT NULL");
                 pdf.Property(p => p.SourceId).ValueGeneratedNever();
                 pdf.Property(p => p.ProjectKey).HasMaxLength(450);
                 pdf.HasOne<Company>().WithMany().HasForeignKey(p => p.CompanyId)

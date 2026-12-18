@@ -148,6 +148,34 @@ def test_private_original_page_preview(monkeypatch):
         assert client.post(path + n, content=raw, headers=headers).status_code in (404, 422)
 
 
+def test_recovery_requires_explicit_scoped_result(monkeypatch):
+    from fastapi.testclient import TestClient
+    from syntrace_ai.api import ai_service as api
+    from syntrace_ai.meetings import meeting_notes as mn
+    from uuid import uuid4
+    monkeypatch.setenv("AI_API_KEY", "test")
+    monkeypatch.setattr(api.lifecycle, "revision", lambda _: "active")
+    client = TestClient(api.app)
+    sid = str(uuid4())
+    params = {"projectKey": "p", "companyId": "lab"}
+    path = "/internal/meeting-pdf/" + sid + "/presence"
+    assert client.get(path, params=params).status_code in (401, 403)
+    def get():
+        return client.get(path, params=params, headers={"X-Internal-Api-Key": "test"})
+    rows = []
+    monkeypatch.setattr(mn, "run_query", lambda *a, **kw: rows)
+    rows = None
+    assert get().status_code == 503
+    rows = []
+    assert get().json() == dict(params, sourceId=sid, present=False)
+    rows.append(dict(tenant="lab", project="P", kind="pdf"))
+    assert get().json()["present"] is True
+    rows[0]["tenant"] = "other"
+    assert get().status_code == 409
+    monkeypatch.setattr(mn, "run_query", lambda *a, **kw: 1 / 0)
+    assert get().status_code >= 500
+
+
 def test_reader_releases_capacity_after_timeout(monkeypatch):
     import subprocess
     from syntrace_ai.meetings import pdf_input

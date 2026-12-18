@@ -2665,6 +2665,9 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<Guid>("SourceId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTime?>("CheckAfterUtc")
+                        .HasColumnType("datetime2");
+
                     b.Property<string>("CompanyId")
                         .IsRequired()
                         .HasMaxLength(450)
@@ -2673,6 +2676,9 @@ namespace SynTrace.Infrastructure.Migrations
                     b.Property<byte[]>("Content")
                         .IsRequired()
                         .HasColumnType("varbinary(max)");
+
+                    b.Property<bool>("MissingOnce")
+                        .HasColumnType("bit");
 
                     b.Property<string>("ProjectKey")
                         .IsRequired()
@@ -2683,6 +2689,9 @@ namespace SynTrace.Infrastructure.Migrations
                         .HasColumnType("datetimeoffset");
 
                     b.HasKey("SourceId");
+
+                    b.HasIndex("CheckAfterUtc")
+                        .HasFilter("[CheckAfterUtc] IS NOT NULL");
 
                     b.HasIndex("CompanyId");
 
