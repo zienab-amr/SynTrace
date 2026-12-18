@@ -29,6 +29,28 @@ def test_bounded_vector_cache(monkeypatch):
     assert len(ss._CACHE) <= 32
 
 
+@pytest.mark.parametrize('text,ok', [
+    ('APP-42 is Open and assigned to Nadia.', True),
+    ('APP-42 is Closed.', False),
+    ('APP-42 is assigned to Sam.', False),
+    ('APP-42 has 12 blockers.', False),
+    ('APP-42 has 2 blockers.', True),
+    ('APP-42 الحالة: Closed', False),
+    ('APP-42 المسؤول: Sam', False),
+    ('APP-42 is Closed and assigned to Nadia.', False),
+    ('APP-99 is Open.', False),
+    ('', False),
+])
+def test_claims(text, ok):
+    facts = ['APP-42', 'Open', 'Nadia', '2 blockers']
+    assert bool(ag.is_grounded(text, facts)) == ok
+    walk = ga.Walk(NS(allowed_projects=['APP']))
+    walk.urls['APP-42'] = None
+    walk.read = 1
+    walk.ticket_evidence = {'APP-42': {'status': 'Open', 'assignee': 'Nadia', 'blockers': ['APP-1','APP-2']}}
+    assert bool(ga._checked(text, walk)) == ok
+
+
 def test_real_walk_concurrency(monkeypatch):
     gate = Barrier(4, timeout=12)
     def scripted(messages, terminal):
@@ -50,3 +72,9 @@ def test_real_walk_concurrency(monkeypatch):
         assert [json.loads(x['arguments'])['key'] for x in trace] == [key]
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(request, range(4)))
+
+
+def test_dependency_wording_is_not_status():
+    assert ag.is_grounded("WEB-19 is blocked by API-5.", ["WEB-19","API-5"])
+    assert not ag.is_grounded("WEB-19 is Blocked.", ["WEB-19","Open"])
+    assert not ag.is_grounded("WEB-19 is blocked by API-5.", ["WEB-19"])

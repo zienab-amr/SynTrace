@@ -535,14 +535,14 @@ def call_llm(question, context, style="short"):
 
 # ---------- 5. Grounding ----------
 
-def _accepted(answer, facts, question):
+def _accepted(answer, facts, question, records=None):
     """Grounded, and in the language of the question. Otherwise the template is used."""
     if _is_arabic(question) and not _is_arabic(answer):
         return False
-    return is_grounded(answer, facts)
+    return is_grounded(answer, facts, records)
 
 
-def is_grounded(answer, facts):
+def is_grounded(answer, facts, records=None):
     """
     1) أي ticket key في الإجابة لازم يكون في الداتا.
     2) لازم الإجابة تذكر fact حقيقي واحد على الأقل.
@@ -552,6 +552,9 @@ def is_grounded(answer, facts):
     allowed = {str(f).upper() for f in facts if f}
     keys_in_answer = set(KEY_RE.findall(answer.upper()))
     if not keys_in_answer <= allowed:
+        return False
+    from syntrace_ai.assistant.ticket_claims import consistent
+    if not consistent(answer, records or {}, facts):
         return False
     low = answer.lower()
     return any(str(f).lower() in low for f in facts if f)
@@ -773,7 +776,7 @@ def _open_question_result(question, ctx, search_text=None):
     if answer and (answer.strip().upper().strip(".") == "NONE" or not KEY_RE.search(answer.upper())):
         return {"status": "no_results", "answer": _no_results(question), "links": []}
     facts = search_facts(hits) + detail_facts
-    if _accepted(answer, facts, question):
+    if _accepted(answer, facts, question, {h["key"].upper(): h for h in hits}):
         # لينكات للتذاكر اللي الإجابة ذكرتها بس (مش كل نتايج البحث)
         mentioned = set(KEY_RE.findall(answer.upper()))
         shown = [h for h in hits if h["key"].upper() in mentioned]
@@ -1538,7 +1541,7 @@ def _generate_answer_result(question, ctx):
                     templates.append(relation_template(card["key"], result, name))
                 related_links.extend({"key": i["key"], "url": i["url"]} for i in result["items"] if i.get("url"))
         answer = call_llm(question, "\n\n".join(contexts)[:MAX_CONTEXT_CHARS])
-        grounded = _accepted(answer, facts, question)
+        grounded = _accepted(answer, facts, question, {c["key"].upper(): c for c in found_cards})
         final_answer = answer if grounded else "\n".join(templates)
         # Links only for tickets the reply actually names, not everything that was retrieved.
         named = set(KEY_RE.findall(final_answer.upper()))
