@@ -28,6 +28,7 @@ COMPOSE=(
     -f docker-compose.prod.yml
     --profile ai
     --profile web
+    --profile capture
 )
 
 PHASE="Preparation"
@@ -82,6 +83,12 @@ echo "===== Deploying SynTrace: $RELEASE_TAG ====="
 PHASE="Configuration Validation"
 
 "${COMPOSE[@]}" config --quiet
+CAPTURE_REQUIRED=$("${COMPOSE[@]}" config --format json | python3 scripts/deployment/capture_config.py)
+export CAPTURE_REQUIRED TRACE_REQUIRED=1
+CAPTURE_SERVICES=()
+if [[ "$CAPTURE_REQUIRED" == 1 ]]; then
+    CAPTURE_SERVICES+=(ai-capture)
+fi
 
 AVAILABLE_KB=$(df --output=avail -k . | tail -1)
 
@@ -93,7 +100,7 @@ fi
 PHASE="Pull Release Images"
 
 "${COMPOSE[@]}" pull \
-    backend worker migrate ai-service react-web flutter-web
+    backend worker migrate ai-service react-web flutter-web "${CAPTURE_SERVICES[@]}"
 
 PHASE="Pre-deployment Health Checks"
 
@@ -110,6 +117,7 @@ PHASE="Stop Application Services"
 
 "${COMPOSE[@]}" stop \
     gateway \
+    ai-capture \
     worker \
     ai-consumer \
     ai-knowledge-worker \
@@ -181,7 +189,7 @@ PHASE="Start Workers and AI"
 "${COMPOSE[@]}" up -d \
     --no-deps --no-build --pull never \
     --force-recreate \
-    worker ai-service ai-consumer ai-knowledge-worker ai-traceability-worker
+    worker ai-service ai-consumer ai-knowledge-worker ai-traceability-worker "${CAPTURE_SERVICES[@]}"
 
 PHASE="Start Frontend Services"
 
@@ -199,6 +207,12 @@ PHASE="Start Gateway"
 PHASE="Final Health Checks"
 
 ./scripts/deployment/health-check.sh
+rm -f "$STATE_DIR/trace-absent"
+if [[ "$CAPTURE_REQUIRED" == 1 ]]; then
+    touch "$STATE_DIR/capture-required"
+else
+    rm -f "$STATE_DIR/capture-required"
+fi
 
 PHASE="Save Release State"
 

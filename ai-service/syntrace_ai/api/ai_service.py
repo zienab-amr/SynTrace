@@ -978,6 +978,34 @@ def _meeting_response(result, correlation):
     return body
 
 
+@app.get("/internal/meeting-pdf/{source_id}/presence")
+def original_presence(source_id: str, company_id: str = Query(alias="companyId", min_length=1),
+                      project: str = Query(alias="projectKey", min_length=1),
+                      x_internal_api_key: Optional[str] = Header(default=None)):
+    """A failed read or a mismatched scope must never authorize PDF cleanup."""
+    _authorize(x_internal_api_key)
+    try:
+        canonical = str(uuid.UUID(source_id))
+    except ValueError:
+        raise HTTPException(400, "Invalid source ID") from None
+    if canonical != source_id:
+        raise HTTPException(400, "Invalid source ID")
+
+    def check(mn):
+        uid = mn.source_uid(company_id, source_id)
+        rows = mn.run_query("MATCH (s:Source {uid:$uid}) RETURN s.tenant_id AS tenant, "
+                            "s.project_key AS project, s.source_type AS kind LIMIT 2", uid=uid)
+        if not isinstance(rows, list):
+            raise HTTPException(503, "Source status unavailable")
+        if rows and (len(rows) != 1 or rows[0]["tenant"] != company_id or
+                     rows[0]["project"] != project.strip().upper() or rows[0]["kind"] != "pdf"):
+            raise HTTPException(409, "Source scope mismatch")
+        return {"sourceId": source_id, "companyId": company_id, "projectKey": project,
+                "present": bool(rows)}
+
+    return _meeting_call(company_id, check, uuid.uuid4().hex)
+
+
 @app.post("/internal/meeting-pdf/pages/{number}")
 async def meeting_pdf_page(number: int, request: Request, x_internal_api_key: Optional[str] = Header(default=None)):
     from starlette.concurrency import run_in_threadpool

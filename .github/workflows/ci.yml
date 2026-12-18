@@ -122,11 +122,113 @@ jobs:
       - name: Build
         run: dotnet build --no-restore backend/SynTrace.api/SynTrace.api.slnx
 
+      - name: Verify PDF recovery and tenant boundaries
+        run: dotnet run --project backend/tests/MeetingPdfChecks
+
       - name: Validate EF Migrations
         working-directory: backend/SynTrace.api
         run: |
           dotnet tool install dotnet-ef --tool-path "${{ runner.temp }}/ef-tools" --version 10.0.13
           "${{ runner.temp }}/ef-tools/dotnet-ef" migrations has-pending-model-changes --project SynTrace.infrastructure --startup-project SynTrace_api --no-build
+
+  web-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: frontend/web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint && npm test
+
+  flutter-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Use the Flutter version from the mobile image
+        run: |
+          version=$(sed -n 's/^ARG FLUTTER_VERSION=//p' Dockerfile)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git clone --depth 1 --branch "$version" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter test --no-pub --concurrency=2
+
+  trace-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      neo4j:
+        image: neo4j:5-community
+        env:
+          NEO4J_AUTH: none
+          NEO4J_server_memory_heap_max__size: 512m
+          NEO4J_server_memory_heap_initial__size: 256m
+        ports:
+          - "127.0.0.1:7687:7687"
+        options: >-
+          --health-cmd "cypher-shell 'RETURN 1;'"
+          --health-interval 10s --health-timeout 10s --health-retries 15
+    env:
+      NEO4J_INTEGRATION: "1"
+      NEO4J_URI: bolt://127.0.0.1:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: lab
+      OLLAMA_URL: http://127.0.0.1:1
+      MEETING_LLM: "0"
+      PYTHON_DOTENV_DISABLED: "1"
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: dotnet build backend/tests/TraceabilityHost
+      - working-directory: ai-service
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-dejavu-core tesseract-ocr-ara tesseract-ocr-eng
+          python -m pip install -r requirements.txt -r requirements-capture.txt pytest==9.2.0 reportlab==4.4.10
+          python -m syntrace_ai.workers.setup_constraints
+      - name: Test SQL migrations, publication, replay and withdrawal
+        working-directory: ai-service
+        run: |
+          set -euo pipefail
+          export MSSQL_SA_PASSWORD="Lab!7$(openssl rand -hex 20)"
+          export TRACE_TEST_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$MSSQL_SA_PASSWORD"
+          echo "::add-mask::$TRACE_TEST_KEY"
+          docker run -d --rm --name trace-sql -p 127.0.0.1:1433:1433 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD mcr.microsoft.com/mssql/server:2022-latest
+          trap 'if [[ -n "${host:-}" ]]; then kill "$host" || true; wait "$host" || true; fi; docker stop trace-sql' EXIT
+          ready() {
+            SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD trace-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 3 -Q 'SELECT 1'
+          }
+          for i in {1..45}; do ready && break; sleep 2; done
+          ready
+          TRACE_TEST_SQL_PASSWORD="$MSSQL_SA_PASSWORD" dotnet ../backend/tests/TraceabilityHost/bin/Debug/net10.0/TraceabilityHost.dll &
+          host=$!
+          PYTHONPATH=. python tests/traceability_bridge.py
+      - name: Test against initialized Neo4j
+        working-directory: ai-service
+        run: |
+          python -m pytest -q -rs tests/test_publication_reservation.py tests/test_meeting_neo4j.py tests/test_meeting_pdf_input.py tests/test_traceability_sync.py tests/test_live_operations.py tests/test_github_neo4j.py
 
   docker-build:
     name: Build ${{ matrix.service }}
@@ -200,6 +302,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - run: python3 -m unittest discover -s scripts/deployment -p "test_*.py"
       - name: Validate deployment shell syntax
         run: |
           for script in scripts/deployment/*.sh; do bash -n "$script"; test -x "$script"; done

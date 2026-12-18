@@ -23,6 +23,7 @@ SERVICES=(
     ai-consumer
     ai-knowledge-worker
     ai-traceability-worker
+    ai-capture
     react-web
     flutter-web
     gateway
@@ -33,11 +34,11 @@ echo "===== Saving Current Running Images ====="
 for SERVICE in "${SERVICES[@]}"; do
 
     CONTAINER_ID=$(docker compose \
-        --profile ai --profile web \
+        --profile ai --profile web --profile capture \
         ps -q "$SERVICE")
 
     if [[ -z "$CONTAINER_ID" ]]; then
-        if [[ "$SERVICE" == "ai-traceability-worker" ]]; then
+        if [[ "$SERVICE" == "ai-traceability-worker" || "$SERVICE" == "ai-capture" ]]; then
             printf "%s\t%s\t%s\n" "$SERVICE" "ABSENT" "-" >> "$MANIFEST"
             echo "INFO: $SERVICE did not exist before this release; absence recorded for rollback."
             continue

@@ -94,7 +94,11 @@ printf '%s\n' "$(date -u +%FT%TZ)" > "$stage/capture-start.txt"
 
 # Stop ingress first, then known application writers. Database services stay
 # running until the SQL backup and graph counts have been captured.
-for c in syntrace-gateway-1 syntrace-react-web-1 syntrace-flutter-web-1 syntrace-worker-1 syntrace-ai-consumer-1 syntrace-ai-knowledge-worker-1 syntrace-ai-service-1 "$api"; do
+optional_writers=()
+for writer in syntrace-ai-capture-1 syntrace-ai-traceability-worker-1; do
+    if docker inspect "$writer" >/dev/null 2>&1; then optional_writers+=("$writer"); fi
+done
+for c in syntrace-gateway-1 "${optional_writers[@]}" syntrace-react-web-1 syntrace-flutter-web-1 syntrace-worker-1 syntrace-ai-consumer-1 syntrace-ai-knowledge-worker-1 syntrace-ai-service-1 "$api"; do
     if [[ "$(docker inspect -f '{{.State.Running}}' "$c")" == true ]]; then
         stopped+=("$c")
         docker stop -t 60 "$c" >/dev/null

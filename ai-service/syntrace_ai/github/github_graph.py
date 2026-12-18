@@ -961,6 +961,8 @@ def _by_meaning(question, ctx, run_query, embed, k, min_score):
     if not items:
         return []
     query = embed([question])[0]
+    if not query or any(len(vector) != len(query) for _, _, vector, _ in items):
+        raise ValueError("GitHub embeddings and query dimensions differ. Reindex using the configured model.")
     qn = math.sqrt(sum(x * x for x in query)) or 1.0
     scored = sorted(((sum(a * b for a, b in zip(query, v)) / (qn * norm), kind, row) for kind, row, v, norm in items),
                     key=lambda t: t[0], reverse=True)

@@ -59,19 +59,19 @@ public sealed class MeetingGateway(
         }
 
         var sourceId = Guid.NewGuid().ToString("D");
-        // Keep the original out of Neo4j. Roll back the SQL insert on AI rejection.
-        await using var transaction = input.SourceType == "pdf"
-            ? await db.Database.BeginTransactionAsync(ct) : null;
-        if (transaction is not null)
+        // Commit before the HTTP call. A lost acknowledgement leaves a durable check.
+        var originalKey = Guid.Parse(sourceId);
+        var pending = DateTime.UtcNow.AddMinutes(10);
+        if (input.SourceType == "pdf")
         {
             db.Add(new MeetingOriginalPdf
             {
-                SourceId = Guid.Parse(sourceId), CompanyId = ctx.CompanyId, ProjectKey = project,
+                SourceId = originalKey, CompanyId = ctx.CompanyId, ProjectKey = project, CheckAfterUtc = pending,
                 Content = Convert.FromBase64String(input.PdfBase64!)
             });
             await db.SaveChangesAsync(ct);
         }
-        var result = await SendAsync(HttpMethod.Post, "/meetings", new
+        Task<MeetingGatewayResult> Submit() => SendAsync(HttpMethod.Post, "/meetings", new
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects,
             sourceId, projectKey = project,
@@ -79,9 +79,19 @@ public sealed class MeetingGateway(
             text = input.Text, pdfBase64 = input.PdfBase64, pdfKind = input.PdfKind, createdBy = ctx.EmployeeId,
             glossary = input.Glossary ?? JsonSerializer.SerializeToElement(Array.Empty<string>()), linkedSourceId = linked
         }, ct, expectedSourceId: sourceId, expectedProject: project);
-        if (transaction is not null)
-            await transaction.CommitAsync(CancellationToken.None);
-        return result;
+        if (input.SourceType != "pdf") return await Submit();
+        var staged = db.Set<MeetingOriginalPdf>().Where(p => p.SourceId == originalKey &&
+            p.CompanyId == ctx.CompanyId && p.ProjectKey == project && p.CheckAfterUtc == pending);
+        MeetingGatewayResult accepted;
+        try { accepted = await Submit(); }
+        catch (RequestFailureException ex) when (ex.StatusCode is 400 or 413 or 422)
+        {
+            await staged.ExecuteDeleteAsync(CancellationToken.None);
+            throw;
+        }
+        await staged.ExecuteUpdateAsync(s => s.SetProperty(p => p.CheckAfterUtc, (DateTime?)null),
+            CancellationToken.None);
+        return accepted;
     }
 
     public async Task<MeetingGatewayResult> RetryAsync(string id, CancellationToken ct)
@@ -218,9 +228,15 @@ public sealed class MeetingGateway(
         var source = await ReadSourceAsync(ctx, id, ct);
         if (source.Status == "approved")
             Require(ctx, MeetingPermission.Approve);
+        if (!Guid.TryParseExact(id, "D", out var key))
+            return await SendAsync(HttpMethod.Delete, Path(id) + Query(ctx), null, ct);
+        var rows = Originals(ctx, source, key);
+        var due = DateTime.UtcNow.AddMinutes(10);
+        var marked = await rows.ExecuteUpdateAsync(s => s
+            .SetProperty(p => p.CheckAfterUtc, due).SetProperty(p => p.MissingOnce, false), ct);
         var deleted = await SendAsync(HttpMethod.Delete, Path(id) + Query(ctx), null, ct);
-        if (Guid.TryParseExact(id, "D", out var key))
-            await Originals(ctx, source, key).ExecuteDeleteAsync(CancellationToken.None);
+        if (marked != 0)
+            await rows.ExecuteDeleteAsync(CancellationToken.None);
         return deleted;
     }
 
