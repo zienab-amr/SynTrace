@@ -45,7 +45,33 @@ Lines:
 {lines}"""
 SEARCH_HITS = 5
 TIE_SCORE = 0.03
-TRACE = []   # this question's tool calls, for measuring only
+from contextvars import ContextVar
+
+_trace_entries = ContextVar("graph_agent_trace_entries", default=())
+_trace_active = ContextVar("graph_agent_trace_active", default=False)
+
+
+class _RequestTrace:
+    """List-like diagnostic view; the data belongs to the current execution context."""
+
+    def clear(self):
+        _trace_entries.set(())
+
+    def append(self, entry):
+        # Immutable outer storage avoids sharing list mutations across copied contexts.
+        _trace_entries.set(_trace_entries.get() + (dict(entry),))
+
+    def __iter__(self):
+        return iter([dict(entry) for entry in _trace_entries.get()])
+
+    def __len__(self):
+        return len(_trace_entries.get())
+
+    def __getitem__(self, index):
+        return list(self)[index]
+
+
+TRACE = _RequestTrace()  # diagnostic compatibility: clear, append, iterate, len, slice
 # A question about commits, pull requests or code gets its GitHub lookup before the model's first step:
 # left to choose, the model answered from the Jira ticket instead.
 # SYNT-918: the asker's own progress or a task to explain: the agent's my_tasks / explain_task answer it
@@ -1269,6 +1295,19 @@ def _ask(messages, last_step):
 
 
 def answer(question, ctx):
+    """Keep one diagnostic trace per execution context; restore an outer nested answer."""
+    nested = _trace_active.get()
+    active_token = _trace_active.set(True)
+    trace_token = _trace_entries.set(())
+    try:
+        return _answer(question, ctx)
+    finally:
+        if nested:
+            _trace_entries.reset(trace_token)
+        _trace_active.reset(active_token)
+
+
+def _answer(question, ctx):
     """-> the same result shape as generate_answer_result, or None to use the normal path."""
     walk = Walk(ctx, question)
     TRACE.clear()

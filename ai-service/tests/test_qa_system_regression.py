@@ -19,3 +19,26 @@ def test_active_cancel_survives_pressure(monkeypatch):
             cancel.check()
     finally:
         cancel.finish(token)
+
+
+def test_real_walk_concurrency(monkeypatch):
+    gate = Barrier(4, timeout=12)
+    def scripted(messages, terminal):
+        if len(messages) == 2:
+            key = messages[1]['content'].split()[-1]
+            fn = NS(name='get_ticket', arguments=json.dumps({'key':key}))
+            return NS(tool_calls=[NS(id='a', function=fn)], content='')
+        gate.wait()
+        return NS(tool_calls=[], content=messages[1]['content'].split()[-1] + ' is Open.')
+    monkeypatch.setattr(ga, '_ask', scripted)
+    monkeypatch.setattr(ga, 'get_workitem_card', lambda k,c: dict(key=k,status='Open', url=None))
+    monkeypatch.setattr(ga, 'get_everything', lambda k,c: {'fields':{'status':'Open'}})
+    monkeypatch.setattr(ga, 'get_children', lambda k,c: {})
+    def request(i):
+        key = 'APP-' + str(i)
+        result = ga.answer('Show status of ' + key, NS(allowed_projects=('APP',), tenant_id=str(i)))
+        trace = list(ga.TRACE)
+        assert result and result['answer'] == key + ' is Open.'
+        assert [json.loads(x['arguments'])['key'] for x in trace] == [key]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(request, range(4)))
