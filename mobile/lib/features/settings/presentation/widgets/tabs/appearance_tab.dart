@@ -8,15 +8,18 @@ import 'package:syntrace/shared/widgets/design_system/app_card.dart';
 import 'package:syntrace/shared/widgets/design_system/app_section_header.dart';
 
 class AppearanceTab extends StatelessWidget {
-  const AppearanceTab({super.key});
+  const AppearanceTab({super.key, this.embedded = false});
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
 
     return SingleChildScrollView(
+      primary: embedded ? false : null,
+      physics: embedded ? const NeverScrollableScrollPhysics() : null,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const AppSectionHeader(
             title: 'Appearance',
@@ -47,16 +50,15 @@ class AppearanceTab extends StatelessWidget {
                   builder: (context, selectedMode, _) {
                     return LayoutBuilder(
                       builder: (context, constraints) {
+                        final scale = MediaQuery.textScalerOf(context).scale(1);
                         final columns =
-                            constraints.maxWidth < 480 ||
-                                MediaQuery.textScalerOf(context).scale(1) > 1.25
-                            ? 1
-                            : 3;
-
+                            constraints.maxWidth >= 270 && scale <= 1.25
+                            ? 3
+                            : 1;
                         final itemWidth =
-                            ((constraints.maxWidth -
+                            (constraints.maxWidth -
                                 (columns - 1) * AppSpacing.sm) /
-                            columns).clamp(0.0, 250.0).toDouble();
+                            columns;
 
                         return Wrap(
                           spacing: AppSpacing.sm,
