@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -13,7 +14,12 @@ class AppPageScaffold extends StatelessWidget {
   final List<Widget>? actions;
   final Widget? searchBar;
   final Widget? filterBar;
+  final Widget? summary;
   final Widget child;
+
+  /// Lazy body slivers share a single viewport with the page heading.
+  final List<Widget>? bodySlivers;
+  final RefreshCallback? onRefresh;
   final bool scrollable;
   final bool showBackButton;
   final double maxContentWidth;
@@ -27,7 +33,10 @@ class AppPageScaffold extends StatelessWidget {
     this.actions,
     this.searchBar,
     this.filterBar,
-    required this.child,
+    this.summary,
+    this.child = const SizedBox.shrink(),
+    this.bodySlivers,
+    this.onRefresh,
     this.scrollable = false,
     this.showBackButton = false,
     this.maxContentWidth = 1400,
@@ -43,6 +52,9 @@ class AppPageScaffold extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final isMobile = constraints.maxWidth <= 760;
+            final stackHeader =
+                constraints.maxWidth < 580 ||
+                MediaQuery.textScalerOf(context).scale(14) > 19;
             String? path;
             if (GoRouter.maybeOf(context) != null) {
               try {
@@ -54,9 +66,11 @@ class AppPageScaffold extends StatelessWidget {
               }
             }
             final secondary = PageNavigationPolicy.isSecondary(path);
-            final pageBack = showBackButton || secondary;
+            final pageBack =
+                !PageNavigationPolicy.isWorkspaceSection(path) &&
+                (showBackButton || secondary);
 
-            final horizontalPadding = isMobile ? 10.0 : AppSpacing.desktopPage;
+            final horizontalPadding = isMobile ? 12.0 : 16.0;
 
             final padding =
                 contentPadding ??
@@ -67,6 +81,69 @@ class AppPageScaffold extends StatelessWidget {
                   isMobile ? 10.0 : AppSpacing.xxl,
                 );
 
+            if (scrollable || bodySlivers != null) {
+              final view = CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: _PageHeader(
+                      title: title,
+                      subtitle: subtitle,
+                      actions: actions ?? const [],
+                      showBackButton: pageBack,
+                      onBack: onBack,
+                      isMobile: isMobile,
+                      stackHeader: stackHeader,
+                      horizontalPadding: horizontalPadding,
+                    ),
+                  ),
+                  for (final item in [summary, searchBar, filterBar])
+                    if (item != null)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            horizontalPadding,
+                            0,
+                            horizontalPadding,
+                            8,
+                          ),
+                          child: item,
+                        ),
+                      ),
+                  if (bodySlivers != null)
+                    for (final sliver in bodySlivers!)
+                      SliverPadding(
+                        padding: EdgeInsets.only(
+                          left: padding.left,
+                          right: padding.right,
+                        ),
+                        sliver: sliver,
+                      )
+                  else
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          left: padding.left,
+                          right: padding.right,
+                          top: padding.top,
+                        ),
+                        child: child,
+                      ),
+                    ),
+                  SliverToBoxAdapter(child: SizedBox(height: padding.bottom)),
+                ],
+              );
+              return Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxContentWidth),
+                  child: onRefresh == null
+                      ? view
+                      : RefreshIndicator(onRefresh: onRefresh!, child: view),
+                ),
+              );
+            }
             return Center(
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: maxContentWidth),
@@ -75,14 +152,25 @@ class AppPageScaffold extends StatelessWidget {
                   children: [
                     _PageHeader(
                       title: title,
-                      subtitle: subtitle,
+                      subtitle: constraints.maxHeight < 380 ? null : subtitle,
                       actions: actions ?? const [],
                       showBackButton: pageBack,
                       onBack: onBack,
                       isMobile: isMobile,
+                      stackHeader: stackHeader,
                       horizontalPadding: horizontalPadding,
                     ),
 
+                    if (summary != null && constraints.maxHeight >= 460)
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          horizontalPadding,
+                          0,
+                          horizontalPadding,
+                          12,
+                        ),
+                        child: summary!,
+                      ),
                     if (searchBar != null)
                       Padding(
                         padding: EdgeInsets.fromLTRB(
@@ -106,14 +194,7 @@ class AppPageScaffold extends StatelessWidget {
                       ),
 
                     Expanded(
-                      child: scrollable
-                          ? SingleChildScrollView(
-                              padding: padding,
-                              keyboardDismissBehavior:
-                                  ScrollViewKeyboardDismissBehavior.onDrag,
-                              child: child,
-                            )
-                          : Padding(padding: padding, child: child),
+                      child: Padding(padding: padding, child: child),
                     ),
                   ],
                 ),
@@ -132,6 +213,7 @@ class _PageHeader extends StatelessWidget {
   final List<Widget> actions;
   final bool showBackButton;
   final bool isMobile;
+  final bool stackHeader;
   final double horizontalPadding;
   final VoidCallback? onBack;
 
@@ -141,6 +223,7 @@ class _PageHeader extends StatelessWidget {
     required this.actions,
     required this.showBackButton,
     required this.isMobile,
+    required this.stackHeader,
     required this.horizontalPadding,
     this.onBack,
   });
@@ -181,7 +264,7 @@ class _PageHeader extends StatelessWidget {
           IconButton(
             tooltip: 'Go back',
             onPressed: () => _handleBack(context),
-            icon: const Icon(AppIcons.back, size: 20),
+            icon: const WebIcon(AppIcons.back, size: 20),
           ),
 
         Expanded(
@@ -190,12 +273,13 @@ class _PageHeader extends StatelessWidget {
             style: (isMobile ? AppTextStyles.mobilePageTitle : AppTextStyles.h1)
                 .copyWith(
                   color: context.appColors.textPrimary,
-                  fontSize: isMobile ? 21 : null,
+                  fontSize: isMobile ? 23 : 28,
+                  fontWeight: FontWeight.w700,
                 ),
           ),
         ),
 
-        if (isMobile && _hasInlineActions) ...[
+        if (stackHeader && _hasInlineActions) ...[
           const SizedBox(width: AppSpacing.xs),
           ...actions,
         ],
@@ -230,11 +314,11 @@ class _PageHeader extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         horizontalPadding,
-        isMobile ? 6 : AppSpacing.xxl,
+        isMobile ? 10 : 16,
         horizontalPadding,
-        isMobile ? 6 : AppSpacing.xl,
+        isMobile ? 8 : 14,
       ),
-      child: isMobile
+      child: stackHeader
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -247,13 +331,18 @@ class _PageHeader extends StatelessWidget {
               ],
             )
           : Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Expanded(child: titleBlock),
 
                 if (actions.isNotEmpty) ...[
                   const SizedBox(width: AppSpacing.lg),
-                  Flexible(child: actionGroup),
+                  Flexible(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: actionGroup,
+                    ),
+                  ),
                 ],
               ],
             ),
