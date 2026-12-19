@@ -61,7 +61,7 @@ class MeetingsToolbar extends StatelessWidget {
         ),
 
         ?trailing,
-        if (MediaQuery.sizeOf(context).width > 760)
+        if (onRefresh != null && MediaQuery.sizeOf(context).width > 760)
           IconButton(
             tooltip: 'Refresh meetings',
             onPressed: onRefresh,
