@@ -178,7 +178,9 @@ class _MeetingControlsBarState extends State<MeetingControlsBar> {
               child: LayoutBuilder(
                 builder: (context, bounds) {
                   if (widget.connected &&
-                      bounds.maxWidth >= 720 &&
+                      (bounds.maxWidth >= 720 ||
+                          (bounds.maxWidth >= 480 &&
+                              MediaQuery.sizeOf(context).height <= 420)) &&
                       MediaQuery.textScalerOf(context).scale(1) <= 1.3) {
                     return Wrap(
                       alignment: WrapAlignment.center,
