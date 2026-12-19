@@ -124,7 +124,7 @@ class _RequirementGraphScreenState extends State<RequirementGraphScreen> {
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, constraints) {
-                      if (constraints.maxWidth >= 850)
+                      if (constraints.maxWidth >= 850) {
                         return Row(
                           children: [
                             Expanded(child: canvas),
@@ -132,6 +132,7 @@ class _RequirementGraphScreenState extends State<RequirementGraphScreen> {
                             SizedBox(width: 320, child: details),
                           ],
                         );
+                      }
                       return Column(
                         children: [
                           Expanded(flex: 3, child: canvas),
