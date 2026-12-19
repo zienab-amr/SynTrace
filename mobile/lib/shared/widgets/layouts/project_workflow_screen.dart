@@ -84,8 +84,9 @@ class ProjectWorkflowScreen extends StatelessWidget {
                             if (!PermissionRoutePolicy.canOpen(
                               route,
                               PermissionRuntime.instance.cubit.allows,
-                            ))
+                            )) {
                               return;
+                            }
                             context.push(
                               traceability
                                   ? '${AppRoutes.traceability}/${Uri.encodeComponent(project.id)}'

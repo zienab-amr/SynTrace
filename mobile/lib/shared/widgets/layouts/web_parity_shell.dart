@@ -434,10 +434,12 @@ class _NavEntry {
             uri.path.endsWith('/live-meetings'))) {
       return false;
     }
-    if (route == AppRoutes.liveMeetings && uri.path.endsWith('/live-meetings'))
+    if (route == AppRoutes.liveMeetings && uri.path.endsWith('/live-meetings')) {
       return true;
-    if (route == AppRoutes.traceability && uri.path.startsWith('$route/'))
+    }
+    if (route == AppRoutes.traceability && uri.path.startsWith('$route/')) {
       return true;
+    }
     return uri.path == route ||
         (route == AppRoutes.projects && uri.path.startsWith('$route/'));
   }
