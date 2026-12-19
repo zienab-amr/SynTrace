@@ -19,6 +19,7 @@ class ProjectsLoaded extends ProjectsState {
   final String searchQuery;
   final ProjectApiStatus? selectedStatus;
   final int? totalCount;
+  final Map<ProjectApiStatus, int> statusCounts;
 
   final bool isRefreshing;
   final bool isFromCache;
@@ -32,6 +33,7 @@ class ProjectsLoaded extends ProjectsState {
     this.searchQuery = '',
     this.selectedStatus,
     this.totalCount,
+    this.statusCounts = const {},
     this.isRefreshing = false,
     this.isFromCache = false,
     this.isStale = false,
@@ -48,6 +50,7 @@ class ProjectsLoaded extends ProjectsState {
     searchQuery,
     selectedStatus,
     totalCount,
+    statusCounts,
     isRefreshing,
     isFromCache,
     isStale,
