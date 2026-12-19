@@ -6,6 +6,8 @@ import 'package:syntrace/core/realtime/signalr_config.dart';
 import 'package:syntrace/core/realtime/signalr_connection_state.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/permission_state.dart';
+import '../controllers/meeting_access_controller.dart';
 
 import '../../data/models/live_meeting_capabilities.dart';
 import '../../data/repositories/live_meeting_repository.dart';
@@ -14,7 +16,9 @@ class MeetingIntelligenceController extends ChangeNotifier {
   MeetingIntelligenceController({
     required this.meetingId,
     LiveMeetingRepository? repository,
-  }) : _repository = repository ?? LiveMeetingRepository() {
+    bool allowRevalidation = true,
+  }) : _repository = repository ?? LiveMeetingRepository(),
+       _allowRevalidation = allowRevalidation {
     CurrentUserService.instance.userNotifier.addListener(_checkAccess);
 
     _permissions = PermissionRuntime.instance.cubit.stream.listen(
@@ -23,7 +27,9 @@ class MeetingIntelligenceController extends ChangeNotifier {
   }
 
   final String meetingId;
-  final LiveMeetingRepository _repository;
+  LiveMeetingRepository _repository;
+  final MeetingAccessController _access = MeetingAccessController();
+  final bool _allowRevalidation;
 
   SignalRClient? _client;
   StreamSubscription<dynamic>? _connection;
@@ -66,8 +72,12 @@ class MeetingIntelligenceController extends ChangeNotifier {
   bool connected = false;
 
   String? error;
+  String? notice;
 
   bool get isCurrent => !_disposed && _repository.isCurrent;
+
+  bool _isCurrentRepository(LiveMeetingRepository repository) =>
+      isCurrent && identical(_repository, repository) && repository.isCurrent;
 
   bool get canReadTranscript =>
       isCurrent && capabilities?.canReadTranscript == true;
@@ -92,6 +102,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
   }
 
   void _clearProtectedData() {
+    notice = null;
     _clearQuestionState();
     _evidenceScopeId = null;
     // Keep consumed IDs across transient refresh errors to prevent replay.
@@ -118,10 +129,42 @@ class MeetingIntelligenceController extends ChangeNotifier {
     _emit();
   }
 
+  void replaceRepository(LiveMeetingRepository next) {
+    if (_disposed || identical(_repository, next)) return;
+    final old = _repository;
+    _repository = next;
+    old.dispose();
+    // Reset the realtime transport with the same authorization fence.
+    unawaited(_stopRealtime());
+    // A new guard does not authorize data or operations from the old guard.
+    capabilities = null;
+    _clearProtectedData();
+    loading = true;
+    error = null;
+    _pending = true;
+    _emit();
+    unawaited(_refreshAndWatch());
+  }
+
   void _checkAccess() {
     if (_disposed) return;
 
     if (!_repository.isCurrent) {
+      // During a same-session revalidateResources: true permission refresh,
+      // wait for the server verdict before wiping an active participant's UI.
+      final pState = PermissionRuntime.instance.cubit.state;
+      if (_allowRevalidation &&
+          _access.sameSession &&
+          (pState.status == PermissionStatus.loading ||
+              (pState.status == PermissionStatus.ready &&
+                  _access.canReadMeetings))) {
+        capabilities = null;
+        _clearProtectedData();
+        loading = true;
+        _emit();
+        return;
+      }
+
       capabilities = null;
       connected = false;
       _clearProtectedData();
@@ -139,13 +182,20 @@ class MeetingIntelligenceController extends ChangeNotifier {
   Future<void> initialize() async {
     _accessTimer ??= Timer.periodic(const Duration(seconds: 20), (_) {
       if (isCurrent) {
-        unawaited(refresh());
+        unawaited(_refreshAndWatch());
       } else {
         _checkAccess();
       }
     });
-    await refresh();
+    await _refreshAndWatch();
+  }
 
+  Future<void> _refreshAndWatch() async {
+    await refresh();
+    await _startRealtime();
+  }
+
+  Future<void> _startRealtime() async {
     if (!isCurrent || (!canReadTranscript && !canUseCopilot)) {
       return;
     }
@@ -177,38 +227,50 @@ class MeetingIntelligenceController extends ChangeNotifier {
     _connection = client.states.listen((state) {
       if (!isCurrent || !identical(_client, client)) return;
 
-      connected = state == SignalRConnectionState.connected;
-
-      _emit();
-
-      if (connected) {
+      if (state == SignalRConnectionState.connected) {
         unawaited(_subscribe(client));
+      } else {
+        connected = false;
+        _emit();
+        if (state == SignalRConnectionState.failed ||
+            state == SignalRConnectionState.disconnected) {
+          unawaited(_stopRealtime());
+        }
       }
     });
 
     try {
       await client.connect();
     } catch (_) {
-      if (isCurrent) {
-        error = 'Live updates unavailable. Refresh manually.';
+      if (identical(_client, client)) {
+        await _stopRealtime();
         _emit();
       }
+      // HTTP refresh continues every 20 seconds and retries the read-only watch.
     }
   }
 
   Future<void> _subscribe(SignalRClient client) async {
     try {
-      if (!isCurrent || !client.isConnected) return;
+      if (!isCurrent ||
+          !identical(_client, client) ||
+          !client.isConnected ||
+          (!canReadTranscript && !canUseCopilot))
+        return;
 
       await client.invoke('WatchMeeting', arguments: [meetingId]);
 
-      if (isCurrent && identical(_client, client)) {
+      if (isCurrent &&
+          identical(_client, client) &&
+          client.isConnected &&
+          (canReadTranscript || canUseCopilot)) {
+        connected = true;
+        _emit();
         await refresh();
       }
     } catch (_) {
-      if (isCurrent) {
-        connected = false;
-        error = 'Live subscription unavailable.';
+      if (identical(_client, client)) {
+        await _stopRealtime();
         _emit();
       }
     }
@@ -222,15 +284,18 @@ class MeetingIntelligenceController extends ChangeNotifier {
     if (_refreshing || _acting) return;
 
     _refreshing = true;
+    var activeRepository = _repository;
 
     try {
       while (_pending && isCurrent && !_acting) {
         _pending = false;
         error = null;
+        notice = null;
 
-        final access = await _repository.capabilities(meetingId);
+        activeRepository = _repository;
+        final access = await activeRepository.capabilities(meetingId);
 
-        if (!isCurrent) return;
+        if (!_isCurrentRepository(activeRepository)) continue;
 
         capabilities = access;
 
@@ -252,12 +317,12 @@ class MeetingIntelligenceController extends ChangeNotifier {
           await _loadTranscript();
         }
 
-        if (access.canUseCopilot && isCurrent) {
+        if (access.canUseCopilot && _isCurrentRepository(activeRepository)) {
           await _loadCopilot();
         }
       }
     } catch (failure) {
-      if (isCurrent) {
+      if (_isCurrentRepository(activeRepository)) {
         capabilities = null;
         _clearProtectedData();
 
@@ -269,19 +334,25 @@ class MeetingIntelligenceController extends ChangeNotifier {
       _refreshing = false;
       loading = false;
       _emit();
+      // A replacement arriving during a failed old request must still load.
+      if (_pending && isCurrent && !_acting) unawaited(refresh());
     }
   }
 
   Future<void> _loadTranscript() async {
+    final repository = _repository;
     var hasMore = true;
     var pages = 0;
 
-    while (hasMore && canReadTranscript && pages < 10) {
+    while (hasMore &&
+        _isCurrentRepository(repository) &&
+        canReadTranscript &&
+        pages < 10) {
       pages++;
 
-      final result = await _repository.transcript(meetingId, after: _after);
+      final result = await repository.transcript(meetingId, after: _after);
 
-      if (!canReadTranscript) return;
+      if (!_isCurrentRepository(repository) || !canReadTranscript) return;
 
       final items = result['items'];
       final next = result['nextAfter'];
@@ -327,7 +398,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
       _emit();
     }
 
-    if (hasMore && canReadTranscript) {
+    if (hasMore && _isCurrentRepository(repository) && canReadTranscript) {
       _pending = true;
     }
   }
@@ -363,9 +434,10 @@ class MeetingIntelligenceController extends ChangeNotifier {
   }
 
   Future<void> _loadCopilot() async {
-    final data = await _repository.copilot(meetingId);
+    final repository = _repository;
+    final data = await repository.copilot(meetingId);
 
-    if (!canUseCopilot) return;
+    if (!_isCurrentRepository(repository) || !canUseCopilot) return;
 
     if (data['meetingId'] != meetingId || data['isBusy'] is! bool) {
       throw const FormatException('Invalid copilot state.');
@@ -399,12 +471,12 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
       final key = operationId.toLowerCase();
       if (!_recoveredOperations.contains(key)) {
-        final recovered = await _repository.recoveredAnswer(
+        final recovered = await repository.recoveredAnswer(
           meetingId,
           operationId,
         );
 
-        if (!canUseCopilot) return;
+        if (!_isCurrentRepository(repository) || !canUseCopilot) return;
 
         final rawAnswer = recovered['answer'];
 
@@ -416,23 +488,43 @@ class MeetingIntelligenceController extends ChangeNotifier {
     }
     isBusy = data['isBusy'] as bool;
 
-    if (data['error'] != null) {
+    // During rolling deploys old servers send these three notes as errors.
+    final legacy = switch (data['error']) {
+      'Previous question completed; refresh copilot.' => 'question_completed',
+      'Previous AI session initialization recovered; retry action if needed.' =>
+        'session_initialized',
+      'Live analysis needs reconciliation.' => 'reconciling',
+      _ => null,
+    };
+    notice = switch (data['notice'] ?? legacy) {
+      'question_completed' =>
+        'A previous question completed. Check the latest available answer.',
+      'session_initialized' =>
+        'The session is ready again. Retry your action if needed.',
+      'reconciling' =>
+        'Checking the previous request. Wait before sending again.',
+      _ => null,
+    };
+    if (legacy == null && data['error'] != null && data['error'] != '') {
       error = 'Jarvis analysis reported an error.';
     }
 
     _emit();
   }
 
-  Future<void> ask(String question) =>
-      _action(() => _repository.ask(meetingId, question), question: question);
+  Future<void> ask(String question) => _action(
+    (repository) => repository.ask(meetingId, question),
+    question: question,
+  );
 
   Future<void> dismiss(String suggestionId) =>
-      _action(() => _repository.dismiss(meetingId, suggestionId));
+      _action((repository) => repository.dismiss(meetingId, suggestionId));
 
-  Future<void> wrapUp() => _action(() => _repository.wrapUp(meetingId));
+  Future<void> wrapUp() =>
+      _action((repository) => repository.wrapUp(meetingId));
 
   Future<void> _action(
-    Future<Map> Function() request, {
+    Future<Map> Function(LiveMeetingRepository) request, {
     String? question,
   }) async {
     if (!canUseCopilot || _acting || _refreshing || isBusy) {
@@ -450,11 +542,12 @@ class MeetingIntelligenceController extends ChangeNotifier {
     _emit();
 
     String? actionError;
+    final repository = _repository;
 
     try {
-      final access = await _repository.capabilities(meetingId);
+      final access = await repository.capabilities(meetingId);
 
-      if (!isCurrent) return;
+      if (!_isCurrentRepository(repository)) return;
 
       capabilities = access;
 
@@ -463,9 +556,9 @@ class MeetingIntelligenceController extends ChangeNotifier {
         return;
       }
 
-      final result = await request();
+      final result = await request(repository);
 
-      if (!canUseCopilot) return;
+      if (!_isCurrentRepository(repository) || !canUseCopilot) return;
 
       _checkEvidenceScope(result);
       if (question != null) _lastAskedQuestion = question;
@@ -490,14 +583,16 @@ class MeetingIntelligenceController extends ChangeNotifier {
             : 'Server returned no immediate answer. Refresh to check for updates.';
       }
     } catch (failure) {
-      if (question != null && canUseCopilot) {
+      if (question != null &&
+          _isCurrentRepository(repository) &&
+          canUseCopilot) {
         _lastAskStatus =
             'Request could not be confirmed. Your draft is retained.';
         debugPrint(
           '[COPILOT-QA] ask failed; status=${failure is LiveMeetingException ? failure.status : null}',
         );
       }
-      if (isCurrent) {
+      if (_isCurrentRepository(repository)) {
         actionError = failure is LiveMeetingException
             ? failure.message
             : 'Jarvis action could not be confirmed.';
@@ -508,7 +603,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
       if (isCurrent) {
         await refresh();
 
-        if (actionError != null && isCurrent) {
+        if (actionError != null && _isCurrentRepository(repository)) {
           error = actionError;
         }
       }
@@ -523,6 +618,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
     _client = null;
     _connection = null;
+    connected = false;
 
     await subscription?.cancel();
 
@@ -535,7 +631,11 @@ class MeetingIntelligenceController extends ChangeNotifier {
     } catch (_) {
       // Disconnection still removes the subscription.
     } finally {
-      await client.dispose();
+      try {
+        await client.dispose();
+      } catch (_) {
+        // A failed old transport must not prevent a fresh read-only watch.
+      }
     }
   }
 
