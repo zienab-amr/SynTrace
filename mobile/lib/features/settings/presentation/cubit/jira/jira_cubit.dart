@@ -127,6 +127,9 @@ class JiraCubit extends Cubit<JiraState> {
   bool get canReadStatus =>
       !usesCompanyConnection ||
       PermissionRuntime.instance.cubit.allows('Jira.Sync');
+  bool get canSync =>
+      usesCompanyConnection &&
+      PermissionRuntime.instance.cubit.allows('Jira.Sync');
 
   bool _canPublish(CacheSessionGuard guard) {
     return !isClosed &&
@@ -693,6 +696,47 @@ class JiraCubit extends Cubit<JiraState> {
       );
     } finally {
       _endOperation(guard);
+    }
+  }
+
+  Future<void> triggerJiraSync({bool reregisterWebhook = false}) async {
+    final connected = _current.any(
+      (item) =>
+          item.type == IntegrationType.jira &&
+          item.status == IntegrationStatus.connected &&
+          !item.isFromCache,
+    );
+    if (!canSync || !connected) return;
+    final guard = await _beginOperation(
+      type: IntegrationType.jira,
+      requireVerifiedStatus: true,
+    );
+    if (guard == null) return;
+
+    bool queued = false;
+    try {
+      final response = await repository.startJiraSync(
+        reregisterWebhook: reregisterWebhook,
+      );
+      if (!_canPublish(guard)) return;
+      ensureIntegrationSuccess(response);
+      queued = true;
+      emit(
+        const JiraSyncQueued(
+          'Jira sync queued. Refresh status to track progress.',
+        ),
+      );
+    } catch (error) {
+      if (!_canPublish(guard)) return;
+      _emitError(
+        'Failed to start Jira sync: ${friendlyIntegrationError(error)}',
+      );
+    } finally {
+      _endOperation(guard);
+    }
+
+    if (queued && _canPublish(guard)) {
+      await loadIntegrations(publishIntermediate: false);
     }
   }
 
