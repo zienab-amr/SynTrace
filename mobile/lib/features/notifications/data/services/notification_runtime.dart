@@ -3,9 +3,10 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:syntrace/core/cache/cache_authorization_fence.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
-import 'package:syntrace/core/network/api_endpoints.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/realtime/notification_retry_gate.dart';
 import 'package:syntrace/core/realtime/signalr_client.dart';
+import 'package:syntrace/core/realtime/signalr_config.dart';
 import 'package:syntrace/core/realtime/signalr_connection_state.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/services/secure_storage_service.dart';
@@ -33,6 +34,7 @@ class NotificationRuntime with WidgetsBindingObserver {
   bool _fetching = false;
   bool _fetchAgain = false;
   Timer? _retry;
+  final NotificationRetryGate _retryGate = NotificationRetryGate();
 
   bool get _allowed =>
       !CacheSession.instance.isBlocked &&
@@ -60,13 +62,17 @@ class NotificationRuntime with WidgetsBindingObserver {
         _reconcileAgain = false;
         final generation = CacheSession.instance.generation;
         final epoch = CacheAuthorizationFence.instance.epoch;
-        if (_generation != generation) {
+        final sessionChanged = _generation != generation;
+        final epochChanged = _epoch != epoch;
+        if (sessionChanged) {
           _seenAccessEvents.clear();
+          _retryGate.reset();
           _generation = generation;
         }
-        if (!_allowed || _epoch != epoch) {
+        if (!_allowed || epochChanged) {
           _retry?.cancel();
           _retry = null;
+          _retryGate.reset();
           final old = _client;
           _client = null;
           await _connectionStates?.cancel();
@@ -85,7 +91,7 @@ class NotificationRuntime with WidgetsBindingObserver {
         }
         if (_client == null) {
           final client = SignalRClient(
-            url: '${ApiEndpoints.signalRBaseUrl}/hubs/notifications',
+            url: SignalRConfig.notificationsUrl,
           );
           _client = client;
           client.on('notificationsChanged', (_) {
@@ -98,12 +104,19 @@ class NotificationRuntime with WidgetsBindingObserver {
             if (state == SignalRConnectionState.connected) {
               _retry?.cancel();
               _retry = null;
+              _retryGate.reset();
               _requestFetch();
             } else if (state == SignalRConnectionState.failed ||
                 state == SignalRConnectionState.disconnected) {
               _retryLater();
             }
           });
+        }
+        if (_retryGate.shouldDefer(
+          sessionChanged: sessionChanged,
+          epochChanged: epochChanged,
+        )) {
+          continue;
         }
         try {
           await _client!.connect();
@@ -119,7 +132,8 @@ class NotificationRuntime with WidgetsBindingObserver {
 
   void _retryLater() {
     if (!_allowed || _retry?.isActive == true) return;
-    _retry = Timer(const Duration(seconds: 15), _schedule);
+    final delay = _retryGate.scheduleFailure();
+    _retry = Timer(delay, _schedule);
   }
 
   /// Push messages are refresh hints, never an authorized data source.
@@ -220,6 +234,9 @@ class NotificationRuntime with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _retry?.cancel();
+      _retry = null;
+      _retryGate.reset();
       _schedule();
       _requestFetch();
     }
