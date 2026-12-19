@@ -387,8 +387,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                   if (!mounted ||
                       upload.isCancelled ||
                       !identical(_upload, upload) ||
-                      total <= 0)
+                      total <= 0) {
                     return;
+                  }
                   final percent = (sent * 100 ~/ total).clamp(0, 100);
                   if (_percent != percent) setState(() => _percent = percent);
                 },
@@ -407,8 +408,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
               .toList(),
         );
         if (!mounted ||
-            (widget.access != null && widget.access!.snapshot == null))
+            (widget.access != null && widget.access!.snapshot == null)) {
           return;
+        }
         _show(result, reset: true);
       }),
     );

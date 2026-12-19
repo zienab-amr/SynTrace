@@ -28,8 +28,9 @@ class MeetingNotesScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (savedOnly || !MeetingContractRepository.enabled)
+    if (savedOnly || !MeetingContractRepository.enabled) {
       return const _SavedNotes();
+    }
     return DefaultTabController(
       length: 2,
       child: Scaffold(
@@ -286,10 +287,11 @@ class _SavedNotesState extends State<_SavedNotes> {
                                 : () {
                                     _search.clear();
                                     setState(() => _query = '');
-                                    if (cubit.filters.isActive)
+                                    if (cubit.filters.isActive) {
                                       cubit.applyFilters(
                                         const MeetingListFilters(),
                                       );
+                                    }
                                   },
                             child: const Text('Clear filters'),
                           ),

@@ -38,7 +38,7 @@ class MeetingsList extends StatelessWidget {
       );
     }
 
-    if (asSliver)
+    if (asSliver) {
       return SliverList.builder(
         itemCount: meetings.length,
         itemBuilder: (context, index) => Padding(
@@ -46,6 +46,7 @@ class MeetingsList extends StatelessWidget {
           child: row(context, index),
         ),
       );
+    }
     return RefreshIndicator(
       onRefresh: onRefresh,
       child: ListView.separated(
