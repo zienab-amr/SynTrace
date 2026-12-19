@@ -423,8 +423,9 @@ class _GraphBodyState extends State<_GraphBody> {
                                 final access =
                                     PermissionRuntime.instance.cubit.state;
                                 if (_guard?.isValid != true ||
-                                    !identical(access.snapshot, widget.access))
+                                    !identical(access.snapshot, widget.access)) {
                                   return;
+                                }
                                 showModalBottomSheet<void>(
                                   context: context,
                                   isScrollControlled: true,
