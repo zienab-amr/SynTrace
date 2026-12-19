@@ -4,6 +4,7 @@ import '../../data/jira_write/jira_persistent_preview.dart';
 import 'jira_persistent_preview_panel.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
@@ -17,7 +18,8 @@ import '../../data/jira_write/jira_write_repository.dart';
 import 'jira_preview_card.dart';
 
 class JiraWriteScreen extends StatefulWidget {
-  const JiraWriteScreen({super.key});
+  const JiraWriteScreen({super.key, this.inWorkspace = false});
+  final bool inWorkspace;
 
   @override
   State<JiraWriteScreen> createState() => _JiraWriteScreenState();
@@ -252,236 +254,243 @@ class _JiraWriteScreenState extends State<JiraWriteScreen> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Jira Write Mode')),
-      body: PermissionDetailBoundary(
-        access: _access,
-        child: !_allowed
-            ? const Center(child: Text('Jira write access is unavailable.'))
-            : Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 850),
-                  child: ListView(
-                    padding: const EdgeInsets.all(20),
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: colors.primaryContainer,
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              Icons.auto_awesome,
-                              color: colors.onPrimaryContainer,
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              'Plan changes with Jarvis',
-                              style: Theme.of(context).textTheme.titleLarge,
-                            ),
-                            const SizedBox(height: 6),
-                            const Text(
-                              'Prepare Jira changes for review. '
-                              'Execution is currently disabled.',
-                            ),
-                          ],
-                        ),
+    final body = PermissionDetailBoundary(
+      access: _access,
+      child: !_allowed
+          ? const Center(child: Text('Jira write access is unavailable.'))
+          : Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 850),
+                child: ListView(
+                  padding: const EdgeInsets.all(20),
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: colors.primaryContainer,
+                        borderRadius: BorderRadius.circular(16),
                       ),
-                      const SizedBox(height: 20),
-                      if (_persistent != null && _persistentRequest != null)
-                        JiraPersistentPreviewPanel(
-                          key: ValueKey(_persistent!.id),
-                          initialPreview: _persistent!,
-                          request: _persistentRequest!,
-                          onClosed: _closePersistentPreview,
-                        )
-                      else ...[
-                        BlocBuilder<ProjectsCubit, ProjectsState>(
-                          builder: (context, state) {
-                            if (state is! ProjectsLoaded) {
-                              return TextButton.icon(
-                                onPressed: _busy
-                                    ? null
-                                    : () => context
-                                          .read<ProjectsCubit>()
-                                          .loadProjects(),
-                                icon: const Icon(Icons.refresh),
-                                label: const Text('Load projects'),
-                              );
-                            }
-
-                            if (state.projects.isEmpty) {
-                              return const Text(
-                                'No authorized projects available.',
-                              );
-                            }
-
-                            return DropdownButtonFormField<String>(
-                              key: ValueKey(_projectId),
-                              initialValue:
-                                  state.projects.any((p) => p.id == _projectId)
-                                  ? _projectId
-                                  : null,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Project',
-                                prefixIcon: Icon(Icons.folder_outlined),
-                              ),
-                              items: [
-                                for (final project in state.projects)
-                                  DropdownMenuItem(
-                                    value: project.id,
-                                    child: Text(
-                                      project.name,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                              ],
-                              onChanged: _busy
-                                  ? null
-                                  : (value) {
-                                      setState(() {
-                                        _projectId = value;
-                                        _actions.clear();
-                                        _issue.clear();
-                                        _instruction.clear();
-                                        _preview = null;
-                                        _error = null;
-                                      });
-                                    },
-                            );
-                          },
-                        ),
-                        const SizedBox(height: 20),
-                        Text(
-                          'Choose an operation',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final operation
-                                in JiraWritePolicy.permissions.keys)
-                              if (JiraWritePolicy.canPropose(
-                                operation,
-                                _access.allows,
-                              ))
-                                ChoiceChip(
-                                  label: Text(operation),
-                                  selected: _operation == operation,
-                                  onSelected: _busy
-                                      ? null
-                                      : (_) {
-                                          setState(() {
-                                            _operation = operation;
-                                            _issue.clear();
-                                          });
-                                        },
-                                ),
-                          ],
-                        ),
-                        if (_operation != null && _operation != 'create') ...[
-                          const SizedBox(height: 12),
-                          TextField(
-                            controller: _issue,
-                            enabled: !_busy,
-                            maxLength: 64,
-                            textCapitalization: TextCapitalization.characters,
-                            decoration: const InputDecoration(
-                              labelText: 'Exact Jira issue key',
-                              hintText: 'PROJECT-123',
-                            ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.auto_awesome,
+                            color: colors.onPrimaryContainer,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Plan changes with Jarvis',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Prepare Jira changes for review. '
+                            'Execution is currently disabled.',
                           ),
                         ],
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          onPressed:
-                              _busy || _operation == null || _projectId == null
-                              ? null
-                              : _addAction,
-                          icon: const Icon(Icons.add),
-                          label: const Text('Add action'),
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Selected actions (${_actions.length}/20)',
-                          style: Theme.of(context).textTheme.titleSmall,
-                        ),
-                        for (var i = 0; i < _actions.length; i++)
-                          ListTile(
-                            leading: Icon(
-                              _actions[i].operation == 'delete'
-                                  ? Icons.delete_outline
-                                  : Icons.assignment_outlined,
-                            ),
-                            title: Text(_actions[i].operation),
-                            subtitle: Text(_actions[i].issueKey ?? 'New issue'),
-                            trailing: IconButton(
-                              tooltip: 'Remove action',
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    if (_persistent != null && _persistentRequest != null)
+                      JiraPersistentPreviewPanel(
+                        key: ValueKey(_persistent!.id),
+                        initialPreview: _persistent!,
+                        request: _persistentRequest!,
+                        onClosed: _closePersistentPreview,
+                      )
+                    else ...[
+                      BlocBuilder<ProjectsCubit, ProjectsState>(
+                        builder: (context, state) {
+                          if (state is! ProjectsLoaded) {
+                            return TextButton.icon(
                               onPressed: _busy
                                   ? null
-                                  : () {
-                                      setState(() {
-                                        _actions.removeAt(i);
-                                        _preview = null;
-                                      });
-                                    },
-                              icon: const Icon(Icons.close),
+                                  : () => context
+                                        .read<ProjectsCubit>()
+                                        .loadProjects(),
+                              icon: const Icon(Icons.refresh),
+                              label: const Text('Load projects'),
+                            );
+                          }
+
+                          if (state.projects.isEmpty) {
+                            return const Text(
+                              'No authorized projects available.',
+                            );
+                          }
+
+                          return DropdownButtonFormField<String>(
+                            key: ValueKey(_projectId),
+                            initialValue:
+                                state.projects.any((p) => p.id == _projectId)
+                                ? _projectId
+                                : null,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Project',
+                              prefixIcon: Icon(Icons.folder_outlined),
                             ),
-                          ),
-                        const SizedBox(height: 16),
+                            items: [
+                              for (final project in state.projects)
+                                DropdownMenuItem(
+                                  value: project.id,
+                                  child: Text(
+                                    project.name,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                            ],
+                            onChanged: _busy
+                                ? null
+                                : (value) {
+                                    setState(() {
+                                      _projectId = value;
+                                      _actions.clear();
+                                      _issue.clear();
+                                      _instruction.clear();
+                                      _preview = null;
+                                      _error = null;
+                                    });
+                                  },
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 20),
+                      Text(
+                        'Choose an operation',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final operation
+                              in JiraWritePolicy.permissions.keys)
+                            if (JiraWritePolicy.canPropose(
+                              operation,
+                              _access.allows,
+                            ))
+                              ChoiceChip(
+                                label: Text(operation),
+                                selected: _operation == operation,
+                                onSelected: _busy
+                                    ? null
+                                    : (_) {
+                                        setState(() {
+                                          _operation = operation;
+                                          _issue.clear();
+                                        });
+                                      },
+                              ),
+                        ],
+                      ),
+                      if (_operation != null && _operation != 'create') ...[
+                        const SizedBox(height: 12),
                         TextField(
-                          controller: _instruction,
+                          controller: _issue,
                           enabled: !_busy,
-                          minLines: 3,
-                          maxLines: 6,
-                          maxLength: 2000,
-                          onChanged: (_) {
-                            if (_preview != null) {
-                              setState(() => _preview = null);
-                            }
-                          },
+                          maxLength: 64,
+                          textCapitalization: TextCapitalization.characters,
                           decoration: const InputDecoration(
-                            labelText: 'Instructions for Jarvis',
-                            hintText: 'Describe the proposed changes...',
+                            labelText: 'Exact Jira issue key',
+                            hintText: 'PROJECT-123',
                           ),
                         ),
-                        const SizedBox(height: 12),
-                        if (_busy) ...[
-                          const LinearProgressIndicator(),
-                          const SizedBox(height: 8),
-                          Text(_progress ?? 'Preparing preview...'),
-                          TextButton(
-                            onPressed: _cancel,
-                            child: const Text('Cancel request'),
+                      ],
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed:
+                            _busy || _operation == null || _projectId == null
+                            ? null
+                            : _addAction,
+                        icon: const Icon(Icons.add),
+                        label: const Text('Add action'),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Selected actions (${_actions.length}/20)',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      for (var i = 0; i < _actions.length; i++)
+                        ListTile(
+                          leading: Icon(
+                            _actions[i].operation == 'delete'
+                                ? Icons.delete_outline
+                                : Icons.assignment_outlined,
                           ),
-                        ] else
-                          FilledButton.icon(
-                            onPressed: _projectId == null || _actions.isEmpty
+                          title: Text(_actions[i].operation),
+                          subtitle: Text(_actions[i].issueKey ?? 'New issue'),
+                          trailing: IconButton(
+                            tooltip: 'Remove action',
+                            onPressed: _busy
                                 ? null
-                                : _generate,
-                            icon: const Icon(Icons.auto_awesome),
-                            label: const Text('Generate preview'),
+                                : () {
+                                    setState(() {
+                                      _actions.removeAt(i);
+                                      _preview = null;
+                                    });
+                                  },
+                            icon: const Icon(Icons.close),
                           ),
-                        if (_error != null) ...[
-                          const SizedBox(height: 12),
-                          Text(_error!, style: TextStyle(color: colors.error)),
-                        ],
-                        if (_preview != null) ...[
-                          const SizedBox(height: 20),
-                          JiraPreviewCard(preview: _preview!),
-                        ],
+                        ),
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: _instruction,
+                        enabled: !_busy,
+                        minLines: 3,
+                        maxLines: 6,
+                        maxLength: 2000,
+                        onChanged: (_) {
+                          if (_preview != null) {
+                            setState(() => _preview = null);
+                          }
+                        },
+                        decoration: const InputDecoration(
+                          labelText: 'Instructions for Jarvis',
+                          hintText: 'Describe the proposed changes...',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (_busy) ...[
+                        const LinearProgressIndicator(),
+                        const SizedBox(height: 8),
+                        Text(_progress ?? 'Preparing preview...'),
+                        TextButton(
+                          onPressed: _cancel,
+                          child: const Text('Cancel request'),
+                        ),
+                      ] else
+                        FilledButton.icon(
+                          onPressed: _projectId == null || _actions.isEmpty
+                              ? null
+                              : _generate,
+                          icon: const Icon(Icons.auto_awesome),
+                          label: const Text('Generate preview'),
+                        ),
+                      if (_error != null) ...[
+                        const SizedBox(height: 12),
+                        Text(_error!, style: TextStyle(color: colors.error)),
+                      ],
+                      if (_preview != null) ...[
+                        const SizedBox(height: 20),
+                        JiraPreviewCard(preview: _preview!),
                       ],
                     ],
-                  ),
+                  ],
                 ),
               ),
-      ),
+            ),
     );
+    return widget.inWorkspace
+        ? AppPageScaffold(
+            title: 'Jira Write',
+            subtitle: 'Prepare Jira changes for review.',
+            child: body,
+          )
+        : Scaffold(
+            appBar: AppBar(title: const Text('Jira Write Mode')),
+            body: body,
+          );
   }
 }
