@@ -86,8 +86,9 @@ class _MessageBubbleState extends State<MessageBubble> {
         .toSet();
     if (widget.onChoice == null ||
         ids.isEmpty ||
-        !widget.message.content.toLowerCase().contains('project'))
+        !widget.message.content.toLowerCase().contains('project')) {
       return;
+    }
     try {
       if (!PermissionRuntime.instance.cubit.allows('Projects.Read')) return;
       final scope = CacheScope.fromCurrentUser();
@@ -100,8 +101,9 @@ class _MessageBubbleState extends State<MessageBubble> {
       if (!mounted ||
           token.isCancelled ||
           !identical(_labelRequest, token) ||
-          !guard.isValid)
+          !guard.isValid) {
         return;
+      }
       setState(() {
         _labelGuard = guard;
         _projectLabels = {
