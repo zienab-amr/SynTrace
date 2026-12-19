@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -13,7 +14,7 @@ import 'package:syntrace/features/projects/data/knowledge/project_knowledge_poli
 
 import '../../data/models/dashboard_models.dart';
 import '../../data/models/dashboard_statistics.dart';
-import 'dashboard_statistics_panel.dart';
+import 'dashboard_task_panel.dart';
 import 'dashboard_supplementary_panels.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
 import 'package:syntrace/core/cache/cache_authorization_fence.dart';
@@ -91,64 +92,172 @@ class WebDashboardOverview extends StatelessWidget {
     final projectMetric = statistics?.metric('projects');
     final clientMetric = statistics?.metric('clients');
     final employeeMetric = statistics?.metric('employees');
-    final metrics = <_Metric>[
-      _Metric(
-        'ACCESSIBLE PROJECTS',
-        canProjects ? data?.totalProjects : null,
-        !canProjects
-            ? 'Restricted'
-            : projectMetric?.label ?? 'Saved project snapshot',
-        AppIcons.projects,
-        AppColors.brandBlue,
-      ),
-      _Metric(
-        'CLIENTS',
-        canClients ? data?.counts.clients : null,
-        !canClients
-            ? 'Restricted'
-            : clientMetric != null && clientMetric.state != 'available'
-            ? clientMetric.label
-            : data?.counts.clientsUnavailable == true
-            ? 'Unavailable'
-            : data?.counts.activeClients != null
-            ? '${data!.counts.activeClients} active'
-            : 'Awaiting data',
-        AppIcons.clients,
-        AppColors.brandMint,
-      ),
-      _Metric(
-        'TEAM MEMBERS',
-        canTeam
-            ? (statistics == null
-                  ? data?.teamMembersCount
-                  : employeeMetric?.count('total'))
-            : null,
-        !canTeam
-            ? 'Restricted'
-            : employeeMetric?.label ?? 'Saved workspace members',
-        AppIcons.employees,
-        OverviewTokens.navy,
-      ),
-      _Metric(
-        'KNOWLEDGE SOURCES',
-        canKnowledge ? data?.counts.knowledge : null,
-        !canKnowledge
-            ? 'Restricted'
-            : data?.counts.knowledgeUnavailable == true
-            ? 'Unavailable'
-            : data?.counts.knowledgeLimited == true
-            ? 'Bounded snapshot'
-            : 'Available records',
-        AppIcons.graph,
-        OverviewTokens.teal,
-        limited: canKnowledge && data?.counts.knowledgeLimited == true,
-      ),
-    ];
-    final maxCount = metrics.fold<int>(
-      1,
-      (max, item) => math.max(max, item.value ?? 0),
-    );
     bool can(String route) => PermissionRoutePolicy.canOpen(route, allows);
+    final canTasks = can(AppRoutes.tasks);
+    final canAllTasks = canTasks && allows('Tasks.Read');
+    final canOwnTasks = canTasks && allows('Tasks.ReadOwn');
+    final canGitHub = canProjects && allows('GitHub.ReadActivity');
+    _Metric aggregate(
+      String label,
+      String group,
+      String key,
+      IconData icon,
+      Color color,
+      bool allowed,
+      String? route, {
+      String? caption,
+    }) {
+      final metric = statistics?.metric(group);
+      final value = allowed ? metric?.count(key) : null;
+      return _Metric(
+        label,
+        value,
+        !allowed || metric?.state == 'forbidden'
+            ? 'Restricted'
+            : value == null
+            ? 'Unavailable'
+            : metric!.state == 'partial'
+            ? 'Partial data'
+            : caption ?? '',
+        icon,
+        color,
+        route: allowed ? route : null,
+      );
+    }
+
+    final metrics = <_Metric>[
+      if (canProjects && projectMetric?.state != 'forbidden')
+        _Metric(
+          'Projects',
+          canProjects ? data?.totalProjects : null,
+          !canProjects
+              ? 'Restricted'
+              : projectMetric?.state == 'partial'
+              ? 'Partial data'
+              : '',
+          AppIcons.projects,
+          AppColors.brandBlue,
+          route: canProjects ? AppRoutes.projects : null,
+        ),
+      if (canTeam && employeeMetric?.state != 'forbidden')
+        _Metric(
+          'Team members',
+          canTeam
+              ? (statistics == null
+                    ? data?.teamMembersCount
+                    : employeeMetric?.count('total'))
+              : null,
+          !canTeam
+              ? 'Restricted'
+              : employeeMetric?.state == 'partial'
+              ? 'Partial data'
+              : '',
+          AppIcons.employees,
+          AppColors.brandMint,
+          route: canTeam ? AppRoutes.employees : null,
+        ),
+      if (canClients && clientMetric?.state != 'forbidden')
+        _Metric(
+          'Clients',
+          canClients ? data?.counts.clients : null,
+          !canClients
+              ? 'Restricted'
+              : clientMetric != null && clientMetric.state != 'available'
+              ? clientMetric.label
+              : data?.counts.activeClients != null
+              ? '${data!.counts.activeClients} active'
+              : data?.counts.clients != null
+              ? ''
+              : 'Unavailable',
+          AppIcons.clients,
+          OverviewTokens.navy,
+          route: canClients ? '/projects/clients' : null,
+        ),
+      if (canAllTasks && statistics?.metric('tasks').state != 'forbidden')
+        aggregate(
+          'Tasks',
+          'tasks',
+          'total',
+          Icons.task_alt_outlined,
+          AppColors.brandBlue,
+          canAllTasks,
+          AppRoutes.tasks,
+        ),
+      if (canOwnTasks && statistics?.metric('myTasks').state != 'forbidden')
+        aggregate(
+          'My tasks',
+          'myTasks',
+          'total',
+          Icons.assignment_ind_outlined,
+          OverviewTokens.teal,
+          canOwnTasks,
+          AppRoutes.tasks,
+        ),
+      if (canAllTasks && statistics?.metric('sprints').state != 'forbidden')
+        aggregate(
+          'Sprints',
+          'sprints',
+          'total',
+          Icons.calendar_month_outlined,
+          OverviewTokens.navy,
+          canAllTasks,
+          AppRoutes.tasks,
+          caption: statistics?.metric('sprints').count('active') == null
+              ? null
+              : '${statistics!.metric('sprints').count('active')} active',
+        ),
+      if (canGitHub && statistics?.metric('gitHub').state != 'forbidden')
+        aggregate(
+          'GitHub repositories',
+          'gitHub',
+          'repositories',
+          AppIcons.integrations,
+          AppColors.brandBlue,
+          canGitHub,
+          AppRoutes.projects,
+        ),
+      if (canGitHub && statistics?.metric('gitHub').state != 'forbidden')
+        aggregate(
+          'Commits',
+          'gitHub',
+          'commits',
+          Icons.commit,
+          OverviewTokens.teal,
+          canGitHub,
+          AppRoutes.projects,
+        ),
+      if (canGitHub && statistics?.metric('gitHub').state != 'forbidden')
+        aggregate(
+          'Pull requests',
+          'gitHub',
+          'pullRequests',
+          Icons.merge_type,
+          OverviewTokens.navy,
+          canGitHub,
+          AppRoutes.projects,
+        ),
+      if (canKnowledge)
+        _Metric(
+          'Knowledge sources',
+          canKnowledge ? data?.counts.knowledge : null,
+          !canKnowledge
+              ? 'Restricted'
+              : data?.counts.knowledgeUnavailable == true
+              ? 'Unavailable'
+              : data?.counts.knowledgeLimited == true
+              ? 'More records available'
+              : '',
+          AppIcons.graph,
+          OverviewTokens.teal,
+          limited: canKnowledge && data?.counts.knowledgeLimited == true,
+          route: canLibrary ? AppRoutes.knowledgeLibrary : null,
+        ),
+    ];
+    final taskMetric = canAllTasks
+        ? statistics?.metric('tasks')
+        : canOwnTasks
+        ? statistics?.metric('myTasks')
+        : null;
     final shortcuts = <_Shortcut>[
       if (canProjects)
         const _Shortcut(
@@ -195,14 +304,23 @@ class WebDashboardOverview extends StatelessWidget {
           OverviewTokens.teal,
           AppRoutes.chat,
         ),
-      const _Shortcut(
-        'Integrations',
-        'Manage Jira and GitHub connections',
-        'Manage links',
-        AppIcons.integrations,
-        OverviewTokens.navy,
-        '/settings?tab=integrations',
-      ),
+      if ([
+        'Jira.Read',
+        'Jira.Sync',
+        'Jira.ManageCompanyConnection',
+        'Jira.ConnectPersonal',
+        'GitHub.ReadActivity',
+        'GitHub.ManageCompanyConnection',
+        'GitHub.ConnectPersonal',
+      ].any(allows))
+        const _Shortcut(
+          'Integrations',
+          'Manage Jira and GitHub connections',
+          'Manage links',
+          AppIcons.integrations,
+          OverviewTokens.navy,
+          '/settings?tab=integrations',
+        ),
     ];
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -210,9 +328,13 @@ class WebDashboardOverview extends StatelessWidget {
         final largeText = MediaQuery.textScalerOf(context).scale(14) > 19;
         final columns = largeText
             ? (width >= 660 ? 2 : 1)
-            : width >= 730
+            : width >= 710
+            ? 5
+            : width >= 560
             ? 4
-            : width >= 300
+            : width >= 420
+            ? 3
+            : width >= 280
             ? 2
             : 1;
         return Column(
@@ -226,41 +348,26 @@ class WebDashboardOverview extends StatelessWidget {
               ],
             ),
             SizedBox(height: width < 600 ? 10 : 16),
-            if (width >= 820)
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      flex: 3,
-                      child: _Footprint(metrics: metrics, maxCount: maxCount),
-                    ),
-                    const SizedBox(width: OverviewTokens.gap),
-                    Expanded(
-                      flex: 2,
-                      child: _Health(
-                        projects: canProjects ? data?.projects : null,
-                        metric: canProjects ? projectMetric : null,
-                        restricted: !canProjects,
-                      ),
-                    ),
-                  ],
-                ),
-              )
-            else ...[
-              _Footprint(metrics: metrics, maxCount: maxCount),
-              const SizedBox(height: OverviewTokens.gap),
-              _Health(
-                projects: canProjects ? data?.projects : null,
-                metric: canProjects ? projectMetric : null,
-                restricted: !canProjects,
-              ),
-            ],
-            SizedBox(height: width < 600 ? 12 : 18),
-            if (statistics != null) ...[
-              DashboardStatisticsPanel(statistics: statistics),
-              const SizedBox(height: OverviewTokens.gap),
-            ],
+            _AdaptiveWrap(
+              columns: width >= 630 && !largeText ? 2 : 1,
+              gap: OverviewTokens.gap,
+              alignRows: false,
+              children: [
+                if (canProjects && projectMetric?.state != 'forbidden')
+                  _Health(
+                    projects: canProjects ? data?.projects : null,
+                    metric: canProjects ? projectMetric : null,
+                    restricted: !canProjects,
+                  ),
+                if (canTasks && taskMetric?.state != 'forbidden')
+                  DashboardTaskPanel(
+                    metric: taskMetric,
+                    allowed: canTasks,
+                    ownOnly: !canAllTasks,
+                  ),
+              ],
+            ),
+            const SizedBox(height: OverviewTokens.gap),
             DashboardSupplementaryPanels(
               key: ValueKey((
                 CacheSession.instance.generation,
@@ -268,35 +375,28 @@ class WebDashboardOverview extends StatelessWidget {
               )),
               refreshing: refreshing,
             ),
-            SizedBox(height: width < 600 ? 12 : 20),
-            Text(
-              'QUICK ACCESS',
-              style: context.appText.labelSmall?.copyWith(
-                color: context.appColors.textSecondary,
-                letterSpacing: 1,
-                fontSize: 10,
+            if (shortcuts.isNotEmpty) ...[
+              SizedBox(height: width < 600 ? 12 : 20),
+              Text(
+                'Quick access',
+                style: context.appText.titleMedium?.copyWith(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Workspace shortcuts',
-              style: context.appText.titleMedium?.copyWith(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
+              const SizedBox(height: 9),
+              _AdaptiveWrap(
+                columns: width >= 900
+                    ? 3
+                    : width >= 340
+                    ? 2
+                    : 1,
+                gap: 9,
+                children: [
+                  for (final item in shortcuts) _ShortcutCard(item: item),
+                ],
               ),
-            ),
-            const SizedBox(height: 9),
-            _AdaptiveWrap(
-              columns: width >= 900
-                  ? 3
-                  : width >= 340
-                  ? 2
-                  : 1,
-              gap: 9,
-              children: [
-                for (final item in shortcuts) _ShortcutCard(item: item),
-              ],
-            ),
+            ],
           ],
         );
       },
@@ -308,16 +408,18 @@ class _AdaptiveWrap extends StatelessWidget {
   final int columns;
   final double gap;
   final List<Widget> children;
+  final bool alignRows;
   const _AdaptiveWrap({
     required this.columns,
     required this.gap,
     required this.children,
+    this.alignRows = true,
   });
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
-      if (constraints.maxWidth < 730) {
+      if (!alignRows || columns == 1) {
         return Wrap(
           spacing: gap,
           runSpacing: gap,
@@ -360,6 +462,7 @@ class _Metric {
   final IconData icon;
   final Color color;
   final bool limited;
+  final String? route;
   const _Metric(
     this.label,
     this.value,
@@ -367,6 +470,7 @@ class _Metric {
     this.icon,
     this.color, {
     this.limited = false,
+    this.route,
   });
   String get displayValue =>
       value == null ? '—' : '$value${limited ? '+' : ''}';
@@ -415,42 +519,67 @@ class _MetricCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final compact = MediaQuery.sizeOf(context).width <= 760;
-    return _Panel(
+    final metricValue = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          metric.label,
+          style: context.appText.labelSmall?.copyWith(
+            fontWeight: FontWeight.w700,
+            color: colors.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          metric.displayValue,
+          style: context.appText.headlineSmall?.copyWith(
+            fontSize: 23,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -.5,
+            color: colors.textPrimary,
+          ),
+        ),
+      ],
+    );
+    final content = _Panel(
       gradient: true,
-      padding: EdgeInsets.all(compact ? 12 : 18),
+      padding: const EdgeInsets.all(10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _ToneIcon(icon: metric.icon, color: metric.color),
-          const SizedBox(height: 12),
-          Text(
-            metric.label,
-            style: context.appText.labelSmall?.copyWith(
-              fontWeight: FontWeight.w600,
-              color: colors.textSecondary,
-            ),
-          ),
           const SizedBox(height: 5),
-          Text(
-            metric.displayValue,
-            style: context.appText.headlineSmall?.copyWith(
-              fontSize: compact ? 26 : 32,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -.7,
-              color: colors.textPrimary,
+          metricValue,
+          if (metric.caption.isNotEmpty || metric.value == null) ...[
+            const SizedBox(height: 7),
+            Text(
+              metric.caption.isEmpty ? 'Unavailable' : metric.caption,
+              style: context.appText.bodySmall?.copyWith(
+                color: colors.textSecondary,
+                fontSize: 11,
+              ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            metric.caption,
-            style: context.appText.bodySmall?.copyWith(
-              color: colors.textSecondary,
-            ),
-          ),
+          ],
         ],
       ),
     );
+    return metric.route == null
+        ? content
+        : Semantics(
+            button: true,
+            child: Tooltip(
+              message: 'Open ${metric.label}',
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: () => context.go(metric.route!),
+                  borderRadius: BorderRadius.circular(14),
+                  child: content,
+                ),
+              ),
+            ),
+          );
   }
 }
 
@@ -467,119 +596,12 @@ class _ToneIcon extends StatelessWidget {
       border: Border.all(color: color.withValues(alpha: .28)),
       borderRadius: BorderRadius.circular(10),
     ),
-    child: Icon(
+    child: WebIcon(
       icon,
       size: 18,
       color: context.isDarkMode
           ? color
           : Color.lerp(color, context.appColors.textPrimary, .35),
-    ),
-  );
-}
-
-class _Track extends StatelessWidget {
-  final double value, height;
-  final Color color;
-  const _Track({required this.value, required this.color}) : height = 7;
-  @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(99),
-    child: SizedBox(
-      height: height,
-      child: ColoredBox(
-        color: context.appColors.surfaceElevated,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: FractionallySizedBox(
-            widthFactor: value,
-            heightFactor: 1,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [Color.lerp(color, Colors.white, .35)!, color],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
-class _Footprint extends StatelessWidget {
-  final List<_Metric> metrics;
-  final int maxCount;
-  const _Footprint({required this.metrics, required this.maxCount});
-  @override
-  Widget build(BuildContext context) => _Panel(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const _PanelHeading(
-          eyebrow: 'LIVE WORKSPACE SNAPSHOT',
-          title: 'Workspace footprint',
-          subtitle: 'Accessible records in your workspace',
-        ),
-        const SizedBox(height: 12),
-        for (final metric in metrics)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 5),
-            child: Row(
-              children: [
-                Expanded(
-                  flex: 3,
-                  child: Row(
-                    children: [
-                      Icon(
-                        metric.icon,
-                        size: 14,
-                        color: context.appColors.textSecondary,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          metric.label,
-                          style: context.appText.bodySmall?.copyWith(
-                            fontSize: 11,
-                            color: context.appColors.textSecondary,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  flex: 7,
-                  child: _Track(
-                    value: metric.value == null ? 0 : metric.value! / maxCount,
-                    color: metric.color,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 32,
-                  child: Text(
-                    metric.displayValue,
-                    textAlign: TextAlign.right,
-                    style: context.appText.bodySmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        const Divider(height: 20),
-        Text(
-          '— indicates restricted or unavailable data, not zero.',
-          style: context.appText.bodySmall?.copyWith(
-            fontSize: 10,
-            color: context.appColors.textSecondary,
-          ),
-        ),
-      ],
     ),
   );
 }
@@ -669,8 +691,8 @@ class _Health extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const _PanelHeading(
-            eyebrow: 'DELIVERY STATUS',
-            title: 'Project health',
+            eyebrow: 'DELIVERY',
+            title: 'Project portfolio',
             subtitle: 'Distribution by project lifecycle',
           ),
           const SizedBox(height: 14),
@@ -762,6 +784,29 @@ class _Health extends StatelessWidget {
               ),
             ],
           ),
+          if (counts != null && total != null && total > 0) ...[
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('Completed', style: context.appText.bodySmall),
+                Text(
+                  '${((counts[ProjectApiStatus.completed] ?? 0) / total * 100).round()}%',
+                  style: context.appText.labelMedium,
+                ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(30),
+              child: LinearProgressIndicator(
+                value: (counts[ProjectApiStatus.completed] ?? 0) / total,
+                minHeight: 6,
+                backgroundColor: context.appColors.border,
+                color: AppColors.brandMint,
+              ),
+            ),
+          ],
         ],
       ),
     );
