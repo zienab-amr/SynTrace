@@ -227,8 +227,9 @@ class _RolesScreenState extends State<RolesScreen> {
         ),
       );
     }
-    if (state is! RolesLoaded)
+    if (state is! RolesLoaded) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
+    }
     if (state.roles.isEmpty) {
       return const SliverToBoxAdapter(
         child: Padding(
