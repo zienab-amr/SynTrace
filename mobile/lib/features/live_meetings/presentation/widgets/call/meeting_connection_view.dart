@@ -14,9 +14,11 @@ class MeetingConnectionView extends StatelessWidget {
     required this.phase,
     this.onReconnect,
     this.onReturnToLobby,
+    this.messageOverride,
   });
 
   final MeetingConnectionPhase phase;
+  final String? messageOverride;
   final VoidCallback? onReconnect, onReturnToLobby;
 
   @override
@@ -81,7 +83,7 @@ class MeetingConnectionView extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               Text(
-                message,
+                messageOverride ?? message,
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: colors.onSurfaceVariant,
