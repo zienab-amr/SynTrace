@@ -247,8 +247,9 @@ class _ScenePainter extends CustomPainter {
         ).createShader(Rect.fromCircle(center: center, radius: 34)),
     );
     c.drawCircle(center, 30 * reveal, Paint()..color = ink);
-    if (reveal > .8)
+    if (reveal > .8) {
       _label(c, 'AI', const Offset(168, 151), 22, white, bold: true);
+    }
     _card(
       c,
       const Rect.fromLTWH(14, 53, 116, 48),
@@ -369,13 +370,14 @@ class _ScenePainter extends CustomPainter {
     for (var i = 0; i < 4; i++) {
       final y = 50.0 + 65 * i;
       final t = phase(i * .15, .4 + i * .15);
-      if (i > 0)
+      if (i > 0) {
         _path(
           c,
           Offset(49, y - 40),
           Offset(49, y + 24),
           phase(i * .15, .4 + i * .15),
         );
+      }
       c.drawCircle(Offset(49, y + 24), 13, Paint()..color = ink);
       c.drawCircle(
         Offset(49, y + 24),
