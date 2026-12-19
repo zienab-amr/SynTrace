@@ -145,3 +145,40 @@ class MeetingPdfSummary extends StatelessWidget {
     );
   }
 }
+
+class MeetingPdfProgress extends StatelessWidget {
+  const MeetingPdfProgress({
+    super.key,
+    required this.percent,
+    required this.onCancel,
+  });
+  final int? percent;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final sent = percent == 100;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        LinearProgressIndicator(
+          value: sent
+              ? null
+              : percent == null
+              ? null
+              : percent! / 100,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          sent
+              ? 'Upload sent. Waiting for the server…'
+              : percent == null
+              ? 'Preparing PDF…'
+              : 'Uploading PDF • $percent%',
+        ),
+        if (!sent)
+          TextButton(onPressed: onCancel, child: const Text('Cancel upload')),
+      ],
+    );
+  }
+}
