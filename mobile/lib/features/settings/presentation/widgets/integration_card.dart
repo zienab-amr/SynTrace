@@ -146,7 +146,7 @@ class _IntegrationLogo extends StatelessWidget {
       ),
       child: Center(
         child: SvgPicture.asset(
-          'assets/icons/workspace/${asset}-brand.svg',
+          'assets/icons/workspace/$asset-brand.svg',
           width: 22,
           height: 22,
           colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
