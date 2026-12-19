@@ -162,8 +162,9 @@ class _CallRouteState extends State<_CallRoute> {
 
 extension _MiniMeeting on MeetingSession {
   Widget _miniBar(BuildContext context, VoidCallback restore) {
-    if (!_alive || (!_repository.isCurrent && !_recovering))
+    if (!_alive || (!_repository.isCurrent && !_recovering)) {
       return const SizedBox.shrink();
+    }
     final colors = Theme.of(context).colorScheme;
     final canChange =
         _connectionPhase == MeetingConnectionPhase.connected &&

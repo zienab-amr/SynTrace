@@ -334,8 +334,9 @@ class MeetingSession extends ChangeNotifier with WidgetsBindingObserver {
     _roomEvents.on<lk.TrackMutedEvent>((_) => _onRoomChanged());
     _roomEvents.on<lk.TrackUnmutedEvent>((_) => _onRoomChanged());
     _roomEvents.on<lk.RoomReconnectingEvent>((event) {
-      if (!_alive || _closing || _revoked || _recovering || _localExitRequested)
+      if (!_alive || _closing || _revoked || _recovering || _localExitRequested) {
         return;
+      }
 
       _change(() {
         _connected = false;
@@ -346,8 +347,9 @@ class MeetingSession extends ChangeNotifier with WidgetsBindingObserver {
     });
 
     _roomEvents.on<lk.RoomReconnectedEvent>((event) {
-      if (!_alive || _closing || _revoked || _recovering || _localExitRequested)
+      if (!_alive || _closing || _revoked || _recovering || _localExitRequested) {
         return;
+      }
 
       if (!_repository.isCurrent) {
         _checkAccess();

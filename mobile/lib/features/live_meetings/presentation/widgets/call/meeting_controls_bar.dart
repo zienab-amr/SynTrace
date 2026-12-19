@@ -220,11 +220,12 @@ class _MeetingControlsBarState extends State<MeetingControlsBar> {
                       ],
                       LayoutBuilder(
                         builder: (context, constraints) {
-                          if (!showJarvis)
+                          if (!showJarvis) {
                             return SizedBox(
                               width: double.infinity,
                               child: leave,
                             );
+                          }
                           final scale =
                               MediaQuery.textScalerOf(context).scale(14) / 14;
                           if (constraints.maxWidth < 250 || scale > 1.5) {
