@@ -10,8 +10,9 @@ class CapturePromptLifecyclePolicy {
   Duration? _inactiveAt;
 
   Object begin() {
-    if (_prompt != null)
+    if (_prompt != null) {
       throw StateError('Capture permission already pending.');
+    }
     _inactiveAt = null;
     _eligible = true;
     return _prompt = Object();
