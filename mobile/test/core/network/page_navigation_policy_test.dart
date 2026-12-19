@@ -3,6 +3,28 @@ import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/shared/widgets/layouts/page_navigation_policy.dart';
 
 void main() {
+  test(
+    'desktop workspace sections retain back navigation for detail pages',
+    () {
+      expect(
+        PageNavigationPolicy.isWorkspaceSection(AppRoutes.employees),
+        isTrue,
+      );
+      expect(
+        PageNavigationPolicy.isWorkspaceSection(AppRoutes.settings),
+        isTrue,
+      );
+      expect(
+        PageNavigationPolicy.isWorkspaceSection('/projects/clients'),
+        isTrue,
+      );
+      expect(PageNavigationPolicy.isWorkspaceSection('/projects/123'), isFalse);
+      expect(
+        PageNavigationPolicy.isWorkspaceSection(AppRoutes.createProject),
+        isFalse,
+      );
+    },
+  );
   test('root tabs do not show redundant back arrows', () {
     for (final path in [
       AppRoutes.dashboard,
