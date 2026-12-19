@@ -43,6 +43,19 @@ void main() {
     },
   );
 
+  testWidgets('Timer fits and remains aligned on a narrow screen', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(page(MeetingConnectionPhase.connected));
+    final label = tester.getRect(find.text('Room duration'));
+    final digits = tester.getRect(find.text('01:12:39'));
+    expect(label.right, closeTo(digits.right, 1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Hides timer when disconnected', (tester) async {
     await tester.pumpWidget(page(MeetingConnectionPhase.disconnected));
 

@@ -41,6 +41,7 @@ class MeetingCallHeader extends StatelessWidget {
     return Row(
       children: [
         Expanded(
+          flex: 2,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -66,6 +67,8 @@ class MeetingCallHeader extends StatelessWidget {
                   Flexible(
                     child: Text(
                       label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: accent,
                       ),
@@ -78,8 +81,9 @@ class MeetingCallHeader extends StatelessWidget {
         ),
         if (connected) ...[
           const SizedBox(width: 12),
-          Flexible(
+          Expanded(
             child: FittedBox(
+              alignment: Alignment.centerRight,
               fit: BoxFit.scaleDown,
               child: startedAt == null
                   ? _ConnectedTimer(stopwatch: connectedDuration)
@@ -91,7 +95,13 @@ class MeetingCallHeader extends StatelessWidget {
                           'Room duration',
                           style: theme.textTheme.labelSmall,
                         ),
-                        MeetingDuration(startedAt: startedAt, endedAt: endedAt),
+                        MeetingDuration(
+                          startedAt: startedAt,
+                          endedAt: endedAt,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ],
                     ),
             ),
@@ -154,6 +164,7 @@ class _ConnectedTimerState extends State<_ConnectedTimer> {
           _formattedDuration,
           style: theme.textTheme.titleMedium?.copyWith(
             fontWeight: FontWeight.w600,
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
       ],
