@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/models/user_model.dart';
@@ -9,7 +10,8 @@ import 'integrations/github_section.dart';
 import 'integrations/jira_section.dart';
 
 class IntegrationsTab extends StatelessWidget {
-  const IntegrationsTab({super.key});
+  const IntegrationsTab({super.key, this.embedded = false});
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
@@ -24,6 +26,7 @@ class IntegrationsTab extends StatelessWidget {
           );
         }
         return _ScopedIntegrationList(
+          embedded: embedded,
           key: ValueKey((
             user.tenantId,
             user.id,
@@ -44,9 +47,11 @@ class IntegrationsTab extends StatelessWidget {
 class _ScopedIntegrationList extends StatefulWidget {
   const _ScopedIntegrationList({
     super.key,
+    required this.embedded,
     required this.companyJira,
     required this.companyGitHub,
   });
+  final bool embedded;
   final bool companyJira, companyGitHub;
   bool get hasCompany => companyJira || companyGitHub;
 
@@ -101,36 +106,48 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
         _ProviderGrid(jira: true, github: true),
       ],
     );
+    final children = <Widget>[
+      if (widget.embedded)
+        Align(
+          alignment: Alignment.centerRight,
+          child: IconButton(
+            tooltip: "Refresh integrations",
+            onPressed: _refresh,
+            icon: const Icon(Icons.refresh),
+          ),
+        ),
+      if (widget.hasCompany) ...[
+        MultiBlocProvider(
+          providers: [
+            if (_personalJira != null)
+              BlocProvider<JiraCubit>.value(value: _personalJira!),
+            if (_personalGitHub != null)
+              BlocProvider<GitHubCubit>.value(value: _personalGitHub!),
+          ],
+          child: personal,
+        ),
+        const SizedBox(height: 20),
+        const _SectionHeading(
+          'Organization Integrations',
+          description:
+              'Manage your company Jira and GitHub connections separately.',
+          icon: Icons.business_outlined,
+        ),
+        _ProviderGrid(jira: widget.companyJira, github: widget.companyGitHub),
+      ] else
+        personal,
+    ];
+    if (widget.embedded)
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      );
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(4),
-        children: [
-          if (widget.hasCompany) ...[
-            const _SectionHeading(
-              'Organization Integrations',
-              description:
-                  'Shared workspace connections. Connection status does not confirm synchronization or AI data readiness.',
-              icon: Icons.business_outlined,
-            ),
-            _ProviderGrid(
-              jira: widget.companyJira,
-              github: widget.companyGitHub,
-            ),
-            const Divider(height: 20),
-            MultiBlocProvider(
-              providers: [
-                if (_personalJira != null)
-                  BlocProvider<JiraCubit>.value(value: _personalJira!),
-                if (_personalGitHub != null)
-                  BlocProvider<GitHubCubit>.value(value: _personalGitHub!),
-              ],
-              child: personal,
-            ),
-          ] else
-            personal,
-        ],
+        children: children,
       ),
     );
   }
@@ -145,15 +162,15 @@ class _ProviderGrid extends StatelessWidget {
       final columns =
           jira &&
           github &&
-          bounds.maxWidth >= 850 &&
+          bounds.maxWidth >= 580 &&
           MediaQuery.textScalerOf(context).scale(1) < 1.4;
       final width = columns ? (bounds.maxWidth - 16) / 2 : bounds.maxWidth;
       return Wrap(
         spacing: 16,
         runSpacing: 12,
         children: [
-          if (jira) SizedBox(width: width, child: const JiraSection()),
           if (github) SizedBox(width: width, child: const GitHubSection()),
+          if (jira) SizedBox(width: width, child: const JiraSection()),
         ],
       );
     },
@@ -185,7 +202,7 @@ class _SectionHeading extends StatelessWidget {
               color: colors.primaryContainer,
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Icon(icon, color: colors.onPrimaryContainer, size: 21),
+            child: WebIcon(icon, color: colors.onPrimaryContainer, size: 21),
           ),
           const SizedBox(width: 12),
           Expanded(
