@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -32,12 +33,12 @@ class JiraActivityScreen extends StatelessWidget {
     return AppPageScaffold(
       title: 'Activity',
       subtitle: 'Latest synchronized updates by project',
-      scrollable: false,
+      onRefresh: () => context.read<JiraEventsCubit>().loadEvents(),
       maxContentWidth: 1040,
       actions: [
         IconButton(
           tooltip: 'Refresh activity',
-          icon: const Icon(Icons.refresh),
+          icon: const WebIcon(Icons.refresh),
           onPressed: () => context.read<JiraEventsCubit>().loadEvents(),
         ),
       ],
@@ -67,71 +68,75 @@ class JiraActivityScreen extends StatelessWidget {
           );
         },
       ),
-      child: BlocBuilder<JiraEventsCubit, JiraEventsState>(
-        builder: (context, state) {
-          final cubit = context.read<JiraEventsCubit>();
+      bodySlivers: [
+        BlocBuilder<JiraEventsCubit, JiraEventsState>(
+          builder: (context, state) {
+            final cubit = context.read<JiraEventsCubit>();
 
-          if (state is JiraEventsInitial || state is JiraEventsLoading) {
-            return const Center(
-              child: SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            );
-          }
-
-          if (state is JiraEventsUnavailable) {
-            final canReadNotifications = context
-                .watch<PermissionCubit>()
-                .state
-                .allows('Notifications.Read');
-            return Column(
-              children: [
-                const Expanded(
-                  child: ActivityFeedback(
-                    title: 'Workspace activity is not connected',
-                    message:
-                        'A workspace activity endpoint is not available in this version. Notifications are a separate source of updates.',
+            if (state is JiraEventsInitial || state is JiraEventsLoading) {
+              return const SliverToBoxAdapter(
+                child: Center(
+                  child: SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                 ),
-                if (canReadNotifications)
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      if (context.read<PermissionCubit>().state.allows(
-                        'Notifications.Read',
-                      )) {
-                        context.push(AppRoutes.notifications);
-                      }
-                    },
-                    icon: const Icon(Icons.notifications_outlined),
-                    label: const Text('Open notifications'),
-                  ),
-              ],
-            );
-          }
-
-          if (state is JiraEventsError) {
-            return ActivityFeedback(
-              title: 'Unable to load activity',
-              message: state.message,
-              onRetry: cubit.loadEvents,
-            );
-          }
-
-          if (state is JiraEventsLoaded) {
-            if (state.events.isEmpty) {
-              return ActivityFeedback(
-                title: 'All quiet for now',
-                message: 'New workspace activity will appear here.',
-                onRetry: cubit.loadEvents,
               );
             }
 
-            return RefreshIndicator(
-              onRefresh: cubit.loadEvents,
-              child: ListView.builder(
-                physics: const AlwaysScrollableScrollPhysics(),
+            if (state is JiraEventsUnavailable) {
+              final canReadNotifications = context
+                  .watch<PermissionCubit>()
+                  .state
+                  .allows('Notifications.Read');
+              return SliverToBoxAdapter(
+                child: Column(
+                  children: [
+                    const ActivityFeedback(
+                      title: 'Workspace activity is not connected',
+                      message:
+                          'A workspace activity endpoint is not available in this version. Notifications are a separate source of updates.',
+                    ),
+                    if (canReadNotifications)
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          if (context.read<PermissionCubit>().state.allows(
+                            'Notifications.Read',
+                          )) {
+                            context.push(AppRoutes.notifications);
+                          }
+                        },
+                        icon: const Icon(Icons.notifications_outlined),
+                        label: const Text('Open notifications'),
+                      ),
+                  ],
+                ),
+              );
+            }
+
+            if (state is JiraEventsError) {
+              return SliverToBoxAdapter(
+                child: ActivityFeedback(
+                  title: 'Unable to load activity',
+                  message: state.message,
+                  onRetry: cubit.loadEvents,
+                ),
+              );
+            }
+
+            if (state is JiraEventsLoaded) {
+              if (state.events.isEmpty) {
+                return SliverToBoxAdapter(
+                  child: ActivityFeedback(
+                    title: 'All quiet for now',
+                    message: 'New workspace activity will appear here.',
+                    onRetry: cubit.loadEvents,
+                  ),
+                );
+              }
+
+              return SliverList.builder(
                 itemCount: state.events.length + 1,
                 itemBuilder: (context, index) {
                   if (index == state.events.length) {
@@ -178,12 +183,12 @@ class JiraActivityScreen extends StatelessWidget {
                     ],
                   );
                 },
-              ),
-            );
-          }
-          return const SizedBox.shrink();
-        },
-      ),
+              );
+            }
+            return const SliverToBoxAdapter(child: SizedBox.shrink());
+          },
+        ),
+      ],
     );
   }
 }
