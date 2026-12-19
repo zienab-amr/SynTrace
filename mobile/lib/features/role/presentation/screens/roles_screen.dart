@@ -1,7 +1,6 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
-import 'package:syntrace/shared/widgets/layouts/compact_refresh_list.dart';
-import 'package:go_router/go_router.dart';
-import 'package:syntrace/core/router/routes.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../data/models/role_model.dart';
@@ -167,47 +166,27 @@ class _RolesScreenState extends State<RolesScreen> {
       builder: (context, state) {
         final cubit = context.read<RolesCubit>();
         final ready = cubit.canCreate && state is RolesLoaded;
-        return Scaffold(
-          appBar: AppBar(
-            leading: IconButton(
-              tooltip: 'Back',
-              icon: const Icon(Icons.arrow_back_rounded),
-              onPressed: () {
-                if (context.canPop()) {
-                  context.pop();
-                } else {
-                  context.go(AppRoutes.workspace);
-                }
-              },
+        return AppPageScaffold(
+          title: 'Roles & permissions',
+          subtitle: 'Manage workspace access and assigned permissions.',
+          maxContentWidth: 1080,
+          actions: [
+            if (ready)
+              FilledButton.icon(
+                onPressed: () => _edit(),
+                icon: const WebIcon(Icons.add, size: 18),
+                label: const Text('New role'),
+              ),
+            IconButton(
+              tooltip: 'Refresh roles',
+              onPressed: cubit.canManage && state is! RolesLoading
+                  ? cubit.fetchRoles
+                  : null,
+              icon: const WebIcon(Icons.refresh),
             ),
-            title: const Text(
-              'Roles & permissions',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            actions: [
-              if (ready)
-                TextButton.icon(
-                  onPressed: () => _edit(),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('New role'),
-                ),
-              if (MediaQuery.sizeOf(context).width > 760)
-                IconButton(
-                  tooltip: 'Refresh roles',
-                  onPressed: cubit.canManage && state is! RolesLoading
-                      ? cubit.fetchRoles
-                      : null,
-                  icon: const Icon(Icons.refresh),
-                ),
-            ],
-          ),
-          body: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1080),
-              child: _body(state, cubit),
-            ),
-          ),
+          ],
+          onRefresh: cubit.canManage ? cubit.fetchRoles : null,
+          bodySlivers: [_body(state, cubit)],
         );
       },
     );
@@ -215,82 +194,86 @@ class _RolesScreenState extends State<RolesScreen> {
 
   Widget _body(RolesState state, RolesCubit cubit) {
     if (!cubit.canManage) {
-      return const Center(
-        child: Text('Role read access required. Reopen this page.'),
+      return const SliverToBoxAdapter(
+        child: Center(
+          child: Text('Role read access required. Reopen this page.'),
+        ),
       );
     }
     if (state is RolesLoading ||
         state is RolesInitial ||
         state is RolesActionSuccess) {
-      return const Center(child: CircularProgressIndicator());
+      return const SliverToBoxAdapter(
+        child: Center(child: CircularProgressIndicator()),
+      );
     }
     if (state is RolesError) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(state.message, textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              OutlinedButton(
-                onPressed: cubit.fetchRoles,
-                child: const Text('Refresh'),
-              ),
-            ],
+      return SliverToBoxAdapter(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(state.message, textAlign: TextAlign.center),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  onPressed: cubit.fetchRoles,
+                  child: const Text('Refresh'),
+                ),
+              ],
+            ),
           ),
         ),
       );
     }
-    if (state is! RolesLoaded) return const SizedBox.shrink();
+    if (state is! RolesLoaded)
+      return const SliverToBoxAdapter(child: SizedBox.shrink());
     if (state.roles.isEmpty) {
-      return CompactRefreshList(
-        onRefresh: cubit.fetchRoles,
-        itemCount: 0,
-        itemBuilder: (context, index) => const SizedBox.shrink(),
-        empty: const Text('No roles found. Create a role to manage access.'),
+      return const SliverToBoxAdapter(
+        child: Padding(
+          padding: EdgeInsets.symmetric(vertical: 24),
+          child: Text('No roles found. Create a role to manage access.'),
+        ),
       );
     }
-    return RefreshIndicator(
-      onRefresh: cubit.fetchRoles,
-      child: ListView.separated(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 28),
-        itemCount: state.roles.length + 1,
-        separatorBuilder: (_, index) => const SizedBox(height: 10),
-        itemBuilder: (context, index) {
-          final theme = Theme.of(context);
-          final colors = theme.colorScheme;
-          if (index == 0) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'ACCESS CONTROL',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: colors.primary,
-                    letterSpacing: .8,
-                  ),
+    return SliverList.builder(
+      itemCount: state.roles.length + 1,
+      itemBuilder: (context, index) {
+        final theme = Theme.of(context);
+        final colors = theme.colorScheme;
+        if (index == 0) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'ACCESS CONTROL',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: colors.primary,
+                  letterSpacing: .8,
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  'Choose what each role can do. Changes apply to every employee holding that role.',
-                  style: theme.textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '${state.roles.length} ${state.roles.length == 1 ? "role" : "roles"}',
-                  style: theme.textTheme.labelMedium,
-                ),
-              ],
-            );
-          }
-          final role = state.roles[index - 1];
-          final reserved = _reserved(role);
-          final canEdit = cubit.canEditPermissions;
-          final canRename = !reserved && cubit.canUpdate;
-          final canDelete = !reserved && cubit.canDelete;
-          return ListTile(
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Choose what each role can do. Changes apply to every employee holding that role.',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '${state.roles.length} ${state.roles.length == 1 ? "role" : "roles"}',
+                style: theme.textTheme.labelMedium,
+              ),
+            ],
+          );
+        }
+        final role = state.roles[index - 1];
+        final reserved = _reserved(role);
+        final canEdit = cubit.canEditPermissions;
+        final canRename = !reserved && cubit.canUpdate;
+        final canDelete = !reserved && cubit.canDelete;
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: ListTile(
             tileColor: colors.surfaceContainerLow,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
@@ -364,9 +347,9 @@ class _RolesScreenState extends State<RolesScreen> {
                   const Icon(Icons.lock_outline, size: 18),
               ],
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }
