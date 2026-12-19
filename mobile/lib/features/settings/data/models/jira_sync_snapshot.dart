@@ -28,11 +28,13 @@ enum JiraHistoricalSyncStatus {
 class JiraSyncSnapshot {
   final JiraHistoricalSyncStatus syncStatus;
   final DateTime? lastSyncedAt;
+  final bool? webhookRegistered;
   final DateTime? aiImportPublishedAt;
 
   const JiraSyncSnapshot({
     required this.syncStatus,
     this.lastSyncedAt,
+    this.webhookRegistered,
     this.aiImportPublishedAt,
   });
 
@@ -40,6 +42,9 @@ class JiraSyncSnapshot {
     return JiraSyncSnapshot(
       syncStatus: JiraHistoricalSyncStatus.fromJson(json['syncStatus']),
       lastSyncedAt: _parseDate(json['lastSyncedAt']),
+      webhookRegistered: json['webhookRegistered'] is bool
+          ? json['webhookRegistered'] as bool
+          : null,
       // The legacy field is also a publication watermark, not AI completion.
       aiImportPublishedAt: _parseDate(
         json.containsKey('aiImportPublishedAt')

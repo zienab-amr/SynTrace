@@ -13,10 +13,13 @@ class JiraSection extends StatelessWidget {
   Widget build(BuildContext context) {
     return BlocConsumer<JiraCubit, JiraState>(
       listener: (context, state) {
-        if (state is JiraError) {
+        if (state is JiraError || state is JiraSyncQueued) {
+          final message = state is JiraError
+              ? state.message
+              : (state as JiraSyncQueued).message;
           ScaffoldMessenger.of(
             context,
-          ).showSnackBar(SnackBar(content: Text(state.message)));
+          ).showSnackBar(SnackBar(content: Text(message)));
         }
       },
       builder: (context, state) {
@@ -55,7 +58,12 @@ class JiraSection extends StatelessWidget {
             if (cubit.usesCompanyConnection &&
                 integration.status == IntegrationStatus.connected &&
                 !integration.isFromCache)
-              _JiraSyncDetails(snapshot: cubit.companySyncSnapshot),
+              _JiraSyncDetails(
+                snapshot: cubit.companySyncSnapshot,
+                onSync: cubit.canSync && !cubit.isBusy
+                    ? () => cubit.triggerJiraSync()
+                    : null,
+              ),
             if (!cubit.usesCompanyConnection &&
                 integration.status == IntegrationStatus.connected &&
                 !integration.isFromCache)
@@ -114,11 +122,11 @@ class JiraSection extends StatelessWidget {
                 integration.status == IntegrationStatus.unknown ||
                 integration.isFromCache ||
                 integration.status == IntegrationStatus.connecting)
-              if (MediaQuery.sizeOf(context).width > 760)
-                TextButton(
-                  onPressed: cubit.isBusy ? null : cubit.refresh,
-                  child: const Text('Refresh Jira status'),
-                ),
+              TextButton.icon(
+                onPressed: cubit.isBusy ? null : cubit.refresh,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Refresh Jira status'),
+              ),
           ],
         );
       },
@@ -128,8 +136,9 @@ class JiraSection extends StatelessWidget {
 
 class _JiraSyncDetails extends StatelessWidget {
   final JiraSyncSnapshot? snapshot;
+  final VoidCallback? onSync;
 
-  const _JiraSyncDetails({required this.snapshot});
+  const _JiraSyncDetails({required this.snapshot, this.onSync});
 
   String _formatDate(BuildContext context, DateTime date) {
     final local = date.toLocal();
@@ -150,6 +159,15 @@ class _JiraSyncDetails extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
+            'OAuth webhook: ${switch (data?.webhookRegistered) {
+              true => 'Registered',
+              false => 'Not registered',
+              null => 'Unavailable',
+            }}',
+            style: theme.textTheme.labelMedium,
+          ),
+          const SizedBox(height: 6),
+          Text(
             'Jira synchronization: ${data?.syncStatus.label ?? 'Unknown'}',
             style: theme.textTheme.labelMedium,
           ),
@@ -161,18 +179,26 @@ class _JiraSyncDetails extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             published != null
-                ? 'AI import published: ${_formatDate(context, published)}'
+                ? 'AI import queued: ${_formatDate(context, published)}'
                 : data == null
                 ? 'AI publication status unavailable'
                 : 'AI import publication not reported',
             style: theme.textTheme.bodySmall,
           ),
           Text(
-            'AI readiness unverified. Publication confirms delivery only. Refresh Jira status for the latest sync details.',
+            'AI processing status is not yet confirmed.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
+          if (onSync != null) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: onSync,
+              icon: const Icon(Icons.sync),
+              label: const Text('Sync now'),
+            ),
+          ],
         ],
       ),
     );
