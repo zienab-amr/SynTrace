@@ -1,3 +1,5 @@
+import 'package:go_router/go_router.dart';
+import 'package:syntrace/core/router/routes.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -13,8 +15,13 @@ import '../../data/models/meeting_finalization_state.dart';
 import '../../data/repositories/live_meeting_repository.dart';
 
 class MeetingFinalizationScreen extends StatefulWidget {
-  const MeetingFinalizationScreen({super.key, required this.meetingId});
+  const MeetingFinalizationScreen({
+    super.key,
+    required this.meetingId,
+    this.projectId,
+  });
   final String meetingId;
+  final String? projectId;
   @override
   State<MeetingFinalizationScreen> createState() =>
       _MeetingFinalizationScreenState();
@@ -169,9 +176,7 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
         // Backend error is shown only to the authorized host. Do not log it.
         final reason = raw['error'];
         _error = reason is String && reason.trim().isNotEmpty
-            ? reason.length > 500
-                  ? reason.substring(0, 500)
-                  : reason
+            ? 'Analysis could not be completed yet. Refresh to check its status.'
             : null;
       });
       if (next.shouldPoll) {
@@ -341,12 +346,19 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
                       ),
                     if (state?.ready == true && !_canReview)
                       const Text(
-                        'Review is unavailable for this account or build configuration.',
+                        'Meeting review is unavailable.',
                         textAlign: TextAlign.center,
                       ),
                   ],
                   TextButton(
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: () {
+                      final projectId = widget.projectId;
+                      if (projectId == null || projectId.isEmpty) {
+                        Navigator.pop(context);
+                      } else {
+                        context.go(AppRoutes.projectLiveMeetings(projectId));
+                      }
+                    },
                     child: const Text('Back to meetings'),
                   ),
                 ],

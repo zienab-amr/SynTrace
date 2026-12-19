@@ -218,6 +218,17 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen>
       return;
     }
 
+    final host = MeetingSessionHost.of(context);
+    if (!host.reserve()) {
+      host.restore();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Leave the current meeting before joining another.'),
+        ),
+      );
+      return;
+    }
+
     setState(() {
       _busy = true;
       _error = null;
@@ -257,14 +268,13 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen>
       await _preview.release();
       if (!mounted || !_repository.isCurrent) return;
 
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => LiveMeetingCallScreen(
-            credentials: credentials,
-            meeting: _room!,
-            initialCamera: camera,
-            initialMicrophone: microphone,
-          ),
+      await host.begin(
+        Navigator.of(context, rootNavigator: true),
+        MeetingSession(
+          credentials: credentials,
+          meeting: _room!,
+          initialCamera: camera,
+          initialMicrophone: microphone,
         ),
       );
 
@@ -282,6 +292,7 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen>
         }
       }
     } finally {
+      host.releaseReservation();
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -444,6 +455,7 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen>
                           MaterialPageRoute<void>(
                             builder: (_) => MeetingFinalizationScreen(
                               meetingId: widget.meetingId,
+                              projectId: _room?.projectId,
                             ),
                           ),
                         );

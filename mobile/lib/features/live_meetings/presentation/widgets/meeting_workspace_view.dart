@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/theme/app_radius.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
@@ -91,7 +92,7 @@ class MeetingWorkspaceView extends StatelessWidget {
                         IconButton(
                           tooltip: 'Previous page',
                           onPressed: onPrevious,
-                          icon: const Icon(Icons.chevron_left_rounded),
+                          icon: const WebIcon(Icons.chevron_left_rounded),
                         ),
                         Flexible(
                           child: Text(
@@ -102,7 +103,7 @@ class MeetingWorkspaceView extends StatelessWidget {
                         IconButton(
                           tooltip: 'Next page',
                           onPressed: onNext,
-                          icon: const Icon(Icons.chevron_right_rounded),
+                          icon: const WebIcon(Icons.chevron_right_rounded),
                         ),
                       ],
                     ),
@@ -146,7 +147,7 @@ class _WorkspaceIntro extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(
+                WebIcon(
                   Icons.video_camera_front_outlined,
                   color: scheme.primary,
                   size: 22,
@@ -186,7 +187,7 @@ class _WorkspaceIntro extends StatelessWidget {
                           dimension: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.add_rounded),
+                      : const WebIcon(Icons.add_rounded),
                   label: Text(creating ? 'Creating...' : 'New meeting'),
                 ),
               ),
@@ -330,7 +331,7 @@ class _MeetingCard extends StatelessWidget {
                       color: background,
                       borderRadius: AppRadius.medium,
                     ),
-                    child: Icon(icon, color: accent, size: 22),
+                    child: WebIcon(icon, color: accent, size: 22),
                   ),
                   const SizedBox(width: AppSpacing.md),
                   Expanded(
@@ -354,7 +355,7 @@ class _MeetingCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: AppSpacing.xs),
-                  Icon(
+                  WebIcon(
                     Icons.chevron_right_rounded,
                     color: colors.textSecondary,
                   ),
@@ -428,7 +429,7 @@ class _EmptyMeetings extends StatelessWidget {
               color: colors.selected,
               borderRadius: AppRadius.extraLarge,
             ),
-            child: Icon(
+            child: WebIcon(
               Icons.video_camera_front_outlined,
               color: Theme.of(context).colorScheme.primary,
               size: 32,
