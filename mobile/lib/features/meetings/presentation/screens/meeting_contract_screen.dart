@@ -1,4 +1,5 @@
-import '../../data/models/meeting_publication_models.dart' show canInspectPublication;
+import '../../data/models/meeting_publication_models.dart'
+    show canInspectPublication;
 import '../../data/repositories/meeting_publication_repository.dart';
 import 'meeting_publication_screen.dart';
 
@@ -81,10 +82,11 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
   final _form = GlobalKey<FormState>();
   final _title = TextEditingController();
   final _text = TextEditingController();
-  final _id = TextEditingController();
   final _glossary = TextEditingController();
   Uint8List? _pdfBytes;
   String? _pdfName;
+  CancelToken? _upload;
+  int? _percent;
   MeetingPdfKind _pdfKind = MeetingPdfKind.clientDocument;
   final _publishedKeys = <String, String>{};
   final _approve = <String>{};
@@ -116,7 +118,8 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
       _can('Meetings.ReadApproved') || _can('Meetings.ReadPending');
 
   String _projectName(String key) =>
-      _projects.where((p) => p.id == key).firstOrNull?.name ?? key;
+      _projects.where((p) => p.id == key).firstOrNull?.name ??
+      'Project unavailable';
 
   @override
   void initState() {
@@ -141,11 +144,11 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
 
   @override
   void dispose() {
+    _upload?.cancel();
     _draftReviewToken?.cancel();
     _poll?.cancel();
     _title.dispose();
     _text.dispose();
-    _id.dispose();
     _glossary.dispose();
     super.dispose();
   }
@@ -228,9 +231,23 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
         setState(() {
           _error = switch (error) {
             FormatException e => e.message,
-            DioException e when _type == 'pdf' && e.response?.statusCode == 413 =>
+            DioException e when _type == 'pdf' && CancelToken.isCancel(e) =>
+              'Upload stopped on this device. Check Project meetings before retrying in case the server received the file.',
+            DioException e
+                when _type == 'pdf' &&
+                    _upload != null &&
+                    (e.response == null ||
+                        const [
+                          502,
+                          503,
+                          504,
+                        ].contains(e.response?.statusCode)) =>
+              'Upload could not be confirmed. Check Project meetings before retrying.',
+            DioException e
+                when _type == 'pdf' && e.response?.statusCode == 413 =>
               'Split this PDF into smaller files. Use up to 10 MiB, 100 pages and 12 scanned pages.',
-            DioException e when _type == 'pdf' && e.response?.statusCode == 422 =>
+            DioException e
+                when _type == 'pdf' && e.response?.statusCode == 422 =>
               'Check that the PDF is unlocked and readable. Try a clearer scan or paste the text.',
             _ => MeetingNotesRepository.getErrorMessage(error),
           };
@@ -238,7 +255,11 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
       }
     } finally {
       if (mounted) {
-        setState(() => _busy = false);
+        setState(() {
+          _busy = false;
+          _upload = null;
+          _percent = null;
+        });
         final current = _meeting;
         if (_error == null && current?['status'] == 'processing') {
           final id = current!['sourceId'] as String;
@@ -262,11 +283,10 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
           'hasOriginalPdf': true,
         ...meeting,
       };
-      _recent[id] = meeting['title']?.toString() ?? id;
+      _recent[id] = meeting['title']?.toString() ?? 'Untitled meeting';
       if (reset) {
         _pdfBytes = null;
         _pdfName = null;
-        _id.text = id;
         _approve.clear();
         _remove.clear();
         _links.clear();
@@ -276,7 +296,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
 
   void _open(String id, {bool reset = true}) {
     if (_page == _MeetingPage.projects && id.isNotEmpty) {
-      _recent.putIfAbsent(id, () => id);
+      _recent.putIfAbsent(id, () => 'Meeting');
       _navigate(_MeetingPage.detail, meetingId: id);
       return;
     }
@@ -298,7 +318,8 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
       _pdfBytes = null;
       _pdfName = null;
     });
-    final stream = file.readStream ??
+    final stream =
+        file.readStream ??
         (file.bytes == null ? null : Stream<List<int>>.value(file.bytes!));
     if (stream == null) throw const FormatException('Could not read the PDF.');
     final bytes = await readMeetingPdf(stream, file.size);
@@ -332,16 +353,19 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     if (mounted && result != null) _show(result, reset: true);
   }
 
-  Future<void> _downloadPdf(String id, {bool original = false}) => _perform(() async {
-    final bytes = original ? await _api.originalPdf(id) : await _api.requirementsPdf(id);
-    if (!mounted) return;
-    await FilePicker.platform.saveFile(
-      fileName: original ? 'meeting-$id.pdf' : 'requirements-$id.pdf',
-      bytes: bytes,
-      type: FileType.custom,
-      allowedExtensions: const ['pdf'],
-    );
-  });
+  Future<void> _downloadPdf(String id, {bool original = false}) =>
+      _perform(() async {
+        final bytes = original
+            ? await _api.originalPdf(id)
+            : await _api.requirementsPdf(id);
+        if (!mounted) return;
+        await FilePicker.platform.saveFile(
+          fileName: original ? 'meeting-$id.pdf' : 'requirements-$id.pdf',
+          bytes: bytes,
+          type: FileType.custom,
+          allowedExtensions: const ['pdf'],
+        );
+      });
 
   void _create() {
     final project = _project;
@@ -353,24 +377,39 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     }
     unawaited(
       _perform(() async {
-        _show(
-          await _api.create(
-            projectId: project,
-            sourceType: _type,
-            title: _title.text.trim(),
-            date: _date,
-            text: bytes == null ? _text.text.trim() : null,
-            pdfBase64: bytes == null ? null : base64Encode(bytes),
-            pdfKind: bytes == null ? null : _pdfKind.value,
-            glossary: _glossary.text
-                .split(',')
-                .map((term) => term.trim())
-                .where((term) => term.isNotEmpty)
-                .toSet()
-                .toList(),
-          ),
-          reset: true,
+        final upload = bytes == null ? null : CancelToken();
+        if (upload != null) setState(() => _upload = upload);
+        final result = await _api.create(
+          cancelToken: upload,
+          onSendProgress: upload == null
+              ? null
+              : (sent, total) {
+                  if (!mounted ||
+                      upload.isCancelled ||
+                      !identical(_upload, upload) ||
+                      total <= 0)
+                    return;
+                  final percent = (sent * 100 ~/ total).clamp(0, 100);
+                  if (_percent != percent) setState(() => _percent = percent);
+                },
+          projectId: project,
+          sourceType: _type,
+          title: _title.text.trim(),
+          date: _date,
+          text: bytes == null ? _text.text.trim() : null,
+          pdfBase64: bytes == null ? null : base64Encode(bytes),
+          pdfKind: bytes == null ? null : _pdfKind.value,
+          glossary: _glossary.text
+              .split(',')
+              .map((term) => term.trim())
+              .where((term) => term.isNotEmpty)
+              .toSet()
+              .toList(),
         );
+        if (!mounted ||
+            (widget.access != null && widget.access!.snapshot == null))
+          return;
+        _show(result, reset: true);
       }),
     );
   }
@@ -482,7 +521,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     final theme = Theme.of(context);
     final width = MediaQuery.sizeOf(context).width;
     final inset = width < 600 ? AppSpacing.mobilePage : AppSpacing.desktopPage;
-    final horizontal = width > 1040 ? (width - 1040) / 2 + inset : inset;
+    final horizontal = widget.embedded
+        ? 0.0
+        : (width > 1040 ? (width - 1040) / 2 + inset : inset);
     return Scaffold(
       appBar: widget.embedded
           ? null
@@ -500,7 +541,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
           vertical: AppSpacing.lg,
         ),
         children: [
-          if (_busy) const LinearProgressIndicator(),
+          if (_busy && _upload == null) const LinearProgressIndicator(),
           if (_error case final error?)
             Semantics(liveRegion: true, child: Text(error)),
           if (!_busy &&
@@ -665,9 +706,11 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                 _MeetingPage.projects,
               ),
             const SizedBox(height: 24),
-            if (_page == _MeetingPage.projects && _canRead)
+            if (_page == _MeetingPage.projects &&
+                _canRead &&
+                _recent.isNotEmpty)
               ExpansionTile(
-                title: const Text('Find a meeting by ID'),
+                title: const Text('Recently opened meetings'),
                 leading: const Icon(Icons.search),
                 children: [
                   if (_recent.isNotEmpty) ...[
@@ -678,15 +721,6 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                         onTap: _busy ? null : () => _open(entry.key),
                       ),
                   ],
-                  TextField(
-                    controller: _id,
-                    enabled: !_busy,
-                    decoration: const InputDecoration(labelText: 'Meeting ID'),
-                  ),
-                  OutlinedButton(
-                    onPressed: _busy ? null : () => _open(_id.text.trim()),
-                    child: const Text('Open meeting'),
-                  ),
                 ],
               ),
           ],
@@ -847,7 +881,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
                   'failed' => Icons.error_outline,
                   _ => Icons.hourglass_empty,
                 }),
-                title: Text(m['title']?.toString() ?? m['sourceId'].toString()),
+                title: Text(m['title']?.toString() ?? 'Untitled meeting'),
                 subtitle: Text(
                   [
                     _statusLabel(m['status']?.toString() ?? ''),
@@ -1319,6 +1353,11 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
               ? 'Enter no more than 200 terms'
               : null,
         ),
+        if (_upload case final upload?)
+          MeetingPdfProgress(
+            percent: _percent,
+            onCancel: () => upload.cancel('Stopped by user'),
+          ),
         FilledButton(
           onPressed: _busy ? null : _create,
           child: const Text('Analyze meeting'),
@@ -1378,18 +1417,22 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
         ),
         if (meeting['sourceType'] == 'pdf') MeetingPdfSummary(meeting),
         if (meeting['hasOriginalPdf'] == true)
-          Wrap(children: [
-            TextButton.icon(
-              onPressed: () => _showPage(1),
-              icon: const Icon(Icons.picture_as_pdf_outlined),
-              label: const Text('View original PDF'),
-            ),
-            TextButton.icon(
-              onPressed: _busy ? null : () => _downloadPdf(id, original: true),
-              icon: const Icon(Icons.download_outlined),
-              label: const Text('Save original'),
-            ),
-          ]),
+          Wrap(
+            children: [
+              TextButton.icon(
+                onPressed: () => _showPage(1),
+                icon: const Icon(Icons.picture_as_pdf_outlined),
+                label: const Text('View original PDF'),
+              ),
+              TextButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _downloadPdf(id, original: true),
+                icon: const Icon(Icons.download_outlined),
+                label: const Text('Save original'),
+              ),
+            ],
+          ),
         Semantics(
           liveRegion: true,
           child: Text(switch (status) {
@@ -1738,14 +1781,17 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
             if (pages.isNotEmpty && _meeting?['hasOriginalPdf'] != true)
               Text('PDF pages: $pages'),
             if (pages.isNotEmpty && _meeting?['hasOriginalPdf'] == true)
-              Wrap(children: [
-                for (final n in (item['evidencePages'] as List).whereType<int>())
-                  TextButton.icon(
-                    onPressed: () => _showPage(n),
-                    icon: const Icon(Icons.find_in_page_outlined),
-                    label: Text('View page $n'),
-                  ),
-              ]),
+              Wrap(
+                children: [
+                  for (final n
+                      in (item['evidencePages'] as List).whereType<int>())
+                    TextButton.icon(
+                      onPressed: () => _showPage(n),
+                      icon: const Icon(Icons.find_in_page_outlined),
+                      label: Text('View page $n'),
+                    ),
+                ],
+              ),
             if (lines.isNotEmpty) Text('Evidence lines: $lines'),
             if (item['owner'] case final owner?) Text('Owner: $owner'),
             if (item['due'] case final due?) Text('Due: $due'),
