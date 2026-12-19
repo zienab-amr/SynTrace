@@ -94,11 +94,13 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
           !identical(client, _client) ||
           !_watching ||
           args == null ||
-          args.isEmpty)
+          args.isEmpty) {
         return;
+      }
       final payload = args.first;
-      if (payload is Map && payload['meetingId'] == widget.meetingId)
+      if (payload is Map && payload['meetingId'] == widget.meetingId) {
         unawaited(_load());
+      }
     });
     _connection = client.states.listen((state) {
       if (!_current || !identical(client, _client)) return;
@@ -121,18 +123,21 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
         !identical(client, _client) ||
         _subscribing ||
         _watching ||
-        !client.isConnected)
+        !client.isConnected) {
       return;
+    }
     _subscribing = true;
     try {
       await client.invoke('WatchMeeting', arguments: [widget.meetingId]);
-      if (!_current || !identical(client, _client) || !client.isConnected)
+      if (!_current || !identical(client, _client) || !client.isConnected) {
         return;
+      }
       setState(() => _watching = true);
       unawaited(_load());
     } catch (_) {
-      if (_current && identical(client, _client))
+      if (_current && identical(client, _client)) {
         setState(() => _watching = false);
+      }
     } finally {
       _subscribing = false;
     }
@@ -147,8 +152,9 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
     await connection?.cancel();
     if (client == null) return;
     try {
-      if (client.isConnected)
+      if (client.isConnected) {
         await client.invoke('UnwatchMeeting', arguments: [widget.meetingId]);
+      }
     } catch (_) {
       // Disconnect also removes the server subscription.
     } finally {
