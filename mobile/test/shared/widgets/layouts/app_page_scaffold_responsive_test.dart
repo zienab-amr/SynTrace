@@ -41,6 +41,8 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.pumpAndSettle();
+      expect(find.text('Last section').hitTestable(), findsOneWidget);
       expect(find.text('Last section').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
     });

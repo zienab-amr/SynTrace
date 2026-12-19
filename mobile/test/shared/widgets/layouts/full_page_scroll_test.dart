@@ -50,6 +50,7 @@ void main() {
         maxScrolls: 30,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.pumpAndSettle();
       expect(find.text('Issue 79').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
