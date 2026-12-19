@@ -137,11 +137,12 @@ class _ScopedIntegrationListState extends State<_ScopedIntegrationList> {
       ] else
         personal,
     ];
-    if (widget.embedded)
+    if (widget.embedded) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: children,
       );
+    }
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView(
