@@ -61,7 +61,7 @@ class ProjectsGrid extends StatelessWidget {
         );
       }
 
-      if (asSliver)
+      if (asSliver) {
         return SliverList.builder(
           itemCount: projects.length,
           itemBuilder: (context, index) => Padding(
@@ -69,6 +69,7 @@ class ProjectsGrid extends StatelessWidget {
             child: row(context, index),
           ),
         );
+      }
       final list = ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(10),
@@ -107,7 +108,7 @@ class ProjectsGrid extends StatelessWidget {
               ],
             ],
           );
-    if (asSliver)
+    if (asSliver) {
       return SliverList.builder(
         itemCount: rows,
         itemBuilder: (context, index) => Padding(
@@ -115,6 +116,7 @@ class ProjectsGrid extends StatelessWidget {
           child: row(context, index),
         ),
       );
+    }
     final list = ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.symmetric(vertical: 8),
