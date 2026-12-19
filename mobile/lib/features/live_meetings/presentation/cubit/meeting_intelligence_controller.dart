@@ -255,8 +255,9 @@ class MeetingIntelligenceController extends ChangeNotifier {
       if (!isCurrent ||
           !identical(_client, client) ||
           !client.isConnected ||
-          (!canReadTranscript && !canUseCopilot))
+          (!canReadTranscript && !canUseCopilot)) {
         return;
+      }
 
       await client.invoke('WatchMeeting', arguments: [meetingId]);
 

@@ -32,8 +32,9 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
         !controller.isCurrent ||
         !controller.canUseCopilot ||
         controller.acting ||
-        controller.isBusy)
+        controller.isBusy) {
       return;
+    }
     final text = _question.text.trim();
     if (text.isEmpty || text.length > 400) return;
     final activeController = controller;
