@@ -18,6 +18,26 @@ class ProjectStatusFilter extends StatelessWidget {
       (status) => status != ProjectApiStatus.unknown,
     );
 
+    if (MediaQuery.sizeOf(context).width > 760) {
+      return DropdownButtonFormField<ProjectApiStatus>(
+        key: ValueKey(selectedStatus),
+        initialValue: selectedStatus,
+        isExpanded: true,
+        decoration: const InputDecoration(
+          labelText: 'Lifecycle status',
+          isDense: true,
+        ),
+        items: [
+          const DropdownMenuItem<ProjectApiStatus>(
+            value: null,
+            child: Text('All statuses'),
+          ),
+          for (final status in statuses)
+            DropdownMenuItem(value: status, child: Text(status.label)),
+        ],
+        onChanged: onChanged,
+      );
+    }
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(

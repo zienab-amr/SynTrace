@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 import 'package:syntrace/shared/widgets/design_system/app_status_badge.dart';
@@ -43,7 +44,7 @@ class ProjectCard extends StatelessWidget {
                       color: colors.selected,
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Icon(
+                    child: WebIcon(
                       Icons.folder_outlined,
                       color: theme.colorScheme.primary,
                     ),
