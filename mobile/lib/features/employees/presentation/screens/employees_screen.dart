@@ -1,11 +1,10 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
-import 'package:syntrace/shared/widgets/layouts/compact_refresh_list.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import '../../data/models/employee_update_request.dart';
 import '../widgets/employee_edit_dialog.dart';
-import 'package:go_router/go_router.dart';
-import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/features/role/data/roles_repository.dart';
@@ -222,143 +221,79 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
           );
         }
 
-        final canCreate = context.read<EmployeesCubit>().canCreate;
-
-        return Scaffold(
-          appBar: AppBar(
-            leading: IconButton(
-              tooltip: 'Back',
-              icon: const Icon(Icons.arrow_back_rounded),
-              onPressed: () {
-                if (context.canPop()) {
-                  context.pop();
-                } else {
-                  context.go(AppRoutes.workspace);
-                }
-              },
-            ),
-            title: const Text('Team members'),
-          ),
-          body: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1100),
-              child: SafeArea(
-                child: BlocBuilder<EmployeesCubit, EmployeesState>(
-                  builder: (context, state) {
-                    return Column(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(11, 8, 11, 10),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              AppSectionHeader(
-                                title: 'Your team',
-                                subtitle: state is EmployeesLoaded
-                                    ? '${state.employees.length} workspace members'
-                                    : 'Manage workspace access',
-                                action: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton(
-                                      tooltip: 'Refresh members',
-                                      onPressed:
-                                          context.read<EmployeesCubit>().isBusy
-                                          ? null
-                                          : context
-                                                .read<EmployeesCubit>()
-                                                .refresh,
-                                      icon: const Icon(Icons.refresh),
-                                    ),
-                                    if (canCreate &&
-                                        MediaQuery.sizeOf(context).width > 760)
-                                      AppButton(
-                                        fullWidth: false,
-                                        label: 'Add member',
-                                        icon: Icons.person_add_outlined,
-                                        onPressed:
-                                            state is EmployeesLoaded &&
-                                                !state.isFromCache
-                                            ? _openAddMember
-                                            : null,
-                                      ),
-                                    if (canCreate &&
-                                        MediaQuery.sizeOf(context).width <= 760)
-                                      IconButton.filled(
-                                        tooltip: 'Add member',
-                                        icon: const Icon(
-                                          Icons.person_add_outlined,
-                                        ),
-                                        onPressed:
-                                            state is EmployeesLoaded &&
-                                                !state.isFromCache
-                                            ? _openAddMember
-                                            : null,
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 9),
-                              TextField(
-                                controller: _searchController,
-                                onChanged: (value) {
-                                  setState(() {
-                                    _query = value.trim().toLowerCase();
-                                  });
-                                },
-                                decoration: InputDecoration(
-                                  hintText: 'Search members...',
-                                  prefixIcon: const Icon(Icons.search),
-                                  suffixIcon: _query.isEmpty
-                                      ? null
-                                      : IconButton(
-                                          tooltip: 'Clear search',
-                                          icon: const Icon(Icons.close),
-                                          onPressed: () {
-                                            _searchController.clear();
-
-                                            setState(() {
-                                              _query = '';
-                                            });
-                                          },
-                                        ),
-                                ),
-                              ),
-                            ],
-                          ),
+        return BlocBuilder<EmployeesCubit, EmployeesState>(
+          builder: (context, state) {
+            final cubit = context.read<EmployeesCubit>();
+            return AppPageScaffold(
+              title: 'Team',
+              subtitle: 'Company employees and their assigned workspace roles.',
+              maxContentWidth: 1100,
+              actions: [
+                IconButton(
+                  tooltip: 'Refresh members',
+                  onPressed: cubit.isBusy ? null : cubit.refresh,
+                  icon: const WebIcon(Icons.refresh),
+                ),
+                if (cubit.canCreate)
+                  AppButton(
+                    label: 'Add member',
+                    icon: Icons.person_add_outlined,
+                    fullWidth: false,
+                    onPressed: state is EmployeesLoaded && !state.isFromCache
+                        ? _openAddMember
+                        : null,
+                  ),
+              ],
+              searchBar: TextField(
+                controller: _searchController,
+                onChanged: (value) =>
+                    setState(() => _query = value.trim().toLowerCase()),
+                decoration: InputDecoration(
+                  hintText: 'Search members...',
+                  prefixIcon: const WebIcon(Icons.search),
+                  suffixIcon: _query.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          icon: const WebIcon(Icons.close),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _query = '');
+                          },
                         ),
-                        Expanded(child: _buildContent(state, user)),
-                      ],
-                    );
-                  },
                 ),
               ),
-            ),
-          ),
+              onRefresh: cubit.refresh,
+              bodySlivers: _buildContent(state, user),
+            );
+          },
         );
       },
     );
   }
 
-  Widget _buildContent(EmployeesState state, UserModel user) {
+  List<Widget> _buildContent(EmployeesState state, UserModel user) {
     if (state is EmployeesLoading || state is EmployeesInitial) {
-      return const Center(child: CircularProgressIndicator());
+      return [
+        const SliverToBoxAdapter(
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      ];
     }
-
     if (state is EmployeesError) {
-      return _EmployeesFeedback(
-        icon: Icons.cloud_off_outlined,
-        title: 'Unable to load members',
-        message: state.message,
-        actionLabel: 'Try again',
-        onAction: context.read<EmployeesCubit>().loadEmployees,
-      );
+      return [
+        SliverToBoxAdapter(
+          child: _EmployeesFeedback(
+            icon: Icons.cloud_off_outlined,
+            title: 'Unable to load members',
+            message: state.message,
+            actionLabel: 'Try again',
+            onAction: context.read<EmployeesCubit>().loadEmployees,
+          ),
+        ),
+      ];
     }
-
-    if (state is! EmployeesLoaded) {
-      return const SizedBox.shrink();
-    }
-
+    if (state is! EmployeesLoaded) return [];
     final employees = state.employees.where((employee) {
       return _query.isEmpty ||
           employee.fullName.toLowerCase().contains(_query) ||
@@ -369,84 +304,69 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
     }).toList();
 
     if (employees.isEmpty) {
-      if (_query.isEmpty && MediaQuery.sizeOf(context).width <= 760) {
-        return CompactRefreshList(
-          onRefresh: context.read<EmployeesCubit>().refresh,
-          itemCount: 0,
-          itemBuilder: (context, index) => const SizedBox.shrink(),
-          empty: const Text('No members yet. Pull down to refresh.'),
-        );
-      }
-      return _EmployeesFeedback(
-        icon: _query.isEmpty ? Icons.people_outline : Icons.search_off,
-        title: _query.isEmpty ? 'No members yet' : 'No matching members',
-        message: _query.isEmpty
-            ? 'No team members were returned.'
-            : 'Try a different name, email or role.',
-        actionLabel: _query.isEmpty ? 'Refresh' : 'Clear search',
-        onAction: _query.isEmpty
-            ? context.read<EmployeesCubit>().refresh
-            : () {
-                _searchController.clear();
+      return [
+        SliverToBoxAdapter(
+          child: _EmployeesFeedback(
+            icon: _query.isEmpty ? Icons.people_outline : Icons.search_off,
+            title: _query.isEmpty ? 'No members yet' : 'No matching members',
+            message: _query.isEmpty
+                ? 'No team members were returned.'
+                : 'Try a different name, email or role.',
+            actionLabel: _query.isEmpty ? 'Refresh' : 'Clear search',
+            onAction: _query.isEmpty
+                ? context.read<EmployeesCubit>().refresh
+                : () {
+                    _searchController.clear();
 
-                setState(() => _query = '');
-              },
-      );
+                    setState(() => _query = '');
+                  },
+          ),
+        ),
+      ];
     }
-
-    return Column(
-      children: [
-        if (state.isFromCache)
-          const Padding(
+    return [
+      if (state.isFromCache)
+        const SliverToBoxAdapter(
+          child: Padding(
             padding: EdgeInsets.all(8),
             child: Text('Saved data — read only'),
           ),
-        Expanded(
-          child: RefreshIndicator(
-            onRefresh: context.read<EmployeesCubit>().refresh,
-            child: ListView.separated(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: EdgeInsets.fromLTRB(
-                MediaQuery.sizeOf(context).width <= 760 ? 10 : 20,
-                0,
-                MediaQuery.sizeOf(context).width <= 760 ? 10 : 20,
-                16,
-              ),
-              itemCount: employees.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                final employee = employees[index];
-
-                final isCurrentUser = employee.id == user.id;
-
-                return _EmployeeCard(
-                  employee: employee,
-                  isCurrentUser: isCurrentUser,
-                  canUpdate:
-                      !state.isFromCache &&
-                      !isCurrentUser &&
-                      employee.id.isNotEmpty &&
-                      context.read<EmployeesCubit>().canUpdate,
-                  onEdit: () => _editMember(employee),
-                  canAssign:
-                      !state.isFromCache &&
-                      !isCurrentUser &&
-                      employee.id.isNotEmpty &&
-                      context.read<EmployeesCubit>().canAssign,
-                  canDelete:
-                      !state.isFromCache &&
-                      !isCurrentUser &&
-                      employee.id.isNotEmpty &&
-                      context.read<EmployeesCubit>().canDelete,
-                  onChangeRole: () => _changeRole(employee),
-                  onDelete: () => _deleteMember(employee),
-                );
-              },
-            ),
-          ),
         ),
-      ],
-    );
+      SliverList.builder(
+        itemCount: employees.length,
+        itemBuilder: (context, index) {
+          final employee = employees[index];
+
+          final isCurrentUser = employee.id == user.id;
+
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: _EmployeeCard(
+              employee: employee,
+              isCurrentUser: isCurrentUser,
+              canUpdate:
+                  !state.isFromCache &&
+                  !isCurrentUser &&
+                  employee.id.isNotEmpty &&
+                  context.read<EmployeesCubit>().canUpdate,
+              onEdit: () => _editMember(employee),
+              canAssign:
+                  !state.isFromCache &&
+                  !isCurrentUser &&
+                  employee.id.isNotEmpty &&
+                  context.read<EmployeesCubit>().canAssign,
+              canDelete:
+                  !state.isFromCache &&
+                  !isCurrentUser &&
+                  employee.id.isNotEmpty &&
+                  context.read<EmployeesCubit>().canDelete,
+              onChangeRole: () => _changeRole(employee),
+              onDelete: () => _deleteMember(employee),
+            ),
+          );
+        },
+      ),
+    ];
   }
 }
 
