@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -34,9 +35,14 @@ enum _SettingsSection {
 }
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, this.openIntegrations = false});
+  const SettingsScreen({
+    super.key,
+    this.openIntegrations = false,
+    this.openProfile = false,
+  });
 
   final bool openIntegrations;
+  final bool openProfile;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -106,8 +112,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
               title: 'Integrations',
               subtitle: 'Manage personal and organization connections',
               maxContentWidth: 1080,
-              scrollable: false,
-              child: IntegrationsTab(),
+              scrollable: true,
+              child: IntegrationsTab(embedded: true),
+            );
+          }
+          if (widget.openProfile) {
+            return const AppPageScaffold(
+              title: 'My profile',
+              subtitle: 'Manage your personal account',
+              maxContentWidth: 1120,
+              scrollable: true,
+              child: ProfileTab(embedded: true),
             );
           }
           final tabs = _tabs(access.isCompanyManager);
@@ -120,9 +135,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: 'Settings',
             subtitle: 'Manage your account and workspace',
             maxContentWidth: 1120,
-            scrollable: false,
+            scrollable: true,
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _SettingsTabs(
                   tabs: tabs,
@@ -136,7 +151,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 const SizedBox(height: 8),
 
-                Expanded(child: _buildContent(selected)),
+                _buildContent(selected),
               ],
             ),
           );
@@ -148,18 +163,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildContent(_SettingsSection section) {
     switch (section) {
       case _SettingsSection.profile:
-        return const ProfileTab();
+        return const ProfileTab(embedded: true);
 
       case _SettingsSection.appearance:
-        return const AppearanceTab();
+        return const AppearanceTab(embedded: true);
 
       case _SettingsSection.integrations:
-        return const IntegrationsTab();
+        return const IntegrationsTab(embedded: true);
 
       case _SettingsSection.notifications:
         return PermissionRouteGate(
           path: AppRoutes.notifications,
-          builder: (context) => const NotificationPreferencesView(),
+          builder: (context) =>
+              const NotificationPreferencesView(embedded: true),
         );
 
       case _SettingsSection.security:
@@ -168,7 +184,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case _SettingsSection.organization:
         return BlocProvider(
           create: (context) => EmployeesCubit()..loadEmployees(),
-          child: const OrganizationTab(),
+          child: const OrganizationTab(embedded: true),
         );
     }
   }
@@ -204,16 +220,38 @@ class _SettingsTabs extends StatelessWidget {
             children: buttons,
           );
         }
-        return SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (final button in buttons)
-                Padding(
-                  padding: const EdgeInsets.only(right: AppSpacing.xs),
-                  child: button,
-                ),
-            ],
+        return InputDecorator(
+          decoration: const InputDecoration(
+            labelText: 'Settings section',
+            isDense: true,
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<_SettingsSection>(
+              value: selected,
+              isExpanded: true,
+              isDense: true,
+              onChanged: (section) {
+                if (section != null) onSelected(section);
+              },
+              items: [
+                for (final tab in tabs)
+                  DropdownMenuItem(
+                    value: tab.section,
+                    child: Row(
+                      children: [
+                        WebIcon(tab.icon, size: 18),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            tab.label,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           ),
         );
       },
@@ -296,6 +334,9 @@ class _SecurityOverview extends StatelessWidget {
     final access = context.watch<PermissionCubit>().state;
     final verified = access.snapshot != null;
     return ListView(
+      shrinkWrap: true,
+      primary: false,
+      physics: const NeverScrollableScrollPhysics(),
       padding: const EdgeInsets.symmetric(vertical: 8),
       children: [
         Card(
@@ -319,7 +360,7 @@ class _SecurityOverview extends StatelessWidget {
               subtitle: const Text(
                 'Inspect authorized workspace operations and changes.',
               ),
-              trailing: const Icon(Icons.chevron_right_rounded),
+              trailing: const WebIcon(Icons.chevron_right_rounded),
               onTap: () {
                 if (context.read<PermissionCubit>().state.allows(
                   'Audit.Read',

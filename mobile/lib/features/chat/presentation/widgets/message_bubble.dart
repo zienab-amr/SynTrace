@@ -1,5 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:syntrace/shared/widgets/logo_mark.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:dio/dio.dart';
+import 'package:syntrace/core/cache/cache_scope.dart';
+import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/features/projects/data/projects_repository.dart';
+import 'package:syntrace/shared/presentation/internal_reference_display.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:flutter/services.dart';
@@ -41,13 +46,100 @@ class MessageBubble extends StatefulWidget {
 
 class _MessageBubbleState extends State<MessageBubble> {
   String _selectedText = '';
+  CancelToken? _labelRequest;
+  CacheSessionGuard? _labelGuard;
+  Map<String, String> _projectLabels = const {};
+
+  Map<String, String> get _visibleLabels =>
+      _labelGuard?.isValid == true ? _projectLabels : const {};
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveChoiceLabels();
+  }
+
+  @override
+  void didUpdateWidget(covariant MessageBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!listEquals(oldWidget.message.choices, widget.message.choices) ||
+        (oldWidget.onChoice == null && widget.onChoice != null)) {
+      _resolveChoiceLabels();
+    }
+  }
+
+  @override
+  void dispose() {
+    _labelRequest?.cancel();
+    super.dispose();
+  }
+
+  // Use the existing authorized project directory only for active, opaque
+  // project choices. Other IDs are kept private and never guessed.
+  Future<void> _resolveChoiceLabels() async {
+    _labelRequest?.cancel();
+    _projectLabels = const {};
+    _labelGuard = null;
+    final ids = widget.message.choices
+        .where(InternalReferenceDisplay.isIdentifier)
+        .map((value) => value.toLowerCase())
+        .toSet();
+    if (widget.onChoice == null ||
+        ids.isEmpty ||
+        !widget.message.content.toLowerCase().contains('project')) {
+      return;
+    }
+    try {
+      if (!PermissionRuntime.instance.cubit.allows('Projects.Read')) return;
+      final scope = CacheScope.fromCurrentUser();
+      if (scope == null) return;
+      final guard = CacheSessionGuard.capture(scope);
+      final token = _labelRequest = CancelToken();
+      final projects = await ProjectsRepository().getProjects(
+        cancelToken: token,
+      );
+      if (!mounted ||
+          token.isCancelled ||
+          !identical(_labelRequest, token) ||
+          !guard.isValid) {
+        return;
+      }
+      setState(() {
+        _labelGuard = guard;
+        _projectLabels = {
+          for (final project in projects)
+            if (ids.contains(project.id.toLowerCase()) &&
+                project.name.trim().isNotEmpty &&
+                !InternalReferenceDisplay.isIdentifier(project.name))
+              project.id.toLowerCase(): InternalReferenceDisplay.text(
+                project.name,
+              ),
+        };
+      });
+    } catch (_) {
+      // A lookup is optional: the original choice remains actionable.
+    }
+  }
+
+  String get _visibleContent {
+    final message = widget.message;
+    if (message.role == ChatRole.ai ||
+        InternalReferenceDisplay.isIdentifier(message.content)) {
+      return InternalReferenceDisplay.text(
+        message.content,
+        streaming: message.isStreaming,
+        labels: _visibleLabels,
+      );
+    }
+    return message.content;
+  }
 
   TextDirection _getDirectionality(String text) =>
       Bidi.startsWithRtl(text) ? TextDirection.rtl : TextDirection.ltr;
 
   Future<void> _copyMessage() async {
     try {
-      await Clipboard.setData(ClipboardData(text: widget.message.content));
+      await Clipboard.setData(ClipboardData(text: _visibleContent));
       // Successful copies are silent; only failures interrupt the conversation.
     } on PlatformException {
       if (!mounted) return;
@@ -142,11 +234,15 @@ class _MessageBubbleState extends State<MessageBubble> {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          widget.message.replyToQuestion!,
+                          InternalReferenceDisplay.text(
+                            widget.message.replyToQuestion!,
+                          ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           textDirection: _getDirectionality(
-                            widget.message.replyToQuestion!,
+                            InternalReferenceDisplay.text(
+                              widget.message.replyToQuestion!,
+                            ),
                           ),
                           style: TextStyle(
                             fontSize: 12,
@@ -188,8 +284,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                         IconButton(
                           tooltip: 'Reply to message',
                           icon: const Icon(Icons.reply, size: 17),
-                          onPressed: () =>
-                              widget.onReply!(widget.message.content),
+                          onPressed: () => widget.onReply!(_visibleContent),
                         ),
                       IconButton(
                         tooltip: 'Copy message',
@@ -214,7 +309,12 @@ class _MessageBubbleState extends State<MessageBubble> {
                     border: Border.all(color: colors.outlineVariant),
                     borderRadius: BorderRadius.circular(9),
                   ),
-                  child: const Center(child: LogoMark(size: 22)),
+                  child: Image.asset(
+                    'assets/icons/jarvis-approved.webp',
+                    fit: BoxFit.contain,
+                    cacheWidth: 64,
+                    excludeFromSemantics: true,
+                  ),
                 ),
                 const SizedBox(width: 9),
                 Expanded(child: content),
@@ -359,8 +459,8 @@ class _MessageBubbleState extends State<MessageBubble> {
             const SizedBox(height: 4),
           ],
           Text(
-            widget.message.content,
-            textDirection: _getDirectionality(widget.message.content),
+            _visibleContent,
+            textDirection: _getDirectionality(_visibleContent),
             textAlign: TextAlign.start,
             style: TextStyle(
               color: widget.message.hasError
@@ -397,8 +497,8 @@ class _MessageBubbleState extends State<MessageBubble> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                widget.message.content,
-                textDirection: _getDirectionality(widget.message.content),
+                _visibleContent,
+                textDirection: _getDirectionality(_visibleContent),
                 style: TextStyle(
                   fontSize: 13,
                   color: theme.colorScheme.onSurfaceVariant,
@@ -437,7 +537,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                 const SizedBox(width: 10),
                 Flexible(
                   child: Text(
-                    widget.message.content,
+                    _visibleContent,
                     style: const TextStyle(
                       color: AppColors.error,
                       fontSize: 13,
@@ -466,15 +566,15 @@ class _MessageBubbleState extends State<MessageBubble> {
             Row(children: [_BlinkingCursor(color: theme.colorScheme.onSurface)])
           else if (widget.message.isStreaming)
             Text(
-              widget.message.content,
-              textDirection: _getDirectionality(widget.message.content),
+              _visibleContent,
+              textDirection: _getDirectionality(_visibleContent),
               style: _markdownStyle(theme).p,
             )
           else if (widget.message.content.isNotEmpty)
             Directionality(
-              textDirection: _getDirectionality(widget.message.content),
+              textDirection: _getDirectionality(_visibleContent),
               child: MarkdownBody(
-                data: widget.message.content,
+                data: _visibleContent,
                 selectable: false,
                 softLineBreak: true,
                 styleSheet: _markdownStyle(theme),
@@ -493,10 +593,16 @@ class _MessageBubbleState extends State<MessageBubble> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                for (final choice in widget.message.choices)
+                for (final (index, choice) in widget.message.choices.indexed)
                   OutlinedButton(
                     onPressed: () => widget.onChoice!(choice),
-                    child: Text(choice),
+                    child: Text(
+                      InternalReferenceDisplay.choice(
+                        choice,
+                        index,
+                        labels: _visibleLabels,
+                      ),
+                    ),
                   ),
               ],
             ),

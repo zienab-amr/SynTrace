@@ -341,6 +341,15 @@ class ProjectsCubit extends Cubit<ProjectsState> {
         searchQuery: _searchQuery,
         selectedStatus: _selectedStatus,
         totalCount: _allProjects.length,
+        statusCounts: Map.unmodifiable({
+          for (final status in ProjectApiStatus.values)
+            status: _allProjects
+                .where(
+                  (project) =>
+                      (project.status ?? ProjectApiStatus.unknown) == status,
+                )
+                .length,
+        }),
         isRefreshing: _isLoading,
         isFromCache: _isFromCache,
         isStale: _isStale,

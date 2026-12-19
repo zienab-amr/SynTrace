@@ -1,3 +1,4 @@
+import 'package:syntrace/features/live_meetings/presentation/screens/live_meeting_call_screen.dart';
 import 'dart:async';
 import 'package:syntrace/features/notifications/data/services/push_notification_runtime.dart';
 
@@ -93,6 +94,7 @@ class SynTraceApp extends StatelessWidget {
             themeMode: mode,
             themeAnimationDuration: const Duration(milliseconds: 180),
             themeAnimationCurve: Curves.easeInOut,
+            builder: (_, child) => MeetingSessionHost(child: child!),
             routerConfig: appRouter,
           );
         },

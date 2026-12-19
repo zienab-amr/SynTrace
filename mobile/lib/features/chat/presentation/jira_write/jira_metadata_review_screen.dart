@@ -284,8 +284,9 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
         accepted != true ||
         !_canConfirm ||
         !identical(review, _review) ||
-        !identical(reviewedRequest, _reviewedRequest))
+        !identical(reviewedRequest, _reviewedRequest)) {
       return;
+    }
     final token = CancelToken();
     _token?.cancel();
     _token = token;
@@ -313,8 +314,9 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
         expectedProjectId: widget.draft.projectId,
         expectedRevision: widget.draft.revision,
       );
-      if (receipt.expiresAtUtc != widget.draft.expiresAtUtc)
+      if (receipt.expiresAtUtc != widget.draft.expiresAtUtc) {
         throw const FormatException('Unexpected receipt expiration.');
+      }
       setState(() {
         _receipt = receipt;
         _options = [];
@@ -438,12 +440,13 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
                     TextButton(
                       onPressed: _canEdit
                           ? () {
-                              if (action.assigneeSearch != null)
+                              if (action.assigneeSearch != null) {
                                 _change(
                                   action.index,
                                   'assigneeSearch',
                                   action.assigneeSearch,
                                 );
+                              }
                               _change(
                                 action.index,
                                 'assigneeStartAt',

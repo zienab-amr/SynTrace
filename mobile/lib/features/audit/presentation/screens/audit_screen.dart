@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -59,55 +60,57 @@ class _AuditScreenState extends State<AuditScreen> {
                         state.loadingMore
                     ? null
                     : cubit.refresh,
-                icon: const Icon(Icons.refresh_rounded),
+                icon: const WebIcon(Icons.refresh_rounded),
               ),
           ],
-          child: !allowed || state.status == AuditStatus.restricted
-              ? const Center(child: Text('Audit access is restricted.'))
-              : state.status == AuditStatus.loading ||
-                    state.status == AuditStatus.idle
-              ? const Center(child: CircularProgressIndicator())
-              : RefreshIndicator(
-                  onRefresh: cubit.refresh,
-                  child: ListView.builder(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    itemCount: items.length + 1,
-                    itemBuilder: (context, index) {
-                      if (index < items.length) {
-                        return AuditEntryCard(entry: items[index]);
-                      }
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        child: Column(
-                          children: [
-                            if (items.isEmpty && state.items.isNotEmpty)
-                              const Text(
-                                'No matching records in loaded pages.',
-                              ),
-                            if (state.error != null)
-                              Text(state.error!, textAlign: TextAlign.center),
-                            if (state.status == AuditStatus.failure)
-                              TextButton(
-                                onPressed: cubit.refresh,
-                                child: const Text('Try again'),
-                              )
-                            else if (state.items.isEmpty)
-                              const Text('No audit records available.')
-                            else if (state.loadingMore)
-                              const CircularProgressIndicator()
-                            else if (state.nextBeforeId != null)
-                              OutlinedButton(
-                                onPressed: cubit.loadMore,
-                                child: const Text('Load more'),
-                              )
-                            else
-                              const Text('End of audit records'),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                ),
+          onRefresh: allowed ? cubit.refresh : null,
+          bodySlivers: [
+            if (!allowed || state.status == AuditStatus.restricted)
+              const SliverToBoxAdapter(
+                child: Center(child: Text('Audit access is restricted.')),
+              )
+            else if (state.status == AuditStatus.loading ||
+                state.status == AuditStatus.idle)
+              const SliverToBoxAdapter(
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else
+              SliverList.builder(
+                itemCount: items.length + 1,
+                itemBuilder: (context, index) {
+                  if (index < items.length) {
+                    return AuditEntryCard(entry: items[index]);
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Column(
+                      children: [
+                        if (items.isEmpty && state.items.isNotEmpty)
+                          const Text('No matching records in loaded pages.'),
+                        if (state.error != null)
+                          Text(state.error!, textAlign: TextAlign.center),
+                        if (state.status == AuditStatus.failure)
+                          TextButton(
+                            onPressed: cubit.refresh,
+                            child: const Text('Try again'),
+                          )
+                        else if (state.items.isEmpty)
+                          const Text('No audit records available.')
+                        else if (state.loadingMore)
+                          const CircularProgressIndicator()
+                        else if (state.nextBeforeId != null)
+                          OutlinedButton(
+                            onPressed: cubit.loadMore,
+                            child: const Text('Load more'),
+                          )
+                        else
+                          const Text('End of audit records'),
+                      ],
+                    ),
+                  );
+                },
+              ),
+          ],
         );
       },
     );

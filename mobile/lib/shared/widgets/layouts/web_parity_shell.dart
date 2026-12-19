@@ -1,4 +1,5 @@
-import 'package:syntrace/shared/widgets/design_system/app_expansion_tile.dart';
+import 'package:syntrace/core/theme/app_theme_extension.dart';
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -44,10 +45,10 @@ class _WebParityShellState extends State<WebParityShell> {
           selected: entry.selected(uri),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
           selectedTileColor: colors.primary.withValues(alpha: .10),
-          leading: Icon(entry.icon, size: 19),
+          leading: WebIcon(entry.icon, size: 19),
           title: Text(entry.label, style: const TextStyle(fontSize: 13)),
           trailing: entry.selected(uri)
-              ? const Icon(Icons.check, size: 16)
+              ? const WebIcon(Icons.check, size: 16)
               : null,
           onTap: () => Navigator.of(sheetContext).pop(entry.route),
         );
@@ -70,7 +71,7 @@ class _WebParityShellState extends State<WebParityShell> {
                       IconButton(
                         tooltip: 'Close navigation',
                         onPressed: () => Navigator.pop(sheetContext),
-                        icon: const Icon(Icons.close),
+                        icon: const WebIcon(Icons.close),
                       ),
                     ],
                   ),
@@ -80,7 +81,12 @@ class _WebParityShellState extends State<WebParityShell> {
                   child: ListView(
                     padding: const EdgeInsets.fromLTRB(10, 4, 10, 12),
                     children: [
-                      for (final group in const ['WORKSPACE', 'AI TOOLS'])
+                      for (final group in const [
+                        'WORKSPACE',
+                        'AI TOOLS',
+                        'MANAGE',
+                        'ACCOUNT',
+                      ])
                         if (entries.any((entry) => entry.group == group)) ...[
                           Padding(
                             padding: const EdgeInsets.fromLTRB(10, 11, 10, 3),
@@ -99,44 +105,6 @@ class _WebParityShellState extends State<WebParityShell> {
                           ))
                             tile(entry),
                         ],
-                      for (final group in const [
-                        'KNOWLEDGE',
-                        'WORK TRACKING',
-                        'ACCESS CONTROL',
-                        'ACCOUNT',
-                      ])
-                        if (entries.any((entry) => entry.group == group))
-                          AppExpansionTile(
-                            key: ValueKey(group),
-                            initiallyExpanded: entries.any(
-                              (entry) =>
-                                  entry.group == group && entry.selected(uri),
-                            ),
-                            tilePadding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                            ),
-                            childrenPadding: const EdgeInsets.only(
-                              left: 8,
-                              bottom: 4,
-                            ),
-                            shape: const Border(),
-                            collapsedShape: const Border(),
-                            title: Text(
-                              group,
-                              style: TextStyle(
-                                fontSize: 11,
-                                letterSpacing: .6,
-                                fontWeight: FontWeight.w700,
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
-                            children: [
-                              for (final entry in entries.where(
-                                (entry) => entry.group == group,
-                              ))
-                                tile(entry),
-                            ],
-                          ),
                     ],
                   ),
                 ),
@@ -198,7 +166,7 @@ class _WebParityShellState extends State<WebParityShell> {
         ),
       if (can(AppRoutes.employees))
         const _NavEntry(
-          'ACCESS CONTROL',
+          'WORKSPACE',
           'Team',
           AppIcons.employees,
           AppRoutes.employees,
@@ -208,73 +176,111 @@ class _WebParityShellState extends State<WebParityShell> {
         permissions.isCompanyManager,
       ))
         const _NavEntry(
-          'KNOWLEDGE',
+          'WORKSPACE',
           'Knowledge sources',
-          AppIcons.projects,
+          AppIcons.repository,
           AppRoutes.knowledgeLibrary,
         ),
       if (can(AppRoutes.meetings))
         const _NavEntry(
-          'KNOWLEDGE',
+          'WORKSPACE',
           'Meeting notes',
-          AppIcons.meetings,
+          Icons.event_note_outlined,
           AppRoutes.meetings,
         ),
       if (can(AppRoutes.graph))
         const _NavEntry(
-          'KNOWLEDGE',
+          'WORKSPACE',
           'Knowledge Graph',
           AppIcons.graph,
           AppRoutes.graph,
         ),
+      if (can(AppRoutes.notifications))
+        const _NavEntry(
+          'WORKSPACE',
+          'Notifications',
+          AppIcons.notifications,
+          AppRoutes.notifications,
+        ),
       if (can(AppRoutes.tasks))
         const _NavEntry(
-          'WORK TRACKING',
-          'Tasks',
+          'WORKSPACE',
+          'Tasks & bugs',
           AppIcons.tasks,
           AppRoutes.tasks,
         ),
-      if (can(AppRoutes.notifications))
+      if (can(AppRoutes.traceability))
         const _NavEntry(
-          'WORK TRACKING',
-          'Notifications',
-          AppIcons.activity,
-          AppRoutes.notifications,
+          'WORKSPACE',
+          'Traceability',
+          Icons.link,
+          AppRoutes.traceability,
         ),
       if (can(AppRoutes.jiraActivity))
         const _NavEntry(
-          'WORK TRACKING',
+          'WORKSPACE',
           'Activity feed',
           AppIcons.activity,
           AppRoutes.jiraActivity,
         ),
-      if (can(AppRoutes.chat))
+      if (can(AppRoutes.jiraWrite))
         const _NavEntry(
           'AI TOOLS',
-          'AI Assistant',
-          AppIcons.ai,
-          AppRoutes.chat,
+          'Jira Write',
+          AppIcons.integrations,
+          AppRoutes.jiraWrite,
         ),
-      const _NavEntry(
-        'ACCOUNT',
-        'Integrations',
-        AppIcons.integrations,
-        '/settings?tab=integrations',
-      ),
+      if (can(AppRoutes.meetingAi))
+        const _NavEntry(
+          'AI TOOLS',
+          'Meeting AI',
+          AppIcons.meetings,
+          AppRoutes.meetingAi,
+        ),
+      if (can(AppRoutes.liveMeetings))
+        const _NavEntry(
+          'AI TOOLS',
+          'Live meetings',
+          AppIcons.meetings,
+          AppRoutes.liveMeetings,
+        ),
+      if (can(AppRoutes.chat))
+        const _NavEntry('AI TOOLS', 'Jarvis', AppIcons.chat, AppRoutes.chat),
+      if ([
+        'Jira.Read',
+        'Jira.Sync',
+        'Jira.ManageCompanyConnection',
+        'Jira.ConnectPersonal',
+        'GitHub.ReadActivity',
+        'GitHub.ManageCompanyConnection',
+        'GitHub.ConnectPersonal',
+      ].any(permissions.allows))
+        const _NavEntry(
+          'MANAGE',
+          'Integrations',
+          AppIcons.integrations,
+          '/settings?tab=integrations',
+        ),
       if (can(AppRoutes.roles))
         const _NavEntry(
-          'ACCESS CONTROL',
+          'MANAGE',
           'Roles & permissions',
           AppIcons.permissions,
           AppRoutes.roles,
         ),
       if (can(AppRoutes.audit))
         const _NavEntry(
-          'ACCESS CONTROL',
+          'MANAGE',
           'Audit log',
           AppIcons.security,
           AppRoutes.audit,
         ),
+      const _NavEntry(
+        'ACCOUNT',
+        'My profile',
+        AppIcons.profile,
+        AppRoutes.profile,
+      ),
       const _NavEntry(
         'ACCOUNT',
         'Settings',
@@ -307,7 +313,7 @@ class _WebParityShellState extends State<WebParityShell> {
             final width = constraints.maxWidth;
             final compact = WebWorkspaceMetrics.compact(width);
             final railWidth = WebWorkspaceMetrics.railWidth(width);
-            return Column(
+            final content = Column(
               key: const ValueKey('full-viewport-workspace'),
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -320,21 +326,42 @@ class _WebParityShellState extends State<WebParityShell> {
                           () => _navigationVisible = !_navigationVisible,
                         ),
                   canOpenProjects: can(AppRoutes.projects),
+                  canOpenNotifications: can(AppRoutes.notifications),
                 ),
                 Expanded(
                   child: Flex(
                     direction: compact ? Axis.vertical : Axis.horizontal,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (!compact && _navigationVisible)
-                        SizedBox(
+                      if (!compact)
+                        AnimatedContainer(
                           key: const ValueKey('workspace-navigation'),
-                          width: railWidth,
-                          child: _WorkspaceNavigation(
-                            entries: entries,
-                            uri: uri,
-                            compact: compact,
-                            dark: dark,
+                          duration: MediaQuery.disableAnimationsOf(context)
+                              ? Duration.zero
+                              : const Duration(milliseconds: 240),
+                          curve: Curves.easeInOutCubic,
+                          width: _navigationVisible ? railWidth : 0,
+                          clipBehavior: Clip.hardEdge,
+                          decoration: const BoxDecoration(),
+                          child: ExcludeFocus(
+                            excluding: !_navigationVisible,
+                            child: ExcludeSemantics(
+                              excluding: !_navigationVisible,
+                              child: IgnorePointer(
+                                ignoring: !_navigationVisible,
+                                child: OverflowBox(
+                                  alignment: Alignment.topLeft,
+                                  minWidth: railWidth,
+                                  maxWidth: railWidth,
+                                  child: _WorkspaceNavigation(
+                                    entries: entries,
+                                    uri: uri,
+                                    compact: false,
+                                    dark: dark,
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       Expanded(
@@ -357,6 +384,25 @@ class _WebParityShellState extends State<WebParityShell> {
                   ),
               ],
             );
+            return Padding(
+              padding: EdgeInsets.all(WebWorkspaceMetrics.framePadding(width)),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: compact
+                      ? null
+                      : Border.all(color: AppColors.railBorder),
+                  borderRadius: BorderRadius.circular(
+                    compact ? 0 : WebWorkspaceMetrics.frameRadius,
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(
+                    compact ? 0 : WebWorkspaceMetrics.frameRadius,
+                  ),
+                  child: content,
+                ),
+              ),
+            );
           },
         ),
       ),
@@ -373,11 +419,26 @@ class _NavEntry {
       return uri.path == AppRoutes.settings &&
           uri.queryParameters['tab'] == 'integrations';
     }
-    if (route == AppRoutes.settings) {
-      return uri.path == route && uri.queryParameters['tab'] != 'integrations';
+    if (route == AppRoutes.profile && uri.path == AppRoutes.settings) {
+      return uri.queryParameters['tab'] == 'profile';
     }
-    if (route == AppRoutes.projects && uri.path == '/projects/clients') {
+    if (route == AppRoutes.settings) {
+      return uri.path == route &&
+          !const [
+            'integrations',
+            'profile',
+          ].contains(uri.queryParameters['tab']);
+    }
+    if (route == AppRoutes.projects &&
+        (uri.path == '/projects/clients' ||
+            uri.path.endsWith('/live-meetings'))) {
       return false;
+    }
+    if (route == AppRoutes.liveMeetings && uri.path.endsWith('/live-meetings')) {
+      return true;
+    }
+    if (route == AppRoutes.traceability && uri.path.startsWith('$route/')) {
+      return true;
     }
     return uri.path == route ||
         (route == AppRoutes.projects && uri.path.startsWith('$route/'));
@@ -403,11 +464,13 @@ class _WorkspaceNavigation extends StatelessWidget {
     );
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: dark ? AppColors.railDark : AppColors.railLight,
+        color: dark ? AppColors.railDark : context.appColors.surface,
         border: Border(
           right: compact
               ? BorderSide.none
-              : const BorderSide(color: AppColors.railBorder),
+              : BorderSide(
+                  color: dark ? AppColors.railBorder : context.appColors.border,
+                ),
           bottom: compact
               ? const BorderSide(color: AppColors.railBorder)
               : BorderSide.none,
@@ -427,9 +490,7 @@ class _WorkspaceNavigation extends StatelessWidget {
                 for (final group in const [
                   'WORKSPACE',
                   'AI TOOLS',
-                  'KNOWLEDGE',
-                  'WORK TRACKING',
-                  'ACCESS CONTROL',
+                  'MANAGE',
                   'ACCOUNT',
                 ])
                   if (entries.any((entry) => entry.group == group)) ...[
@@ -437,11 +498,13 @@ class _WorkspaceNavigation extends StatelessWidget {
                       padding: const EdgeInsets.fromLTRB(10, 8, 10, 5),
                       child: Text(
                         group,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 9,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 1.1,
-                          color: AppColors.railMuted,
+                          color: dark
+                              ? AppColors.railMuted
+                              : context.appColors.textSecondary,
                         ),
                       ),
                     ),
@@ -468,193 +531,290 @@ class _NavigationItem extends StatelessWidget {
     required this.compact,
   });
   @override
-  Widget build(BuildContext context) => Semantics(
-    selected: selected,
-    button: true,
-    child: Material(
-      color: selected ? AppColors.railSelected : Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(9),
-        side: BorderSide(
-          color: selected
-              ? AppColors.brandBlue.withValues(alpha: .2)
-              : Colors.transparent,
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
+    final accent = dark ? AppColors.railActiveIcon : const Color(0xFF168FD2);
+    final muted = dark ? AppColors.railText : colors.textSecondary;
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Material(
+        color: selected
+            ? (dark ? AppColors.railSelected : colors.selected)
+            : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(9),
+          side: BorderSide(
+            color: selected
+                ? AppColors.brandBlue.withValues(alpha: .2)
+                : Colors.transparent,
+          ),
         ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () {
-          if (!selected) context.go(entry.route);
-        },
-        hoverColor: AppColors.railHover,
-        child: SizedBox(
-          height: compact ? 48 : WebWorkspaceMetrics.railItemHeight,
-          width: compact ? 126 : null,
-          child: Row(
-            children: [
-              Container(
-                width: 3,
-                color: selected ? AppColors.brandBlue : Colors.transparent,
-              ),
-              const SizedBox(width: 7),
-              Icon(
-                entry.icon,
-                size: 18,
-                color: selected ? AppColors.railActiveIcon : AppColors.railText,
-              ),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Text(
-                  entry.label,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: compact ? 11 : 13,
-                    fontWeight: FontWeight.w600,
-                    color: selected
-                        ? AppColors.railActiveText
-                        : AppColors.railText,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () {
+            if (!selected) context.go(entry.route);
+          },
+          hoverColor: dark ? AppColors.railHover : colors.surfaceMuted,
+          child: SizedBox(
+            height: compact
+                ? 48
+                : (MediaQuery.textScalerOf(context).scale(13) * 2 + 10)
+                      .clamp(
+                        WebWorkspaceMetrics.railItemHeight,
+                        double.infinity,
+                      )
+                      .toDouble(),
+            width: compact ? 126 : null,
+            child: Row(
+              children: [
+                Container(
+                  width: 3,
+                  color: selected ? accent : Colors.transparent,
+                ),
+                const SizedBox(width: 7),
+                WebIcon(entry.icon, size: 18, color: selected ? accent : muted),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    entry.label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: compact ? 11 : 13,
+                      fontWeight: FontWeight.w600,
+                      color: selected
+                          ? (dark ? AppColors.railActiveText : accent)
+                          : muted,
+                    ),
                   ),
                 ),
-              ),
-              if (!compact && selected)
-                const Icon(
-                  AppIcons.chevronRight,
-                  size: 13,
-                  color: AppColors.railMuted,
-                ),
-              const SizedBox(width: 8),
-            ],
+                if (!compact && selected)
+                  WebIcon(AppIcons.forward, size: 13, color: muted),
+                const SizedBox(width: 8),
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _WorkspaceHeader extends StatelessWidget {
-  final bool compact, navigationVisible, canOpenProjects;
+  final bool compact, navigationVisible, canOpenProjects, canOpenNotifications;
   final VoidCallback onToggle;
   const _WorkspaceHeader({
     required this.compact,
     required this.navigationVisible,
     required this.onToggle,
     required this.canOpenProjects,
+    required this.canOpenNotifications,
   });
+
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: dark ? AppColors.brandNavy : AppColors.railLight,
-        border: const Border(bottom: BorderSide(color: AppColors.railBorder)),
+    final colors = context.appColors;
+    final foreground = dark ? AppColors.brandIce : colors.textPrimary;
+    final muted = dark ? AppColors.railMuted : colors.textSecondary;
+    final border = dark ? AppColors.railBorder : colors.borderStrong;
+    final controlFill = dark ? AppColors.railControl : colors.surfaceMuted;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 240);
+    final search = TextField(
+      maxLength: 200,
+      textInputAction: TextInputAction.search,
+      style: TextStyle(color: foreground, fontSize: 13),
+      decoration: InputDecoration(
+        isDense: true,
+        filled: true,
+        fillColor: controlFill,
+        hintText: 'Search projects…',
+        hintStyle: TextStyle(color: muted, fontSize: 13),
+        prefixIcon: WebIcon(AppIcons.search, size: 17, color: muted),
+        prefixIconConstraints: const BoxConstraints(
+          minWidth: 40,
+          minHeight: 40,
+        ),
+        counterText: '',
+        contentPadding: const EdgeInsets.symmetric(
+          vertical: 10,
+          horizontal: 12,
+        ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(9),
+          borderSide: BorderSide(color: border),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(9),
+          borderSide: BorderSide(color: border),
+        ),
       ),
-      child: SizedBox(
-        height: compact
-            ? WebWorkspaceMetrics.compactHeader
-            : WebWorkspaceMetrics.desktopHeader,
-        child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 16),
-          child: Row(
-            children: [
-              if (!compact || MediaQuery.viewInsetsOf(context).bottom > 0)
-                IconButton(
-                  tooltip: navigationVisible
-                      ? 'Hide navigation'
-                      : 'Show navigation',
-                  onPressed: onToggle,
-                  icon: const Icon(
-                    AppIcons.menu,
-                    size: 20,
-                    color: AppColors.brandIce,
-                  ),
-                ),
-              InkWell(
-                onTap: () => context.go(AppRoutes.dashboard),
-                borderRadius: BorderRadius.circular(12),
-                child: LogoMark(size: compact ? 30 : 40),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ValueListenableBuilder<UserModel?>(
-                  valueListenable: CurrentUserService.instance.userNotifier,
-                  builder: (context, user, _) {
-                    final company = user?.companyName?.trim();
-                    return Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'SynTrace',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: AppColors.brandIce,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(
-                          company != null && company.isNotEmpty
-                              ? company
-                              : 'Company workspace',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: AppColors.railMuted,
-                            fontSize: 10,
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-              if (!compact && canOpenProjects)
-                if (MediaQuery.sizeOf(context).width >= 1050)
-                  OutlinedButton.icon(
-                    onPressed: () => context.go(AppRoutes.projects),
-                    icon: const Icon(AppIcons.search, size: 18),
-                    label: const Text('Find a project'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.brandIce,
-                      side: const BorderSide(color: AppColors.railBorder),
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      minimumSize: const Size(208, 40),
-                      alignment: Alignment.centerLeft,
-                    ),
-                  )
-                else
-                  IconButton(
-                    tooltip: 'Open projects',
-                    onPressed: () => context.go(AppRoutes.projects),
-                    icon: const Icon(
-                      AppIcons.search,
-                      color: AppColors.brandIce,
-                      size: 20,
-                    ),
-                  ),
-              IconButton(
-                tooltip: 'Switch theme',
-                onPressed: () => ThemeController.toggleTheme(),
-                icon: Icon(
-                  dark ? AppIcons.sun : AppIcons.moon,
-                  color: AppColors.brandIce,
-                  size: 20,
-                ),
-              ),
-              ValueListenableBuilder<UserModel?>(
-                valueListenable: CurrentUserService.instance.userNotifier,
-                builder: (context, user, _) => UserAvatar(
-                  user: user,
-                  size: compact ? 32 : 40,
-                  backgroundColor: AppColors.profileSurface,
-                  onTap: () => context.go(AppRoutes.profile),
-                ),
-              ),
-            ],
+      onSubmitted: (value) {
+        if (!canOpenProjects) return;
+        context.go(AppRoutes.projects, extra: value.trim());
+      },
+    );
+
+    Widget control({
+      required String label,
+      required IconData icon,
+      required VoidCallback onTap,
+      bool animated = false,
+    }) {
+      return IconButton(
+        tooltip: label,
+        onPressed: onTap,
+        style: IconButton.styleFrom(
+          backgroundColor: controlFill,
+          side: BorderSide(color: border),
+          foregroundColor: foreground,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
           ),
         ),
+        icon: animated
+            ? AnimatedRotation(
+                turns: navigationVisible ? 0 : .5,
+                duration: duration,
+                curve: Curves.easeInOut,
+                child: WebIcon(icon, size: 19, color: foreground),
+              )
+            : WebIcon(icon, size: 19, color: foreground),
+      );
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: dark ? AppColors.brandNavy : colors.surface,
+        border: Border(bottom: BorderSide(color: border)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final separateSearch =
+              !compact && constraints.maxWidth < 1100 && canOpenProjects;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              compact ? 8 : 12,
+              5,
+              compact ? 8 : 12,
+              separateSearch ? 10 : 5,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    control(
+                      label: navigationVisible
+                          ? 'Hide navigation'
+                          : 'Show navigation',
+                      icon: AppIcons.menu,
+                      onTap: onToggle,
+                      animated: !compact,
+                    ),
+                    InkWell(
+                      onTap: () => context.go(AppRoutes.dashboard),
+                      borderRadius: BorderRadius.circular(12),
+                      child: LogoMark(size: compact ? 32 : 38),
+                    ),
+                    const SizedBox(width: 5),
+                    if (!compact || constraints.maxWidth >= 360)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: compact
+                              ? (constraints.maxWidth * .23)
+                                    .clamp(55.0, 103.0)
+                                    .toDouble()
+                              : 145,
+                        ),
+                        child: Container(
+                          padding: EdgeInsets.all(compact ? 4 : 6),
+                          decoration: BoxDecoration(
+                            color: controlFill,
+                            border: Border.all(color: border),
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (!compact) ...[
+                                Container(
+                                  width: 30,
+                                  height: 30,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    gradient: const LinearGradient(
+                                      colors: [
+                                        AppColors.brandBlue,
+                                        AppColors.brandMint,
+                                      ],
+                                    ),
+                                    borderRadius: BorderRadius.circular(9),
+                                  ),
+                                  child: const Text(
+                                    'S',
+                                    style: TextStyle(
+                                      color: AppColors.brandNavy,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 7),
+                              ],
+                              Flexible(
+                                child: Text(
+                                  'SynTrace',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: foreground,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    const Spacer(),
+                    if (!compact && !separateSearch && canOpenProjects)
+                      SizedBox(width: 280, child: search),
+                    if (!compact && !separateSearch && canOpenProjects)
+                      const Spacer(),
+                    if (canOpenNotifications)
+                      control(
+                        label: 'Notifications',
+                        icon: AppIcons.notifications,
+                        onTap: () => context.go(AppRoutes.notifications),
+                      ),
+                    control(
+                      label: 'Switch theme',
+                      icon: dark ? AppIcons.sun : AppIcons.moon,
+                      onTap: ThemeController.toggleTheme,
+                    ),
+                    const SizedBox(width: 5),
+                    ValueListenableBuilder<UserModel?>(
+                      valueListenable: CurrentUserService.instance.userNotifier,
+                      builder: (context, user, _) => UserAvatar(
+                        user: user,
+                        size: compact ? 32 : 40,
+                        backgroundColor: AppColors.profileSurface,
+                        onTap: () => context.go(AppRoutes.profile),
+                      ),
+                    ),
+                  ],
+                ),
+                if (separateSearch) ...[const SizedBox(height: 7), search],
+              ],
+            ),
+          );
+        },
       ),
     );
   }

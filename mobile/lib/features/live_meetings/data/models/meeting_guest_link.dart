@@ -8,8 +8,9 @@ class MeetingGuestLink {
         uri.userInfo.isNotEmpty ||
         uri.hasQuery ||
         uri.hasFragment ||
-        (uri.path.isNotEmpty && uri.path != '/'))
+        (uri.path.isNotEmpty && uri.path != '/')) {
       return null;
+    }
     return uri;
   }
 

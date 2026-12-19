@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -290,7 +291,7 @@ class _SectionHeading extends StatelessWidget {
       ),
       TextButton.icon(
         onPressed: () => context.go(route),
-        icon: const Icon(Icons.arrow_forward, size: 15),
+        icon: const WebIcon(Icons.arrow_forward, size: 15),
         label: Text(action),
       ),
     ],
@@ -317,22 +318,26 @@ class _MeetingPipeline extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final items = <(String, String)>[
-      (
-        'Awaiting review',
-        _count(
-          pending,
-          (r) => r.status == KnowledgeSourceStatus.awaitingReview,
+      if (pending)
+        (
+          'Awaiting review',
+          _count(
+            pending,
+            (r) => r.status == KnowledgeSourceStatus.awaitingReview,
+          ),
         ),
-      ),
-      (
-        'Extraction failed',
-        _count(
-          pending,
-          (r) => r.status == KnowledgeSourceStatus.extractionFailed,
+      if (pending)
+        (
+          'Extraction failed',
+          _count(
+            pending,
+            (r) => r.status == KnowledgeSourceStatus.extractionFailed,
+          ),
         ),
-      ),
-      ('Processing', _count(pending, (r) => r.status.isProcessing)),
-      ('Published', _count(approved, (r) => r.status.isPublished)),
+      if (pending)
+        ('Processing', _count(pending, (r) => r.status.isProcessing)),
+      if (approved)
+        ('Published', _count(approved, (r) => r.status.isPublished)),
     ];
     final columns = width >= 560
         ? 4

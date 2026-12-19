@@ -1,3 +1,6 @@
+import 'package:syntrace/features/chat/data/jira_write/jira_write_request.dart';
+import 'package:syntrace/features/traceability/data/traceability_repository.dart';
+import 'package:syntrace/features/meetings/data/repositories/meeting_contract_repository.dart';
 import 'package:syntrace/core/router/routes.dart';
 import 'assistant_permission_policy.dart';
 import 'project_permission_policy.dart';
@@ -41,6 +44,29 @@ class PermissionRoutePolicy {
   }
 
   static bool canOpen(String path, bool Function(String) allows) {
+    if (path.startsWith('/projects/') && path.endsWith('/live-meetings')) {
+      return allows('Projects.Read') &&
+          (allows('Meetings.ManageLiveSessions') ||
+              allows('Meetings.ReadPending') ||
+              allows('Meetings.ReadApproved'));
+    }
+    if (path == AppRoutes.traceability ||
+        path.startsWith('${AppRoutes.traceability}/')) {
+      return TraceabilityRepository.canRead(allows);
+    }
+    if (path == AppRoutes.jiraWrite) {
+      return JiraWritePolicy.canOpen(allows);
+    }
+    if (path == AppRoutes.liveMeetings) {
+      return allows('Projects.Read') && allows('Meetings.ManageLiveSessions');
+    }
+    if (path == AppRoutes.meetingAi) {
+      return MeetingContractRepository.enabled &&
+          (allows('Meetings.UseAgent') ||
+              allows('Meetings.ReadApproved') ||
+              allows('Meetings.ReadPending') ||
+              allows('Meetings.Create'));
+    }
     if (path == AppRoutes.graph) {
       return allows('Projects.Read') && allows('KnowledgeGraph.Read');
     }

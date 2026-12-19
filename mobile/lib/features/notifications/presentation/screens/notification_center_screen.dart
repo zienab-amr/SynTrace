@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -128,157 +129,158 @@ class _NotificationCenterScreenState extends State<_NotificationList> {
     return AppPageScaffold(
       title: 'Notifications',
       subtitle: 'Your workspace updates',
-      scrollable: false,
       maxContentWidth: 1040,
-      child: Column(
-        children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Wrap(
-              spacing: 12,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                if (_hasLoaded)
-                  Text(
-                    '$_unread unread across all sources',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  )
-                else
-                  const Text('Unread count unavailable'),
-                FilterChip(
-                  label: const Text('Unread only'),
-                  selected: _unreadOnly,
-                  onSelected: _busy
-                      ? null
-                      : (v) {
-                          setState(() {
-                            _unreadOnly = v;
-                            _items = [];
-                            _next = null;
-                          });
-                          _load();
-                        },
-                ),
-                TextButton(
-                  onPressed: _busy ? null : () => _write(_repository.readAll),
-                  child: Text(
-                    _source == null ? 'Mark all read' : 'Mark all sources read',
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Refresh',
-                  onPressed: _busy ? null : () => _load(),
-                  icon: const Icon(Icons.refresh),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                for (final source in <String?>[
-                  null,
-                  'github',
-                  'jira',
-                  'internal',
-                ])
-                  ChoiceChip(
-                    label: Text(switch (source) {
-                      'github' => 'GitHub',
-                      'jira' => 'Jira',
-                      'internal' => 'Internal',
-                      _ => 'All sources',
-                    }),
-                    selected: _source == source,
-                    onSelected: _busy
-                        ? null
-                        : (_) {
-                            setState(() {
-                              _source = source;
-                              _items = [];
-                              _next = null;
-                            });
-                            _load();
-                          },
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          if (_busy) const LinearProgressIndicator(),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.all(8),
-              child: Text(
-                _error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            ),
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: () => _load(),
-              child: ListView.builder(
-                physics: const AlwaysScrollableScrollPhysics(),
-                itemCount: _items.length + 1,
-                itemBuilder: (context, index) {
-                  if (index == _items.length) {
-                    if (_next != null) {
-                      return TextButton(
-                        onPressed: _busy ? null : () => _load(more: true),
-                        child: const Text('Load more'),
-                      );
-                    }
-                    if (!_busy && _items.isEmpty && _error == null) {
-                      return WorkspaceStatusView(
-                        title: _unreadOnly
-                            ? 'No unread notifications'
-                            : 'No notifications',
-                        message: _unreadOnly
-                            ? 'You are viewing unread updates only.'
-                            : 'Workspace updates will appear here when available.',
-                        icon: Icons.notifications_none_rounded,
-                      );
-                    }
-                    return const SizedBox.shrink();
-                  }
-                  final n = _items[index];
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: WorkspaceNotificationCard(
-                      key: ValueKey(n.id),
-                      notification: n,
-                      onToggleRead: _busy
+      onRefresh: () => _load(),
+      bodySlivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (_hasLoaded)
+                      Text(
+                        '$_unread unread across all sources',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      )
+                    else
+                      const Text('Unread count unavailable'),
+                    FilterChip(
+                      label: const Text('Unread only'),
+                      selected: _unreadOnly,
+                      onSelected: _busy
                           ? null
-                          : () => _write(
-                              () => _repository.setRead(n.id, !n.isRead),
-                            ),
-                      onOpenHistory:
-                          n.opensHistory &&
-                              access.allows('Assistant.ReadHistory')
-                          ? () {
-                              if (context.read<PermissionCubit>().allows(
-                                'Assistant.ReadHistory',
-                              )) {
-                                context.push('${AppRoutes.chat}?history=1');
-                              }
-                            }
-                          : null,
-                      onRefreshAccess: n.changesAccess && !_busy
-                          ? () => PermissionRuntime.instance.refresh()
-                          : null,
+                          : (v) {
+                              setState(() {
+                                _unreadOnly = v;
+                                _items = [];
+                                _next = null;
+                              });
+                              _load();
+                            },
                     ),
-                  );
-                },
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => _write(_repository.readAll),
+                      child: Text(
+                        _source == null
+                            ? 'Mark all read'
+                            : 'Mark all sources read',
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Refresh',
+                      onPressed: _busy ? null : () => _load(),
+                      icon: const WebIcon(Icons.refresh),
+                    ),
+                  ],
+                ),
               ),
-            ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final source in <String?>[
+                      null,
+                      'github',
+                      'jira',
+                      'internal',
+                    ])
+                      ChoiceChip(
+                        label: Text(switch (source) {
+                          'github' => 'GitHub',
+                          'jira' => 'Jira',
+                          'internal' => 'Internal',
+                          _ => 'All sources',
+                        }),
+                        selected: _source == source,
+                        onSelected: _busy
+                            ? null
+                            : (_) {
+                                setState(() {
+                                  _source = source;
+                                  _items = [];
+                                  _next = null;
+                                });
+                                _load();
+                              },
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (_busy) const LinearProgressIndicator(),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+            ],
           ),
-        ],
-      ),
+        ),
+        SliverList.builder(
+          itemCount: _items.length + 1,
+          itemBuilder: (context, index) {
+            if (index == _items.length) {
+              if (_next != null) {
+                return TextButton(
+                  onPressed: _busy ? null : () => _load(more: true),
+                  child: const Text('Load more'),
+                );
+              }
+              if (!_busy && _items.isEmpty && _error == null) {
+                return WorkspaceStatusView(
+                  title: _unreadOnly
+                      ? 'No unread notifications'
+                      : 'No notifications',
+                  message: _unreadOnly
+                      ? 'You are viewing unread updates only.'
+                      : 'Workspace updates will appear here when available.',
+                  icon: Icons.notifications_none_rounded,
+                );
+              }
+              return const SizedBox.shrink();
+            }
+            final n = _items[index];
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: WorkspaceNotificationCard(
+                key: ValueKey(n.id),
+                notification: n,
+                onToggleRead: _busy
+                    ? null
+                    : () => _write(() => _repository.setRead(n.id, !n.isRead)),
+                onOpenHistory:
+                    n.opensHistory && access.allows('Assistant.ReadHistory')
+                    ? () {
+                        if (context.read<PermissionCubit>().allows(
+                          'Assistant.ReadHistory',
+                        )) {
+                          context.push('${AppRoutes.chat}?history=1');
+                        }
+                      }
+                    : null,
+                onRefreshAccess: n.changesAccess && !_busy
+                    ? () => PermissionRuntime.instance.refresh()
+                    : null,
+              ),
+            );
+          },
+        ),
+      ],
     );
   }
 }

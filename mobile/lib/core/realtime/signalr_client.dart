@@ -13,14 +13,25 @@ import 'signalr_config.dart';
 import 'signalr_connection_state.dart';
 
 class SignalRClient {
+  static bool shouldSendNgrokSkipHeader(String url) {
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    return host.endsWith('.ngrok-free.dev') ||
+        host.endsWith('.ngrok-free.app') ||
+        host.endsWith('.ngrok.io') ||
+        host.endsWith('.ngrok.app');
+  }
+
   SignalRClient({required String url}) {
+    final headers = shouldSendNgrokSkipHeader(url)
+        ? (MessageHeaders()
+            ..setHeaderValue('ngrok-skip-browser-warning', 'true'))
+        : null;
     _connection = HubConnectionBuilder()
         .withUrl(
           url,
           options: HttpConnectionOptions(
             accessTokenFactory: _getAccessToken,
-            headers: MessageHeaders()
-              ..setHeaderValue('ngrok-skip-browser-warning', 'true'),
+            headers: headers,
           ),
         )
         .withAutomaticReconnect(retryDelays: SignalRConfig.reconnectDelays)

@@ -91,9 +91,19 @@ class JiraRepository {
     final guard = _authorize(_allows('Jira.ManageCompanyConnection'));
     final response = await _apiClient.post(
       ApiEndpoints.jiraCompleteConnection,
-      queryParameters: {'pendingId': pendingId, 'cloudId': cloudId},
       options: Options(extra: {'allow_retry': false}),
       data: {'pendingId': pendingId, 'cloudId': cloudId},
+    );
+    guard.ensureValid();
+    return response;
+  }
+
+  Future<Response> startJiraSync({bool reregisterWebhook = false}) async {
+    final guard = _authorize(_allows('Jira.Sync'));
+    final response = await _apiClient.post(
+      ApiEndpoints.jiraSync,
+      queryParameters: {'reregisterWebhook': reregisterWebhook},
+      options: Options(extra: {'allow_retry': false}),
     );
     guard.ensureValid();
     return response;

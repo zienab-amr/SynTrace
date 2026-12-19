@@ -1,3 +1,5 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_directory.dart';
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:flutter/material.dart';
@@ -14,7 +16,6 @@ import '../cubit/meeting_notes_state.dart';
 import '../widgets/list/meetings_toolbar.dart';
 import '../widgets/list/meetings_list.dart';
 import '../widgets/shared/meeting_refresh_banner.dart';
-import '../widgets/shared/meeting_empty_view.dart';
 import '../widgets/shared/meeting_error_view.dart';
 
 import 'create_meeting_screen.dart';
@@ -22,11 +23,14 @@ import 'meeting_contract_screen.dart';
 import 'meeting_details_screen.dart';
 
 class MeetingNotesScreen extends StatelessWidget {
-  const MeetingNotesScreen({super.key});
+  const MeetingNotesScreen({super.key, this.savedOnly = false});
+  final bool savedOnly;
 
   @override
   Widget build(BuildContext context) {
-    if (!MeetingContractRepository.enabled) return const _SavedNotes();
+    if (savedOnly || !MeetingContractRepository.enabled) {
+      return const _SavedNotes();
+    }
     return DefaultTabController(
       length: 2,
       child: Scaffold(
@@ -60,6 +64,15 @@ class _SavedNotes extends StatefulWidget {
 }
 
 class _SavedNotesState extends State<_SavedNotes> {
+  final _search = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -105,147 +118,200 @@ class _SavedNotesState extends State<_SavedNotes> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-
-      body: AppPageScaffold(
-        title: 'Meeting Notes',
-        subtitle: 'Meeting notes and transcripts',
-        child: BlocBuilder<MeetingNotesCubit, MeetingNotesState>(
-          builder: (context, state) {
-            final cubit = context.read<MeetingNotesCubit>();
+    return BlocBuilder<MeetingNotesCubit, MeetingNotesState>(
+      builder: (context, state) {
+        final cubit = context.read<MeetingNotesCubit>();
+        final clientNames = {
+          for (final client in state.clients) client.id: client.name,
+        };
+        final term = _query.trim().toLowerCase();
+        final visible = state.meetings
+            .where(
+              (note) =>
+                  term.isEmpty ||
+                  [
+                    note.title,
+                    note.status.label,
+                    note.meetingMode?.name ?? '',
+                    note.meetingSourceType?.label ?? '',
+                    clientNames[note.clientId] ?? '',
+                  ].any((value) => value.toLowerCase().contains(term)),
+            )
+            .toList();
+        final verified =
+            !state.isLoading &&
+            state.listStatus != MeetingRequestStatus.initial &&
+            (state.listStatus != MeetingRequestStatus.failure ||
+                state.meetings.isNotEmpty);
+        return AppPageScaffold(
+          title: 'Meeting notes',
+          subtitle: 'Capture, review and manage meeting records.',
+          actions: [
+            IconButton(
+              tooltip: 'Refresh meetings',
+              onPressed: state.isRefreshing || state.isMutating
+                  ? null
+                  : _refresh,
+              icon: const WebIcon(Icons.refresh),
+            ),
+            if (cubit.canCreateSavedNote)
+              FilledButton.icon(
+                onPressed: state.isMutating ? null : _openCreateMeeting,
+                icon: const WebIcon(Icons.add, size: 18),
+                label: const Text('New note'),
+              ),
+          ],
+          searchBar: verified
+              ? TextField(
+                  controller: _search,
+                  onChanged: (value) => setState(() => _query = value),
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: 'Search loaded meeting notes',
+                    prefixIcon: const WebIcon(Icons.search),
+                    suffixIcon: term.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            onPressed: () {
+                              _search.clear();
+                              setState(() => _query = '');
+                            },
+                            icon: const WebIcon(Icons.close),
+                          ),
+                  ),
+                )
+              : null,
+          summary:
+              verified &&
+                  !state.hasListRefreshError &&
+                  !state.isRefreshing &&
+                  MediaQuery.sizeOf(context).width > 760 &&
+                  MediaQuery.sizeOf(context).height >= 650
+              ? WorkspaceDirectoryMetrics(
+                  metrics: [
+                    ('Loaded notes', state.meetings.length),
+                    (
+                      'Processing',
+                      state.meetings.where((m) => m.isProcessing).length,
+                    ),
+                    (
+                      'Awaiting review',
+                      state.meetings
+                          .where(
+                            (m) =>
+                                m.status ==
+                                KnowledgeSourceStatus.awaitingReview,
+                          )
+                          .length,
+                    ),
+                    (
+                      'Published',
+                      state.meetings.where((m) => m.isPublished).length,
+                    ),
+                  ],
+                )
+              : null,
+          onRefresh: _refresh,
+          bodySlivers: [
             if (state.isLoading ||
-                state.listStatus == MeetingRequestStatus.initial) {
-              return const Center(
-                child: CircularProgressIndicator(color: AppColors.primary),
-              );
-            }
-
-            if (state.listStatus == MeetingRequestStatus.failure &&
-                state.meetings.isEmpty) {
-              return Column(
-                children: [
-                  Align(
-                    alignment: AlignmentDirectional.centerEnd,
-                    child: MeetingFiltersButton(
-                      filters: cubit.filters,
-                      onChanged: state.isMutating || state.isRefreshing
-                          ? null
-                          : (filters) => cubit.applyFilters(filters),
-                    ),
-                  ),
-                  Expanded(
-                    child: MeetingErrorView(
-                      message:
-                          state.listRefreshError ??
-                          state.errorMessage ??
-                          'Please check your connection.',
-                      onRetry: _refresh,
-                    ),
-                  ),
-                ],
-              );
-            }
-
-            return Column(
-              children: [
-                MeetingsToolbar(
+                state.listStatus == MeetingRequestStatus.initial)
+              const SliverToBoxAdapter(
+                child: Center(
+                  child: CircularProgressIndicator(color: AppColors.primary),
+                ),
+              )
+            else ...[
+              SliverToBoxAdapter(
+                child: MeetingsToolbar(
                   trailing: MeetingFiltersButton(
                     filters: cubit.filters,
                     onChanged: state.isRefreshing || state.isMutating
                         ? null
                         : (filters) => cubit.applyFilters(filters),
                   ),
-                  meetingCount: state.meetings.length,
-                  processingCount: state.meetings
-                      .where((m) => m.isProcessing)
-                      .length,
+                  meetingCount: visible.length,
+                  processingCount: visible.where((m) => m.isProcessing).length,
                   hasRefreshError: state.hasListRefreshError,
-                  onRefresh: state.isRefreshing || state.isMutating
-                      ? null
-                      : _refresh,
+                  onRefresh: null,
                 ),
-
-                if (state.isRefreshing)
-                  const LinearProgressIndicator(minHeight: 2),
-
-                if (state.hasListRefreshError)
-                  MeetingRefreshBanner(
+              ),
+              if (state.isRefreshing)
+                const SliverToBoxAdapter(
+                  child: LinearProgressIndicator(minHeight: 2),
+                ),
+              if (state.hasListRefreshError)
+                SliverToBoxAdapter(
+                  child: MeetingRefreshBanner(
                     message: state.listRefreshError!,
                     onRetry: state.isRefreshing || state.isMutating
                         ? null
                         : _refresh,
                   ),
-
-                const SizedBox(height: 8),
-
-                Expanded(
-                  child: state.meetings.isEmpty
-                      ? cubit.filters.isActive
-                            ? RefreshIndicator(
-                                onRefresh: _refresh,
-                                child: ListView(
-                                  physics:
-                                      const AlwaysScrollableScrollPhysics(),
-                                  children: [
-                                    const SizedBox(height: 24),
-                                    Center(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Text(
-                                            'No meeting notes match these filters.',
-                                          ),
-                                          TextButton(
-                                            onPressed:
-                                                state.isMutating ||
-                                                    state.isRefreshing
-                                                ? null
-                                                : () => cubit.applyFilters(
-                                                    const MeetingListFilters(),
-                                                  ),
-                                            child: const Text('Clear filters'),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              )
-                            : MeetingEmptyView(
-                                onRefresh: _refresh,
-                                onCreate: null,
-                              )
-                      : MeetingsList(
-                          meetings: state.meetings,
-                          clients: state.clients,
-                          enabled: !state.isMutating && !state.isRefreshing,
-                          onRefresh: _refresh,
-                          onOpen: _openDetails,
+                ),
+              const SliverToBoxAdapter(child: SizedBox(height: 8)),
+              if (state.listStatus == MeetingRequestStatus.failure &&
+                  state.meetings.isEmpty)
+                SliverToBoxAdapter(
+                  child: MeetingErrorView(
+                    message:
+                        state.listRefreshError ??
+                        state.errorMessage ??
+                        'Please check your connection.',
+                    onRetry: _refresh,
+                  ),
+                )
+              else if (visible.isEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Column(
+                      children: [
+                        Icon(
+                          Icons.event_note_outlined,
+                          size: 48,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
+                        const SizedBox(height: 12),
+                        Text(
+                          cubit.filters.isActive || term.isNotEmpty
+                              ? 'No meeting notes match these filters.'
+                              : 'No meeting notes yet',
+                          textAlign: TextAlign.center,
+                        ),
+                        if (cubit.filters.isActive || term.isNotEmpty)
+                          TextButton(
+                            onPressed: state.isMutating || state.isRefreshing
+                                ? null
+                                : () {
+                                    _search.clear();
+                                    setState(() => _query = '');
+                                    if (cubit.filters.isActive) {
+                                      cubit.applyFilters(
+                                        const MeetingListFilters(),
+                                      );
+                                    }
+                                  },
+                            child: const Text('Clear filters'),
+                          ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                MeetingsList(
+                  asSliver: true,
+                  meetings: visible,
+                  clients: state.clients,
+                  enabled: !state.isMutating && !state.isRefreshing,
+                  onRefresh: _refresh,
+                  onOpen: _openDetails,
                 ),
-              ],
-            );
-          },
-        ),
-      ),
-
-      floatingActionButton: context.read<MeetingNotesCubit>().canCreateSavedNote
-          ? FloatingActionButton.extended(
-              onPressed: _openCreateMeeting,
-              backgroundColor: AppColors.primary,
-              icon: const Icon(Icons.add, color: Colors.white),
-              label: const Text(
-                'New Note',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            )
-          : null,
+            ],
+          ],
+        );
+      },
     );
   }
 

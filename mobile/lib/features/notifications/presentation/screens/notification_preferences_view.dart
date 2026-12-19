@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 import '../../data/notification_repository.dart';
 
 class NotificationPreferencesView extends StatefulWidget {
-  const NotificationPreferencesView({super.key});
+  const NotificationPreferencesView({super.key, this.embedded = false});
+  final bool embedded;
   @override
   State<NotificationPreferencesView> createState() =>
       _NotificationPreferencesViewState();
@@ -50,6 +51,9 @@ class _NotificationPreferencesViewState
   Widget build(BuildContext context) {
     final v = _value;
     return ListView(
+      shrinkWrap: widget.embedded,
+      primary: widget.embedded ? false : null,
+      physics: widget.embedded ? const NeverScrollableScrollPhysics() : null,
       padding: const EdgeInsets.fromLTRB(4, 8, 4, 16),
       children: [
         Text(

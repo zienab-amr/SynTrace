@@ -32,8 +32,9 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
         !controller.isCurrent ||
         !controller.canUseCopilot ||
         controller.acting ||
-        controller.isBusy)
+        controller.isBusy) {
       return;
+    }
     final text = _question.text.trim();
     if (text.isEmpty || text.length > 400) return;
     final activeController = controller;
@@ -99,7 +100,7 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
                         Text(
                           controller.connected
                               ? 'Live updates connected'
-                              : 'Manual refresh available',
+                              : 'Updating automatically',
                           style: theme.textTheme.bodySmall,
                         ),
                       ],
@@ -107,7 +108,9 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
                   ),
                   IconButton(
                     tooltip: 'Refresh intelligence',
-                    onPressed: controller.refresh,
+                    onPressed: controller.loading || controller.acting
+                        ? null
+                        : controller.refresh,
                     icon: const Icon(Icons.refresh),
                   ),
                 ],
@@ -133,6 +136,10 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
                       icon: Icons.auto_awesome_outlined,
                       message: 'Jarvis is analyzing the conversation...',
                     ),
+                    const SizedBox(height: 8),
+                  ],
+                  if (controller.notice case final notice?) ...[
+                    _PanelNotice(icon: Icons.info_outline, message: notice),
                     const SizedBox(height: 8),
                   ],
                   if (controller.error != null) ...[

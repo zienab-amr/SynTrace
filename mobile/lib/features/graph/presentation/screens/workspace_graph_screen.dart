@@ -1,3 +1,5 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
+import 'package:syntrace/shared/presentation/internal_reference_display.dart';
 import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -8,9 +10,12 @@ import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/permissions/permission_cubit.dart';
 import 'package:syntrace/core/permissions/permission_snapshot.dart';
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
+import 'package:syntrace/shared/widgets/design_system/workspace_directory.dart';
 import 'package:syntrace/shared/widgets/workspace_status_view.dart';
 import '../../data/workspace_graph_data.dart';
 import '../../data/workspace_graph_repository.dart';
@@ -103,8 +108,8 @@ class _GraphBodyState extends State<_GraphBody> {
       if (!mounted || token.isCancelled || !guard.isValid) return;
       setState(() {
         _data = data;
-        _selected = root;
-        _browseRecords = root == null && data.records.length > 40;
+        _selected = root ?? data.records.firstOrNull?.id;
+        _browseRecords = false;
         _loading = false;
         _needsFit = true;
       });
@@ -174,7 +179,10 @@ class _GraphBodyState extends State<_GraphBody> {
   }
 
   void _select(WorkspaceGraphRecord record, {bool focus = false}) {
-    setState(() => _selected = record.id);
+    setState(() {
+      _selected = record.id;
+      _needsFit = true;
+    });
     final size = _viewport;
     if (!focus ||
         size == null ||
@@ -214,177 +222,299 @@ class _GraphBodyState extends State<_GraphBody> {
     final links = (data?.links ?? const <WorkspaceGraphLink>[])
         .where((l) => ids.contains(l.from) && ids.contains(l.to))
         .toList();
-    final anchor = visible
-        .where(
-          (r) => r.nodeType == 'project' || r.nodeType == 'github_repository',
-        )
-        .firstOrNull;
-    final selected = ids.contains(_selected) ? byId[_selected] : null;
-    return AppPageScaffold(
-      title: 'Knowledge Graph',
-      subtitle: 'AI knowledge graph',
-      actions: [
-        IconButton(
-          tooltip: 'Reload graph',
-          onPressed: _loading ? null : () => _load(root: _root),
-          icon: const Icon(Icons.refresh_rounded),
-        ),
-      ],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (_loading)
-            const Expanded(child: Center(child: CircularProgressIndicator()))
-          else if (_error || data == null)
-            Expanded(
-              child: Center(
-                child: TextButton(
-                  onPressed: () => _load(root: _root),
-                  child: const Text('Graph unavailable · Try again'),
-                ),
-              ),
-            )
-          else ...[
-            TextField(
-              controller: _search,
-              maxLength: 200,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (value) {
-                _query = value.trim();
-                _load();
-              },
-              decoration: const InputDecoration(
-                counterText: '',
-                isDense: true,
-                hintText: 'Search graph · press Enter',
-                prefixIcon: Icon(Icons.search, size: 18),
-                contentPadding: EdgeInsets.symmetric(
-                  vertical: 9,
-                  horizontal: 10,
-                ),
-              ),
+    final selected = ids.contains(_selected)
+        ? byId[_selected]
+        : visible.firstOrNull;
+    final focusedLinks = selected == null
+        ? const <WorkspaceGraphLink>[]
+        : links
+              .where((l) => l.from == selected.id || l.to == selected.id)
+              .toList();
+    final focusedIds = {
+      if (selected != null) selected.id,
+      for (final link in focusedLinks) ...[link.from, link.to],
+    };
+    final focusedRecords = visible
+        .where((record) => focusedIds.contains(record.id))
+        .toList();
+    return LayoutBuilder(
+      builder: (context, pageBounds) {
+        final pageCompact =
+            pageBounds.maxWidth < 780 || pageBounds.maxHeight < 520;
+        return AppPageScaffold(
+          scrollable: pageCompact,
+          title: 'Knowledge Graph',
+          subtitle: 'Explore relationships across your workspace.',
+          actions: [
+            IconButton(
+              tooltip: 'Reload graph',
+              onPressed: _loading ? null : () => _load(root: _root),
+              icon: const WebIcon(Icons.refresh_rounded),
             ),
-            if (_root != null)
-              TextButton(
-                onPressed: () => _load(),
-                child: const Text('Back to graph'),
-              ),
-            const SizedBox(height: 4),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  ChoiceChip(
-                    label: const Text('All'),
-                    selected: _kind == null,
-                    onSelected: (_) => setState(() {
-                      _kind = null;
-                      _needsFit = true;
-                      _selected = null;
-                    }),
-                  ),
-                  for (final kind in WorkspaceRecordKind.values)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 5),
-                      child: ChoiceChip(
-                        label: Text(_label(kind)),
-                        selected: _kind == kind,
-                        onSelected: (_) => setState(() {
-                          _kind = kind;
-                          _needsFit = true;
-                          _selected = null;
-                        }),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            Text(
-              '${visible.length} of ${records.length} records · ${links.length} visible links${data.limited ? ' · Limited snapshot' : ''}${data.partial ? ' · Partial data' : ''}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 6),
-            if (visible.isEmpty)
-              const SizedBox.shrink()
-            else if (links.isEmpty)
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      'No links returned. Explore neighbors to check a record.',
-                    ),
-                  ),
-                  if (anchor != null && _root == null)
-                    TextButton.icon(
-                      icon: const Icon(Icons.hub_outlined),
-                      onPressed: () => _explore(anchor),
-                      label: Text(
-                        'Explore ${anchor.title}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-              )
-            else
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () => setState(() {
-                    _browseRecords = !_browseRecords;
-                    _needsFit = true;
-                  }),
-                  icon: Icon(
-                    _browseRecords
-                        ? Icons.account_tree_outlined
-                        : Icons.view_list_outlined,
-                  ),
-                  label: Text(_browseRecords ? 'Show graph' : 'Browse records'),
-                ),
-              ),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, bounds) {
-                  final wide = bounds.maxWidth >= 850;
-                  final canvas = (_browseRecords || links.isEmpty)
-                      ? _recordList(context, visible)
-                      : _canvas(context, visible, links);
-                  final inspector = _inspector(context, selected, links, byId);
-                  return wide
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(child: canvas),
-                            const SizedBox(width: 10),
-                            SizedBox(width: 260, child: inspector),
-                          ],
-                        )
-                      : Column(
-                          children: [
-                            Expanded(child: canvas),
-                            if (selected != null && bounds.maxHeight > 180) ...[
-                              const SizedBox(height: 6),
-                              SizedBox(
-                                height: math.min(190.0, bounds.maxHeight * .43),
-                                child: inspector,
-                              ),
-                            ],
-                          ],
-                        );
-                },
-              ),
-            ),
-            const SizedBox(height: 4),
-            if (links.isNotEmpty && !_browseRecords)
-              Text(
-                'Only returned links are shown · Arrow keys to pan · + / − to zoom',
-                style: Theme.of(context).textTheme.labelSmall,
-              ),
           ],
-        ],
-      ),
+          child: LayoutBuilder(
+            builder: (context, viewport) {
+              final compact = pageCompact;
+              Widget fill(Widget widget) => compact
+                  ? SizedBox(
+                      height: math.max(220.0, pageBounds.maxHeight * .55),
+                      child: widget,
+                    )
+                  : Expanded(child: widget);
+              final children = <Widget>[
+                if (_loading)
+                  fill(const Center(child: CircularProgressIndicator()))
+                else if (_error || data == null)
+                  fill(
+                    Center(
+                      child: TextButton(
+                        onPressed: () => _load(root: _root),
+                        child: const Text('Graph unavailable · Try again'),
+                      ),
+                    ),
+                  )
+                else ...[
+                  TextField(
+                    controller: _search,
+                    maxLength: 200,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (value) {
+                      _query = value.trim();
+                      _load();
+                    },
+                    decoration: InputDecoration(
+                      suffixIcon: IconButton(
+                        tooltip: 'Search graph',
+                        onPressed: () {
+                          _query = _search.text.trim();
+                          FocusScope.of(context).unfocus();
+                          _load();
+                        },
+                        icon: const WebIcon(Icons.search),
+                      ),
+                      counterText: '',
+                      isDense: true,
+                      hintText: 'Search records, entities or sources',
+                      contentPadding: const EdgeInsets.symmetric(
+                        vertical: 9,
+                        horizontal: 10,
+                      ),
+                    ),
+                  ),
+                  if (MediaQuery.viewInsetsOf(context).bottom == 0) ...[
+                    if (_root != null)
+                      TextButton(
+                        onPressed: () => _load(),
+                        child: const Text('Back to graph'),
+                      ),
+                    const SizedBox(height: 4),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          ChoiceChip(
+                            label: const Text('All'),
+                            selected: _kind == null,
+                            onSelected: (_) => setState(() {
+                              _kind = null;
+                              _needsFit = true;
+                              _selected = null;
+                              _browseRecords = false;
+                            }),
+                          ),
+                          for (final kind in WorkspaceRecordKind.values)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 5),
+                              child: ChoiceChip(
+                                label: Text(_label(kind)),
+                                selected: _kind == kind,
+                                onSelected: (_) => setState(() {
+                                  _kind = kind;
+                                  _needsFit = true;
+                                  _selected = null;
+                                  _browseRecords = false;
+                                }),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      '${visible.length} of ${records.length} records · ${links.length} visible links${data.limited ? ' · Limited snapshot' : ''}${data.partial ? ' · Partial data' : ''}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 6),
+                    if (visible.isNotEmpty) ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: InputDecorator(
+                              decoration: const InputDecoration(
+                                labelText: 'Focused record',
+                                isDense: true,
+                              ),
+                              child: DropdownButtonHideUnderline(
+                                child: DropdownButton<String>(
+                                  value: selected?.id,
+                                  isExpanded: true,
+                                  isDense: true,
+                                  items: [
+                                    for (final record in visible)
+                                      DropdownMenuItem(
+                                        value: record.id,
+                                        child: Text(
+                                          InternalReferenceDisplay.text(
+                                            record.title,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                  ],
+                                  onChanged: (id) {
+                                    final record = byId[id];
+                                    if (record != null) {
+                                      _select(record);
+                                      setState(() {
+                                        _needsFit = true;
+                                        _browseRecords = false;
+                                      });
+                                    }
+                                  },
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (!compact)
+                            IconButton(
+                              tooltip: _browseRecords
+                                  ? 'Show focused graph'
+                                  : 'Browse records',
+                              icon: Icon(
+                                _browseRecords
+                                    ? Icons.account_tree_outlined
+                                    : Icons.view_list_outlined,
+                              ),
+                              onPressed: () => setState(() {
+                                _browseRecords = !_browseRecords;
+                                _needsFit = true;
+                              }),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      if (selected != null && (!_browseRecords || compact))
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 2,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              '${focusedLinks.length} returned relationships',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            TextButton.icon(
+                              icon: const Icon(Icons.hub_outlined, size: 16),
+                              onPressed: () => _explore(selected),
+                              label: const Text('Explore neighbors'),
+                            ),
+                            TextButton(
+                              onPressed: () {
+                                final access =
+                                    PermissionRuntime.instance.cubit.state;
+                                if (_guard?.isValid != true ||
+                                    !identical(access.snapshot, widget.access)) {
+                                  return;
+                                }
+                                showModalBottomSheet<void>(
+                                  context: context,
+                                  isScrollControlled: true,
+                                  showDragHandle: true,
+                                  builder: (sheetContext) =>
+                                      FractionallySizedBox(
+                                        heightFactor: .72,
+                                        child: SafeArea(
+                                          child: PermissionDetailBoundary(
+                                            access: access,
+                                            child: _inspector(
+                                              sheetContext,
+                                              selected,
+                                              focusedLinks,
+                                              byId,
+                                              inSheet: true,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                );
+                              },
+                              child: const Text('Record details'),
+                            ),
+                          ],
+                        ),
+                    ],
+                    fill(
+                      LayoutBuilder(
+                        builder: (context, bounds) {
+                          final wide =
+                              bounds.maxWidth >= 740 &&
+                              MediaQuery.textScalerOf(context).scale(14) <= 18;
+                          final browsing =
+                              (!compact && _browseRecords) || visible.isEmpty;
+                          final canvas = WorkspaceDirectory(
+                            title: browsing
+                                ? 'Matching records'
+                                : 'Relationships',
+                            child: browsing
+                                ? _recordList(context, visible)
+                                : _canvas(
+                                    context,
+                                    focusedRecords,
+                                    focusedLinks,
+                                  ),
+                          );
+                          final inspector = _inspector(
+                            context,
+                            selected,
+                            focusedLinks,
+                            byId,
+                          );
+                          return wide
+                              ? Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(child: canvas),
+                                    const SizedBox(width: 10),
+                                    SizedBox(
+                                      width: (bounds.maxWidth * .32)
+                                          .clamp(220.0, 320.0)
+                                          .toDouble(),
+                                      child: inspector,
+                                    ),
+                                  ],
+                                )
+                              : canvas;
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    if (focusedLinks.isNotEmpty && !_browseRecords && !compact)
+                      Text(
+                        'Only returned links are shown · Arrow keys to pan · + / − to zoom',
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                  ],
+                ],
+              ];
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              );
+            },
+          ),
+        );
+      },
     );
   }
 
@@ -413,16 +543,24 @@ class _GraphBodyState extends State<_GraphBody> {
               Icons.circle_outlined,
               color: _tone(record.kind, context),
             ),
-            title: Text(record.title),
+            title: Text(InternalReferenceDisplay.text(record.title)),
             subtitle: Text(
-              '${record.nodeType ?? _label(record.kind)} · ${record.subtitle}',
+              InternalReferenceDisplay.text(
+                '${record.nodeType?.replaceAll('_', ' ') ?? _label(record.kind)} · ${record.subtitle}',
+              ),
             ),
             trailing: IconButton(
               tooltip: 'Explore neighbors',
               icon: const Icon(Icons.hub_outlined),
               onPressed: () => _explore(record),
             ),
-            onTap: () => _select(record),
+            onTap: () {
+              _select(record);
+              setState(() {
+                _browseRecords = false;
+                _needsFit = true;
+              });
+            },
           ),
         );
       },
@@ -472,6 +610,17 @@ class _GraphBodyState extends State<_GraphBody> {
             }
             return Stack(
               children: [
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        painter: _GraphGridPainter(
+                          colors.borderStrong.withValues(alpha: .45),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
                 Positioned.fill(
                   child: CallbackShortcuts(
                     bindings: {
@@ -613,7 +762,7 @@ class _GraphBodyState extends State<_GraphBody> {
                   ),
                 ),
                 Text(
-                  record.title,
+                  InternalReferenceDisplay.text(record.title),
                   textScaler: scale,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -623,7 +772,7 @@ class _GraphBodyState extends State<_GraphBody> {
                   ),
                 ),
                 Text(
-                  record.subtitle,
+                  InternalReferenceDisplay.text(record.subtitle),
                   textScaler: scale,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -641,8 +790,9 @@ class _GraphBodyState extends State<_GraphBody> {
     BuildContext context,
     WorkspaceGraphRecord? selected,
     List<WorkspaceGraphLink> links,
-    Map<String, WorkspaceGraphRecord> byId,
-  ) {
+    Map<String, WorkspaceGraphRecord> byId, {
+    bool inSheet = false,
+  }) {
     final colors = context.appColors;
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -651,25 +801,34 @@ class _GraphBodyState extends State<_GraphBody> {
         borderRadius: BorderRadius.circular(12),
       ),
       child: ListView(
-        padding: const EdgeInsets.all(9),
+        padding: const EdgeInsets.all(12),
         children: [
+          Text('Record details', style: context.appText.titleMedium),
+          const SizedBox(height: 10),
           if (selected == null)
             const Text('Select a record to inspect its explicit links.')
           else ...[
-            Text(selected.title, style: Theme.of(context).textTheme.titleSmall),
             Text(
-              selected.subtitle,
+              InternalReferenceDisplay.text(selected.title),
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            Text(
+              InternalReferenceDisplay.text(selected.subtitle),
               style: Theme.of(context).textTheme.bodySmall,
             ),
             if (selected.connections != null)
               Text('${selected.connections} connections in returned graph'),
             TextButton(
               onPressed: () {
+                if (inSheet) Navigator.of(context).pop();
                 _explore(selected);
               },
               child: const Text('Explore neighbors'),
             ),
-            const SizedBox(height: 6),
+            const Divider(),
+            Text('Connected records', style: context.appText.titleSmall),
+            if (links.isEmpty)
+              const Text('No relationships were returned for this record.'),
             for (final link in links.where(
               (l) => l.from == selected.id || l.to == selected.id,
             ))
@@ -678,10 +837,11 @@ class _GraphBodyState extends State<_GraphBody> {
                 ListTile(
                   dense: true,
                   contentPadding: EdgeInsets.zero,
-                  title: Text(other.title),
+                  title: Text(InternalReferenceDisplay.text(other.title)),
                   subtitle: Text(link.label),
                   trailing: const Icon(Icons.chevron_right, size: 16),
                   onTap: () {
+                    if (inSheet) Navigator.of(context).pop();
                     setState(() {
                       _kind = null;
                     });
@@ -693,6 +853,25 @@ class _GraphBodyState extends State<_GraphBody> {
       ),
     );
   }
+}
+
+class _GraphGridPainter extends CustomPainter {
+  const _GraphGridPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    for (double x = 12; x < size.width; x += 24) {
+      for (double y = 12; y < size.height; y += 24) {
+        canvas.drawCircle(Offset(x, y), 1, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GraphGridPainter oldDelegate) =>
+      color != oldDelegate.color;
 }
 
 class _LinksPainter extends CustomPainter {

@@ -31,6 +31,15 @@ class JiraConnectionCompleted extends JiraState {
   List<Object?> get props => [integrations];
 }
 
+class JiraSyncQueued extends JiraState {
+  final String message;
+
+  const JiraSyncQueued(this.message);
+
+  @override
+  List<Object?> get props => [message];
+}
+
 class JiraError extends JiraState {
   final String message;
 

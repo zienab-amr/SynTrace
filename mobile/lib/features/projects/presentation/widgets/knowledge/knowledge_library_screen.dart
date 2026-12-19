@@ -21,8 +21,8 @@ class KnowledgeLibraryScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final access = context.watch<PermissionCubit>().state;
     return AppPageScaffold(
-      title: 'Unassigned knowledge',
-      subtitle: 'Client sources not yet linked to a project',
+      title: 'Knowledge sources',
+      subtitle: 'Client sources awaiting project assignment',
       showBackButton: true,
       child:
           access.snapshot == null ||

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/core/permissions/permission_route_policy.dart';
 import 'package:syntrace/core/router/routes.dart';
+import 'package:syntrace/features/meetings/data/repositories/meeting_contract_repository.dart';
 
 void main() {
   bool open(String path, Set<String> grants) =>
@@ -23,6 +24,16 @@ void main() {
       );
     },
   );
+  test('meeting summary returns only to an authorized project room list', () {
+    final path = AppRoutes.projectLiveMeetings('abc');
+    expect(open(path, {'Projects.Read'}), isFalse);
+    expect(open(path, {'Meetings.ManageLiveSessions'}), isFalse);
+    expect(open(path, {'Projects.Read', 'Meetings.ReadApproved'}), isTrue);
+    expect(
+      open(path, {'Projects.Read', 'Meetings.ManageLiveSessions'}),
+      isTrue,
+    );
+  });
   test('employee paths and legacy developer alias use employee read', () {
     for (final path in [
       AppRoutes.employees,
@@ -54,6 +65,52 @@ void main() {
       expect(open(AppRoutes.workspace, {}), isTrue);
       expect(open(AppRoutes.settings, {}), isTrue);
       expect(open(AppRoutes.jiraCallback, {}), isTrue);
+    },
+  );
+  test(
+    'separate workspace tool routes retain existing permission boundaries',
+    () {
+      final trace = {
+        'Projects.Read',
+        'KnowledgeGraph.Read',
+        'Requirements.ReadApproved',
+      };
+      for (final path in [
+        AppRoutes.traceability,
+        '${AppRoutes.traceability}/project',
+      ]) {
+        expect(open(path, trace), isTrue);
+        for (final grant in trace) {
+          expect(open(path, {...trace}..remove(grant)), isFalse);
+        }
+      }
+      final write = {
+        'Assistant.Use',
+        'Projects.Read',
+        'Jira.Read',
+        'Jira.CreateIssues',
+      };
+      expect(open(AppRoutes.jiraWrite, write), isTrue);
+      for (final grant in write) {
+        expect(open(AppRoutes.jiraWrite, {...write}..remove(grant)), isFalse);
+      }
+      expect(open(AppRoutes.liveMeetings, {'Projects.Read'}), isFalse);
+      expect(
+        open(AppRoutes.liveMeetings, {'Meetings.ManageLiveSessions'}),
+        isFalse,
+      );
+      expect(
+        open(AppRoutes.liveMeetings, {
+          'Projects.Read',
+          'Meetings.ManageLiveSessions',
+        }),
+        isTrue,
+      );
+      expect(open(AppRoutes.meetingAi, {}), isFalse);
+      expect(
+        open(AppRoutes.meetingAi, {'Meetings.UseAgent'}),
+        MeetingContractRepository.enabled,
+      );
     },
   );
 }

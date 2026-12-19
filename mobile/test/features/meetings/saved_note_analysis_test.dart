@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/features/meetings/data/models/knowledge_source_model.dart';
@@ -22,6 +23,8 @@ class _Repository extends Fake implements MeetingContractRepository {
     String? text,
     String? pdfBase64,
     String? pdfKind,
+    CancelToken? cancelToken,
+    ProgressCallback? onSendProgress,
     List<String> glossary = const [],
     String? linkedSourceId,
   }) async {

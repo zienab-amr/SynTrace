@@ -43,4 +43,26 @@ void main() {
     expect(result.metric('tasks').label, 'Unavailable');
     expect(result.metric('myTasks').count('total'), isNull);
   });
+  test('grouped values are typed and restricted metrics discard groups', () {
+    final value = DashboardMetric.fromJson({
+      'state': 'available',
+      'data': {
+        'byStatus': [
+          {'key': 'To Do', 'count': 26},
+          {'key': 'Invalid', 'count': -1},
+          {'key': 'Invalid type', 'count': '2'},
+        ],
+      },
+    });
+    expect(value.group('byStatus'), {'To Do': 26});
+    final restricted = DashboardMetric.fromJson({
+      'state': 'forbidden',
+      'data': {
+        'byStatus': [
+          {'key': 'Secret', 'count': 99},
+        ],
+      },
+    });
+    expect(restricted.group('byStatus'), isNull);
+  });
 }

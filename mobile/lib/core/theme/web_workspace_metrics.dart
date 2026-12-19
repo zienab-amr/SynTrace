@@ -4,7 +4,7 @@ class WebWorkspaceMetrics {
   static const double compactBreakpoint = 760;
   static const double mediumBreakpoint = 1120;
   static const double maxFrameWidth = double.infinity;
-  static const double frameRadius = 0;
+  static const double frameRadius = 16;
   static const double desktopHeader = 64;
   static const double compactHeader = 64;
   static const double compactRail = 58;
@@ -15,5 +15,5 @@ class WebWorkspaceMetrics {
       : width <= mediumBreakpoint
       ? 206
       : 240;
-  static double framePadding(double width) => 0;
+  static double framePadding(double width) => compact(width) ? 0 : 8;
 }

@@ -6,7 +6,7 @@ class AppRadius {
   static const double xs = 4;
   static const double sm = 9;
   static const double md = 12;
-  static const double lg = 15;
+  static const double lg = 14;
   static const double xl = 20;
   static const double xxl = 20;
   static const double full = 999;

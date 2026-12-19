@@ -19,6 +19,28 @@ class PageNavigationPolicy {
         AppRoutes.workspace,
       }.contains(path);
 
+  static bool isWorkspaceSection(String? path) => const {
+    AppRoutes.dashboard,
+    AppRoutes.projects,
+    '/projects/clients',
+    AppRoutes.employees,
+    AppRoutes.knowledgeLibrary,
+    AppRoutes.meetings,
+    AppRoutes.meetingAi,
+    AppRoutes.liveMeetings,
+    AppRoutes.traceability,
+    AppRoutes.jiraWrite,
+    AppRoutes.graph,
+    AppRoutes.notifications,
+    AppRoutes.tasks,
+    AppRoutes.jiraActivity,
+    AppRoutes.chat,
+    AppRoutes.settings,
+    AppRoutes.profile,
+    AppRoutes.roles,
+    AppRoutes.audit,
+  }.contains(path);
+
   static String fallback(String? path) {
     if (path != null && path.startsWith('${AppRoutes.projects}/')) {
       return AppRoutes.projects;

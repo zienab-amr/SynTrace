@@ -1,7 +1,6 @@
-import 'dart:math' as math;
+import 'package:syntrace/shared/widgets/web_icon.dart';
 
 import 'package:flutter/material.dart';
-import 'package:syntrace/shared/widgets/logo_mark.dart';
 
 class JarvisWelcome extends StatelessWidget {
   final ValueChanged<String>? onPrompt;
@@ -37,7 +36,7 @@ class JarvisWelcome extends StatelessWidget {
               const Center(child: _JarvisOrb()),
               const SizedBox(height: 12),
               Text(
-                'JARVIS 5.1 / WORKSPACE ASSISTANT',
+                'JARVIS',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 10,
@@ -68,7 +67,7 @@ class JarvisWelcome extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               Text(
-                'Ask about the projects and knowledge records you are authorized to access. Answers use your company-scoped workspace.',
+                'Ask about your projects, tasks and meeting notes.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 14,
@@ -107,7 +106,7 @@ class JarvisWelcome extends StatelessWidget {
                                 color: colors.primary.withValues(alpha: .10),
                                 borderRadius: BorderRadius.circular(8),
                               ),
-                              child: Icon(
+                              child: WebIcon(
                                 prompt.$1,
                                 color: colors.primary,
                                 size: 17,
@@ -137,7 +136,7 @@ class JarvisWelcome extends StatelessWidget {
                                 ],
                               ),
                             ),
-                            const Icon(Icons.arrow_forward, size: 15),
+                            const WebIcon(Icons.arrow_forward, size: 15),
                           ],
                         ),
                       ),
@@ -152,99 +151,20 @@ class JarvisWelcome extends StatelessWidget {
   }
 }
 
-/// Web-inspired radial highlight, floating mark and phase-offset ripple rings.
-/// The original logo is retained; no raster animation or network dependency.
-class _JarvisOrb extends StatefulWidget {
+/// Reuse the web team's approved portrait, decoded at display resolution.
+class _JarvisOrb extends StatelessWidget {
   const _JarvisOrb();
   @override
-  State<_JarvisOrb> createState() => _JarvisOrbState();
-}
-
-class _JarvisOrbState extends State<_JarvisOrb>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _motion = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 7),
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context) || !TickerMode.of(context)) {
-      _motion.stop();
-      _motion.value = 0;
-    } else if (!_motion.isAnimating) {
-      _motion.repeat();
-    }
-  }
-
-  @override
-  void dispose() {
-    _motion.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final reduced = MediaQuery.disableAnimationsOf(context);
     return RepaintBoundary(
-      child: SizedBox(
-        width: 110,
-        height: 110,
-        child: AnimatedBuilder(
-          animation: _motion,
-          child: Container(
-            width: 78,
-            height: 78,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                center: const Alignment(-.35, -.45),
-                colors: [colors.primary.withValues(alpha: .38), colors.surface],
-              ),
-              border: Border.all(color: colors.primary.withValues(alpha: .4)),
-              boxShadow: [
-                BoxShadow(
-                  color: colors.primary.withValues(alpha: .12),
-                  blurRadius: 20,
-                ),
-              ],
-            ),
-            child: const Center(child: LogoMark(size: 42)),
-          ),
-          builder: (context, child) {
-            final t = _motion.value;
-            return Stack(
-              alignment: Alignment.center,
-              children: [
-                if (!reduced)
-                  for (var i = 0; i < 2; i++)
-                    _ring(colors, (t * 2 + i * .5) % 1, i),
-                Transform.translate(
-                  offset: Offset(0, reduced ? 0 : 3 * _wave(t)),
-                  child: child,
-                ),
-              ],
-            );
-          },
-        ),
+      child: Image.asset(
+        'assets/icons/jarvis-approved.webp',
+        width: 120,
+        height: 120,
+        fit: BoxFit.contain,
+        cacheWidth: 240,
+        semanticLabel: 'Jarvis',
       ),
     );
   }
-
-  double _wave(double t) => math.sin(t * 2 * math.pi);
-
-  Widget _ring(ColorScheme colors, double phase, int i) => Container(
-    width: 80 + 28 * phase,
-    height: 80 + 28 * phase,
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      border: Border.all(
-        color: (i == 0 ? colors.primary : colors.secondary).withValues(
-          alpha: .30 * (1 - phase),
-        ),
-      ),
-    ),
-  );
 }

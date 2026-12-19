@@ -18,7 +18,7 @@ class AppColors {
 
   // ─── Web workspace / light ────────────────────
 
-  static const Color backgroundLight = Color(0xFFF2F5FA);
+  static const Color backgroundLight = Color(0xFFF4F8FD);
   static const Color surfaceLight = Color(0xFFFFFFFF);
   static const Color surfaceMutedLight = Color(0xFFF5F9FE);
   static const Color surfaceElevatedLight = Color(0xFFEAF3FC);
@@ -27,8 +27,8 @@ class AppColors {
   static const Color textSecondaryLight = Color(0xFF50647D);
   static const Color textMutedLight = Color(0xFF7589A2);
 
-  static const Color borderLight = Color(0xFFE4EAF2);
-  static const Color borderStrongLight = Color(0xFFCED9E5);
+  static const Color borderLight = Color(0x1F1C4270);
+  static const Color borderStrongLight = Color(0x381C4270);
 
   static const Color selectedLight = Color(0xFFE6F1FF);
 
@@ -43,8 +43,8 @@ class AppColors {
   static const Color textSecondaryDark = Color(0xFFB4C4D9);
   static const Color textMutedDark = Color(0xFF8196B2);
 
-  static const Color borderDark = Color(0xFF24364D);
-  static const Color borderStrongDark = Color(0xFF3C526E);
+  static const Color borderDark = Color(0x24AECDEE);
+  static const Color borderStrongDark = Color(0x40AECDEE);
 
   static const Color selectedDark = Color(0xFF163858);
 
@@ -80,10 +80,10 @@ class AppColors {
   static const Color brandIce = Color(0xFFF0F7FF);
   static const Color railDark = Color(0xFF0A1930);
   static const Color railLight = Color(0xFF081B36);
-  static const Color railText = Color(0xFFD4E1F1);
-  static const Color railMuted = Color(0xFF9BB0CA);
+  static const Color railText = Color(0xFFB4C6DF);
+  static const Color railMuted = Color(0xFF8FA8C9);
   static const Color railActiveText = Color(0xFFF4FAFF);
-  static const Color railActiveIcon = Color(0xFF56C7FF);
+  static const Color railActiveIcon = Color(0xFF31C4FF);
   static const Color railBorder = Color(0x1AFFFFFF);
   static const Color railSelected = Color(0x1F31B9FF);
   static const Color railHover = Color(0x0EFFFFFF);

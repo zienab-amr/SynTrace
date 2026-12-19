@@ -12,7 +12,8 @@ import 'profile_edit_dialog.dart';
 import 'workspace_access_summary.dart';
 
 class ProfileTab extends StatefulWidget {
-  const ProfileTab({super.key});
+  const ProfileTab({super.key, this.embedded = false});
+  final bool embedded;
 
   @override
   State<ProfileTab> createState() => _ProfileTabState();
@@ -89,6 +90,11 @@ class _ProfileTabState extends State<ProfileTab> {
             : '${parts.first[0]}${parts.last[0]}'.toUpperCase();
 
         return ListView(
+          shrinkWrap: widget.embedded,
+          primary: widget.embedded ? false : null,
+          physics: widget.embedded
+              ? const NeverScrollableScrollPhysics()
+              : null,
           padding: const EdgeInsets.fromLTRB(0, 6, 0, 16),
           children: [
             _ProfileCard(

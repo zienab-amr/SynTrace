@@ -1,3 +1,4 @@
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter/material.dart';
 
 import '../../data/models/integration_model.dart';
@@ -22,6 +23,20 @@ class IntegrationCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
+    final account = integration.accountName?.trim();
+    final knownUuid =
+        account != null &&
+        RegExp(
+          r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+        ).hasMatch(account);
+    final safeAccount = account == null || account.isEmpty || knownUuid
+        ? null
+        : account;
+    final title = switch (integration.name) {
+      'Company Jira' => 'Company Jira Site',
+      'Company GitHub' => 'Company GitHub App',
+      _ => integration.name,
+    };
     final action = _IntegrationAction(
       integration: integration,
       onConnect: onConnect,
@@ -36,14 +51,14 @@ class IntegrationCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                integration.name,
+                title,
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.w600,
                 ),
               ),
               const SizedBox(height: 3),
               Text(
-                integration.accountName ?? integration.description,
+                safeAccount ?? integration.description,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(
@@ -81,7 +96,7 @@ class IntegrationCard extends StatelessWidget {
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: colors.surface,
-            border: Border.all(color: context.appColors.border),
+            border: Border.all(color: context.appColors.borderStrong),
             borderRadius: BorderRadius.circular(16),
           ),
           child: narrow
@@ -117,9 +132,9 @@ class _IntegrationLogo extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
 
-    final (icon, color) = switch (type) {
-      IntegrationType.jira => (Icons.task_alt_rounded, const Color(0xFF0052CC)),
-      IntegrationType.github => (Icons.code_rounded, colors.onSurface),
+    final (asset, color) = switch (type) {
+      IntegrationType.jira => ('jira', const Color(0xFF0052CC)),
+      IntegrationType.github => ('github', colors.onSurface),
     };
 
     return Container(
@@ -129,7 +144,15 @@ class _IntegrationLogo extends StatelessWidget {
         color: color.withValues(alpha: 0.07),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Icon(icon, color: color, size: 20),
+      child: Center(
+        child: SvgPicture.asset(
+          'assets/icons/workspace/$asset-brand.svg',
+          width: 22,
+          height: 22,
+          colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+          excludeFromSemantics: true,
+        ),
+      ),
     );
   }
 }

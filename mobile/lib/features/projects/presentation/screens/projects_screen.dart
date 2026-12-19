@@ -1,7 +1,9 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_directory.dart';
+import '../../data/models/project_api_model.dart';
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:syntrace/core/permissions/project_permission_policy.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
-import 'package:syntrace/shared/widgets/layouts/compact_refresh_list.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 
@@ -21,7 +23,8 @@ import '../widgets/create_buttom.dart';
 import '../widgets/projects_grid.dart';
 
 class ProjectsScreen extends StatefulWidget {
-  const ProjectsScreen({super.key});
+  const ProjectsScreen({super.key, this.initialSearch});
+  final String? initialSearch;
 
   @override
   State<ProjectsScreen> createState() => _ProjectsScreenState();
@@ -34,7 +37,13 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   void initState() {
     super.initState();
 
-    context.read<ProjectsCubit>().loadProjects();
+    final cubit = context.read<ProjectsCubit>();
+    cubit.loadProjects();
+    final initial = widget.initialSearch;
+    if (initial != null) {
+      _searchController.text = initial;
+      cubit.search(initial);
+    }
   }
 
   @override
@@ -57,20 +66,42 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
           builder: (context, state) {
             return AppPageScaffold(
               title: 'Projects',
-              subtitle: 'Your engineering workspace',
+              subtitle:
+                  'Track project ownership, delivery status, Jira mapping and connected knowledge.',
               maxContentWidth: 1200,
-              scrollable: false,
+              onRefresh: context.read<ProjectsCubit>().refresh,
               actions: [
                 if (ProjectPermissionPolicy.canReadClients(
                   PermissionRuntime.instance.cubit.allows,
                 ))
-                  IconButton(
-                    tooltip: 'Clients',
-                    icon: const Icon(Icons.business_outlined),
+                  OutlinedButton.icon(
+                    icon: const WebIcon(Icons.people_outline, size: 16),
+                    label: const Text('Clients'),
                     onPressed: () => context.push('/projects/clients'),
                   ),
                 if (canCreate) const CreateButton(),
               ],
+              summary:
+                  state is ProjectsLoaded &&
+                      MediaQuery.sizeOf(context).width > 760
+                  ? WorkspaceDirectoryMetrics(
+                      metrics: [
+                        ('All projects', state.totalCount),
+                        (
+                          'In progress',
+                          state.statusCounts[ProjectApiStatus.inProgress],
+                        ),
+                        (
+                          'Completed',
+                          state.statusCounts[ProjectApiStatus.completed],
+                        ),
+                        (
+                          'On hold',
+                          state.statusCounts[ProjectApiStatus.onHold],
+                        ),
+                      ],
+                    )
+                  : null,
               searchBar: LayoutBuilder(
                 builder: (context, bounds) {
                   final search = _buildSearchBar();
@@ -79,13 +110,13 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                     selectedStatus: state.selectedStatus,
                     onChanged: context.read<ProjectsCubit>().filterByStatus,
                   );
-                  if (bounds.maxWidth >= 940 &&
+                  if (bounds.maxWidth >= 580 &&
                       MediaQuery.textScalerOf(context).scale(1) <= 1.2) {
                     return Row(
                       children: [
-                        SizedBox(width: 310, child: search),
+                        Expanded(flex: 3, child: search),
                         const SizedBox(width: 20),
-                        Expanded(child: filters),
+                        Expanded(flex: 2, child: filters),
                       ],
                     );
                   }
@@ -94,7 +125,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                   );
                 },
               ),
-              child: _buildContent(state, canCreate),
+              bodySlivers: _buildContent(state, canCreate),
             );
           },
         );
@@ -102,54 +133,48 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     );
   }
 
-  Widget _buildContent(ProjectsState state, bool canCreate) {
+  List<Widget> _buildContent(ProjectsState state, bool canCreate) {
     if (state is ProjectsInitial || state is ProjectsLoading) {
-      return const Center(child: CircularProgressIndicator());
+      return [
+        const SliverToBoxAdapter(
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      ];
     }
-
     if (state is ProjectsError) {
-      return ErrorStateView(
-        message: state.message,
-        onRetry: context.read<ProjectsCubit>().refresh,
-      );
+      return [
+        SliverToBoxAdapter(
+          child: ErrorStateView(
+            message: state.message,
+            onRetry: context.read<ProjectsCubit>().refresh,
+          ),
+        ),
+      ];
     }
-
     if (state is ProjectsLoaded) {
       if (state.projects.isEmpty) {
-        return CompactRefreshList(
-          onRefresh: context.read<ProjectsCubit>().refresh,
-          itemCount: 0,
-          itemBuilder: (context, index) => const SizedBox.shrink(),
-          empty: _buildEmptyState(state, canCreate),
-        );
+        return [SliverToBoxAdapter(child: _buildEmptyState(state, canCreate))];
       }
-
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _ProjectsResultHeader(
+      return [
+        SliverToBoxAdapter(
+          child: _ProjectsResultHeader(
             visibleCount: state.projects.length,
             totalCount: state.totalCount ?? state.projects.length,
             hasFilters: state.hasActiveFilters,
             onRefresh: context.read<ProjectsCubit>().refresh,
           ),
-          const SizedBox(height: 6),
-          Expanded(
-            child: ProjectsGrid(
-              projects: state.projects,
-              onRefresh: context.read<ProjectsCubit>().refresh,
-              onProjectTap: (project) {
-                context.push(
-                  AppRoutes.projectDetailsById(Uri.encodeComponent(project.id)),
-                );
-              },
-            ),
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 8)),
+        ProjectsGrid(
+          asSliver: true,
+          projects: state.projects,
+          onProjectTap: (project) => context.push(
+            AppRoutes.projectDetailsById(Uri.encodeComponent(project.id)),
           ),
-        ],
-      );
+        ),
+      ];
     }
-
-    return const SizedBox.shrink();
+    return [];
   }
 
   Widget _buildEmptyState(ProjectsLoaded state, bool canCreate) {
@@ -187,7 +212,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
           onChanged: context.read<ProjectsCubit>().search,
           decoration: InputDecoration(
             hintText: 'Search projects...',
-            prefixIcon: const Icon(Icons.search_rounded),
+            prefixIcon: const WebIcon(Icons.search_rounded),
             suffixIcon: value.text.isEmpty
                 ? null
                 : IconButton(
@@ -197,7 +222,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
 
                       context.read<ProjectsCubit>().search('');
                     },
-                    icon: const Icon(Icons.close_rounded),
+                    icon: const WebIcon(Icons.close_rounded),
                   ),
           ),
         );
@@ -245,7 +270,7 @@ class _ProjectsResultHeader extends StatelessWidget {
           IconButton(
             tooltip: 'Refresh projects',
             onPressed: onRefresh,
-            icon: const Icon(Icons.refresh_rounded, size: 20),
+            icon: const WebIcon(Icons.refresh_rounded, size: 20),
           ),
       ],
     );

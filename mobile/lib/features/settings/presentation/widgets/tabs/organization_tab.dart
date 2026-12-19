@@ -6,7 +6,8 @@ import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/shared/widgets/design_system/design_system.dart';
 
 class OrganizationTab extends StatelessWidget {
-  const OrganizationTab({super.key});
+  const OrganizationTab({super.key, this.embedded = false});
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
@@ -20,6 +21,8 @@ class OrganizationTab extends StatelessWidget {
         }
 
         return SingleChildScrollView(
+          primary: embedded ? false : null,
+          physics: embedded ? const NeverScrollableScrollPhysics() : null,
           padding: const EdgeInsets.all(6),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 
@@ -32,6 +33,16 @@ class WorkspaceMobileNavigation extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final scheme = Theme.of(context).colorScheme;
+    if (destinations.isEmpty) {
+      return SafeArea(
+        top: false,
+        child: TextButton.icon(
+          onPressed: onMore,
+          icon: const WebIcon(Icons.apps_rounded),
+          label: const Text('Workspace navigation'),
+        ),
+      );
+    }
     final activeIndex = destinations.indexWhere((entry) => entry.selected);
     final selected = activeIndex < 0 ? destinations.length : activeIndex;
 
@@ -63,7 +74,9 @@ class WorkspaceMobileNavigation extends StatelessWidget {
         ),
         child: NavigationBar(
           selectedIndex: selected,
-          labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
+          labelBehavior: MediaQuery.textScalerOf(context).scale(1) > 1.25
+              ? NavigationDestinationLabelBehavior.onlyShowSelected
+              : NavigationDestinationLabelBehavior.alwaysShow,
           onDestinationSelected: (index) {
             if (index == destinations.length) {
               onMore();
@@ -75,12 +88,12 @@ class WorkspaceMobileNavigation extends StatelessWidget {
             for (final entry in destinations)
               NavigationDestination(
                 key: ValueKey(entry.route),
-                icon: Icon(entry.icon),
+                icon: WebIcon(entry.icon),
                 label: entry.label,
                 tooltip: entry.label,
               ),
             const NavigationDestination(
-              icon: Icon(Icons.apps_rounded),
+              icon: WebIcon(Icons.apps_rounded),
               label: 'More',
               tooltip: 'More workspace destinations',
             ),

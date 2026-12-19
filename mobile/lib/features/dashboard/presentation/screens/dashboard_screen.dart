@@ -195,11 +195,15 @@ class _OverviewHeading extends StatelessWidget {
     final colors = context.appColors;
     final tone = refreshing || partial ? colors.textSecondary : colors.success;
     final status = refreshing
-        ? 'Syncing workspace'
+        ? 'Refreshing…'
         : partial
         ? 'Some data is unavailable'
-        : 'Workspace snapshot';
-    final heading = DashboardHeader(name: name, companyName: companyName);
+        : 'Up to date';
+    final heading = DashboardHeader(
+      name: name,
+      companyName: companyName,
+      allows: PermissionRuntime.instance.cubit.allows,
+    );
     final actions = Wrap(
       spacing: 10,
       runSpacing: 8,
@@ -238,31 +242,34 @@ class _OverviewHeading extends StatelessWidget {
         ),
       ],
     );
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        border: Border.all(color: colors.border),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (constraints.maxWidth >= 940) {
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(child: heading),
-                const SizedBox(width: 16),
-                actions,
-              ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        heading,
+        const SizedBox(height: 14),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final title = Text(
+              'Workspace at a glance',
+              style: context.appText.titleLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
             );
-          }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [heading, const SizedBox(height: 16), actions],
-          );
-        },
-      ),
+            return constraints.maxWidth >= 670
+                ? Row(
+                    children: [
+                      Expanded(child: title),
+                      const SizedBox(width: 8),
+                      actions,
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [title, const SizedBox(height: 8), actions],
+                  );
+          },
+        ),
+      ],
     );
   }
 }

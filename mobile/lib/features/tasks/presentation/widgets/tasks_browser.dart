@@ -1,3 +1,4 @@
+import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
@@ -7,12 +8,14 @@ import 'package:syntrace/shared/widgets/workspace_status_view.dart';
 import '../../data/repositories/tasks_repository.dart';
 import '../cubit/tasks_cubit.dart';
 import '../cubit/tasks_state.dart';
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'task_card.dart';
 import 'task_detail_dialog.dart';
 import 'task_filters.dart';
 
 class TasksBrowser extends StatefulWidget {
-  const TasksBrowser({super.key});
+  const TasksBrowser({super.key, this.standalone = false});
+  final bool standalone;
   @override
   State<TasksBrowser> createState() => _TasksBrowserState();
 }
@@ -43,11 +46,13 @@ class _TasksBrowserState extends State<TasksBrowser> {
       builder: (context, _) {
         final access = PermissionRuntime.instance.cubit.state;
         if (access.snapshot == null) {
-          return Center(
-            child: Text(
-              access.status == PermissionStatus.loading
-                  ? 'Checking task access…'
-                  : 'Task access could not be verified.',
+          return _page(
+            Center(
+              child: Text(
+                access.status == PermissionStatus.loading
+                    ? 'Checking task access…'
+                    : 'Task access could not be verified.',
+              ),
             ),
           );
         }
@@ -83,93 +88,125 @@ class _TasksBrowserState extends State<TasksBrowser> {
                   scope,
             ];
             if (!modes.contains(cubit.scope)) {
-              return const Center(child: Text('Task access is restricted.'));
+              return _page(
+                const Center(child: Text('Task access is restricted.')),
+              );
             }
             if (state is TasksError &&
                 cubit.projectId != null &&
                 state.isMissingJiraMapping) {
-              return _body(context, cubit, state);
+              return _page(_body(context, cubit, state));
             }
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
+            final slivers = <Widget>[
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (final mode in modes)
-                      ChoiceChip(
-                        label: Text(switch (mode) {
-                          TaskScope.all => 'All Tasks',
-                          TaskScope.mine => 'My Tasks',
-                          TaskScope.bugs => 'Bugs',
-                        }),
-                        selected: cubit.scope == mode,
-                        onSelected: (_) {
-                          if (cubit.scope == mode) return;
-                          _search.clear();
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final mode in modes)
+                          ChoiceChip(
+                            label: Text(switch (mode) {
+                              TaskScope.all => 'All Tasks',
+                              TaskScope.mine => 'My Tasks',
+                              TaskScope.bugs => 'Bugs',
+                            }),
+                            selected: cubit.scope == mode,
+                            onSelected: (_) {
+                              if (cubit.scope == mode) return;
+                              _search.clear();
+                              _status = null;
+                              _priority = null;
+                              _statuses = [];
+                              _priorities = [];
+                              cubit.setScope(mode);
+                              setState(() {});
+                            },
+                          ),
+                        IconButton(
+                          tooltip: 'Refresh tasks',
+                          onPressed: cubit.loadTasks,
+                          icon: const Icon(Icons.refresh),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _search,
+                      maxLength: 200,
+                      onChanged: cubit.search,
+                      decoration: const InputDecoration(
+                        prefixIcon: Icon(Icons.search),
+                        hintText: 'Search issues',
+                        counterText: '',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TaskFilters(
+                      statusFilter: _status,
+                      priorityFilter: _priority,
+                      statuses: _statuses,
+                      priorities: _priorities,
+                      hasActiveFilters:
+                          _search.text.isNotEmpty ||
+                          _status != null ||
+                          _priority != null,
+                      onStatusChanged: (value) {
+                        setState(() => _status = value);
+                        cubit.setStatusFilter(value);
+                      },
+                      onPriorityChanged: (value) {
+                        setState(() => _priority = value);
+                        cubit.setPriorityFilter(value);
+                      },
+                      onClearAll: () {
+                        _search.clear();
+                        setState(() {
                           _status = null;
                           _priority = null;
-                          _statuses = [];
-                          _priorities = [];
-                          cubit.setScope(mode);
-                          setState(() {});
-                        },
-                      ),
-                    IconButton(
-                      tooltip: 'Refresh tasks',
-                      onPressed: cubit.loadTasks,
-                      icon: const Icon(Icons.refresh),
+                        });
+                        cubit.clearFilters();
+                      },
                     ),
+                    const SizedBox(height: 8),
                   ],
                 ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _search,
-                  maxLength: 200,
-                  onChanged: cubit.search,
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
-                    hintText: 'Search issues',
-                    counterText: '',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TaskFilters(
-                  statusFilter: _status,
-                  priorityFilter: _priority,
-                  statuses: _statuses,
-                  priorities: _priorities,
-                  hasActiveFilters:
-                      _search.text.isNotEmpty ||
-                      _status != null ||
-                      _priority != null,
-                  onStatusChanged: (value) {
-                    setState(() => _status = value);
-                    cubit.setStatusFilter(value);
-                  },
-                  onPriorityChanged: (value) {
-                    setState(() => _priority = value);
-                    cubit.setPriorityFilter(value);
-                  },
-                  onClearAll: () {
-                    _search.clear();
-                    setState(() {
-                      _status = null;
-                      _priority = null;
-                    });
-                    cubit.clearFilters();
-                  },
-                ),
-                const SizedBox(height: 8),
-                Expanded(child: _body(context, cubit, state)),
-              ],
+              ),
+              ..._results(context, cubit, state),
+            ];
+            if (widget.standalone) {
+              return AppPageScaffold(
+                title: 'Tasks & bugs',
+                subtitle:
+                    'Track synchronized Jira issues across your projects.',
+                bodySlivers: slivers,
+                onRefresh: cubit.loadTasks,
+              );
+            }
+            return RefreshIndicator(
+              onRefresh: cubit.loadTasks,
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: slivers,
+              ),
             );
           },
         );
       },
     );
   }
+
+  Widget _page(Widget child) => widget.standalone
+      ? AppPageScaffold(
+          title: 'Tasks & bugs',
+          subtitle: 'Track synchronized Jira issues across your projects.',
+          child: child,
+        )
+      : child;
 
   Widget _body(BuildContext context, TasksCubit cubit, TasksState state) {
     if (state is TasksError) {
@@ -183,7 +220,7 @@ class _TasksBrowserState extends State<TasksBrowser> {
         message: missingMapping
             ? 'Link and synchronize a Jira project to see its tasks and bugs here.'
             : 'We could not retrieve your issues. Please try again.',
-        details: state.traceId == null ? null : 'Reference: ${state.traceId}',
+
         icon: missingMapping
             ? Icons.link_off_rounded
             : Icons.cloud_off_outlined,
@@ -200,93 +237,92 @@ class _TasksBrowserState extends State<TasksBrowser> {
     if (state is! TasksLoaded) {
       return const Center(child: CircularProgressIndicator());
     }
-    final synced = state.lastSyncedAt;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          '${state.totalCount} matching issues · Jira sync: ${state.syncStatus}',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        Text(
-          synced == null
-              ? 'No successful sync timestamp reported.'
-              : 'Last synced: ${synced.toLocal()}',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        const SizedBox(height: 8),
-        Expanded(
-          child: state.tasks.isEmpty
-              ? EmptyStateView(
-                  icon: Icons.search_off,
-                  title: 'No matching issues',
-                  message: synced == null
-                      ? 'Jira sync data may not be available yet.'
-                      : 'No issues match the current filters.',
-                )
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final columns = constraints.maxWidth >= 900 ? 2 : 1;
-                    final rows = (state.tasks.length / columns).ceil();
-                    return RefreshIndicator(
-                      onRefresh: cubit.loadTasks,
-                      child: ListView.builder(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        itemCount: rows + 1,
-                        itemBuilder: (context, index) {
-                          if (index == rows) {
-                            return Column(
-                              children: [
-                                if (state.moreError != null)
-                                  Text(state.moreError!),
-                                if (state.loadingMore)
-                                  const CircularProgressIndicator()
-                                else if (state.nextOffset != null)
-                                  TextButton(
-                                    onPressed: cubit.loadMore,
-                                    child: Text(
-                                      state.moreError == null
-                                          ? 'Load more'
-                                          : 'Retry loading more',
-                                    ),
-                                  ),
-                              ],
-                            );
-                          }
-                          Widget card(int position) {
-                            if (position >= state.tasks.length) {
-                              return const SizedBox.shrink();
-                            }
-                            final task = state.tasks[position];
-                            return TaskCard(
-                              task: task,
-                              onTap: task.key == null
-                                  ? null
-                                  : () => showTaskDetail(context, task.key!),
-                            );
-                          }
+    return const SizedBox.shrink();
+  }
 
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: columns == 1
-                                ? card(index)
-                                : Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Expanded(child: card(index * 2)),
-                                      const SizedBox(width: 12),
-                                      Expanded(child: card(index * 2 + 1)),
-                                    ],
-                                  ),
-                          );
-                        },
-                      ),
-                    );
-                  },
+  List<Widget> _results(
+    BuildContext context,
+    TasksCubit cubit,
+    TasksState state,
+  ) {
+    if (state is! TasksLoaded) {
+      return [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: _body(context, cubit, state),
+          ),
+        ),
+      ];
+    }
+    final synced = state.lastSyncedAt;
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${state.totalCount} matching issues${state.syncStatus.trim().isEmpty ? '' : ' · Jira sync: ${state.syncStatus}'}',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              Text(
+                synced == null
+                    ? 'No successful sync yet.'
+                    : 'Last synced: ${DateFormat.yMMMd().add_jm().format(synced.toLocal())}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+      ),
+      if (state.tasks.isEmpty)
+        SliverToBoxAdapter(
+          child: EmptyStateView(
+            icon: Icons.search_off,
+            title: 'No matching issues',
+            message: synced == null
+                ? 'Jira sync data may not be available yet.'
+                : 'No issues match the current filters.',
+          ),
+        )
+      else ...[
+        SliverList.builder(
+          itemCount: state.tasks.length,
+          itemBuilder: (context, index) {
+            final task = state.tasks[index];
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: TaskCard(
+                task: task,
+                onTap: task.key == null
+                    ? null
+                    : () => showTaskDetail(context, task.key!),
+              ),
+            );
+          },
+        ),
+        SliverToBoxAdapter(
+          child: Column(
+            children: [
+              if (state.moreError != null)
+                const Text('Unable to load more issues.'),
+              if (state.loadingMore)
+                const CircularProgressIndicator()
+              else if (state.nextOffset != null)
+                TextButton(
+                  onPressed: cubit.loadMore,
+                  child: Text(
+                    state.moreError == null
+                        ? 'Load more'
+                        : 'Retry loading more',
+                  ),
                 ),
+            ],
+          ),
         ),
       ],
-    );
+    ];
   }
 }

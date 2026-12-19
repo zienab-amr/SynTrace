@@ -5,6 +5,7 @@ import 'package:syntrace/features/live_meetings/presentation/cubit/meeting_intel
 
 class _Rooms extends Fake implements LiveMeetingRepository {
   bool fail = false;
+  String? problem, notice;
   int reads = 0;
   String scope = 'first';
   String operation = 'abababab-1234-1234-1234-123456789abc';
@@ -40,6 +41,8 @@ class _Rooms extends Fake implements LiveMeetingRepository {
     'meetingId': id,
     'evidenceScopeId': scope,
     'isBusy': false,
+    'error': problem,
+    'notice': notice,
     'transcriptSequence': 1,
     'analyzedSequence': 1,
     'suggestions': [],
@@ -56,28 +59,59 @@ class _Rooms extends Fake implements LiveMeetingRepository {
 }
 
 void main() {
-  test('question status follows access without replaying old answers', () async {
-    final rooms = _Rooms();
-    final controller = MeetingIntelligenceController(
-      meetingId: 'room',
-      repository: rooms,
-    );
-    addTearDown(controller.dispose);
-    await controller.refresh();
-    await controller.ask('What changed?');
-    expect(controller.lastAskedQuestion, 'What changed?');
-    expect(controller.lastAskResponseReceived, isTrue);
-    expect(controller.lastAskStatus, 'Answer received.');
-    expect(controller.answer?['text'], 'Current answer');
+  test(
+    'recovered answers and pending checks are not reported as failures',
+    () async {
+      final rooms = _Rooms()
+        ..problem = 'Previous question completed; refresh copilot.';
+      final controller = MeetingIntelligenceController(
+        meetingId: 'room',
+        repository: rooms,
+      );
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      expect(controller.error, isNull);
+      expect(controller.notice, contains('completed'));
+      expect(controller.answer?['text'], 'Recovered 1');
+      rooms.problem = null;
+      rooms.notice = 'reconciling';
+      await controller.refresh();
+      expect(controller.notice, contains('Checking'));
+      expect(controller.error, isNull);
+      rooms.notice = null;
+      rooms.problem = 'Previous AI operation failed safely; retry if needed.';
+      await controller.refresh();
+      expect(controller.error, isNotNull);
+      expect(controller.notice, isNull);
+      expect(rooms.reads, 1);
+    },
+  );
 
-    rooms.scope = 'second';
-    await controller.refresh();
-    expect(controller.lastAskedQuestion, isNull);
-    expect(controller.lastAskResponseReceived, isFalse);
-    expect(controller.lastAskStatus, isNull);
-    expect(controller.answer, isNull);
-    expect(rooms.reads, 1);
-  });
+  test(
+    'question status follows access without replaying old answers',
+    () async {
+      final rooms = _Rooms();
+      final controller = MeetingIntelligenceController(
+        meetingId: 'room',
+        repository: rooms,
+      );
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      await controller.ask('What changed?');
+      expect(controller.lastAskedQuestion, 'What changed?');
+      expect(controller.lastAskResponseReceived, isTrue);
+      expect(controller.lastAskStatus, 'Answer received.');
+      expect(controller.answer?['text'], 'Current answer');
+
+      rooms.scope = 'second';
+      await controller.refresh();
+      expect(controller.lastAskedQuestion, isNull);
+      expect(controller.lastAskResponseReceived, isFalse);
+      expect(controller.lastAskStatus, isNull);
+      expect(controller.answer, isNull);
+      expect(rooms.reads, 1);
+    },
+  );
 
   test('source access changes discard a recovered answer', () async {
     final rooms = _Rooms();

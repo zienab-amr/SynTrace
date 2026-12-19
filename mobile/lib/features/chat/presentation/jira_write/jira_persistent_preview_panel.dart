@@ -47,8 +47,9 @@ class _JiraPersistentPreviewPanelState
         _busy ||
         _requiresReload ||
         _draft.isExpired ||
-        _confirmed != null)
+        _confirmed != null) {
       return;
+    }
     setState(() => _busy = true);
     try {
       await Navigator.of(context).push<void>(

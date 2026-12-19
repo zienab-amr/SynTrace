@@ -33,12 +33,18 @@ class MeetingContractRepository {
     String? text,
     String? pdfBase64,
     String? pdfKind,
+    CancelToken? cancelToken,
+    ProgressCallback? onSendProgress,
     List<String> glossary = const [],
     String? linkedSourceId,
   }) async => _body(
     await _api.post(
       _path,
-      options: _requestOptions,
+      options: pdfBase64 == null ? _requestOptions : _requestOptions.copyWith(
+        sendTimeout: const Duration(seconds: 110),
+      ),
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
       data: {
         'projectKey': projectId,
         'sourceType': sourceType,
