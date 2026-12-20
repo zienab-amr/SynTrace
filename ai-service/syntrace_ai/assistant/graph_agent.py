@@ -1297,6 +1297,11 @@ def _ask(messages, last_step):
                         limit_retries[route] = limit_retries.get(route, 0) + 1
                     continue
 
+                # Without a usable Retry-After header, use a ready alternate
+                # before sleeping on the rate-limited route.
+                if any(ag.cooldown_remaining(candidate) <= 0 for candidate in models[1:]):
+                    models.pop(0)
+                    continue
                 wait = _short_wait(error, PATIENT_RATE_WAIT_MAX if patient else RATE_WAIT_MAX)
                 remaining = cancel.left()
                 if (
