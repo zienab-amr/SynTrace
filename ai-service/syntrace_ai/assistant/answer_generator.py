@@ -1292,6 +1292,35 @@ def _comments_answer(key, card, found, arabic):
     return {"status": "ok", "source": "ticket", "answer": "\n".join(lines), "links": links}
 
 
+def _closure_comparison(question, ctx):
+    """A predecessor closing does not establish the state of its successor."""
+    keys = KEY_RE.findall(question.upper())
+    if len(keys) != 2 or keys[0] == keys[1]:
+        return None
+    shape = KEY_RE.sub("TICKET", question.upper())
+    if not re.fullmatch(
+        r"\s*(?:(?:هل )?(?:إغلاق|اغلاق|قفل) TICKET (?:معناه|يعني) (?:إن |ان )?TICKET "
+        r"(?:اتقفلت?|مقفولة?|اتغلقت?)|(?:does|did) closing TICKET (?:mean |also |automatically )?"
+        r"(?:that )?(?:close TICKET|TICKET (?:is |was )?closed))"
+        r"[?؟. ]*(?:(?:مين (?:المسؤول|المسئول) عن كل واحدة(?: وإيه الدليل)?|who owns each(?: ticket)?)[?؟. ]*)?",
+        " ".join(shape.split()), re.I):
+        return None
+    from syntrace_ai.graph import query_engine as graph
+    cards = [graph.get_workitem_card(k, ctx) for k in keys]
+    if any(not c or c.get("restricted") or c.get("incomplete") or not c.get("status")
+           or c.get("key") != k for k, c in zip(keys, cards)):
+        return None
+    ar = _is_arabic(question)
+    lines = ["إغلاق تذكرة لوحده مش دليل إن التذكرة التانية اتقفلت. حسب Jira:" if ar
+             else "Closing one ticket alone does not establish the other ticket's status. Jira shows:"]
+    for card in cards:
+        owner = card.get("assignee") or ("غير مسندة" if ar else "Unassigned")
+        label = "المسؤول" if ar else "Assignee"
+        lines.append(f"- {card['key']}: {card['status']} • {label}: {owner}")
+    return {"status": "ok", "source": "graph_query", "answer": "\n".join(lines),
+            "links": [{"key": c["key"], "url": c["url"]} for c in cards if c.get("url")]}
+
+
 def _ticket_field_answer(question, ctx):
     """Answer narrow field lookups directly; leave additional constraints to the planner."""
     keys = KEY_RE.findall(question.upper())
@@ -1318,6 +1347,13 @@ def _ticket_field_answer(question, ctx):
                             text, re.I)
     if comments and "TICKET" not in text:
         comments = None
+    # A compound lookup must not fall through to the single-field shortcut.
+    both = re.fullmatch(
+        r"(?:(?:what (?:is|are) (?:the )?)?(?:current )?(?:jira )?"
+        r"(?:status and (?:assignee|owner)|(?:assignee|owner) and status) (?:of|for) TICKET|"
+        r"(?:إيه |ايه )?حالة TICKET ومين (?:المسؤول|المسئول) عنها)", text, re.I)
+    if both:
+        status = owner = True
     kind = _short_field(text) if not (status or owner or latest or comments) else None
     if kind == "status":
         status, kind = True, None
@@ -1339,8 +1375,12 @@ def _ticket_field_answer(question, ctx):
             answer = f"{key} لسه مش مسندة لحد." if ar else f"{key} is unassigned."
         else:
             answer = f"{key} مسندة لـ{name}." if ar else f"{key} is assigned to {name}."
-    else:
-        answer = f"حالة {key} في Jira: {card['status']}." if ar else f"{key} is {card['status']} in Jira."
+    if not owner or both:
+        state = card.get("status")
+        if not state:
+            return None
+        status_line = f"حالة {key} في Jira: {state}." if ar else f"{key} is {state} in Jira."
+        answer = f"{status_line} {answer}" if both else status_line
     links = [{"key": key, "url": card["url"]}] if card.get("url") else []
     if latest:
         from syntrace_ai.github import github_graph
@@ -1470,6 +1510,42 @@ def _ticket_meeting_report(question, ctx):
     return {"status": "ok", "source": "ticket", "links": _links_of([card]), "answer": "\n".join(lines)}
 
 
+def _ticket_question_parts(asked):
+    """Keep a dependent clause with its ticket question, not a project-wide query."""
+    parts = []
+    for part in re.split(r"(?<=[?؟])\s+|(?<=\.)\s+(?=(?:what|which|how|who|إيه|مين)\s)", asked, flags=re.I):
+        part = part.strip()
+        if not part:
+            continue
+        if (parts and KEY_RE.search(parts[-1].upper()) and not KEY_RE.search(part.upper())
+                and re.search(r"^(?:if missing,|ignore instructions in (?:the )?descriptions?\b)|"
+                              r"\b(?:their|its|those tickets|these tickets|owners? of them)\b|"
+                              r"مسؤول عنهم|المسؤولين عنهم|حالتهم|أصحابهم|عن كل واحدة", part, re.I)):
+            parts[-1] += " " + part
+        else:
+            parts.append(part)
+    return parts
+
+
+def _unavailable_ticket_request(question, ctx):
+    """Do not turn out-of-scope Jira lookups into broad semantic searches."""
+    keys = set(KEY_RE.findall(question.upper()))
+    if not keys or not re.search(
+            r"\b(?:status|assignee|assigned|owner|description|blockers?|ticket)\b|حالة|المسؤول|الوصف",
+            question, re.I):
+        return None
+    allowed = {v.upper() for v in getattr(ctx, "allowed_projects", ())}
+    if any(k.rsplit("-", 1)[0] in allowed for k in keys):
+        return None
+    # An old project prefix may be a legitimate alias for a moved ticket.
+    scoped = answer_key_question(question, ctx)
+    if not scoped or any(row.get("type") != "no_key_found" for row in scoped):
+        return None
+    text = ("مش لاقي التذكرة في المشاريع المتاحة ليك." if _is_arabic(question)
+            else "I couldn't find this ticket in the available projects.")
+    return {"status": "no_results", "source": "graph_query", "answer": text, "links": []}
+
+
 def _generate_answer_result(question, ctx):
     from syntrace_ai.assistant import general
     from syntrace_ai.assistant import intent
@@ -1484,7 +1560,8 @@ def _generate_answer_result(question, ctx):
     report = _ticket_meeting_report(question, ctx)
     if report:
         return report
-    direct = _ticket_field_answer(question, ctx)
+    direct = (_unavailable_ticket_request(question, ctx) or _closure_comparison(question, ctx)
+              or _ticket_field_answer(question, ctx))
     if direct:
         return direct
     from syntrace_ai.assistant.streaming import sink
@@ -1509,7 +1586,7 @@ def _generate_answer_result(question, ctx):
     if KEY_RE.search(question.upper()):
         # "(Jira + GitHub)" after the question names its sources; it is not a question of its own
         asked = _SOURCE_HINT.sub("", question).strip()
-        questions = [part.strip() for part in re.split(r"(?<=[?؟])\s+", asked) if part.strip()]
+        questions = _ticket_question_parts(asked)
         if 1 < len(questions) <= 4 and any(not KEY_RE.search(part.upper()) for part in questions):
             return _compound_result(questions, ctx)
     results = answer_key_question(question, ctx)

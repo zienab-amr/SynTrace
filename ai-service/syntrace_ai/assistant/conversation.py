@@ -418,7 +418,7 @@ def standalone(question, turns, complete=None):
     if turns and re.fullmatch(r"[\w-]+", question.strip()):
         from syntrace_ai.assistant.cross_source import meeting_intent, project_prompt
         previous, prompt = turns[-1][1:3]
-        if prompt == project_prompt(previous) and meeting_intent(previous) in (("actions", None), ("implementation", None)):
+        if prompt == project_prompt(previous) and meeting_intent(previous) in (("actions", None), ("implementation", None), ("delivery", None)):
             return f"For project {question.strip()}, {previous}"
     suggested = accepted_suggestion(question, turns)
     if suggested:
@@ -454,6 +454,9 @@ def standalone(question, turns, complete=None):
             return corrected
     # Resolve singular follow-ups only when their immediate referent is unambiguous.
     current = question.casefold().strip().rstrip("?؟.! ")
+    if re.fullmatch(r"(?:(?:tab|tayeb) )?m(?:ee|i)n (?:el )?mas(?:2|o)?(?:oo|ou|u)l (?:3an|an)h[ao]", current):
+        keys = turns[-1][3]
+        return f"Who is assigned to {keys[0]}?" if len(keys) == 1 else question
     if re.fullmatch(r"(?:and )?(?:what(?: is|'s) its (?:status|priority)(?: now)?|who worked on it before|"
                     r"the comments|the commits)|ومين اشتغل عليها قبله|والـ? ?status بتاعتها إيه دلوقتي|"
                     r"والكومنتس|والـ? ?commits", current):
