@@ -491,6 +491,11 @@ class Walk:
                    if not field or field in str(c["field"]).lower()][:HISTORY_SHOWN][::-1]
         if not changes:
             return f"{key} has no recorded changes" + (f" to {field}." if field else ".")
+        if key.upper() in self.ticket_evidence:
+            self.ticket_evidence[key.upper()].setdefault("closed_by", set()).update(
+                str(c["by"]).casefold() for c in changes
+                if str(c["field"]).casefold() == "status" and str(c["to"]).casefold() == "closed" and c.get("by")
+            )
         # A changed description can be long, and it must not push the other changes out of the result.
         return "\n".join(f"{c['at']} | {c['field']}: {str(c['from'])[:HISTORY_VALUE_CHARS]} -> "
                          f"{str(c['to'])[:HISTORY_VALUE_CHARS]} (by {c['by']})" for c in changes)
@@ -599,9 +604,21 @@ class Walk:
             # Text in a title can look like a key, so "no links" must not hide a missing ticket.
             _, _, missing = self._card(arguments)
             return missing or f"{key} has no links."
+        # Link rows carry the neighbours' URLs only. Resolve the root under
+        # the same scope so an answer citing it can include its Jira source.
+        if not self.urls.get(key.upper()):
+            card = get_workitem_card(key, self.ctx)
+            if card and not card.get("restricted") and not card.get("incomplete"):
+                self._saw(key, card.get("url"), card)
         self._saw(key)
+        # A scoped link result can be truncated. Keep observed directions
+        # separately from complete blocker lists used for exact counts.
         for item in items:
             self._saw(item["key"], item.get("url"), item)
+            if item.get("relation") == "BLOCKS" and not item.get("restricted") and "outgoing" in item:
+                other = item["key"].upper()
+                src, dst = (key.upper(), other) if item["outgoing"] else (other, key.upper())
+                self.ticket_evidence.setdefault(src, {}).setdefault("blocks", set()).add(dst)
         return "\n".join(ag.relation_lines(key, items))
 
     def search_meetings(self, arguments):
@@ -1345,8 +1362,7 @@ def _answer(question, ctx):
             ready = message and (not message.tool_calls or any(c.function.name == "finish_answer" for c in message.tool_calls))
             if live and (terminal or ready) and (walk.urls or walk.github or walk.meetings or walk.read or walk.searches):
                 def validate(text):
-                    from syntrace_ai.assistant.ticket_claims import consistent
-                    if not consistent(text, walk.ticket_evidence):
+                    if not _consistent_reply(text, walk):
                         raise ValueError("unverified ticket field")
                     if not set(ag.KEY_RE.findall(text.upper())) <= set(walk.urls):
                         raise ValueError("unverified issue reference")
@@ -1482,9 +1498,9 @@ def _github_first_step(question, walk):
 
 
 def _no_github_answer(question):
-    text = ("مفيش pull request ولا commit متسجل للموضوع ده في الـ GitHub repositories اللي متاحة ليك."
+    text = ("الأدلة المتاحة مش كفاية عشان أتأكد من وجود pull request أو commit مرتبط بالموضوع ده."
             if ag._is_arabic(question) else
-            "There is no pull request or commit recorded for this in the GitHub repositories you can access.")
+            "I couldn't verify a linked pull request or commit from the available evidence.")
     return {"status": "no_results", "answer": text, "source": "github", "links": []}
 
 
@@ -1547,10 +1563,18 @@ def _clarify(call, walk, question):
     return {"status": "ok", "answer": text, "links": [], "source": "clarify", "choices": choices[:MAX_CHOICES]}
 
 
+def _consistent_reply(text, walk):
+    from syntrace_ai.assistant.ticket_claims import agent_consistent
+    github = getattr(walk, "github", False)
+    if not github and GITHUB_CLAIM.search(text):
+        return False
+    return agent_consistent(text, getattr(walk, "ticket_evidence", {}),
+                            getattr(walk, "question", ""), github, bool(getattr(walk, "meetings", None)))
+
+
 def _checked(text, walk):
     answer_text = _with_pr_numbers((text or "").translate(ag._TYPOGRAPHY).strip(), walk)
-    from syntrace_ai.assistant.ticket_claims import consistent
-    if not consistent(answer_text, getattr(walk, "ticket_evidence", {})):
+    if not _consistent_reply(answer_text, walk):
         return None
     named = set(ag.KEY_RE.findall(answer_text.upper()))
     if answer_text and walk.meetings and named <= set(walk.urls):
