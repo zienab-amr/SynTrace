@@ -1,5 +1,7 @@
 import 'package:syntrace/features/live_meetings/presentation/screens/live_meeting_call_screen.dart';
+
 import 'dart:async';
+
 import 'package:syntrace/features/notifications/data/services/push_notification_runtime.dart';
 
 import 'package:flutter/material.dart';
@@ -25,7 +27,14 @@ Future<void> main() async {
 
   usePathUrlStrategy();
 
-  ApiClient.instance.init();
+  try {
+    ApiClient.instance.init();
+  } on FormatException catch (error) {
+    // No credentials, cache or network services are initialized on invalid
+    // deployment settings. Show a safe configuration error instead of a blank app.
+    runApp(_ConfigurationErrorApp(message: error.message));
+    return;
+  }
   ApiClient.instance.dio.interceptors.insert(
     1,
     PermissionRefreshInterceptor(
@@ -101,4 +110,44 @@ class SynTraceApp extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ConfigurationErrorApp extends StatelessWidget {
+  const _ConfigurationErrorApp({required this.message});
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'SynTrace',
+    debugShowCheckedModeBanner: false,
+    theme: AppTheme.lightTheme,
+    home: Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.settings_outlined, size: 40),
+                const SizedBox(height: 16),
+                Text(
+                  'Deployment configuration required',
+                  style: Theme.of(context).textTheme.titleLarge,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 8),
+                Text(message, textAlign: TextAlign.center),
+                const SizedBox(height: 8),
+                const Text(
+                  'Contact your administrator to configure this build.',
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }

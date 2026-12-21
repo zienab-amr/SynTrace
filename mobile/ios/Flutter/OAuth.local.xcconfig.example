@@ -1,0 +1,5 @@
+// Copy to OAuth.local.xcconfig ONLY when the project owns a verified domain.
+// Replace the illustrative hostname with that real domain, and supply the same
+// hostname via --dart-define=OAUTH_APP_LINK_HOST=... at build time.
+SYNTRACE_OAUTH_APP_LINK_HOST = app.example.com
+CODE_SIGN_ENTITLEMENTS = Runner/OAuth.entitlements

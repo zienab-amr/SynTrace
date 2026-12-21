@@ -24,13 +24,21 @@ class _SplashScreenState extends State<SplashScreen> {
     try {
       final destination = await SessionNavigationService.resolveDestination();
 
-      if (!mounted) return;
+      if (!mounted ||
+          GoRouter.of(context).routeInformationProvider.value.uri.path !=
+              AppRoutes.splash) {
+        return;
+      }
 
       context.go(
         destination == AppRoutes.login ? AppRoutes.intro : destination,
       );
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted ||
+          GoRouter.of(context).routeInformationProvider.value.uri.path !=
+              AppRoutes.splash) {
+        return;
+      }
 
       context.go(AppRoutes.login);
     }

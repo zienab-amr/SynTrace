@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
+import 'package:syntrace/core/config/oauth_config.dart';
 
-Uri? readIntegrationUrl(dynamic data) {
+Uri? readIntegrationUrl(dynamic data, {required OAuthProvider provider}) {
   final dynamic value;
 
   if (data is String) {
@@ -15,10 +16,7 @@ Uri? readIntegrationUrl(dynamic data) {
 
   final uri = Uri.tryParse(value.trim());
 
-  if (uri == null ||
-      uri.scheme != 'https' ||
-      uri.host.isEmpty ||
-      uri.userInfo.isNotEmpty) {
+  if (uri == null || !provider.allowsAuthorizationUri(uri)) {
     return null;
   }
 
@@ -53,6 +51,8 @@ bool isTemporaryIntegrationFailure(Object error) {
 }
 
 String friendlyIntegrationError(Object error) {
+  if (error is OAuthConfigurationException) return error.message;
+
   if (error is DioException) {
     switch (error.response?.statusCode) {
       case 400:

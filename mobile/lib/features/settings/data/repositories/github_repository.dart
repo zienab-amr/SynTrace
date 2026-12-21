@@ -1,3 +1,5 @@
+import 'oauth_platform.dart';
+
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
@@ -29,7 +31,7 @@ class GitHubRepository {
       authorizeExisting
           ? ApiEndpoints.githubAuthorizeCompany
           : ApiEndpoints.githubConnect,
-      queryParameters: const {'platform': 'flutter'},
+      queryParameters: {'platform': integrationOAuthPlatform},
       options: Options(extra: {'allow_retry': false}),
     );
     guard.ensureValid();
@@ -40,7 +42,7 @@ class GitHubRepository {
     final guard = _authorize(_allows('GitHub.ConnectPersonal'));
     final response = await _apiClient.get(
       ApiEndpoints.githubConnectEmployee,
-      queryParameters: const {'platform': 'flutter'},
+      queryParameters: {'platform': integrationOAuthPlatform},
       options: Options(extra: {'allow_retry': false}),
     );
     guard.ensureValid();
