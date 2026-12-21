@@ -102,6 +102,8 @@ services:
       jwt__key: ${JWT_KEY:?Set JWT_KEY in .env}
       JiraOAuth__ClientSecret: ${JIRA_OAUTH_CLIENT_SECRET:-}
       OAuthFrontendRedirects__Flutter__Jira: ${SYNTRACE_FLUTTER_JIRA_CALLBACK:-https://jackeline-cibarious-supergallantly.ngrok-free.dev/jira/callback}
+      OAuthFrontendRedirects__FlutterMobile__Jira: ${SYNTRACE_FLUTTER_MOBILE_JIRA_CALLBACK:-}
+      OAuthFrontendRedirects__FlutterMobile__GitHub: ${SYNTRACE_FLUTTER_MOBILE_GITHUB_CALLBACK:-}
       OAuthFrontendRedirects__Flutter__GitHub: ${SYNTRACE_FLUTTER_GITHUB_CALLBACK:-https://jackeline-cibarious-supergallantly.ngrok-free.dev/github/callback}
       OAuthFrontendRedirects__React__Jira: ${SYNTRACE_REACT_JIRA_CALLBACK:-https://jackeline-cibarious-supergallantly.ngrok-free.dev/web/jira/callback}
       OAuthFrontendRedirects__React__GitHub: ${SYNTRACE_REACT_GITHUB_CALLBACK:-https://jackeline-cibarious-supergallantly.ngrok-free.dev/web/github/callback}
@@ -407,6 +409,7 @@ services:
       dockerfile: Dockerfile
       args:
         API_BASE_URL: ${SYNTRACE_FLUTTER_API_URL:-/api}
+        APP_ENV: ${SYNTRACE_FLUTTER_APP_ENV:-production}
         ENABLE_MEETING_CONTRACT: ${SYNTRACE_ENABLE_MEETING_CONTRACT:-false}
     image: syntrace-flutter-web
     expose:

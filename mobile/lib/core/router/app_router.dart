@@ -1,3 +1,5 @@
+import 'package:syntrace/core/config/oauth_config.dart';
+import 'package:syntrace/features/settings/presentation/screens/invalid_oauth_callback_screen.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/features/chat/presentation/jira_write/jira_write_screen.dart';
 import 'package:syntrace/features/meetings/presentation/screens/meeting_contract_screen.dart';
@@ -58,6 +60,8 @@ import 'package:syntrace/features/projects/presentation/screens/clients_screen.d
 
 final appRouter = GoRouter(
   initialLocation: AppRoutes.splash,
+  // Let Android App Links / iOS Universal Links provide the initial route.
+  overridePlatformDefaultLocation: false,
   refreshListenable: CurrentUserService.instance.userNotifier,
   redirect: (context, state) {
     const publicRoutes = {
@@ -135,31 +139,63 @@ final appRouter = GoRouter(
 
     GoRoute(
       path: '/settings/jira-callback',
-      redirect: (context, state) =>
-          state.uri.replace(path: AppRoutes.jiraCallback).toString(),
+      redirect: (context, state) {
+        final canonical = state.uri.replace(path: AppRoutes.jiraCallback);
+        final result = OAuthCallbackPayload.parse(
+          canonical,
+          provider: OAuthProvider.jira,
+          isWeb: kIsWeb,
+          appLinkHost: OAuthConfig.appLinkHost,
+          browserUri: Uri.base,
+        );
+        // Do not discard an invalid origin or fragment and then accept a
+        // legacy alias as a valid callback.
+        return result == null
+            ? AppRoutes.jiraCallback
+            : Uri(
+                path: AppRoutes.jiraCallback,
+                query: canonical.query,
+              ).toString();
+      },
     ),
-
     GoRoute(
       path: AppRoutes.jiraCallback,
       builder: (context, state) {
-        final status = state.uri.queryParameters['status'] ?? '';
-        final pendingId = state.uri.queryParameters['pendingId'];
+        final result = OAuthCallbackPayload.parse(
+          state.uri,
+          provider: OAuthProvider.jira,
+          isWeb: kIsWeb,
+          appLinkHost: OAuthConfig.appLinkHost,
+          browserUri: Uri.base,
+        );
+        if (result == null) return const InvalidOAuthCallbackScreen();
         return BlocProvider(
+          key: ValueKey((result.status, result.selectionId)),
           create: (context) => JiraCubit(callbackOnly: true),
-          child: JiraCallbackScreen(status: status, pendingId: pendingId),
+          child: JiraCallbackScreen(
+            status: result.status,
+            pendingId: result.selectionId,
+          ),
         );
       },
     ),
     GoRoute(
       path: AppRoutes.githubCallback,
       builder: (context, state) {
-        final status = state.uri.queryParameters['status'] ?? '';
-        final completionId = state.uri.queryParameters['completionId'];
+        final result = OAuthCallbackPayload.parse(
+          state.uri,
+          provider: OAuthProvider.github,
+          isWeb: kIsWeb,
+          appLinkHost: OAuthConfig.appLinkHost,
+          browserUri: Uri.base,
+        );
+        if (result == null) return const InvalidOAuthCallbackScreen();
         return BlocProvider(
+          key: ValueKey((result.status, result.selectionId)),
           create: (context) => GitHubCubit(callbackOnly: true),
           child: GitHubCallbackScreen(
-            status: status,
-            completionId: completionId,
+            status: result.status,
+            completionId: result.selectionId,
           ),
         );
       },

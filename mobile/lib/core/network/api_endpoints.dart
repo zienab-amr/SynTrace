@@ -1,59 +1,45 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, kReleaseMode;
+import 'package:syntrace/core/config/deployment_config.dart';
 
 class ApiEndpoints {
   ApiEndpoints._();
 
-  // Web defaults to the gateway's same-origin API; native keeps the
-  // existing absolute development URL. Both can be overridden at build time.
+  static const String configuredEnvironment = String.fromEnvironment(
+    'APP_ENV',
+    defaultValue: kReleaseMode ? 'production' : 'development',
+  );
+
+  static final DeploymentEnvironment environment = DeploymentEnvironment.parse(
+    configuredEnvironment,
+  );
+
+  // Native production requires an explicit URL; never bake a temporary tunnel
+  // into the release. Web deployments default to their own gateway origin.
   static const String configuredBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
     defaultValue: kIsWeb
         ? '/api'
-        : 'https://jackeline-cibarious-supergallantly.ngrok-free.dev/api',
+        : (kReleaseMode ? '' : 'http://127.0.0.1:8081/api'),
   );
 
-  // Resolve root-relative web URLs before passing them to Dio or SignalR.
   static final String baseUrl = resolveApiBaseUrl(
     configuredBaseUrl,
     isWeb: kIsWeb,
     browserUri: Uri.base,
+    environment: environment,
   );
 
   static String resolveApiBaseUrl(
     String value, {
     required bool isWeb,
     required Uri browserUri,
-  }) {
-    final raw = value.trim();
-    final parsed = Uri.tryParse(raw);
-    if (parsed == null || raw.isEmpty || raw.contains('\\')) {
-      throw const FormatException('Invalid API_BASE_URL.');
-    }
-
-    final Uri uri;
-    if (parsed.hasScheme) {
-      uri = parsed;
-    } else if (isWeb && raw.startsWith('/') && !raw.startsWith('//')) {
-      uri = browserUri.resolveUri(parsed);
-    } else {
-      throw const FormatException(
-        'Use an absolute API URL on mobile or a root-relative URL on web.',
-      );
-    }
-
-    final path = uri.path.replaceFirst(RegExp(r'/+$'), '');
-    if ((uri.scheme != 'https' && uri.scheme != 'http') ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty ||
-        uri.hasQuery ||
-        uri.hasFragment ||
-        !path.endsWith('/api')) {
-      throw const FormatException(
-        'API_BASE_URL must be an HTTP(S) URL ending in /api.',
-      );
-    }
-    return uri.replace(path: path).toString();
-  }
+    DeploymentEnvironment environment = DeploymentEnvironment.production,
+  }) => DeploymentConfig.resolveApiBaseUrl(
+    value,
+    isWeb: isWeb,
+    browserUri: browserUri,
+    environment: environment,
+  );
 
   static const String login = '/Auth/login';
   static const String register = '/Auth/register';
@@ -185,11 +171,11 @@ class ApiEndpoints {
   static String knowledgeSourceProject(String id) =>
       '${knowledgeSourceById(id)}/project';
 
-  static String signalRBaseFor(String absoluteApiUrl) {
-    final uri = Uri.parse(absoluteApiUrl);
-    final path = uri.path.replaceFirst(RegExp(r'/api/?$'), '');
-    return uri.replace(path: path).toString().replaceFirst(RegExp(r'/$'), '');
-  }
+  static String signalRBaseFor(String absoluteApiUrl) =>
+      DeploymentConfig.signalRBaseFor(absoluteApiUrl);
+
+  static bool get usesNgrok =>
+      DeploymentConfig.isNgrokHost(Uri.parse(baseUrl).host);
 
   static String get signalRBaseUrl => signalRBaseFor(baseUrl);
 

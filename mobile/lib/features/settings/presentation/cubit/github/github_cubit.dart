@@ -1,5 +1,8 @@
+import 'package:syntrace/core/config/oauth_config.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/integration_permission_policy.dart';
+
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -823,13 +826,22 @@ class GitHubCubit extends Cubit<GitHubState> {
 
       ensureIntegrationSuccess(response);
 
-      final uri = readIntegrationUrl(response.data);
+      final uri = readIntegrationUrl(
+        response.data,
+        provider: OAuthProvider.github,
+      );
 
       if (uri == null) {
         throw const FormatException('Invalid authorization URL.');
       }
 
-      final opened = await launchUrl(uri, webOnlyWindowName: '_self');
+      final opened = await launchUrl(
+        uri,
+        mode: kIsWeb
+            ? LaunchMode.platformDefault
+            : LaunchMode.externalApplication,
+        webOnlyWindowName: '_self',
+      );
 
       if (!_canPublish(guard)) return;
 
