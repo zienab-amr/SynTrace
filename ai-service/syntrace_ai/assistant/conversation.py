@@ -413,13 +413,93 @@ def field_followup(question):
     return len(_FILLER.sub(" ", text).split()) <= 4
 
 
+def _ticket_continuation(question, turns):
+    """Reuse a single authorized reference, never copy a previous answer as evidence."""
+    if not turns:
+        return None
+    from . import ticket_context as tc, structured_read, meeting_only
+    _, previous, _, keys = turns[-1]
+    if "[unavailable ticket]" in previous:
+        return None
+    named = ag.KEY_RE.findall(previous.upper())
+    # A single explicitly selected subject can have several incidental links.
+    # Never infer the subject of a relational question from link order.
+    if len(keys) == 1:
+        key = keys[0]
+    elif (len(named) == 1 and named[0] in keys and
+          re.match(r"^(?:now |please )?(?:switch to|focus on|back to|let.s discuss|طب نغير)", previous, re.I)):
+        key = named[0]
+    else:
+        return None
+    if not ag.KEY_RE.fullmatch(key):
+        return None
+    current = " ".join(question.casefold().split()).strip(" ?!؟.")
+    previous_text = structured_read.shape(previous, ag.KEY_RE)
+    if tc._FOLLOW.fullmatch(current) and tc.handoff_event(tc._normalize(previous_text)):
+        # Named-event reads include the timestamp even if the earlier turn did not ask for it.
+        return previous
+    if ag.KEY_RE.search(question.upper()):
+        return None
+    if meeting_only._ONLY.search(previous):
+        return None
+    current = re.sub(r"^(?:and |طب |what about |و(?=مين|من|إيه|ايه)|و )", "", current)
+    if re.fullmatch(r"who (?:owns|has) (?:it|that ticket)(?: now| today)?|who is (?:its|the) (?:current )?(?:owner|assignee)", current):
+        return f"Who owns {key}?"
+    if re.fullmatch(r"مين (?:ماسكها|مسؤول عنها)(?: دلوقتي)?", current):
+        return f"مين ماسك {key}؟"
+    if re.fullmatch(r"(?:(?:what is|what was|show|read) )?(?:the |its )?(?:latest|last|most recent|newest) (?:comment|reply|note)", current):
+        return f"Show the latest comment on {key}?"
+    if re.fullmatch(r"(?:what is )?(?:its |the )?status(?: now)?", current):
+        return f"What is the status of {key}?"
+    normalized = tc._normalize(re.sub(r"\b(?:it|(?:this|that|the) (?:ticket|issue|task))\b", "@", current))
+    normalized = re.sub(r"ماسكها\b", "ماسك @", normalized)
+    # A field plus a time can omit the subject when focus is unambiguous.
+    # Only inherit the ticket; the field and time come from this turn.
+    fragment = re.fullmatch(
+        rf"(?:the )?(?:person in charge|owner|assignee|who was (?:responsible|assigned|in charge)|"
+        rf"مين كان (?:ماسكها|مسؤول عنها)) ({tc._TIME}) ({tc._ISO})", tc._normalize(current))
+    if fragment:
+        role = "مين كان ماسك" if has_arabic(question) else "who owned"
+        normalized = f"{role} @ {fragment[1]} {fragment[2]}"
+    if normalized.count("@") == 1 and tc._points(normalized):
+        return normalized.replace("@", key) + "?"
+    from . import semantic_plan
+    plan = semantic_plan.propose(semantic_plan.normalized(current), ())
+    if plan and plan.op == semantic_plan.Read.COMMENT:
+        return f"What was the latest comment on {key}?"
+    return None
+
+
+def _explicit_subject(question):
+    """Normalize a topic change only if the rest is a single supported field request."""
+    match = re.fullmatch(
+        r"(?:(?:now|please) )?(?:switch to|focus on|back to|let.s discuss|(?:طب )?نغير (?:لـ?|إلى) *)"
+        r"\s*([A-Z][A-Z0-9_]*-\d+)[,.?!،؟: ]+(.+)", question.strip(), re.I)
+    if not match:
+        return None
+    key, clause = match[1].upper(), match[2].strip()
+    if ag.KEY_RE.search(clause.upper()):
+        return None
+    clause = re.sub(r"\b(?:that|this)(?: ticket| issue)?\b", "it", clause, flags=re.I)
+    if re.fullmatch(r"who (?:is assigned to|owns|has) it(?: now)?[.!? ]*", clause, re.I):
+        return f"Who owns {key}?"
+    return _ticket_continuation(clause, [(0, key, "", [key])])
+
+
 def standalone(question, turns, complete=None):
     """The question to answer: the follow-up rewritten with what it refers to, or the question itself."""
+    from . import comparison_read
+    comparison = comparison_read.followup(question, turns, ag.KEY_RE)
+    if comparison:
+        return comparison
     if turns and re.fullmatch(r"[\w-]+", question.strip()):
         from syntrace_ai.assistant.cross_source import meeting_intent, project_prompt
         previous, prompt = turns[-1][1:3]
         if prompt == project_prompt(previous) and meeting_intent(previous) in (("actions", None), ("implementation", None), ("delivery", None)):
             return f"For project {question.strip()}, {previous}"
+    anchored = _explicit_subject(question) or _ticket_continuation(question, turns)
+    if anchored:
+        return anchored
     suggested = accepted_suggestion(question, turns)
     if suggested:
         return suggested
@@ -427,6 +507,13 @@ def standalone(question, turns, complete=None):
     topic = re.fullmatch(r"(?:what about |طب و\s*)([A-Z][A-Z0-9_]*-\d+)[?؟.! ]*", question.strip(), re.I)
     if turns and topic:
         previous, new_key = turns[-1][1], topic.group(1).upper()
+        if len(turns) >= 2 and not ag.KEY_RE.search(previous.upper()):
+            # A new subject after an event-date follow-up inherits the event,
+            # not a bare request for a date or a prior answer body.
+            event = _ticket_continuation(previous, turns[-2:-1])
+            if (event and event == turns[-2][1] and len(turns[-1][3]) == 1
+                    and list(turns[-1][3]) == list(turns[-2][3])):
+                previous = event
         if len(ag.KEY_RE.findall(previous.upper())) == 1:
             return re.sub(ag.KEY_RE.pattern, new_key, previous, flags=re.I)
         # The previous question was itself a follow-up ("who is assigned to it?") about one ticket:

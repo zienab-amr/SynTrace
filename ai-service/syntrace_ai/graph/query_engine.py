@@ -284,6 +284,31 @@ def get_children(key, ctx, limit=MAX_CHILD_ITEMS):
             "by_type": by_type, "items": items, "more": max(0, total - len(items))}
 
 
+def people_snapshot(key, ctx):
+    """One scoped ticket and its newest comments. Account IDs stay internal."""
+    rows = run_query(
+        """
+        MATCH (w:WorkItem {tenant_id: $tenant, key: $key})
+        WHERE w.project_key IN $allowed AND w.summary IS NOT NULL
+        OPTIONAL MATCH (w)-[:ASSIGNED_TO]->(a:Person {tenant_id: $tenant})
+        WITH w, collect(DISTINCT a) AS owners
+        OPTIONAL MATCH (w)-[:HAS_COMMENT]->(c:Comment {tenant_id: $tenant})
+        OPTIONAL MATCH (c)-[:WRITTEN_BY]->(p:Person {tenant_id: $tenant})
+        WITH w, owners, c, p ORDER BY c.created DESC
+        RETURN w.key AS key, w.created AS created, w.url AS url, size(owners) AS owner_count,
+               head(owners).accountId AS account, head(owners).displayName AS assignee,
+               collect(CASE WHEN c IS NOT NULL THEN
+                 {created: c.created, author: p.displayName, account: p.accountId, text: c.text}
+               END)[0..2] AS latest
+        LIMIT 2
+        """, key=key, **_scope(ctx))
+    if len(rows) != 1 or not rows[0]["url"] or rows[0]["owner_count"] > 1:
+        return None
+    card = dict(rows[0])
+    card["assignee"] = card["assignee"] or ("Unknown" if card["owner_count"] else "Unassigned")
+    return card
+
+
 def get_assignment_history(key, ctx, limit=MAX_HISTORY):
     """تاريخ تغيير الـ assignee (من الـ changelog)، الأحدث الأول."""
     rows = run_query(
@@ -291,7 +316,7 @@ def get_assignment_history(key, ctx, limit=MAX_HISTORY):
         MATCH (w:WorkItem {tenant_id: $tenant})
         WHERE (w.key = $key OR $key IN coalesce(w.key_aliases, []))
           AND w.project_key IN $allowed
-        MATCH (w)-[:HAD_CHANGE]->(c:ChangeEvent {field: 'assignee'})
+        MATCH (w)-[:HAD_CHANGE]->(c:ChangeEvent {tenant_id: $tenant, field: 'assignee'})
         RETURN c.changed_at AS at, c.from_name AS from_name,
                c.to_name AS to_name, c.author AS by
         ORDER BY c.changed_at DESC
@@ -520,6 +545,18 @@ def get_everything(key, ctx):
     for name in ("comments", "worklogs", "attachments", "changes", "children"):
         fields[f"number of {name}"] = r[name]
     return {"key": props.get("key"), "url": props.get("url"), "fields": fields}
+
+
+def first_comments(key, ctx):
+    """Fetch a second timestamp to detect ambiguous earliest evidence."""
+    return [dict(row) for row in run_query(
+        """
+        MATCH (w:WorkItem {tenant_id: $tenant, key: $key})-[:HAS_COMMENT]->(c:Comment {tenant_id: $tenant})
+        WHERE w.project_key IN $allowed
+        OPTIONAL MATCH (c)-[:WRITTEN_BY]->(p:Person {tenant_id: $tenant})
+        RETURN c.text AS text, c.created AS created, p.displayName AS author
+        ORDER BY c.created IS NULL DESC, c.created ASC LIMIT 2
+        """, key=key, **_scope(ctx))]
 
 
 def find_comments(key, ctx, author=None, contains=None, oldest_first=False, limit=MAX_COMMENTS):

@@ -1536,14 +1536,17 @@ def _words(text):
     return {w for w in re.findall(r"\w{3,}", normalize(text))}
 
 
-def search_meetings(question, ctx: AccessContext, k=4, min_score=SEARCH_MIN_SCORE):
+def search_meetings(question, ctx: AccessContext, k=4, min_score=SEARCH_MIN_SCORE, *, meeting_types=None):
     """Approved meeting sources closest to the question, newest first, with their approved items."""
     rows = run_query(
         """
         MATCH (s:Source {tenant_id: $tenant, status: 'approved'})-[:HAS_CHUNK]->(c:SourceChunk)
         WHERE s.project_key IN $allowed AND c.embedding IS NOT NULL
-        RETURN s.uid AS source, c.text AS text, c.embedding AS emb
-        """, tenant=ctx.tenant_id, allowed=list(ctx.allowed_projects))
+          AND ($kinds IS NULL OR s.source_type IN $kinds)
+        RETURN s.uid AS source, c.text AS text, c.embedding AS emb,
+               s.project_key AS project, s.title AS title, s.source_type AS type, s.meeting_date AS date
+        """, tenant=ctx.tenant_id, allowed=list(ctx.allowed_projects),
+        kinds=list(meeting_types) if meeting_types is not None else None)
     if not rows:
         return []
     query = embed_texts([question])[0]
@@ -1560,6 +1563,12 @@ def search_meetings(question, ctx: AccessContext, k=4, min_score=SEARCH_MIN_SCOR
     top = sorted(best.items(), key=lambda kv: kv[1][0], reverse=True)[:k]
     if not top:
         return []
+    if meeting_types is not None:
+        # Strict source requests must never traverse MENTIONS into Jira.
+        sources = {r["source"]: r for r in rows}
+        return [dict(uid=uid, score=score, excerpt=text, **{
+            field: sources[uid][field] for field in ("project", "title", "type", "date")
+        }) for uid, (score, text) in top]
     details = run_query(
         """
         UNWIND $uids AS uid
