@@ -1299,14 +1299,20 @@ PATIENT_LIMIT_RETRIES = 4
 _TRY_AGAIN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)s")
 
 
-def _short_wait(error, longest=None):
-    """Seconds to wait when a rate limit says "try again in 6.5s" and that is short (a tokens-per-minute
-    limit); None for a long wait (the day's limit), which moves on to the fallback model instead."""
+def _retry_delay(error):
+    """Provider delay plus a safety margin when Retry-After was absent."""
     found = _TRY_AGAIN.search(str(error))
     if not found:
         return None
-    seconds = int(found.group(1) or 0) * 60 + float(found.group(2))
-    return seconds + 0.5 if seconds <= (longest or RATE_WAIT_MAX) else None
+    try:
+        return int(found.group(1) or 0) * 60 + float(found.group(2)) + 0.5
+    except (ValueError, OverflowError):
+        return None
+
+
+def _short_wait(error, longest=None):
+    delay = _retry_delay(error)
+    return delay if delay is not None and delay <= (longest or RATE_WAIT_MAX) + 0.5 else None
 
 
 def _ask(messages, last_step):
@@ -1337,6 +1343,7 @@ def _ask(messages, last_step):
         models.remove(selected)
         models.insert(0, selected)
         cancel.check()   # a cancelled or timed-out question must not spend more tokens
+        client = None
         try:
             client, model = ag.client_for(models[0])
             with timing.groq_call("agent", model):
@@ -1369,11 +1376,18 @@ def _ask(messages, last_step):
                         limit_retries[route] = limit_retries.get(route, 0) + 1
                     continue
 
-                # Without a usable Retry-After header, use a ready alternate
-                # before sleeping on the rate-limited route.
-                if any(ag.cooldown_remaining(candidate) <= 0 for candidate in models[1:]):
-                    models.pop(0)
-                    continue
+                # A sub-second reset can be cheaper than switching clients.
+                # Otherwise prefer independent capacity to a shared-account retry.
+                delay = _retry_delay(error)
+                if delay is None or delay >= 1 or waits:
+                    independent = next((candidate for candidate in models[1:]
+                                        if ag.cooldown_remaining(candidate) <= 0
+                                        and ag.client_for(candidate)[0] is not client), None)
+                    if independent is not None:
+                        models.pop(0)
+                        models.remove(independent)
+                        models.insert(0, independent)
+                        continue
                 wait = _short_wait(error, PATIENT_RATE_WAIT_MAX if patient else RATE_WAIT_MAX)
                 remaining = cancel.left()
                 if (
