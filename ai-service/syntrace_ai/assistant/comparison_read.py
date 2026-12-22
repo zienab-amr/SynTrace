@@ -40,8 +40,41 @@ _DEP = re.compile(r"\b(?:depends?|dependencies|dependency|بيعتمد|بتعت�
 _CHAIN = re.compile(r"\b(?:chain|path|route|trace|indirect\w*|through|via|سلسلة|طريق|وسيط\w*)\b")
 
 
+# Normalize independent slots, not whole questions. Leave unrecognized
+# words intact so qualifiers cannot silently disappear during classification.
+_ALIASES = {
+    "created": "opened logged filed creation اتفتحت اتعملت etfata7et etfatahet etfata7it itfata7et",
+    "resolved": "resolution اتحلت et7alet et7allet it7alet et7alit",
+    "earlier": "earliest sooner الأول الاول أولا أول awel awal awwel elawel",
+    "later": "latest آخر اخر a5er akher",
+    "which": "مين أنهي انهي meen min anhi anhy",
+    "one": "واحدة wa7da wa7dah",
+    "or": "ولا wala",
+    "and": "و w",
+    "the": "el al",
+    "them": "فيهم fehom feehom",
+    "between": "بين ben",
+    "time": "وقت wa2t",
+    "longer": "أطول اطول atwal",
+    "shorter": "أقل اقل a2al",
+    "took": "خدت استغرقت khadet",
+}
+_CANONICAL = {token: slot for slot, terms in _ALIASES.items() for token in terms.split()}
+_ENDPOINT = re.compile(r"\b(?:endpoints?|two ends|start and end|الطرفين|طرفين)\b")
+_ROUTE = re.compile(
+    r"(?:(?:could|would|can) you )?(?:please )?"
+    r"(?:(?:show|trace|find|list|follow|map|give|display)(?: me)?|is there|does there exist) "
+    r"(?:(?:a|the|any) )?(?:dependency (?:chain|route|path)|(?:chain|path|route) of dependencies) "
+    r"(?P<direction>from @ to @|to @ from @)")
+
+
+def _normalize(text):
+    return re.sub(r"\w+", lambda m: _CANONICAL.get(m[0], m[0]), text.lower())
+
+
 def _time(text):
-    return _TIME.search(text) and _RANK.search(text)
+    normalized = _normalize(text)
+    return (_TIME.search(text) or _TIME.search(normalized)) and _RANK.search(normalized)
 
 
 def followup(question, turns, pattern):
@@ -67,9 +100,10 @@ def followup(question, turns, pattern):
                 return re.sub(r"\b(?:it|that ticket|دي)\b", keys[0], question, count=1, flags=re.I)
             return None
         endpoints = (len(keys) == 2 and _DEP.search(previous.lower())
-                     and re.search(r"\b(?:endpoints?|two ends|الطرفين)\b", text))
+                     and _ENDPOINT.search(text))
         if 2 <= len(keys) <= 4 and (_time(previous.lower()) or endpoints):
-            return question.rstrip(" ?؟.") + " (" + ", ".join(keys) + ")?"
+            subject = _ENDPOINT.sub("tickets", question.lower()) if endpoints else question
+            return subject.rstrip(" ?؟.") + " (" + ", ".join(keys) + ")?"
         return None
     return None
 
@@ -78,11 +112,12 @@ def choose(text):
     if len(text) > 220 or _DENY.search(text) or re.search(r"\b\d+\b|[;:/\n]", text):
         return None
     if _DEP.search(text) and _CHAIN.search(text):
+        if _ROUTE.fullmatch(text):
+            return Read.PATH
+        if "to @ from @" in text:
+            return None
         if re.search(r"\b(?:between|reverse|all|exactly|shortest|on which|by|directly|from @ back)\b", text):
             return None
-        if re.fullmatch(r"(?:show|trace|find|list) (?:a |the )?(?:dependency (?:chain|path)|"
-                        r"chain of dependencies) from @ to @", text):
-            return Read.PATH
         if re.fullmatch(r"(?:(?:show|trace|explain) how |does |can )?@ (?:indirectly )?"
                         r"depends? on @(?: (?:through|via) (?:other|intermediate) (?:tickets|issues))?", text):
             return Read.PATH
@@ -91,28 +126,22 @@ def choose(text):
     if not _time(text) or _DEP.search(text):
         return None
     # Parse explicit field/order pairs. Delegate other paraphrases to a bounded classifier.
-    words = set(re.findall(r"\w+", text))
-    ar_fields = words & {"اتحلت", "اتفتحت", "اتعملت"}
-    ar_order = words & {"الأول", "الاول", "آخر", "أولا", "أول"}
-    ar_common = set("مين أنهي انهي واحدة اللي فيهم بين و طب تذكرة من منهم".split())
-    if len(ar_fields) == len(ar_order) == 1 and not words - ar_common - ar_order - ar_fields:
-        if "اتحلت" in ar_fields:
-            return Read.LAST if "آخر" in ar_order else Read.FIRST
-        return Read.LATE if "آخر" in ar_order else Read.EARLY
-    common = set("which of was were is the one tickets ticket issue issues or and out between did get".split())
-    common.update({"reached", "reach", "get", "compare", "with", "please", "was", "has", "been"})
+    normalized = _normalize(text)
+    words = set(re.findall(r"\w+", normalized))
+    common = set(("which of was were is the one tickets ticket issue issues or and out between did get "
+                  "got has been reached reach compare with please those these them two in طب تذكرة").split())
     duration = words & {"longer", "longest", "less", "shorter", "shortest", "more", "least", "most"}
-    if (len(duration) == 1 and words & {"resolve", "resolution"} and
-            not words - common - duration - {"time", "take", "took", "to", "resolve", "resolution", "for"}):
+    if (len(duration) == 1 and (words & {"resolve", "resolved"} or {"took", "time"} <= words) and
+            not words - common - duration - {"time", "take", "took", "needed", "to", "resolve", "resolved", "for"}):
         return Read.LONG if duration & {"longer", "longest", "more", "most"} else Read.SHORT
-    fields = words & {"created", "opened", "resolved", "resolution"}
+    fields = words & {"created", "resolved"}
     order = words & {"first", "last", "earlier", "later"}
     if len(fields) == len(order) == 1 and not words - common - fields - order:
         early = bool(order & {"first", "earlier"})
-        if fields & {"resolved", "resolution"}:
+        if "resolved" in fields:
             return Read.FIRST if early else Read.LAST
         return Read.EARLY if early else Read.LATE
-    op = semantic_plan.classify_read(text, _PROMPT, Read)
+    op = semantic_plan.classify_read(normalized, _PROMPT, Read)
     return op if op not in (Read.PATH, Read.OTHER) else None
 
 
@@ -191,11 +220,14 @@ def answer(question, ctx, pattern, ar):
     op = choose(text)
     if op is None:
         # Never reinterpret an explicit DEPENDS traversal as a BLOCKS search.
-        if (re.search(r"\b(?:depends?|dependencies)\b", text) and _CHAIN.search(text) and not _DENY.search(text)
+        if (re.search(r"\b(?:depends?|dependencies|dependency)\b", text) and _CHAIN.search(text) and not _DENY.search(text)
                 and len(keys) == 2 and not re.search(r"\b(?:blocking|blockers?|blocks?)\b", text)):
             return _unknown(ar)
         return None
     if op == Read.PATH:
+        route = _ROUTE.fullmatch(text)
+        if route and route["direction"].startswith("to "):
+            keys.reverse()
         indirect = bool(re.search(r"indirect|through other|وسيط", text))
         return _chain(keys, ctx, ar, indirect) if len(keys) == 2 else None
     cards = [_card(k, ctx) for k in keys]
