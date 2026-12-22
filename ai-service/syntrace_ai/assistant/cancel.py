@@ -10,6 +10,7 @@ purpose, so the "a failure falls back to the normal path" handlers do not swallo
 A cancel can arrive before its request starts, so cancelled ids are kept for a while.
 """
 import contextvars
+import os
 import threading
 import time
 
@@ -85,6 +86,71 @@ def cancel(correlation_id):
 _deadline = contextvars.ContextVar("syntrace_deadline", default=None)
 
 
+class BudgetExhausted(TimeUp):
+    """Stop retries across planner, agent and final generation."""
+
+
+_budget = contextvars.ContextVar("ask_budget", default=None)
+MAX_ATTEMPTS = int(os.getenv("ASK_MAX_PROVIDER_ATTEMPTS", "8"))
+MAX_BACKOFF = float(os.getenv("ASK_MAX_BACKOFF_SECONDS", "3"))
+
+
+class _Budget:
+    def __init__(self):
+        self.attempts = MAX_ATTEMPTS
+        self.limited = False
+        self.backoff = MAX_BACKOFF
+
+
+def mark_limited():
+    budget = _budget.get()
+    if budget is not None:
+        budget.limited = True
+
+
+def provider_limited():
+    budget = _budget.get()
+    return budget is not None and (budget.limited or budget.attempts <= 0)
+
+
+def can_retry_after(seconds):
+    """Do not wait for a route that cannot become usable within this budget."""
+    budget = _budget.get()
+    if budget is None:
+        return True
+    with _lock:
+        return budget.attempts > 0 and seconds <= budget.backoff
+
+
+def reserve_attempt():
+    check()
+    budget = _budget.get()
+    if budget is not None:
+        with _lock:
+            if budget.attempts <= 0:
+                raise BudgetExhausted("provider attempts")
+            budget.attempts -= 1
+
+
+def retry_pause(seconds, sleep):
+    budget = _budget.get()
+    if budget is None:
+        return sleep(seconds)
+    check()
+    remaining = left()
+    if remaining is not None and seconds >= remaining:
+        raise TimeUp()
+    with _lock:
+        if budget.attempts <= 0 or seconds > budget.backoff:
+            raise BudgetExhausted("retry wait")
+        budget.backoff -= seconds
+    while seconds > 0:
+        chunk = min(seconds, 0.25)
+        sleep(chunk)
+        seconds -= chunk
+        check()
+
+
 def start(correlation_id, seconds=None, scope=None, register=True):
     """Latest request wins for one tenant/employee/conversation in this process."""
     now = time.monotonic()
@@ -100,7 +166,7 @@ def start(correlation_id, seconds=None, scope=None, register=True):
         _prune(now)
     return (_current.set(correlation_id),
             _deadline.set(time.monotonic() + seconds if seconds else None),
-            _scope.set(scope), _partial.set(None))
+            _scope.set(scope), _partial.set(None), _budget.set(_Budget()))
 
 
 _partial = contextvars.ContextVar("syntrace_partial", default=None)
@@ -133,7 +199,8 @@ def patient():
 
 def finish(token):
     correlation_id, active_scope = _current.get(), _scope.get()
-    current, deadline, scope, found = token
+    current, deadline, scope, found, budget = token
+    _budget.reset(budget)
     _partial.reset(found)
     _scope.reset(scope)
     _deadline.reset(deadline)

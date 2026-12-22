@@ -307,7 +307,7 @@ def _cached_answer(question, ctx):
         return deepcopy(cached[1])
     result = generate_answer_result(question, ctx)
     cancel.check()   # a cancelled request's answer is not saved
-    if result["status"] == "ok":
+    if result["status"] == "ok" and result.get("source") != "partial":
         def save():
             if len(_answers) >= CACHE_SIZE:
                 _answers.pop(next(iter(_answers)))
@@ -440,6 +440,7 @@ def ask(
     x_internal_api_key: Annotated[Optional[str], Header()] = None,
     x_correlation_id: Annotated[Optional[str], Header()] = None,
 ):
+    arrived = time.monotonic()
     _authorize(x_internal_api_key)
     correlation = x_correlation_id or uuid.uuid4().hex
     if len(correlation) > 200:
@@ -447,7 +448,7 @@ def ask(
     # A completed background result must never stand in for fresh authorization.
     if (request.background and traceability_client.approval_id(request) is None
             and not traceability_chat.matches(request)):
-        return _ask_in_background(request, correlation)
+        return _ask_in_background(request, correlation, arrived)
     with _stream_lock:
         if correlation in _streams:
             raise HTTPException(409, "correlation id in use")
@@ -455,16 +456,20 @@ def ask(
             raise HTTPException(409, "correlation id in use")
         _foreground.add(correlation)
     try:
-        return _guarded_answer(request, correlation)
+        return _guarded_answer(request, correlation, arrived=arrived)
     finally:
         with _stream_lock:
             _foreground.discard(correlation)
 
 
-def _guarded_answer(request, correlation, deadline=None, background=False, expected=None):
+def _guarded_answer(request, correlation, deadline=None, background=False, expected=None, arrived=None):
     _ask_context(request)
     try:
         with lifecycle.operation(request.company_id, expected):
+            if arrived is not None:
+                deadline = (deadline or ASK_DEADLINE) - (time.monotonic() - arrived)
+                if deadline <= 0:
+                    raise HTTPException(504, "question expired in queue")
             return _answer(request, correlation, deadline, background)
     except lifecycle.Inactive:
         raise HTTPException(403, "organization is unavailable") from None
@@ -484,6 +489,7 @@ async def stream_ask(request: AskRequest, x_internal_api_key: Optional[str] = He
     from syntrace_ai.assistant import streaming
     import queue
 
+    arrived = time.monotonic()
     _authorize(x_internal_api_key)
     _ask_context(request)
     cid = x_correlation_id
@@ -521,7 +527,7 @@ async def stream_ask(request: AskRequest, x_internal_api_key: Optional[str] = He
             buffered.append(part)
         token = streaming.sink.set(emit)
         try:
-            response = _guarded_answer(request, cid, ASK_BACKGROUND_SECONDS, expected=revision)
+            response = _guarded_answer(request, cid, ASK_BACKGROUND_SECONDS, expected=revision, arrived=arrived)
             # Provider deltas are provisional until the complete guarded result succeeds.
             # No text reaches the event queue if generation or final validation fails.
             if buffered and "".join(buffered) != response.answer:
@@ -769,13 +775,15 @@ def _answer(request, correlation, deadline=None, background=False):
         except Exception as exc:
             log.warning("name check failed: %s", type(exc).__name__)
         cancel.check()
-        if result["status"] == "ok" and not history_sent:
+        if result["status"] == "ok" and result.get("source") != "partial" and not history_sent:
             cancel.commit_if_current(lambda: conversation.remember(
                 request.company_id, request.employee_id, request.conversation_id,
                 question, result["answer"], result["links"]))
-    except cancel.TimeUp:
-        # What the agent had found when the time ran out, if anything: better than no answer at all.
-        result = cancel.partial() or {"status": "no_results", "links": [], "source": "timeout",
+    except cancel.TimeUp as exc:
+        exhausted = isinstance(exc, cancel.BudgetExhausted)
+        if exhausted:
+            log.warning("ask budget exhausted correlation=%s reason=%s", correlation, exc)
+        result = (None if exhausted else cancel.partial()) or {"status": "no_results", "links": [], "source": "timeout",
                                       "answer": TIME_UP_AR if _is_arabic(question) else TIME_UP_EN}
     except cancel.Cancelled:
         log.info("cancelled correlation=%s %s", correlation, timing.summary())
@@ -1511,7 +1519,7 @@ def _check_organization(company, expected=None):
         raise HTTPException(503, "organization lifecycle unavailable") from None
 
 
-def _ask_in_background(request, correlation):
+def _ask_in_background(request, correlation, arrived=None):
     import contextvars
     from concurrent.futures import wait
     _ask_context(request)
@@ -1536,7 +1544,7 @@ def _ask_in_background(request, correlation):
                 # They share one model limit: more at once only makes every one of them slower.
                 raise HTTPException(429, "too many questions in progress")
             future = _executor().submit(contextvars.copy_context().run, _guarded_answer, request, correlation,
-                                        ASK_BACKGROUND_SECONDS, True, revision)
+                                        ASK_BACKGROUND_SECONDS, True, revision, arrived)
             job = _jobs[correlation] = Job(request.company_id, request.employee_id, future, revision, digest)
     wait([job.future], timeout=ASK_FOREGROUND_SECONDS)
     return _job_result(job, correlation)

@@ -22,9 +22,13 @@ class EmbeddingError(RuntimeError):
 
 
 def _post(batch):
+    from syntrace_ai.assistant import cancel
+    cancel.check()
+    left = cancel.left()
+    timeout = EMBED_TIMEOUT if left is None else max(0.001, min(left, EMBED_TIMEOUT))
     try:
         r = requests.post(f"{OLLAMA_URL}/api/embed",
-                          json={"model": EMBED_MODEL, "input": batch}, timeout=EMBED_TIMEOUT)
+                          json={"model": EMBED_MODEL, "input": batch}, timeout=timeout)
     except requests.RequestException as e:
         raise EmbeddingError(f"Ollama embed failed: {e}") from e
     if not r.ok:

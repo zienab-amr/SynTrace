@@ -319,7 +319,14 @@ services:
   ai-service:
     logging: *bounded-logs
     <<: *ai
-    environment: *ai-env
+    environment:
+      <<: *ai-env
+      INTENT_WARMUP: "${INTENT_WARMUP:-1}"
+      ASK_DEADLINE_SECONDS: "${ASK_DEADLINE_SECONDS:-30}"
+      ASK_BACKGROUND_SECONDS: "${ASK_BACKGROUND_SECONDS:-180}"
+      ASK_MAX_PROVIDER_ATTEMPTS: "${ASK_MAX_PROVIDER_ATTEMPTS:-8}"
+      ASK_MAX_BACKOFF_SECONDS: "${ASK_MAX_BACKOFF_SECONDS:-3}"
+      GROQ_MAX_RETRIES: "0"
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
