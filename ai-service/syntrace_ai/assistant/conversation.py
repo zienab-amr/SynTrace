@@ -202,11 +202,13 @@ def authorized_references(turns, ctx):
     safe = []
 
     for timestamp, question, answer, keys in turns:
-        candidates = [
-            *(keys or []),
-            *ag.KEY_RE.findall((question or "").upper()),
-            *ag.KEY_RE.findall((answer or "").upper()),
-        ]
+        subjects = ag.KEY_RE.findall((question or "").upper())
+        # Preserve citation order for ordinary follow-ups. When capped,
+        # prioritize the user's explicit subjects over intermediate nodes.
+        cited = [k for k in keys or [] if isinstance(k, str)]
+        candidates = (subjects + cited if len(set(cited + subjects)) > 5
+                      else cited + subjects)
+        candidates.extend(ag.KEY_RE.findall((answer or "").upper()))
 
         visible = list(dict.fromkeys(
             key.upper()
