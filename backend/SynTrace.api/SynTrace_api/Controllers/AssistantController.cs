@@ -52,8 +52,9 @@ public sealed class AssistantController(IMediator mediator) : ControllerBase
         [FromServices] IOptions<AiServiceOptions> options,
         [FromServices] ILogger<AssistantController> logger, CancellationToken ct)
     {
+        // React can fall back to JSON only before we accept the turn. Keep real outages as 503.
         if (!options.Value.EnableAssistantStreaming)
-            return Problem(statusCode: 503, title: "Assistant streaming is unavailable.");
+            return Problem(statusCode: StatusCodes.Status501NotImplemented, title: "Assistant streaming is disabled.");
         if (!Guid.TryParse(request.ClientMessageId, out _))
             return Problem(statusCode: 400, title: "clientMessageId must be a UUID.");
 
