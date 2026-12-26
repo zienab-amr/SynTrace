@@ -3,10 +3,10 @@ name: SynTrace CI
 on:
   push:
     branches:
-      - sprint-5
+      - sprint-6
   pull_request:
     branches:
-      - sprint-5
+      - sprint-6
       - development
       - main
   workflow_dispatch:
@@ -331,7 +331,7 @@ jobs:
       - infrastructure-validation
       - secret-scanning
 
-    if: github.event_name == 'push' && github.ref == 'refs/heads/sprint-5'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/sprint-6'
 
     runs-on: ubuntu-latest
 

@@ -33,50 +33,13 @@ COMPOSE=(
 
 PHASE="Preparation"
 
-ROLLBACK_ARMED=false
-ROLLBACK_SAFE=true
-ROLLBACK_MANIFEST=""
+trap 'echo "Deployment stopped during $PHASE. Manual review required." >&2' ERR
 
-on_exit() {
-    local EXIT_CODE=$?
-
-    trap - EXIT
-
-    if [[ "$EXIT_CODE" -ne 0 ]]; then
-        echo "DEPLOYMENT FAILED during: $PHASE"
-
-        if [[ "$ROLLBACK_ARMED" == "true" ]]; then
-
-            if [[ "$ROLLBACK_SAFE" == "true" ]]; then
-                echo "===== Starting Automatic Rollback ====="
-
-                if ROLLBACK_EXECUTE=true ./scripts/deployment/rollback.sh "$ROLLBACK_MANIFEST"; then
-                    echo "Automatic application rollback successful."
-                else
-                    echo "CRITICAL: Automatic rollback failed."
-                fi
-            else
-                echo "Automatic rollback blocked: database compatibility requires verification."
-                echo "Rollback images and database backup retained."
-            fi
-
-        fi
-    fi
-
-    exit "$EXIT_CODE"
-}
-
-trap on_exit EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-read_migrations() {
-    "${COMPOSE[@]}" exec -T sqlserver sh -c '
-        export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
-        /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b         -d SynTraceDB -h -1 -W         -Q "SET NOCOUNT ON; SELECT MigrationId FROM dbo.__EFMigrationsHistory ORDER BY MigrationId;"
-    '
-}
-
+[[ $(git branch --show-current) == sprint-6 && $(git rev-parse HEAD) == "$RELEASE_TAG" ]]
+CURRENT=$(cat "$STATE_DIR/current-release")
+[[ "$CURRENT" =~ ^[0-9a-f]{40}$ ]]
+git merge-base --is-ancestor "$CURRENT" HEAD
+git diff --quiet "$CURRENT" HEAD -- ':(icase,glob)**/migrations/**' ':(icase,glob)**/*.sql' docker-compose.yml docker-compose.prod.yml
 
 echo "===== Deploying SynTrace: $RELEASE_TAG ====="
 
@@ -84,6 +47,10 @@ PHASE="Configuration Validation"
 
 "${COMPOSE[@]}" config --quiet
 CAPTURE_REQUIRED=$("${COMPOSE[@]}" config --format json | python3 scripts/deployment/capture_config.py)
+if [[ -f "$STATE_DIR/capture-required" && "$CAPTURE_REQUIRED" != 1 ]]; then
+    echo "Capture configuration changed. Manual review required."
+    exit 1
+fi
 export CAPTURE_REQUIRED TRACE_REQUIRED=1
 CAPTURE_SERVICES=()
 if [[ "$CAPTURE_REQUIRED" == 1 ]]; then
@@ -100,63 +67,14 @@ fi
 PHASE="Pull Release Images"
 
 "${COMPOSE[@]}" pull \
-    backend worker migrate ai-service react-web flutter-web "${CAPTURE_SERVICES[@]}"
+    backend worker ai-service react-web flutter-web "${CAPTURE_SERVICES[@]}"
 
 PHASE="Pre-deployment Health Checks"
 
 ./scripts/deployment/health-check.sh --pre-deploy
 
-PHASE="Save Rollback Images"
-
-./scripts/deployment/save-rollback.sh
-
-ROLLBACK_MANIFEST=$(readlink -f "$STATE_DIR/latest-rollback.tsv")
-ROLLBACK_ARMED=true
-
-PHASE="Stop Application Services"
-
-"${COMPOSE[@]}" stop \
-    gateway \
-    ai-capture \
-    worker \
-    ai-consumer \
-    ai-knowledge-worker \
-    ai-traceability-worker \
-    ai-service \
-    backend \
-    react-web \
-    flutter-web
-
-PHASE="Database Backup"
-
-./scripts/deployment/prepare-release.sh "$RELEASE_TAG"
-
-PHASE="Database Migration"
-
-MIGRATIONS_BEFORE=$(read_migrations)
-
-if [[ -z "$MIGRATIONS_BEFORE" ]]; then
-    echo "ERROR: Migration history could not be verified."
-    exit 1
-fi
-
-ROLLBACK_SAFE=false
-
-"${COMPOSE[@]}" run --rm --no-deps \
-    --pull never migrate
-
-PHASE="AI Setup"
-
-"${COMPOSE[@]}" run --rm --no-deps \
-    --pull never ai-setup
-
-MIGRATIONS_AFTER=$(read_migrations)
-
-if [[ "$MIGRATIONS_BEFORE" == "$MIGRATIONS_AFTER" &&
-      "${ALLOW_APP_ROLLBACK_AFTER_SETUP:-false}" == "true" ]]; then
-    ROLLBACK_SAFE=true
-fi
-
+# No SQL backup, schema migration, AI setup, volume operation or automatic rollback.
+# Only replace application containers. Keep infrastructure running.
 PHASE="Start Backend"
 
 "${COMPOSE[@]}" up -d \
@@ -207,13 +125,7 @@ PHASE="Start Gateway"
 PHASE="Final Health Checks"
 
 ./scripts/deployment/health-check.sh
-rm -f "$STATE_DIR/trace-absent"
-if [[ "$CAPTURE_REQUIRED" == 1 ]]; then
-    touch "$STATE_DIR/capture-required"
-else
-    rm -f "$STATE_DIR/capture-required"
-fi
-
+if [[ "$CAPTURE_REQUIRED" == 1 ]]; then touch "$STATE_DIR/capture-required"; fi
 PHASE="Save Release State"
 
 printf '%s\n' "$RELEASE_TAG" \
@@ -222,7 +134,7 @@ printf '%s\n' "$RELEASE_TAG" \
 mv "$STATE_DIR/current-release.tmp" \
    "$STATE_DIR/current-release"
 
-ROLLBACK_ARMED=false
+
 
 echo "===== DEPLOYMENT SUCCESSFUL ====="
 echo "Release: $RELEASE_TAG"
