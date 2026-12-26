@@ -110,7 +110,9 @@ services:
       AiService__ApiKey: ${AI_API_KEY:-}
       AiService__TimeoutSeconds: "90"
       AiService__EnableSynTraceProjectScope: "true"
-      AiService__EnableMeetingContract: ${SYNTRACE_ENABLE_MEETING_CONTRACT:-false}
+      # The paired Sprint 5 AI image supports both routes. Older services can opt out independently.
+      AiService__EnableAssistantStreaming: "${SYNTRACE_ENABLE_ASSISTANT_STREAMING:-true}"
+      AiService__EnableMeetingContract: "${SYNTRACE_ENABLE_MEETING_CONTRACT:-true}"
       MeetingPublication__EnableJiraDispatch: ${SYNTRACE_ENABLE_MEETING_PUBLICATION_DISPATCH:-false}
       MeetingPublication__AllowedJiraProjectKeys: ${SYNTRACE_MEETING_PUBLICATION_ALLOWED_JIRA_PROJECT_KEYS:-}
       JiraWriteDispatch__EnableDispatch: ${SYNTRACE_ENABLE_JIRA_WRITE_DISPATCH:-false}
@@ -407,7 +409,7 @@ services:
       dockerfile: Dockerfile
       args:
         API_BASE_URL: ${SYNTRACE_FLUTTER_API_URL:-/api}
-        ENABLE_MEETING_CONTRACT: ${SYNTRACE_ENABLE_MEETING_CONTRACT:-false}
+        ENABLE_MEETING_CONTRACT: "${SYNTRACE_ENABLE_MEETING_CONTRACT:-true}"
     image: syntrace-flutter-web
     expose:
       - "80"

@@ -321,7 +321,7 @@ export default function MeetingAI({ projects = [], onBack }) {
         return;
       }
       setError(err?.status === 503 && (normalized.includes('meeting contract') || normalized.includes('ai service'))
-        ? `${detail} The backend Meeting AI contract is disabled or its matching AI service is not ready. The backend team must deploy the matching AI service and set SYNTRACE_ENABLE_MEETING_CONTRACT=true; the flag defaults to false. Do not enable it against an older AI service.`
+        ? `${detail} Ask your administrator to check that the API and AI service are on compatible versions and Meeting AI is enabled.`
         : detail);
     }
     finally { setSubmitting(false); }
