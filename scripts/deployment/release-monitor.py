@@ -17,10 +17,7 @@ BLOCKED = STATE / "deployment-blocked"
 API = "https://api.github.com/repos/zienab-amr/SynTrace"
 BRANCH = "sprint-6"
 
-STATE.mkdir(mode=0o700, exist_ok=True)
 
-os.chdir(ROOT)
-os.environ["GIT_TERMINAL_PROMPT"] = "0"
 
 def api_get(path):
     request = Request(
@@ -140,7 +137,9 @@ def main():
               ":(icase,glob)**/migrations/**", ":(icase,glob)**/*.sql",
               "docker-compose.yml", "docker-compose.prod.yml"):
         raise RuntimeError("Database or storage changes need manual review.")
-    run("git", "merge", "--ff-only", sha)
+    if output("git", "diff", "--no-renames", "--name-only", "--diff-filter=D", "HEAD", sha):
+        raise RuntimeError("Tracked file removals need manual review.")
+    run("git", "merge", "--no-overwrite-ignore", "--ff-only", sha)
     if operations_only(current, sha):
         print("Tracking sprint-6. Application unchanged. Current images retained.")
         return
@@ -154,10 +153,14 @@ def main():
 
     print("Automatic deployment successful.")
 
-with open(STATE / "monitor.lock", "a") as lock:
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        sys.exit(0)
+if __name__ == "__main__":
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    os.chdir(ROOT)
+    os.environ["GIT_TERMINAL_PROMPT"] = "0"
+    with open(STATE / "monitor.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(0)
 
-    main()
+        main()
