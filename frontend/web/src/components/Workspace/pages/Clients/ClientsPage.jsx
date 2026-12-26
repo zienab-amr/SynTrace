@@ -14,7 +14,7 @@ function clientStatus(value) {
   return normalized || 'Unknown';
 }
 
-export default function ClientsPage({ clients = [], projects = [], loading = false, error = '', query = '', isAdmin = false, onCreate, onEdit, onRefresh }) {
+export default function ClientsPage({ clients = [], projects = [], loading = false, error = '', query = '', canCreate = false, canUpdate = false, onCreate, onEdit, onRefresh }) {
   const [statusFilter, setStatusFilter] = useState('');
   const [selectedClient, setSelectedClient] = useState(null);
   const projectsPerClient = useMemo(() => {
@@ -49,7 +49,7 @@ export default function ClientsPage({ clients = [], projects = [], loading = fal
       <div className="st-page-heading__actions">
         <span className="st-page-count">{visibleClients.length} of {clients.length} clients</span>
         <button type="button" className="st-page-action" onClick={onRefresh} disabled={loading}><Icon name="refresh" size={15}/> Refresh</button>
-        {isAdmin && <button type="button" className="st-page-action st-page-action--primary" onClick={onCreate}><Icon name="plus" size={15}/> New client</button>}
+        {canCreate && <button type="button" className="st-page-action st-page-action--primary" onClick={onCreate}><Icon name="plus" size={15}/> New client</button>}
       </div>
     </header>
 
@@ -88,7 +88,7 @@ export default function ClientsPage({ clients = [], projects = [], loading = fal
             <span>{linkedProjects.length} projects</span>
             <span className="st-client-row-actions">
               <button type="button" className="st-client-view" onClick={() => setSelectedClient(client)}>View</button>
-              {isAdmin && <button type="button" className="st-client-edit" onClick={() => onEdit(client)}><Icon name="edit" size={14}/> Edit</button>}
+              {canUpdate && <button type="button" className="st-client-edit" onClick={() => onEdit(client)}><Icon name="edit" size={14}/> Edit</button>}
             </span>
           </div>;
         })}
@@ -109,7 +109,7 @@ export default function ClientsPage({ clients = [], projects = [], loading = fal
         <div className="st-record-projects"><div className="st-record-subheading"><h3>Associated projects</h3><span>{(projectsPerClient.get(clientIdOf(selectedClient)) || []).length}</span></div>
           {(projectsPerClient.get(clientIdOf(selectedClient)) || []).length ? (projectsPerClient.get(clientIdOf(selectedClient)) || []).map((project) => <div className="st-record-project" key={read(project, 'projectId', 'ProjectId') || read(project, 'id', 'Id')}><span><strong>{read(project, 'projectName', 'ProjectName') || read(project, 'name', 'Name') || 'Project'}</strong><small>{read(project, 'description', 'Description') || 'No description provided'}</small></span><em>{String(read(project, 'projectStatus', 'ProjectStatus') ?? read(project, 'status', 'Status') ?? 'Unknown').replace(/([a-z])([A-Z])/g, '$1 $2')}</em></div>) : <p className="st-record-empty">No projects are linked to this client yet.</p>}
         </div>
-        <footer><button type="button" className="st-page-action" onClick={() => setSelectedClient(null)}>Close</button>{isAdmin && <button type="button" className="st-page-action st-page-action--primary" onClick={() => { const client = selectedClient; setSelectedClient(null); onEdit(client); }}><Icon name="edit" size={14}/> Edit client</button>}</footer>
+        <footer><button type="button" className="st-page-action" onClick={() => setSelectedClient(null)}>Close</button>{canUpdate && <button type="button" className="st-page-action st-page-action--primary" onClick={() => { const client = selectedClient; setSelectedClient(null); onEdit(client); }}><Icon name="edit" size={14}/> Edit client</button>}</footer>
       </section>
     </div>}
   </div>;

@@ -11,6 +11,7 @@ class ProjectOverview extends StatelessWidget {
   final Widget githubIntegration;
   final Widget? teamSection;
   final VoidCallback? onChangeStatus;
+  final Future<void> Function()? onRefresh;
 
   const ProjectOverview({
     super.key,
@@ -18,18 +19,23 @@ class ProjectOverview extends StatelessWidget {
     required this.githubIntegration,
     this.teamSection,
     this.onChangeStatus,
+    this.onRefresh,
   });
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.only(bottom: 16),
+    final content = SingleChildScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ProjectInformationSection(project: project, onChangeStatus: onChangeStatus),
+          ProjectInformationSection(
+            project: project,
+            onChangeStatus: onChangeStatus,
+          ),
 
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
 
           teamSection ??
               const ProjectUnavailableOverviewSection(
@@ -38,12 +44,15 @@ class ProjectOverview extends StatelessWidget {
                 message: 'Project member information is unavailable.',
               ),
 
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
 
           githubIntegration,
         ],
       ),
     );
+    return onRefresh == null
+        ? content
+        : RefreshIndicator(onRefresh: onRefresh!, child: content);
   }
 }
 

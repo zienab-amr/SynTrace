@@ -1,0 +1,40 @@
+server {
+    listen 80;
+    server_name _;
+    server_tokens off;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    include /etc/nginx/snippets/security-headers.conf;
+
+    # React client-side routing
+    location / {
+        try_files $uri $uri/ /index.html;
+        include /etc/nginx/snippets/security-headers.conf;
+    }
+
+    # Vite generated static assets are content-hashed: safe to cache.
+    location /assets/ {
+        try_files $uri =404;
+        expires 7d;
+        add_header Cache-Control "public, immutable";
+        include /etc/nginx/snippets/security-headers.conf;
+    }
+
+    # Never cache the entry point or the theme bootstrap (they carry the build's asset references).
+    location = /index.html {
+        add_header Cache-Control "no-store" always;
+        include /etc/nginx/snippets/security-headers.conf;
+    }
+
+    # Container health endpoint
+    location = /health {
+        access_log off;
+        default_type text/plain;
+        return 200 "Healthy\n";
+    }
+
+    # Dotfiles (.env, .git, ...) are never served.
+    location ~ /\. { deny all; return 404; }
+}

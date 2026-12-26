@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/theme/app_radius.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
@@ -46,7 +47,7 @@ class AppStatusBadge extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 13, color: foreground),
+            WebIcon(icon, size: 13, color: foreground),
             const SizedBox(width: AppSpacing.xs),
           ] else if (showDot) ...[
             Container(

@@ -6,8 +6,12 @@ class ChatComposerPolicy {
   static TextEditingValue insert(TextEditingValue current, String text) {
     final selection = current.selection;
     final length = current.text.length;
-    final start = selection.isValid ? selection.start.clamp(0, length).toInt() : length;
-    final end = selection.isValid ? selection.end.clamp(0, length).toInt() : length;
+    final start = selection.isValid
+        ? selection.start.clamp(0, length).toInt()
+        : length;
+    final end = selection.isValid
+        ? selection.end.clamp(0, length).toInt()
+        : length;
     return TextEditingValue(
       text: current.text.replaceRange(start, end, text),
       selection: TextSelection.collapsed(offset: start + text.length),

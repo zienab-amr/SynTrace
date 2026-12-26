@@ -1,3 +1,8 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_directory.dart';
+import 'package:syntrace/shared/widgets/web_icon.dart';
+import 'package:syntrace/shared/widgets/design_system/workspace_record_row.dart';
+import 'package:syntrace/shared/widgets/design_system/app_status_badge.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import '../widgets/clients/client_session_boundary.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -97,7 +102,9 @@ class _ClientsViewState extends State<_ClientsView>
               onPressed: () => Navigator.of(dialogContext).pop(),
               child: const Text('Close'),
             ),
-            if (!cached && cubit.state.canMutate && session?.isAdmin == true)
+            if (!cached &&
+                cubit.state.canMutate &&
+                PermissionRuntime.instance.cubit.allows('Clients.Update'))
               TextButton(
                 onPressed: () async {
                   Navigator.of(dialogContext).pop();
@@ -113,7 +120,12 @@ class _ClientsViewState extends State<_ClientsView>
                       child: ClientFormDialog(
                         client: client,
                         repository: cubit.repository,
-                        canSubmit: () => guard.isValid && cubit.state.canMutate,
+                        canSubmit: () =>
+                            guard.isValid &&
+                            cubit.state.canMutate &&
+                            PermissionRuntime.instance.cubit.allows(
+                              'Clients.Update',
+                            ),
                       ),
                     ),
                   );
@@ -132,7 +144,8 @@ class _ClientsViewState extends State<_ClientsView>
     builder: (context, state) {
       final cubit = context.read<ClientsCubit>();
       final canCreate =
-          state.canMutate && CurrentUserService.instance.user?.isAdmin == true;
+          state.canMutate &&
+          PermissionRuntime.instance.cubit.allows('Clients.Create');
       final items = state.clients
           ?.where(
             (c) =>
@@ -142,44 +155,66 @@ class _ClientsViewState extends State<_ClientsView>
           .toList();
       return AppPageScaffold(
         title: 'Clients',
-        subtitle: 'Manage your organization’s clients',
-        scrollable: false,
+        subtitle:
+            'Client relationships, contact details and connected project portfolio.',
+        onRefresh: cubit.load,
         actions: [
-          IconButton(
-            tooltip: 'Refresh',
-            onPressed: state.loading ? null : cubit.load,
-            icon: const Icon(Icons.refresh),
-          ),
+          if (MediaQuery.sizeOf(context).width > 760)
+            OutlinedButton.icon(
+              onPressed: state.loading ? null : cubit.load,
+              icon: const WebIcon(Icons.refresh, size: 16),
+              label: const Text('Refresh'),
+            ),
           if (canCreate)
-            IconButton(
-              tooltip: 'New client',
-              icon: const Icon(Icons.add),
+            FilledButton.icon(
+              icon: const WebIcon(Icons.add, size: 17),
+              label: const Text('New client'),
               onPressed: () async {
                 await CreateClientDialog.show(context);
                 if (mounted) await cubit.load();
               },
             ),
         ],
+        summary: state.clients != null && MediaQuery.sizeOf(context).width > 760
+            ? WorkspaceDirectoryMetrics(
+                metrics: [
+                  ('All clients', state.clients!.length),
+                  for (final status in ClientStatus.values)
+                    (
+                      status.name[0].toUpperCase() + status.name.substring(1),
+                      state.clients!
+                          .where((client) => client.status == status)
+                          .length,
+                    ),
+                ],
+              )
+            : null,
         searchBar: items == null
             ? null
             : TextField(
                 onChanged: (v) => setState(() => _query = v),
                 decoration: const InputDecoration(
                   hintText: 'Search clients',
-                  prefixIcon: Icon(Icons.search),
+                  prefixIcon: WebIcon(Icons.search),
                 ),
               ),
         filterBar: items == null
             ? null
-            : DropdownButton<ClientStatus?>(
-                value: _status,
+            : DropdownButtonFormField<ClientStatus>(
+                key: ValueKey(_status),
+                initialValue: _status,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Status',
+                  isDense: true,
+                ),
                 items: [
-                  const DropdownMenuItem<ClientStatus?>(
+                  const DropdownMenuItem<ClientStatus>(
                     value: null,
                     child: Text('All statuses'),
                   ),
                   ...ClientStatus.values.map(
-                    (s) => DropdownMenuItem<ClientStatus?>(
+                    (s) => DropdownMenuItem<ClientStatus>(
                       value: s,
                       child: Text(s.name),
                     ),
@@ -187,52 +222,72 @@ class _ClientsViewState extends State<_ClientsView>
                 ],
                 onChanged: (v) => setState(() => _status = v),
               ),
-        child: Column(
-          children: [
-            if (state.loading) const LinearProgressIndicator(),
-            if (state.cached && items != null)
-              const Padding(
-                padding: EdgeInsets.all(8),
-                child: Text('Saved clients • read only. Refresh to edit.'),
-              ),
-            if (state.error != null) Text(state.error!),
-            Expanded(
-              child: items == null
-                  ? Center(
-                      child: state.loading
-                          ? const CircularProgressIndicator()
-                          : const Text('Clients unavailable'),
-                    )
-                  : items.isEmpty
-                  ? const Center(child: Text('No matching clients'))
-                   : LayoutBuilder(builder: (context, constraints) {
-                      Widget tile(int i) {
-                        final item = items[i];
-                        return Card(
-                          child: ListTile(
-                            leading: const Icon(Icons.business_outlined),
-                            title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                            subtitle: Text(item.email ?? item.phoneNumber ?? 'No contact information',
-                                maxLines: 2, overflow: TextOverflow.ellipsis),
-                            trailing: Text(item.status.name),
-                            onTap: () => _open(item, state.cached || state.loading),
-                          ),
-                        );
-                      }
-                      if (constraints.maxWidth >= 760 && MediaQuery.textScalerOf(context).scale(14) <= 18) {
-                        return GridView.builder(
-                          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                            maxCrossAxisExtent: 460, mainAxisExtent: 100,
-                            mainAxisSpacing: 8, crossAxisSpacing: 8),
-                          itemCount: items.length, itemBuilder: (_, i) => tile(i),
-                        );
-                      }
-                      return ListView.builder(itemCount: items.length, itemBuilder: (_, i) => tile(i));
-                    }
-                    ),
+        bodySlivers: [
+          SliverToBoxAdapter(
+            child: Column(
+              children: [
+                if (state.loading) const LinearProgressIndicator(),
+                if (state.cached && items != null)
+                  const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Text('Saved clients • read only. Refresh to edit.'),
+                  ),
+                if (state.error != null)
+                  const Text('Unable to refresh clients. Try again.'),
+              ],
             ),
-          ],
-        ),
+          ),
+          if (items == null || items.isEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24),
+                child: Center(
+                  child: items == null
+                      ? (state.loading
+                            ? const CircularProgressIndicator()
+                            : const Text('Clients unavailable'))
+                      : const Text('No matching clients'),
+                ),
+              ),
+            )
+          else
+            SliverList.builder(
+              itemCount: items.length,
+              itemBuilder: (context, i) {
+                final item = items[i];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: WorkspaceRecordRow(
+                    key: ValueKey(item.id),
+                    title: item.name,
+                    subtitle:
+                        item.email ??
+                        item.phoneNumber ??
+                        'No contact information',
+                    icon: Icons.business_outlined,
+                    metadata: item.email != null && item.phoneNumber != null
+                        ? Text(
+                            item.phoneNumber!,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          )
+                        : null,
+                    status: AppStatusBadge(
+                      label:
+                          item.status.name[0].toUpperCase() +
+                          item.status.name.substring(1),
+                      showDot: false,
+                      tone: switch (item.status) {
+                        ClientStatus.active => AppStatusTone.success,
+                        ClientStatus.blocked => AppStatusTone.error,
+                        ClientStatus.archived => AppStatusTone.neutral,
+                      },
+                    ),
+                    onTap: () => _open(item, state.cached || state.loading),
+                  ),
+                );
+              },
+            ),
+        ],
       );
     },
   );

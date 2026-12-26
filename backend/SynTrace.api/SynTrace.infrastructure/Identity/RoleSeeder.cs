@@ -13,7 +13,7 @@ namespace SynTrace.Infrastructure.Identity
            
             string[] roles =
             {
-                "Admin",
+                "Manager",
                 "Product Owner",
                 "Project Manager",
                 "Tech Lead",

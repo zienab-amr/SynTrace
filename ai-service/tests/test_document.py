@@ -1,4 +1,5 @@
 """The meeting notes as an editable text (meetings/document.py), the agent's rewrite, the PDF and the API."""
+from organization_fixture import active_organization as setUpModule
 import os
 import unittest
 from unittest.mock import patch

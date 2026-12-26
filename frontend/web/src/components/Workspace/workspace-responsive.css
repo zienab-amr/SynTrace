@@ -1,0 +1,158 @@
+/* Responsive refinements for the existing SynTrace workspace shell. Keep the original
+   composition and visual identity; only rebalance widths and touch targets. */
+.st-stage.st-executive-shell,
+.st-stage.st-executive-shell .st-frame,
+.st-stage.st-executive-shell .st-frame__body,
+.st-stage.st-executive-shell .st-workspace { min-width: 0; max-width: 100%; }
+.st-stage.st-executive-shell .st-topbar__brand-area,
+.st-stage.st-executive-shell .st-topbar__tools { min-width: 0; }
+.st-stage.st-executive-shell .st-workspace__scroll { min-width: 0; }
+.st-stage.st-executive-shell .st-profile-button img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.st-stage.st-executive-shell .st-profile-popover { right: 0; left: auto; width: min(260px, calc(100vw - 28px)); }
+
+@media (min-width: 761px) and (max-width: 1180px) {
+  .st-stage.st-executive-shell .st-topbar {
+    grid-template-columns: minmax(0, 1fr) minmax(170px, 28vw) auto;
+    gap: 10px;
+    padding-inline: 12px;
+  }
+  .st-stage.st-executive-shell .st-topbar__brand-area { gap: 8px; }
+  .st-stage.st-executive-shell .st-workspace-switcher { min-width: 0; padding-inline: 6px; }
+  .st-stage.st-executive-shell .st-workspace-switcher small { display: none; }
+  .st-stage.st-executive-shell .st-brand { width: 36px; }
+  .st-stage.st-executive-shell .st-brand img { width: 35px; height: 35px; }
+  .st-stage.st-executive-shell .st-sidebar-visibility-toggle { width: 35px; height: 35px; }
+  .st-stage.st-executive-shell .st-topbar__tools { gap: 7px; }
+  .st-stage.st-executive-shell .st-frame__body { grid-template-columns: minmax(190px, 22vw) minmax(0, 1fr); }
+  .st-stage.st-executive-shell .st-rail { padding-inline: 8px; }
+  .st-stage.st-executive-shell .st-rail__item { gap: 8px; padding-inline: 8px; font-size: 10.5px; }
+  .st-stage.st-executive-shell .st-workspace__scroll { padding-inline: clamp(12px, 1.4vw, 18px); }
+}
+
+@media (max-width: 760px) {
+  .st-stage.st-executive-shell { padding: 0; }
+  .st-stage.st-executive-shell .st-frame { border: 0; border-radius: 0; }
+  .st-stage.st-executive-shell .st-topbar { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .st-stage.st-executive-shell .st-topbar__brand-area { gap: 7px; }
+  .st-stage.st-executive-shell .st-topbar__tools { gap: 6px; }
+  .st-stage.st-executive-shell .st-sidebar-visibility-toggle { width: 34px; height: 34px; }
+  .st-stage.st-executive-shell .st-workspace-switcher { min-width: 0; gap: 6px; padding: 5px 6px; }
+  .st-stage.st-executive-shell .st-workspace-symbol { width: 27px; height: 27px; }
+  .st-stage.st-executive-shell .st-workspace-switcher strong { font-size: 11px; }
+  .st-stage.st-executive-shell .st-topbar > .st-search { min-width: 0; }
+  .st-stage.st-executive-shell .st-frame__body { width: 100%; }
+  .st-stage.st-executive-shell .st-rail { max-width: 100%; overscroll-behavior-x: contain; scrollbar-width: thin; }
+  .st-stage.st-executive-shell .st-rail__primary { min-width: max-content; }
+  .st-stage.st-executive-shell .st-rail__item { min-width: 112px; }
+  .st-stage.st-executive-shell .st-workspace__scroll { width: 100%; min-width: 0; overflow-x: hidden; }
+  .st-stage.st-executive-shell .st-workspace__scroll > * { min-width: 0; max-width: 100%; }
+  .st-stage.st-executive-shell .st-profile-popover { position: fixed; top: 58px; right: 10px; z-index: 80; width: min(270px, calc(100vw - 20px)); }
+  .st-stage.st-executive-shell .st-toast { right: 10px; left: 10px; width: auto; max-width: none; }
+}
+
+@media (max-width: 430px) {
+  .st-stage.st-executive-shell .st-topbar { padding-inline: 8px; }
+  .st-stage.st-executive-shell .st-topbar__brand-area { gap: 5px; }
+  .st-stage.st-executive-shell .st-sidebar-visibility-toggle { width: 31px; height: 31px; }
+  .st-stage.st-executive-shell .st-brand,
+  .st-stage.st-executive-shell .st-brand img { width: 30px; height: 30px; }
+  .st-stage.st-executive-shell .st-workspace-switcher { gap: 5px; padding: 4px; }
+  .st-stage.st-executive-shell .st-workspace-symbol { display: none; }
+  .st-stage.st-executive-shell .st-workspace-switcher strong { font-size: 10px; }
+  .st-stage.st-executive-shell .st-topbar__tools { gap: 4px; }
+  .st-stage.st-executive-shell .st-topbar__tools .st-theme-toggle,
+  .st-stage.st-executive-shell .st-topbar__tools .st-profile-button,
+  .st-stage.st-executive-shell .st-topbar__tools .st-bell__button { width: 31px; height: 31px; }
+  .st-stage.st-executive-shell .st-search kbd { display: none; }
+  .st-stage.st-executive-shell .st-rail__item { min-width: 104px; min-height: 37px; height: 37px; }
+  .st-stage.st-executive-shell .st-workspace__scroll { padding-inline: 9px; }
+}
+
+@media (max-width: 350px) {
+  .st-stage.st-executive-shell .st-workspace-switcher { display: none; }
+  .st-stage.st-executive-shell .st-topbar__brand-area { gap: 6px; }
+}
+
+:root[data-reduced-motion='true'] *,
+:root[data-reduced-motion='true'] *::before,
+:root[data-reduced-motion='true'] *::after {
+  scroll-behavior: auto !important;
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .01ms !important;
+}
+
+/* Keep account navigation visible instead of burying it after long workspace sections. */
+.st-stage.st-executive-shell .st-rail { min-height: 0; }
+.st-stage.st-executive-shell .st-rail__primary {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(151,184,218,.28) transparent;
+  padding-bottom: 8px;
+}
+.st-stage.st-executive-shell .st-rail__bottom {
+  flex: 0 0 auto;
+  gap: 9px;
+  margin-top: auto;
+}
+.st-stage.st-executive-shell .st-rail__account-group {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255,255,255,.09);
+}
+.st-stage.st-executive-shell .st-rail__account-group .st-rail__group-label {
+  padding-top: 2px;
+}
+.st-stage.st-executive-shell .st-rail__account-group .st-rail__item {
+  border-color: rgba(255,255,255,.055);
+  background: rgba(255,255,255,.025);
+}
+.st-stage.st-executive-shell .st-rail__account-group .st-rail__item:hover,
+.st-stage.st-executive-shell .st-rail__account-group .st-rail__item.is-active {
+  background: rgba(49,185,255,.13);
+}
+@media (max-width: 760px) {
+  .st-stage.st-executive-shell .st-rail { overflow-x: auto; overflow-y: hidden; }
+  .st-stage.st-executive-shell .st-rail__primary {
+    flex: 0 0 auto;
+    overflow: visible;
+    padding-bottom: 0;
+  }
+  .st-stage.st-executive-shell .st-rail__bottom {
+    position: sticky;
+    right: 0;
+    z-index: 4;
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 7px;
+    padding: 0 0 0 9px;
+    margin-left: auto;
+    border-left: 1px solid rgba(255,255,255,.15);
+    background: #0a1930;
+    box-shadow: -9px 0 14px rgba(3,12,25,.22);
+  }
+  .st-stage.st-executive-shell .st-rail__account-group {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 5px;
+    padding: 0;
+    border: 0;
+  }
+  .st-stage.st-executive-shell .st-rail__account-group .st-rail__group-label { display: none; }
+  .st-stage.st-executive-shell .st-rail__account-group .st-rail__item {
+    width: auto;
+    min-width: 93px;
+    height: 39px;
+    min-height: 39px;
+    padding: 0 8px;
+  }
+  .st-stage.st-executive-shell .st-rail__refresh { min-width: 39px; width: 39px; }
+  :root[data-theme='light'] .st-stage.st-executive-shell .st-rail__bottom { background: #081b36; }
+}

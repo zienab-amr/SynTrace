@@ -1,4 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:dio/dio.dart';
+import 'package:syntrace/core/cache/cache_scope.dart';
+import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/features/projects/data/projects_repository.dart';
+import 'package:syntrace/shared/presentation/internal_reference_display.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:intl/intl.dart' show Bidi;
@@ -7,7 +15,7 @@ import 'package:syntrace/features/chat/data/models/chat_message.dart';
 import 'package:syntrace/features/chat/presentation/widgets/ai_progress_steps.dart';
 import 'package:syntrace/features/chat/presentation/widgets/jira_cards_list.dart';
 
-import 'chat_sources_list.dart';
+import 'staggered_chat_sources.dart';
 
 import 'package:syntrace/features/meetings/data/repositories/meeting_contract_repository.dart';
 import 'package:syntrace/features/meetings/presentation/screens/meeting_contract_screen.dart';
@@ -15,6 +23,7 @@ import 'package:syntrace/features/meetings/presentation/screens/meeting_contract
 class MessageBubble extends StatefulWidget {
   final ChatMessage message;
   final VoidCallback? onRetry;
+  final VoidCallback? onCancel;
   final VoidCallback? onDelete;
   final Function(String newText)? onEdit;
   final Function(String quotedText)? onReply;
@@ -24,6 +33,7 @@ class MessageBubble extends StatefulWidget {
     super.key,
     required this.message,
     this.onRetry,
+    this.onCancel,
     this.onDelete,
     this.onEdit,
     this.onReply,
@@ -36,13 +46,100 @@ class MessageBubble extends StatefulWidget {
 
 class _MessageBubbleState extends State<MessageBubble> {
   String _selectedText = '';
+  CancelToken? _labelRequest;
+  CacheSessionGuard? _labelGuard;
+  Map<String, String> _projectLabels = const {};
+
+  Map<String, String> get _visibleLabels =>
+      _labelGuard?.isValid == true ? _projectLabels : const {};
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveChoiceLabels();
+  }
+
+  @override
+  void didUpdateWidget(covariant MessageBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!listEquals(oldWidget.message.choices, widget.message.choices) ||
+        (oldWidget.onChoice == null && widget.onChoice != null)) {
+      _resolveChoiceLabels();
+    }
+  }
+
+  @override
+  void dispose() {
+    _labelRequest?.cancel();
+    super.dispose();
+  }
+
+  // Use the existing authorized project directory only for active, opaque
+  // project choices. Other IDs are kept private and never guessed.
+  Future<void> _resolveChoiceLabels() async {
+    _labelRequest?.cancel();
+    _projectLabels = const {};
+    _labelGuard = null;
+    final ids = widget.message.choices
+        .where(InternalReferenceDisplay.isIdentifier)
+        .map((value) => value.toLowerCase())
+        .toSet();
+    if (widget.onChoice == null ||
+        ids.isEmpty ||
+        !widget.message.content.toLowerCase().contains('project')) {
+      return;
+    }
+    try {
+      if (!PermissionRuntime.instance.cubit.allows('Projects.Read')) return;
+      final scope = CacheScope.fromCurrentUser();
+      if (scope == null) return;
+      final guard = CacheSessionGuard.capture(scope);
+      final token = _labelRequest = CancelToken();
+      final projects = await ProjectsRepository().getProjects(
+        cancelToken: token,
+      );
+      if (!mounted ||
+          token.isCancelled ||
+          !identical(_labelRequest, token) ||
+          !guard.isValid) {
+        return;
+      }
+      setState(() {
+        _labelGuard = guard;
+        _projectLabels = {
+          for (final project in projects)
+            if (ids.contains(project.id.toLowerCase()) &&
+                project.name.trim().isNotEmpty &&
+                !InternalReferenceDisplay.isIdentifier(project.name))
+              project.id.toLowerCase(): InternalReferenceDisplay.text(
+                project.name,
+              ),
+        };
+      });
+    } catch (_) {
+      // A lookup is optional: the original choice remains actionable.
+    }
+  }
+
+  String get _visibleContent {
+    final message = widget.message;
+    if (message.role == ChatRole.ai ||
+        InternalReferenceDisplay.isIdentifier(message.content)) {
+      return InternalReferenceDisplay.text(
+        message.content,
+        streaming: message.isStreaming,
+        labels: _visibleLabels,
+      );
+    }
+    return message.content;
+  }
 
   TextDirection _getDirectionality(String text) =>
       Bidi.startsWithRtl(text) ? TextDirection.rtl : TextDirection.ltr;
 
   Future<void> _copyMessage() async {
     try {
-      await Clipboard.setData(ClipboardData(text: widget.message.content));
+      await Clipboard.setData(ClipboardData(text: _visibleContent));
       // Successful copies are silent; only failures interrupt the conversation.
     } on PlatformException {
       if (!mounted) return;
@@ -78,75 +175,152 @@ class _MessageBubbleState extends State<MessageBubble> {
         );
       },
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: isUser
-              ? CrossAxisAlignment.end
-              : CrossAxisAlignment.start,
-          children: [
-            if (!isUser && widget.message.steps.isNotEmpty) ...[
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: MediaQuery.of(context).size.width * 0.85,
-                ),
-                child: AiProgressSteps(steps: widget.message.steps),
-              ),
-              const SizedBox(height: 10),
-            ],
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: isUser
-                  ? MainAxisAlignment.end
-                  : MainAxisAlignment.start,
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final theme = Theme.of(context);
+            final colors = theme.colorScheme;
+            final maxBubble =
+                constraints.maxWidth * (constraints.maxWidth < 480 ? .94 : .82);
+            final content = Column(
+              crossAxisAlignment: isUser
+                  ? CrossAxisAlignment.end
+                  : CrossAxisAlignment.start,
               children: [
-                if (isUser &&
-                    widget.message.hasError &&
-                    widget.onRetry != null) ...[
-                  _buildFailedIcon(context),
-                  const SizedBox(width: 8),
-                ],
-                if (isUser && widget.onEdit != null) ...[
-                  IconButton(
-                    tooltip: 'Edit message',
-                    icon: const Icon(Icons.edit_outlined, size: 18),
-                    color: Theme.of(
-                      context,
-                    ).colorScheme.onSurface.withValues(alpha: 0.5),
-                    onPressed: () => _showEditDialog(context),
-                  ),
-                  const SizedBox(width: 4),
-                ],
-                Flexible(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: MediaQuery.of(context).size.width * 0.85,
-                    ),
-                    child: isUser
-                        ? _buildUserBubble(context)
-                        : _buildAiBubble(context),
+                Text(
+                  isUser ? 'You' : 'Jarvis',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onSurface,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-              ],
-            ),
-            if (widget.message.content.trim().isNotEmpty &&
-                !widget.message.isStreaming)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (widget.onReply != null)
-                    IconButton(
-                      tooltip: 'Reply to message',
-                      icon: const Icon(Icons.reply, size: 18),
-                      onPressed: () => widget.onReply!(widget.message.content),
+                if (!isUser)
+                  Text(
+                    widget.message.isWorking || widget.message.isStreaming
+                        ? 'Working'
+                        : widget.message.hasError
+                        ? 'Could not complete'
+                        : widget.message.isCancelled
+                        ? 'Cancelled'
+                        : 'Workspace answer',
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: colors.onSurfaceVariant,
                     ),
-                  IconButton(
-                    tooltip: 'Copy message',
-                    icon: const Icon(Icons.copy_outlined, size: 18),
-                    onPressed: _copyMessage,
                   ),
-                ],
-              ),
-          ],
+                const SizedBox(height: 6),
+                if (!isUser && widget.message.replyToQuestion != null)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.fromLTRB(9, 6, 8, 6),
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(alpha: .07),
+                      border: Border(
+                        left: BorderSide(color: colors.primary, width: 2),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Replying to your question',
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: colors.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          InternalReferenceDisplay.text(
+                            widget.message.replyToQuestion!,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textDirection: _getDirectionality(
+                            InternalReferenceDisplay.text(
+                              widget.message.replyToQuestion!,
+                            ),
+                          ),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (!isUser && widget.message.steps.isNotEmpty)
+                  AiProgressSteps(steps: widget.message.steps),
+                if (isUser)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxBubble),
+                    child: _buildUserBubble(context),
+                  )
+                else
+                  _buildAiBubble(context),
+                if (widget.message.content.trim().isNotEmpty &&
+                    !widget.message.isStreaming &&
+                    !widget.message.isWorking &&
+                    !widget.message.isCancelled &&
+                    !(widget.message.role == ChatRole.ai &&
+                        widget.message.hasError))
+                  Wrap(
+                    alignment: isUser ? WrapAlignment.end : WrapAlignment.start,
+                    children: [
+                      if (isUser &&
+                          widget.message.hasError &&
+                          widget.onRetry != null)
+                        _buildFailedIcon(context),
+                      if (isUser && widget.onEdit != null)
+                        IconButton(
+                          tooltip: 'Edit message',
+                          icon: const Icon(Icons.edit_outlined, size: 17),
+                          onPressed: () => _showEditDialog(context),
+                        ),
+                      if (widget.onReply != null)
+                        IconButton(
+                          tooltip: 'Reply to message',
+                          icon: const Icon(Icons.reply, size: 17),
+                          onPressed: () => widget.onReply!(_visibleContent),
+                        ),
+                      IconButton(
+                        tooltip: 'Copy message',
+                        icon: const Icon(Icons.copy_outlined, size: 17),
+                        onPressed: _copyMessage,
+                      ),
+                    ],
+                  ),
+              ],
+            );
+            if (isUser) {
+              return Align(alignment: Alignment.centerRight, child: content);
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: colors.primary.withValues(alpha: .09),
+                    border: Border.all(color: colors.outlineVariant),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Image.asset(
+                    'assets/icons/jarvis-approved.webp',
+                    fit: BoxFit.contain,
+                    cacheWidth: 64,
+                    excludeFromSemantics: true,
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(child: content),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -227,15 +401,18 @@ class _MessageBubbleState extends State<MessageBubble> {
 
   Widget _buildUserBubble(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: widget.message.hasError
             ? AppColors.error.withValues(alpha: 0.7)
-            : AppColors.primary,
+            : Theme.of(context).colorScheme.primary.withValues(alpha: .10),
+        border: Border.all(
+          color: Theme.of(context).colorScheme.primary.withValues(alpha: .25),
+        ),
         borderRadius: const BorderRadius.only(
-          topLeft: Radius.circular(18),
-          topRight: Radius.circular(18),
-          bottomLeft: Radius.circular(18),
+          topLeft: Radius.circular(12),
+          topRight: Radius.circular(12),
+          bottomLeft: Radius.circular(12),
           bottomRight: Radius.circular(4),
         ),
       ),
@@ -250,8 +427,15 @@ class _MessageBubbleState extends State<MessageBubble> {
                 decoration: BoxDecoration(
                   color: Colors.black.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(8),
-                  border: const Border(
-                    left: BorderSide(color: Colors.white70, width: 3),
+                  border: Border(
+                    left: BorderSide(
+                      color:
+                          (widget.message.hasError
+                                  ? Colors.white
+                                  : Theme.of(context).colorScheme.onSurface)
+                              .withValues(alpha: .85),
+                      width: 3,
+                    ),
                   ),
                 ),
                 child: Text(
@@ -260,8 +444,12 @@ class _MessageBubbleState extends State<MessageBubble> {
                   textAlign: TextAlign.start,
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white70,
+                  style: TextStyle(
+                    color:
+                        (widget.message.hasError
+                                ? Colors.white
+                                : Theme.of(context).colorScheme.onSurface)
+                            .withValues(alpha: .85),
                     fontSize: 12,
                     fontStyle: FontStyle.italic,
                   ),
@@ -271,11 +459,13 @@ class _MessageBubbleState extends State<MessageBubble> {
             const SizedBox(height: 4),
           ],
           Text(
-            widget.message.content,
-            textDirection: _getDirectionality(widget.message.content),
+            _visibleContent,
+            textDirection: _getDirectionality(_visibleContent),
             textAlign: TextAlign.start,
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: widget.message.hasError
+                  ? Colors.white
+                  : Theme.of(context).colorScheme.onSurface,
               fontSize: 14,
               height: 1.5,
             ),
@@ -288,6 +478,44 @@ class _MessageBubbleState extends State<MessageBubble> {
   Widget _buildAiBubble(BuildContext context) {
     final theme = Theme.of(context);
 
+    if (widget.message.isWorking) {
+      return Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface,
+          border: Border.all(color: theme.colorScheme.outlineVariant),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              Icons.schedule_rounded,
+              size: 17,
+              color: theme.colorScheme.primary,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _visibleContent,
+                textDirection: _getDirectionality(_visibleContent),
+                style: TextStyle(
+                  fontSize: 13,
+                  color: theme.colorScheme.onSurfaceVariant,
+                  height: 1.5,
+                ),
+              ),
+            ),
+            if (widget.onCancel != null)
+              IconButton(
+                tooltip: 'Stop generation',
+                onPressed: widget.onCancel,
+                icon: const Icon(Icons.stop_circle_outlined, size: 20),
+              ),
+          ],
+        ),
+      );
+    }
     if (widget.message.hasError) {
       return Container(
         padding: const EdgeInsets.all(14),
@@ -295,42 +523,58 @@ class _MessageBubbleState extends State<MessageBubble> {
           color: AppColors.error.withValues(alpha: 0.08),
           borderRadius: BorderRadius.circular(16),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Icon(Icons.error_outline, color: AppColors.error, size: 18),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Text(
-                widget.message.content,
-                style: const TextStyle(color: AppColors.error, fontSize: 13),
-              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.error_outline,
+                  color: AppColors.error,
+                  size: 18,
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    _visibleContent,
+                    style: const TextStyle(
+                      color: AppColors.error,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              ],
             ),
+            if (widget.onRetry != null)
+              TextButton.icon(
+                onPressed: widget.onRetry,
+                icon: const Icon(Icons.refresh, size: 16),
+                label: const Text('Retry'),
+              ),
           ],
         ),
       );
     }
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(16),
-      ),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (widget.message.content.isEmpty && widget.message.isStreaming)
             Row(children: [_BlinkingCursor(color: theme.colorScheme.onSurface)])
           else if (widget.message.isStreaming)
-            Text(widget.message.content,
-                textDirection: _getDirectionality(widget.message.content),
-                style: _markdownStyle(theme).p)
+            Text(
+              _visibleContent,
+              textDirection: _getDirectionality(_visibleContent),
+              style: _markdownStyle(theme).p,
+            )
           else if (widget.message.content.isNotEmpty)
             Directionality(
-              textDirection: _getDirectionality(widget.message.content),
+              textDirection: _getDirectionality(_visibleContent),
               child: MarkdownBody(
-                data: widget.message.content,
+                data: _visibleContent,
                 selectable: false,
                 softLineBreak: true,
                 styleSheet: _markdownStyle(theme),
@@ -349,10 +593,16 @@ class _MessageBubbleState extends State<MessageBubble> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                for (final choice in widget.message.choices)
+                for (final (index, choice) in widget.message.choices.indexed)
                   OutlinedButton(
                     onPressed: () => widget.onChoice!(choice),
-                    child: Text(choice),
+                    child: Text(
+                      InternalReferenceDisplay.choice(
+                        choice,
+                        index,
+                        labels: _visibleLabels,
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -363,18 +613,34 @@ class _MessageBubbleState extends State<MessageBubble> {
             OutlinedButton.icon(
               icon: const Icon(Icons.rate_review_outlined),
               label: const Text('Open meeting review'),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => MeetingContractScreen(
-                    initialMeetingId: widget.message.meetingSourceId,
+              onPressed: () {
+                final access = PermissionRuntime.instance.cubit.state;
+                if (!access.allows('Meetings.ReadPending') &&
+                    !access.allows('Meetings.ReadApproved')) {
+                  return;
+                }
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => PermissionDetailBoundary(
+                      access: access,
+                      child: MeetingContractScreen(
+                        initialMeetingId: widget.message.meetingSourceId,
+                        access: access,
+                      ),
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
-          if (!widget.message.isStreaming && widget.message.sources.isNotEmpty) ...[
+          if (!widget.message.isStreaming &&
+              widget.message.sources.isNotEmpty) ...[
             const SizedBox(height: 12),
-            ChatSourcesList(sources: widget.message.sources),
-          ] else if (!widget.message.isStreaming && widget.message.jiraCards.isNotEmpty) ...[
+            StaggeredChatSources(
+              sources: widget.message.sources,
+              animate: widget.message.revealSources,
+            ),
+          ] else if (!widget.message.isStreaming &&
+              widget.message.jiraCards.isNotEmpty) ...[
             const SizedBox(height: 12),
             JiraCardsList(cards: widget.message.jiraCards),
           ],
@@ -404,8 +670,8 @@ class _MessageBubbleState extends State<MessageBubble> {
       ),
       p: TextStyle(
         color: theme.colorScheme.onSurface.withValues(alpha: 0.85),
-        fontSize: 14,
-        height: 1.6,
+        fontSize: 15,
+        height: 1.65,
       ),
       strong: TextStyle(
         color: theme.colorScheme.onSurface,
@@ -456,7 +722,18 @@ class _BlinkingCursorState extends State<_BlinkingCursor>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 600),
-    )..repeat(reverse: true);
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) || !TickerMode.of(context)) {
+      _controller.stop();
+      _controller.value = 1;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    }
   }
 
   @override

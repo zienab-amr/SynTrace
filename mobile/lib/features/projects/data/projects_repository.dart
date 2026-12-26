@@ -1,3 +1,6 @@
+import 'package:syntrace/core/cache/cache_scope.dart';
+import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:dio/dio.dart';
 
 import 'package:syntrace/core/network/api_client.dart';
@@ -14,22 +17,42 @@ class ProjectsRepository {
 
   static const int _pageSize = 100;
 
+  CacheSessionGuard _authorize(String permission, {int? generation}) {
+    final scope = CacheScope.fromCurrentUser();
+    if (scope == null || !PermissionRuntime.instance.cubit.allows(permission)) {
+      throw StateError('Permission required: $permission');
+    }
+    final guard = CacheSessionGuard.capture(scope);
+    if (generation != null && generation != guard.generation) {
+      throw StateError('Session changed.');
+    }
+    return guard;
+  }
+
+  Options _options(CacheSessionGuard guard) => Options(
+    extra: {'auth_generation': guard.generation, 'allow_retry': false},
+  );
+
   // ═══════════════════════════════════════════
   // Get All Projects
   // ═══════════════════════════════════════════
 
   Future<List<ProjectApiModel>> getProjects({CancelToken? cancelToken}) async {
+    final guard = _authorize('Projects.Read');
     final projects = <ProjectApiModel>[];
     var offset = 0;
 
     while (true) {
+      guard.ensureValid();
       final response = await _apiClient.get(
         ApiEndpoints.projects,
+        options: _options(guard),
         queryParameters: {'offset': offset},
         cancelToken: cancelToken,
       );
 
       _ensureSuccess(response);
+      guard.ensureValid();
 
       final page = _asList(
         response.data,
@@ -56,15 +79,15 @@ class ProjectsRepository {
     CancelToken? cancelToken,
     int? authGeneration,
   }) async {
+    final guard = _authorize('Projects.Read', generation: authGeneration);
     final response = await _apiClient.get(
       ApiEndpoints.projectById(projectId),
-      options: authGeneration == null ? null : Options(extra: {
-        'auth_generation': authGeneration, 'allow_retry': false,
-      }),
+      options: _options(guard),
       cancelToken: cancelToken,
     );
 
     _ensureSuccess(response);
+    guard.ensureValid();
 
     final project = ProjectApiModel.fromJson(_asMap(response.data));
 
@@ -84,9 +107,10 @@ class ProjectsRepository {
     required String name,
     String? description,
   }) async {
+    final guard = _authorize('Projects.Create');
     final response = await _apiClient.post(
       ApiEndpoints.projects,
-      options: Options(extra: {'allow_retry': false}),
+      options: _options(guard),
       data: {
         'clientId': clientId,
         'name': name.trim(),
@@ -95,6 +119,7 @@ class ProjectsRepository {
     );
 
     _ensureSuccess(response);
+    guard.ensureValid();
 
     return ProjectApiModel.fromJson(_asMap(response.data));
   }
@@ -110,12 +135,10 @@ class ProjectsRepository {
     String? description,
     int? authGeneration,
   }) async {
+    final guard = _authorize('Projects.Update', generation: authGeneration);
     final response = await _apiClient.put(
       ApiEndpoints.projectById(projectId),
-      options: Options(extra: {
-        'allow_retry': false,
-        if (authGeneration != null) 'auth_generation': authGeneration,
-      }),
+      options: _options(guard),
       data: {
         'name': name.trim(),
         'description': description?.trim(),
@@ -124,6 +147,7 @@ class ProjectsRepository {
     );
 
     _ensureSuccess(response);
+    guard.ensureValid();
   }
 
   // ═══════════════════════════════════════════
@@ -133,17 +157,21 @@ class ProjectsRepository {
   Future<List<JiraProjectOption>> getJiraProjectOptions({
     CancelToken? cancelToken,
   }) async {
+    final guard = _authorize('Jira.ManageProjectMapping');
     final options = <JiraProjectOption>[];
     var offset = 0;
 
     while (true) {
+      guard.ensureValid();
       final response = await _apiClient.get(
         ApiEndpoints.projectJiraOptions,
+        options: _options(guard),
         queryParameters: {'offset': offset},
         cancelToken: cancelToken,
       );
 
       _ensureSuccess(response);
+      guard.ensureValid();
 
       final page = _asList(
         response.data,
@@ -169,12 +197,15 @@ class ProjectsRepository {
     required String projectId,
     required String? jiraProjectId,
   }) async {
+    final guard = _authorize('Jira.ManageProjectMapping');
     final response = await _apiClient.put(
       ApiEndpoints.projectJira(projectId),
+      options: _options(guard),
       data: {'jiraProjectId': jiraProjectId},
     );
 
     _ensureSuccess(response);
+    guard.ensureValid();
   }
 
   // ═══════════════════════════════════════════
@@ -184,12 +215,15 @@ class ProjectsRepository {
     String projectId, {
     CancelToken? cancelToken,
   }) async {
+    final guard = _authorize('Projects.Read');
     final response = await _apiClient.get(
       ApiEndpoints.projectMembers(projectId),
+      options: _options(guard),
       cancelToken: cancelToken,
     );
 
     _ensureSuccess(response);
+    guard.ensureValid();
 
     final members = _asList(
       response.data,
@@ -209,12 +243,15 @@ class ProjectsRepository {
       throw ArgumentError('Invalid project member role.');
     }
 
+    final guard = _authorize('Projects.ManageMembers');
     final response = await _apiClient.put(
       ApiEndpoints.projectMember(projectId, employeeId),
+      options: _options(guard),
       queryParameters: {'role': role},
     );
 
     _ensureSuccess(response);
+    guard.ensureValid();
   }
 
   // ═══════════════════════════════════════════
@@ -225,11 +262,14 @@ class ProjectsRepository {
     required String projectId,
     required String employeeId,
   }) async {
+    final guard = _authorize('Projects.ManageMembers');
     final response = await _apiClient.delete(
       ApiEndpoints.projectMember(projectId, employeeId),
+      options: _options(guard),
     );
 
     _ensureSuccess(response);
+    guard.ensureValid();
   }
 
   // ═══════════════════════════════════════════

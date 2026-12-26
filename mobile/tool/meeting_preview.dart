@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/theme/app_theme.dart';
 import 'package:syntrace/features/meetings/data/repositories/meeting_contract_repository.dart';
@@ -159,6 +160,9 @@ class _SampleMeetings implements MeetingContractRepository {
     required DateTime date,
     String? text,
     String? pdfBase64,
+    String? pdfKind,
+    CancelToken? cancelToken,
+    ProgressCallback? onSendProgress,
     List<String> glossary = const [],
     String? linkedSourceId,
   }) async {

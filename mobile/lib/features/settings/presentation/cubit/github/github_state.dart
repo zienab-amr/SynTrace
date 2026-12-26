@@ -23,6 +23,15 @@ class GitHubLoaded extends GitHubState {
   List<Object?> get props => [integrations];
 }
 
+class GitHubConnectionCompleted extends GitHubState {
+  final List<IntegrationModel> integrations;
+
+  const GitHubConnectionCompleted(this.integrations);
+
+  @override
+  List<Object?> get props => [integrations];
+}
+
 class GitHubError extends GitHubState {
   final String message;
 
@@ -37,7 +46,7 @@ class GitHubApprovalPending extends GitHubState {
 
   const GitHubApprovalPending({
     this.message =
-        'GitHub connection request sent. An administrator must approve the installation.',
+        'GitHub connection request sent. An authorized organization manager must approve the installation.',
   });
 
   @override

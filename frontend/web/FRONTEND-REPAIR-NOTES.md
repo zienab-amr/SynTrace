@@ -1,3 +1,5 @@
+> **Historical implementation note:** This document records an earlier change set and is retained for context. It is not proof of the current deployed state or a substitute for the source-backed status in `IMPLEMENTATION-STATUS.md`, `INTEGRATION-STATUS.md`, and `FRONTEND-BACKEND-INTEGRATION.md`.
+
 # Frontend repair notes — 28 November 2026
 
 Scope: `frontend/web` only. No Flutter/mobile source or GitHub branch was changed.

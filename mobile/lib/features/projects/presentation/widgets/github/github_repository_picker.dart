@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'package:syntrace/features/settings/data/models/github_model.dart';
@@ -17,15 +19,20 @@ class GitHubRepositoryPicker extends StatefulWidget {
 
   static Future<GitHubRepositoryOption?> show(BuildContext context) {
     final cubit = context.read<ProjectGitHubCubit>();
+    final access = PermissionRuntime.instance.cubit.state;
+    if (!access.allows('GitHub.ManageBindings')) return Future.value(null);
 
     return showModalBottomSheet<GitHubRepositoryOption>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (_) => BlocProvider.value(
-        value: cubit,
-        child: const GitHubRepositoryPicker(),
+      builder: (_) => PermissionDetailBoundary(
+        access: access,
+        child: BlocProvider.value(
+          value: cubit,
+          child: const GitHubRepositoryPicker(),
+        ),
       ),
     );
   }

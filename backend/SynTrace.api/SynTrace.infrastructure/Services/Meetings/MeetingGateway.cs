@@ -1,4 +1,8 @@
 using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
+using SynTrace.Domain.Entities;
+using SynTrace.Infrastructure.Persistence.Context;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
@@ -13,14 +17,14 @@ namespace SynTrace.Infrastructure.Services.Meetings;
 /// <summary>Tenant and permission boundary for the internal AI meeting API. AI owns the document and extraction state.</summary>
 public sealed class MeetingGateway(
     ICurrentTenant tenant, ICurrentEmployee actor, IMeetingPermissionService permissionService,
-    AssistantProjectAccess projectAccess, IHttpClientFactory clients, IOptions<AiServiceOptions> options)
+    AssistantProjectAccess projectAccess, IHttpClientFactory clients, IOptions<AiServiceOptions> options,
+    SynTraceDbContext db)
     : IMeetingGateway
 {
     private sealed record Context(string CompanyId, string EmployeeId, string[] Projects,
         string[] JiraKeys, IReadOnlySet<string> Grants);
     private sealed record Source(MeetingGatewayResult Result, string Status, string ProjectKey);
     private const int MaxText = 400_000;
-    private const int MaxPdfBase64 = 14_000_000;
     // The AI's own limits, so the user gets a clear message instead of a generic rejection.
     private const int MaxDocument = 40_000;
     private const int MaxInstruction = 500;
@@ -31,21 +35,14 @@ public sealed class MeetingGateway(
     public async Task<MeetingGatewayResult> CreateAsync(CreateMeetingRequest input, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.Create);
-        Require(ctx, MeetingPermission.ReadPending);
+        RequireOperation(MeetingOperationPolicy.CanCreate(ctx.Grants));
         var project = ctx.Projects.FirstOrDefault(p => string.Equals(p, input.ProjectKey, StringComparison.OrdinalIgnoreCase))
             ?? throw new RequestFailureException(403, "Project is not accessible.");
         if (input.SourceType is not ("online" or "offline" or "note" or "pdf") ||
             input.Title?.Length > 300 || input.MeetingDate?.Length > 40 ||
-            input.Text?.Length > MaxText || input.PdfBase64?.Length > MaxPdfBase64)
+            input.Text?.Length > MaxText)
             throw new RequestFailureException(400, "Invalid meeting source or field length.");
-        if (input.SourceType == "pdf")
-        {
-            if (string.IsNullOrWhiteSpace(input.PdfBase64) || !string.IsNullOrWhiteSpace(input.Text))
-                throw new RequestFailureException(400, "A PDF source requires pdfBase64 only.");
-        }
-        else if (string.IsNullOrWhiteSpace(input.Text) || !string.IsNullOrWhiteSpace(input.PdfBase64))
-            throw new RequestFailureException(400, "A text source requires text only.");
+        MeetingSourceInput.Validate(input);
         if (input.Glossary is { } glossary && glossary.GetRawText().Length > 20_000)
             throw new RequestFailureException(400, "Glossary is too long.");
         string? linked = null;
@@ -61,27 +58,167 @@ public sealed class MeetingGateway(
             linked = input.LinkedSourceId;
         }
 
-        return await SendAsync(HttpMethod.Post, "/meetings", new
+        var sourceId = Guid.NewGuid().ToString("D");
+        // Commit before the HTTP call. A lost acknowledgement leaves a durable check.
+        var originalKey = Guid.Parse(sourceId);
+        var pending = DateTime.UtcNow.AddMinutes(10);
+        if (input.SourceType == "pdf")
+        {
+            db.Add(new MeetingOriginalPdf
+            {
+                SourceId = originalKey, CompanyId = ctx.CompanyId, ProjectKey = project, CheckAfterUtc = pending,
+                Content = Convert.FromBase64String(input.PdfBase64!)
+            });
+            await db.SaveChangesAsync(ct);
+        }
+        Task<MeetingGatewayResult> Submit() => SendAsync(HttpMethod.Post, "/meetings", new
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects,
-            sourceId = Guid.NewGuid().ToString("D"), projectKey = project,
+            sourceId, projectKey = project,
             sourceType = input.SourceType, title = input.Title, meetingDate = input.MeetingDate,
-            text = input.Text, pdfBase64 = input.PdfBase64, createdBy = ctx.EmployeeId,
-            glossary = input.Glossary, linkedSourceId = linked
-        }, ct);
+            text = input.Text, pdfBase64 = input.PdfBase64, pdfKind = input.PdfKind, createdBy = ctx.EmployeeId,
+            glossary = input.Glossary ?? JsonSerializer.SerializeToElement(Array.Empty<string>()), linkedSourceId = linked
+        }, ct, expectedSourceId: sourceId, expectedProject: project);
+        if (input.SourceType != "pdf") return await Submit();
+        var staged = db.Set<MeetingOriginalPdf>().Where(p => p.SourceId == originalKey &&
+            p.CompanyId == ctx.CompanyId && p.ProjectKey == project && p.CheckAfterUtc == pending);
+        MeetingGatewayResult accepted;
+        try { accepted = await Submit(); }
+        catch (RequestFailureException ex) when (ex.StatusCode is 400 or 413 or 422)
+        {
+            await staged.ExecuteDeleteAsync(CancellationToken.None);
+            throw;
+        }
+        await staged.ExecuteUpdateAsync(s => s.SetProperty(p => p.CheckAfterUtc, (DateTime?)null),
+            CancellationToken.None);
+        return accepted;
     }
 
     public async Task<MeetingGatewayResult> RetryAsync(string id, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.Create);
+        Require(ctx, MeetingPermission.Edit);
         Require(ctx, MeetingPermission.ReadPending);
-        if ((await ReadSourceAsync(ctx, id, ct)).Status != "failed")
+        var source = await ReadSourceAsync(ctx, id, ct);
+        if (source.Status != "failed")
             throw new RequestFailureException(409, "Only a meeting whose analysis failed can be retried.");
         return await SendAsync(HttpMethod.Post, Path(id) + "/retry", new
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects
+        }, ct, expectedProject: source.ProjectKey);
+    }
+
+    // Trusted internal caller only. This new AI endpoint is a required
+    // dependency; missing/invalid acknowledgement must never authorize a send.
+    public async Task EnsurePublicationReservationAsync(string id, string draftId,
+        MeetingPublicationReservationRequest input, CancellationToken ct)
+    {
+        var path = Path(id) + "/drafts/" + SafeId(draftId, "draft") + "/publication-reservation";
+        var ctx = await GetContextAsync(ct);
+        RequireOperation(MeetingOperationPolicy.CanPublishJiraTasks(ctx.Grants));
+        if (!ctx.Projects.Contains(input.ProjectKey, StringComparer.Ordinal) ||
+            !ctx.JiraKeys.Contains(input.JiraProjectKey, StringComparer.Ordinal))
+            throw new RequestFailureException(403, "Meeting publication project is not accessible.");
+        if (input.PublicationId == Guid.Empty || input.ApprovedRevision < 0 ||
+            input.PayloadFingerprint is not { Length: 64 } ||
+            (input.ParentIssueId is null) != (input.ParentIssueKey is null))
+            throw new RequestFailureException(409, "Invalid publication reservation identity.");
+        var result = await SendAsync(HttpMethod.Put, path, new
+        {
+            contractVersion = 1, companyId = ctx.CompanyId, reviewerId = ctx.EmployeeId,
+            allowedProjects = new[] { input.ProjectKey },
+            input.ProjectKey, input.ItemId, input.PublicationId, input.ApprovedRevision,
+            input.PayloadFingerprint, input.JiraProjectId, input.JiraProjectKey, input.CloudId,
+            expectedDraft = new { input.Title, input.Description, input.Acceptance, input.Subtasks, input.JiraLabel },
+            input.ParentIssueId, input.ParentIssueKey
         }, ct);
+        try
+        {
+            using var doc = JsonDocument.Parse(result.Body);
+            var root = doc.RootElement;
+            static bool ExactNullable(JsonElement obj, string key, string? expected) =>
+                obj.TryGetProperty(key, out var value) && (expected is null
+                    ? value.ValueKind == JsonValueKind.Null
+                    : value.ValueKind == JsonValueKind.String && value.GetString() == expected);
+            if (result.StatusCode != 200 || root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("contractVersion", out var version) ||
+                version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var v) || v != 1 ||
+                DraftText(root, "state") != "reserved" || DraftText(root, "companyId") != ctx.CompanyId ||
+                DraftText(root, "reviewerId") != ctx.EmployeeId ||
+                DraftText(root, "sourceId") != id || DraftText(root, "draftId") != draftId ||
+                DraftText(root, "itemId") != input.ItemId || DraftText(root, "projectKey") != input.ProjectKey ||
+                !Guid.TryParse(DraftText(root, "publicationId"), out var publicationId) ||
+                publicationId != input.PublicationId ||
+                !root.TryGetProperty("approvedRevision", out var revision) ||
+                revision.ValueKind != JsonValueKind.Number || !revision.TryGetInt32(out var r) ||
+                r != input.ApprovedRevision || DraftText(root, "payloadFingerprint") != input.PayloadFingerprint ||
+                DraftText(root, "jiraProjectId") != input.JiraProjectId ||
+                DraftText(root, "jiraProjectKey") != input.JiraProjectKey || DraftText(root, "cloudId") != input.CloudId ||
+                !ExactNullable(root, "parentIssueId", input.ParentIssueId) ||
+                !ExactNullable(root, "parentIssueKey", input.ParentIssueKey))
+                throw new RequestFailureException(503, "AI publication reservation acknowledgement did not match.");
+        }
+        catch (JsonException)
+        { throw new RequestFailureException(503, "Invalid AI publication reservation acknowledgement."); }
+    }
+
+    public async Task CompletePublicationAsync(string id, string draftId,
+        MeetingPublicationCompletionRequest input, CancellationToken ct)
+    {
+        var ctx = await GetContextAsync(ct);
+        RequireOperation(MeetingOperationPolicy.CanPublishJiraTasks(ctx.Grants));
+        if (!ctx.Projects.Contains(input.ProjectKey, StringComparer.Ordinal) ||
+            !ctx.JiraKeys.Contains(input.JiraProjectKey, StringComparer.Ordinal))
+            throw new RequestFailureException(403, "Meeting publication project is not accessible.");
+        if (input.PublicationId == Guid.Empty || input.ApprovedRevision < 0 ||
+            input.PayloadFingerprint is not { Length: 64 } ||
+            input.Issues.Count is < 1 or > 51 ||
+            input.Issues.Where((issue, index) => issue.StepIndex != index).Any())
+            throw new RequestFailureException(409, "Invalid publication completion identity.");
+        var path = Path(id) + "/drafts/" + SafeId(draftId, "draft") + "/publication-completion";
+        var result = await SendAsync(HttpMethod.Put, path, new
+        {
+            contractVersion = 1, companyId = ctx.CompanyId, reviewerId = ctx.EmployeeId,
+            allowedProjects = new[] { input.ProjectKey },
+            input.ProjectKey, input.ItemId, input.PublicationId, input.ApprovedRevision,
+            input.PayloadFingerprint, input.JiraProjectId, input.JiraProjectKey, input.CloudId,
+            issues = input.Issues
+        }, ct);
+        try
+        {
+            using var doc = JsonDocument.Parse(result.Body);
+            var root = doc.RootElement;
+            if (result.StatusCode != 200 || root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("contractVersion", out var version) ||
+                version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var v) || v != 1 ||
+                DraftText(root, "state") != "completed" || DraftText(root, "companyId") != ctx.CompanyId ||
+                DraftText(root, "reviewerId") != ctx.EmployeeId ||
+                DraftText(root, "sourceId") != id || DraftText(root, "draftId") != draftId ||
+                DraftText(root, "itemId") != input.ItemId || DraftText(root, "projectKey") != input.ProjectKey ||
+                !Guid.TryParse(DraftText(root, "publicationId"), out var publicationId) ||
+                publicationId != input.PublicationId ||
+                !root.TryGetProperty("approvedRevision", out var revision) ||
+                revision.ValueKind != JsonValueKind.Number || !revision.TryGetInt32(out var r) ||
+                r != input.ApprovedRevision || DraftText(root, "payloadFingerprint") != input.PayloadFingerprint ||
+                DraftText(root, "jiraProjectId") != input.JiraProjectId ||
+                DraftText(root, "jiraProjectKey") != input.JiraProjectKey || DraftText(root, "cloudId") != input.CloudId ||
+                !root.TryGetProperty("issues", out var issues) || issues.ValueKind != JsonValueKind.Array ||
+                issues.GetArrayLength() != input.Issues.Count)
+                throw new RequestFailureException(503, "AI publication completion acknowledgement did not match.");
+            var index = 0;
+            foreach (var issue in issues.EnumerateArray())
+            {
+                var expected = input.Issues[index++];
+                if (issue.ValueKind != JsonValueKind.Object ||
+                    !issue.TryGetProperty("stepIndex", out var ordinal) ||
+                    ordinal.ValueKind != JsonValueKind.Number || !ordinal.TryGetInt32(out var i) ||
+                    i != expected.StepIndex || DraftText(issue, "issueId") != expected.IssueId ||
+                    DraftText(issue, "issueKey") != expected.IssueKey)
+                    throw new RequestFailureException(503, "AI publication issue results did not match.");
+            }
+        }
+        catch (JsonException)
+        { throw new RequestFailureException(503, "Invalid AI publication completion acknowledgement."); }
     }
 
     public async Task<MeetingGatewayResult> DeleteAsync(string id, CancellationToken ct)
@@ -89,8 +226,18 @@ public sealed class MeetingGateway(
         var ctx = await GetContextAsync(ct);
         Require(ctx, MeetingPermission.Delete);
         var source = await ReadSourceAsync(ctx, id, ct);
-        RequireRead(ctx, source.Status);
-        return await SendAsync(HttpMethod.Delete, Path(id) + Query(ctx), null, ct);
+        if (source.Status == "approved")
+            Require(ctx, MeetingPermission.Approve);
+        if (!Guid.TryParseExact(id, "D", out var key))
+            return await SendAsync(HttpMethod.Delete, Path(id) + Query(ctx), null, ct);
+        var rows = Originals(ctx, source, key);
+        var due = DateTime.UtcNow.AddMinutes(10);
+        var marked = await rows.ExecuteUpdateAsync(s => s
+            .SetProperty(p => p.CheckAfterUtc, due).SetProperty(p => p.MissingOnce, false), ct);
+        var deleted = await SendAsync(HttpMethod.Delete, Path(id) + Query(ctx), null, ct);
+        if (marked != 0)
+            await rows.ExecuteDeleteAsync(CancellationToken.None);
+        return deleted;
     }
 
     public async Task<MeetingGatewayResult> ListAsync(string projectKey, string? status, CancellationToken ct)
@@ -100,16 +247,17 @@ public sealed class MeetingGateway(
         var project = RequireProject(ctx, projectKey);
         if (status is not (null or "processing" or "pending_review" or "approved" or "failed"))
             throw new RequestFailureException(400, "Invalid meeting status.");
-        // Without ReadPending only approved meetings are listed.
+        if (status is not null)
+            RequireRead(ctx, status);
         if (!ctx.Grants.Contains(MeetingPermission.ReadPending))
-        {
-            if (status is not (null or "approved"))
-                throw new RequestFailureException(403, "Meeting permission is required.");
             status = "approved";
-        }
+
         var path = ProjectPath(project, "/meetings") + Query(ctx) +
             (status is null ? "" : "&status=" + Uri.EscapeDataString(status));
-        return await SendAsync(HttpMethod.Get, path, null, ct);
+        var result = await SendAsync(HttpMethod.Get, path, null, ct);
+        // The AI list supports only one status filter. For a pending-only reader,
+        // filter the internal list before returning it, never forwarding approved metadata.
+        return FilterMeetingList(ctx, project, status, result);
     }
 
     public async Task<MeetingGatewayResult> GetRequirementsAsync(string projectKey, string? query, CancellationToken ct)
@@ -149,7 +297,7 @@ public sealed class MeetingGateway(
     public async Task<MeetingGatewayResult> StartLiveSessionAsync(StartLiveSessionRequest input, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.ManageLiveSessions);
+        RequireOperation(MeetingOperationPolicy.CanUseLiveAgent(ctx.Grants));
         var project = RequireProject(ctx, input.ProjectKey);
         if (input.Title?.Length > 300) throw new RequestFailureException(400, "The title is too long.");
         // The session id is the backend's, so a client cannot reopen another team's session by guessing.
@@ -158,13 +306,13 @@ public sealed class MeetingGateway(
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects, projectKey = project,
             title = input.Title, startedBy = ctx.EmployeeId
-        }, ct);
+        }, ct, expectedProject: project);
     }
 
     public async Task<MeetingGatewayResult> GetLiveSessionAsync(string sessionId, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.ManageLiveSessions);
+        RequireOperation(MeetingOperationPolicy.CanUseLiveAgent(ctx.Grants));
         return await SendAsync(HttpMethod.Get, LivePath(sessionId) + Query(ctx), null, ct);
     }
 
@@ -172,7 +320,7 @@ public sealed class MeetingGateway(
         CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.ManageLiveSessions);
+        RequireOperation(MeetingOperationPolicy.CanUseLiveAgent(ctx.Grants));
         var dismiss = input.Dismiss ?? [];
         if (input.Transcript?.Length > MaxText || input.Question?.Length > MaxLiveQuestion ||
             dismiss.Count > 100 || dismiss.Any(InvalidItemId))
@@ -188,7 +336,7 @@ public sealed class MeetingGateway(
         CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.ManageLiveSessions);
+        RequireOperation(MeetingOperationPolicy.CanUseLiveAgent(ctx.Grants));
         if (string.IsNullOrWhiteSpace(input.Transcript) || input.Transcript.Length > MaxText)
             throw new RequestFailureException(400, "The transcript is required for the wrap-up.");
         return await SendAsync(HttpMethod.Post, LivePath(sessionId) + "/wrap-up", new
@@ -201,13 +349,12 @@ public sealed class MeetingGateway(
         CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.ManageLiveSessions);
+        RequireOperation(MeetingOperationPolicy.CanUseLiveAgent(ctx.Grants));
         var transcript = string.IsNullOrWhiteSpace(input.Transcript) ? null : input.Transcript;
         if (transcript is not null)
         {
             // The transcript becomes a meeting waiting for review, like an upload.
-            Require(ctx, MeetingPermission.Create);
-            Require(ctx, MeetingPermission.ReadPending);
+            RequireOperation(MeetingOperationPolicy.CanCreate(ctx.Grants));
             if (transcript.Length > MaxText) throw new RequestFailureException(400, "The transcript is too long.");
         }
         if (input.MeetingDate?.Length > 40) throw new RequestFailureException(400, "Invalid meeting date.");
@@ -231,7 +378,35 @@ public sealed class MeetingGateway(
         RequireReadPermission(ctx);
         var source = await ReadSourceAsync(ctx, id, ct);
         RequireRead(ctx, source.Status);
-        return source.Result;
+        var data = JsonNode.Parse(source.Result.Body)!.AsObject();
+        if (data["sourceType"]?.GetValue<string>() != "pdf") return source.Result;
+        data["hasOriginalPdf"] = ctx.Grants.Contains(MeetingPermission.ExportPdf)
+            && Guid.TryParseExact(id, "D", out var key) && await Originals(ctx, source, key).AnyAsync(ct);
+        return source.Result with { Body = JsonSerializer.SerializeToUtf8Bytes(data) };
+    }
+
+    private IQueryable<MeetingOriginalPdf> Originals(Context ctx, Source source, Guid key) =>
+        db.Set<MeetingOriginalPdf>().AsNoTracking().Where(p => p.CompanyId == ctx.CompanyId &&
+            p.ProjectKey == source.ProjectKey && p.SourceId == key);
+
+    public async Task<MeetingGatewayResult> OriginalAsync(string id, int? page, CancellationToken ct)
+    {
+        var ctx = await GetContextAsync(ct);
+        RequireReadPermission(ctx);
+        Require(ctx, MeetingPermission.ExportPdf);
+        if (!Guid.TryParseExact(id, "D", out var key) || page is < 1 or > 100)
+            throw new RequestFailureException(404, "PDF not found.");
+        var source = await ReadSourceAsync(ctx, id, ct);
+        RequireRead(ctx, source.Status);
+        using var doc = JsonDocument.Parse(source.Result.Body);
+        if (!doc.RootElement.TryGetProperty("sourceType", out var kind) || kind.GetString() != "pdf" ||
+            (page.HasValue && (!doc.RootElement.TryGetProperty("pageCount", out var count)
+                || !count.TryGetInt32(out var pages) || page.Value > pages)))
+            throw new RequestFailureException(404, "PDF page not found.");
+        var bytes = await Originals(ctx, source, key).Select(p => p.Content).SingleOrDefaultAsync(ct)
+            ?? throw new RequestFailureException(404, "Original PDF unavailable.");
+        if (page is null) return new(200, bytes, "application/pdf", $"meeting-{key:D}.pdf");
+        return await SendAsync(HttpMethod.Post, $"/internal/meeting-pdf/pages/{page}", bytes, ct);
     }
 
     public async Task<MeetingGatewayResult> GetDocumentAsync(string id, CancellationToken ct)
@@ -264,11 +439,11 @@ public sealed class MeetingGateway(
         Require(ctx, MeetingPermission.ReadPending);
         if (string.IsNullOrWhiteSpace(input.Text) || input.Text.Length > MaxDocument)
             throw new RequestFailureException(400, $"The meeting document must contain 1-{MaxDocument} characters.");
-        await RequirePendingAsync(ctx, id, ct);
+        var source = await RequirePendingAsync(ctx, id, ct);
         return await SendAsync(HttpMethod.Put, Path(id) + "/document", new
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects, text = input.Text, editedBy = ctx.EmployeeId
-        }, ct);
+        }, ct, expectedProject: source.ProjectKey);
     }
 
     public async Task<MeetingGatewayResult> RewriteDocumentAsync(string id, RewriteMeetingDocumentRequest input, CancellationToken ct)
@@ -299,8 +474,7 @@ public sealed class MeetingGateway(
     public async Task<MeetingGatewayResult> ReviewAsync(string id, ReviewMeetingRequest input, CancellationToken ct)
     {
         var ctx = await GetContextAsync(ct);
-        Require(ctx, MeetingPermission.Approve);
-        Require(ctx, MeetingPermission.ReadPending);
+        RequireOperation(MeetingOperationPolicy.CanReview(ctx.Grants));
         var approve = input.Approve ?? [];
         var delete = input.Delete ?? [];
         var links = input.Links ?? new Dictionary<string, string[]>();
@@ -309,12 +483,132 @@ public sealed class MeetingGateway(
             links.Any(pair => InvalidItemId(pair.Key) || pair.Value is null || pair.Value.Length > 500 ||
                 pair.Value.Any(key => !IsAllowedJiraKey(ctx, key))))
             throw new RequestFailureException(400, "Invalid review items or Jira links.");
-        await RequirePendingAsync(ctx, id, ct);
+        var source = await RequirePendingAsync(ctx, id, ct);
         return await SendAsync(HttpMethod.Post, Path(id) + "/review", new
         {
             companyId = ctx.CompanyId, allowedProjects = ctx.Projects,
             reviewerId = ctx.EmployeeId, approve, delete, links
-        }, ct);
+        }, ct, expectedProject: source.ProjectKey);
+    }
+
+    public async Task<MeetingGatewayResult> ReviewDraftAsync(string id, string draftId,
+        ReviewMeetingDraftRequest input, CancellationToken ct)
+    {
+        var path = Path(id) + "/drafts/" + SafeId(draftId, "draft") + "/review";
+        var ctx = await GetContextAsync(ct);
+        var hasEdits = input.Title is not null || input.Description is not null ||
+            input.Acceptance is not null || input.Subtasks is not null;
+        if (input.ExpectedRevision is not int revision || revision < 0 || revision == int.MaxValue ||
+            input.Action is not ("save" or "approve") || (input.Action == "save" && !hasEdits) ||
+            (input.Title is not null && !ValidDraftShort(input.Title)) || input.Description?.Length > 4000 ||
+            input.Acceptance?.Count > 50 || input.Acceptance?.Any(t => !ValidDraftShort(t)) == true ||
+            input.Subtasks?.Count > 50 || input.Subtasks?.Any(t => t is null || !ValidDraftShort(t.Title) ||
+                (t.Tag is not null && !ValidDraftShort(t.Tag)) ||
+                (t.Assignee is not null && !ValidDraftShort(t.Assignee))) == true)
+            throw new RequestFailureException(400, "Invalid draft review action, revision or editable fields.");
+
+        var approving = input.Action == "approve";
+        RequireOperation(MeetingOperationPolicy.CanReviewDraft(ctx.Grants, approving, hasEdits));
+        var source = await ReadSourceAsync(ctx, id, ct);
+        if (source.Status != "approved")
+            throw new RequestFailureException(409, "Approve the meeting before reviewing its draft.");
+        ValidateDraftReviewState(source.Result, draftId, revision, "pending");
+
+        // Re-read grants and project scope before forwarding; AI also checks
+        // approved source/item, pending draft and expected revision in its transaction.
+        var current = await GetContextAsync(ct);
+        RequireOperation(MeetingOperationPolicy.CanReviewDraft(current.Grants, approving, hasEdits));
+        if (current.CompanyId != ctx.CompanyId || current.EmployeeId != ctx.EmployeeId ||
+            !current.Projects.Contains(source.ProjectKey, StringComparer.OrdinalIgnoreCase))
+            throw new RequestFailureException(403, "Meeting access changed.");
+
+        // Explicitly include only allowed fields. Null means omitted; empty
+        // lists and empty description intentionally clear those values.
+        var payload = new Dictionary<string, object>
+        {
+            ["companyId"] = current.CompanyId, ["reviewerId"] = current.EmployeeId,
+            ["allowedProjects"] = new[] { source.ProjectKey },
+            ["expectedRevision"] = revision, ["action"] = input.Action
+        };
+        if (input.Title is not null) payload["title"] = input.Title.Trim();
+        if (input.Description is not null) payload["description"] = input.Description;
+        if (input.Acceptance is not null) payload["acceptance"] = input.Acceptance.Select(t => t.Trim()).ToArray();
+        if (input.Subtasks is not null)
+            payload["subtasks"] = input.Subtasks.Select(t =>
+            {
+                var task = new Dictionary<string, string> { ["title"] = t.Title.Trim() };
+                if (t.Tag is not null) task["tag"] = t.Tag.Trim();
+                if (t.Assignee is not null) task["assignee"] = t.Assignee.Trim();
+                return task;
+            }).ToArray();
+
+        var result = await SendAsync(HttpMethod.Post, path, payload, ct);
+        // The returned meeting includes related items. Validate identity and
+        // current read scope before releasing the result to the caller.
+        try
+        {
+            using var doc = JsonDocument.Parse(result.Body);
+            var root = doc.RootElement;
+            if (DraftText(root, "sourceId") != id || DraftText(root, "projectKey") != source.ProjectKey ||
+                DraftText(root, "status") != "approved")
+                throw new RequestFailureException(503, "Invalid draft review response scope.");
+        }
+        catch (JsonException)
+        { throw new RequestFailureException(503, "Invalid draft review response."); }
+        ValidateDraftReviewState(result, draftId, revision + 1, approving ? "approved" : "pending");
+        var final = await GetContextAsync(ct);
+        Require(final, MeetingPermission.ReadApproved);
+        if (final.CompanyId != ctx.CompanyId || final.EmployeeId != ctx.EmployeeId ||
+            !final.Projects.Contains(source.ProjectKey, StringComparer.OrdinalIgnoreCase))
+            throw new RequestFailureException(403, "Meeting access changed.");
+        return result;
+    }
+
+    private static bool ValidDraftShort(string? text) =>
+        !string.IsNullOrWhiteSpace(text) && text.Trim().Length <= 255;
+
+    private static string? DraftText(JsonElement obj, string key) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var v) &&
+        v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static void ValidateDraftReviewState(MeetingGatewayResult source, string draftId,
+        int revision, string requiredState)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(source.Body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                throw new RequestFailureException(503, "Invalid meeting items.");
+            var matches = 0;
+            foreach (var item in items.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object ||
+                    !item.TryGetProperty("drafts", out var drafts) || drafts.ValueKind != JsonValueKind.Array)
+                    throw new RequestFailureException(503, "Invalid meeting drafts.");
+                foreach (var draft in drafts.EnumerateArray())
+                {
+                    if (DraftText(draft, "id") != draftId) continue;
+                    matches++;
+                    if (DraftText(item, "status") != "approved" ||
+                        !item.TryGetProperty("needsReview", out var needsReview) || needsReview.ValueKind != JsonValueKind.False ||
+                        DraftText(draft, "status") != requiredState ||
+                        !draft.TryGetProperty("stale", out var stale) || stale.ValueKind != JsonValueKind.False ||
+                        !string.IsNullOrWhiteSpace(DraftText(draft, "jiraKey")))
+                        throw new RequestFailureException(409, "This draft is not available for review. Reload the meeting.");
+                    var actual = 0;
+                    if (draft.TryGetProperty("revision", out var rev) &&
+                        (rev.ValueKind != JsonValueKind.Number || !rev.TryGetInt32(out actual) || actual < 0))
+                        throw new RequestFailureException(503, "Invalid draft revision.");
+                    if (actual != revision)
+                        throw new RequestFailureException(409, "The draft changed. Reload the meeting.");
+                }
+            }
+            if (matches == 0) throw new RequestFailureException(404, "Draft not found in this meeting.");
+            if (matches != 1) throw new RequestFailureException(503, "Ambiguous meeting draft identity.");
+        }
+        catch (JsonException)
+        { throw new RequestFailureException(503, "Invalid meeting draft response."); }
     }
 
     public async Task<MeetingGatewayResult> GetPdfAsync(string id, CancellationToken ct)
@@ -342,10 +636,54 @@ public sealed class MeetingGateway(
         return new Context(company, employee, projects, scope.JiraKeys.ToArray(), grants);
     }
 
-    private static void Require(Context ctx, string permission)
+    private static void Require(Context ctx, string permission) =>
+        RequireOperation(ctx.Grants.Contains(permission));
+
+    private static void RequireOperation(bool allowed)
     {
-        if (!ctx.Grants.Contains(permission))
+        if (!allowed)
             throw new RequestFailureException(403, "Meeting permission is required.");
+    }
+
+    private static MeetingGatewayResult FilterMeetingList(
+        Context ctx, string project, string? requestedStatus, MeetingGatewayResult result)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(result.Body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("meetings", out var meetings) || meetings.ValueKind != JsonValueKind.Array ||
+                !root.TryGetProperty("correlationId", out var correlation) ||
+                correlation.ValueKind != JsonValueKind.String)
+                throw new RequestFailureException(503, "Invalid meeting list response.");
+
+            var visible = new List<JsonElement>();
+            foreach (var meeting in meetings.EnumerateArray())
+            {
+                if (meeting.ValueKind != JsonValueKind.Object ||
+                    !meeting.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String ||
+                    status.GetString() is not ("processing" or "pending_review" or "approved" or "failed") ||
+                    !meeting.TryGetProperty("projectKey", out var key) || key.ValueKind != JsonValueKind.String ||
+                    !string.Equals(key.GetString(), project, StringComparison.OrdinalIgnoreCase))
+                    throw new RequestFailureException(503, "Invalid meeting list scope or status.");
+
+                var state = status.GetString()!;
+                var grant = state == "approved" ? MeetingPermission.ReadApproved : MeetingPermission.ReadPending;
+                if (ctx.Grants.Contains(grant) && (requestedStatus is null || requestedStatus == state))
+                    visible.Add(meeting);
+            }
+
+            return result with { Body = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                meetings = visible,
+                correlationId = correlation.GetString()
+            }) };
+        }
+        catch (JsonException)
+        {
+            throw new RequestFailureException(503, "Invalid meeting list response.");
+        }
     }
 
     private static void RequireReadPermission(Context ctx)
@@ -358,11 +696,13 @@ public sealed class MeetingGateway(
     private static void RequireRead(Context ctx, string status) =>
         Require(ctx, status == "approved" ? MeetingPermission.ReadApproved : MeetingPermission.ReadPending);
 
-    private async Task RequirePendingAsync(Context ctx, string id, CancellationToken ct)
+    private async Task<Source> RequirePendingAsync(Context ctx, string id, CancellationToken ct)
     {
-        if ((await ReadSourceAsync(ctx, id, ct)).Status != "pending_review")
+        var source = await ReadSourceAsync(ctx, id, ct);
+        if (source.Status != "pending_review")
             throw new RequestFailureException(409, "Meeting must be pending review.");
         // The AI service must enforce this condition atomically too; the preliminary GET is not a lock.
+        return source;
     }
 
     private async Task<Source> ReadSourceAsync(Context ctx, string id, CancellationToken ct)
@@ -381,6 +721,7 @@ public sealed class MeetingGateway(
             if (!root.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String ||
                 status.GetString() is not ("processing" or "pending_review" or "approved" or "failed"))
                 throw new RequestFailureException(503, "Invalid meeting state from AI service.");
+            RequireRead(ctx, status.GetString()!);
             return new Source(result, status.GetString()!, project.GetString()!);
         }
         catch (JsonException)
@@ -414,7 +755,14 @@ public sealed class MeetingGateway(
     private static string ProjectPath(string project, string suffix) =>
         "/projects/" + Uri.EscapeDataString(project) + suffix;
 
-    private static string LivePath(string sessionId) => "/live-sessions/" + SafeId(sessionId, "live session");
+    private static string LivePath(string sessionId)
+    {
+        // Managed room sessions have a private host-only access path. Legacy
+        // manual meeting APIs must not bypass it, even within the same project.
+        if (sessionId?.StartsWith("room-", StringComparison.OrdinalIgnoreCase) == true)
+            throw new RequestFailureException(404, "Meeting session was not found.");
+        return "/live-sessions/" + SafeId(sessionId, "live session");
+    }
 
     private static string SafeId(string? id, string what)
     {
@@ -429,15 +777,22 @@ public sealed class MeetingGateway(
         "&allowedProjects=" + Uri.EscapeDataString(string.Join(",", ctx.Projects));
 
     private async Task<MeetingGatewayResult> SendAsync(HttpMethod method, string path, object? payload,
-        CancellationToken ct, string? fileName = null)
+        CancellationToken ct, string? fileName = null, string? expectedSourceId = null, string? expectedProject = null)
     {
         var config = options.Value;
         if (string.IsNullOrWhiteSpace(config.BaseUrl) || string.IsNullOrWhiteSpace(config.ApiKey))
             throw new RequestFailureException(503, "AI service is not configured.");
         using var request = new HttpRequestMessage(method, config.BaseUrl.TrimEnd('/') + path);
         request.Headers.Add("X-Internal-Api-Key", config.ApiKey);
-        request.Headers.Add("X-Correlation-Id", Guid.NewGuid().ToString("N"));
-        if (payload is not null) request.Content = JsonContent.Create(payload);
+        var correlation = Guid.NewGuid().ToString("N");
+        request.Headers.Add("X-Correlation-Id", correlation);
+        var preview = payload is byte[];
+        if (payload is byte[] pdf)
+        {
+            request.Content = new ByteArrayContent(pdf);
+            request.Content.Headers.ContentType = new("application/pdf");
+        }
+        else if (payload is not null) request.Content = JsonContent.Create(payload);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(config.TimeoutSeconds, 1, 180)));
         try
@@ -459,12 +814,25 @@ public sealed class MeetingGateway(
                     400 or 413 or 422 => "Meeting request rejected by AI service.",
                     429 => "AI service rate limit reached.", _ => "AI meeting service is unavailable."
                 });
-            if (code == 204) return new(code, [], "application/json");
+            if (code == 204)
+            {
+                if (method != HttpMethod.Delete) throw MeetingResultValidator.Invalid();
+                return new(code, [], "application/json");
+            }
             var media = response.Content.Headers.ContentType?.MediaType;
-            var expected = fileName is null ? "application/json" : "application/pdf";
+            var expected = preview ? "image/png" : fileName is null ? "application/json" : "application/pdf";
             if (!string.Equals(media, expected, StringComparison.OrdinalIgnoreCase))
                 throw new RequestFailureException(503, "Unexpected AI response type.");
             var data = await response.Content.ReadAsByteArrayAsync(timeout.Token);
+            if (preview)
+            {
+                if (code != 200 || !data.AsSpan().StartsWith(new byte[] {137,80,78,71,13,10,26,10}))
+                    throw MeetingResultValidator.Invalid();
+            }
+            else if (fileName is null)
+                MeetingResultValidator.Gateway(method, path, data, correlation, tenant.CompanyId, expectedSourceId, expectedProject);
+            else if (data.Length < 5 || !data.AsSpan(0, 5).SequenceEqual("%PDF-"u8))
+                throw MeetingResultValidator.Invalid();
             return new(code, data, expected, fileName);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

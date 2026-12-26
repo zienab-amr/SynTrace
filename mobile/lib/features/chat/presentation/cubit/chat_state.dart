@@ -21,6 +21,7 @@ class ChatLoaded extends ChatState {
   final String? currentSessionId;
   final bool isSending;
   final bool isStreaming;
+  final bool isCancelling;
   final ChatError? error;
 
   const ChatLoaded({
@@ -29,6 +30,7 @@ class ChatLoaded extends ChatState {
     this.currentSessionId,
     this.isSending = false,
     this.isStreaming = false,
+    this.isCancelling = false,
     this.error,
   });
 
@@ -38,6 +40,7 @@ class ChatLoaded extends ChatState {
     String? currentSessionId,
     bool? isSending,
     bool? isStreaming,
+    bool? isCancelling,
     ChatError? error,
     bool clearSession = false,
     bool clearError = false,
@@ -50,11 +53,12 @@ class ChatLoaded extends ChatState {
           : (currentSessionId ?? this.currentSessionId),
       isSending: isSending ?? this.isSending,
       isStreaming: isStreaming ?? this.isStreaming,
+      isCancelling: isCancelling ?? this.isCancelling,
       error: clearError ? null : (error ?? this.error),
     );
   }
 
-  bool get isBusy => isSending || isStreaming;
+  bool get isBusy => isSending || isStreaming || isCancelling;
   bool get isEmpty => messages.isEmpty;
   bool get hasError => error != null;
 
@@ -65,6 +69,7 @@ class ChatLoaded extends ChatState {
     currentSessionId,
     isSending,
     isStreaming,
+    isCancelling,
     error,
   ];
 }

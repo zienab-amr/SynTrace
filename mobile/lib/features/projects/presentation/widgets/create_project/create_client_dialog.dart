@@ -1,9 +1,9 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import '../clients/client_session_boundary.dart';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
-import 'package:syntrace/core/models/user_model.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/shared/widgets/design_system/design_system.dart';
 
@@ -16,6 +16,9 @@ class CreateClientDialog extends StatefulWidget {
   const CreateClientDialog({super.key});
 
   static Future<ProjectClientModel?> show(BuildContext context) {
+    if (!PermissionRuntime.instance.cubit.allows('Clients.Create')) {
+      return Future<ProjectClientModel?>.value();
+    }
     final guard = captureClientSession();
     return showDialog<ProjectClientModel>(
       context: context,
@@ -66,7 +69,7 @@ class _CreateClientDialogState extends State<CreateClientDialog> {
     final user = CurrentUserService.instance.user;
 
     if (user == null ||
-        user.role != UserRole.admin ||
+        !PermissionRuntime.instance.cubit.allows('Clients.Create') ||
         user.tenantId == null ||
         user.tenantId!.isEmpty) {
       setState(() {

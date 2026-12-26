@@ -119,6 +119,15 @@ const realAuth = {
       return null;
     }
   },
+  async updateProfile({ firstName, lastName, phoneNumber }) {
+    const response = await request(ENDPOINTS.me, {
+      method: 'PUT',
+      body: { firstName: String(firstName || '').trim(), lastName: String(lastName || '').trim(), phoneNumber: String(phoneNumber || '').trim() || null },
+    });
+    const user = toUser(response);
+    if (!user) throw new Error('The employee profile endpoint returned an empty profile.');
+    return user;
+  },
   async logout() {
     const refreshToken = tokenStore.getRefresh();
     try {
@@ -137,7 +146,7 @@ const mockAuth = {
     mockFails = mockFails.filter((time) => now - time < 60000);
     if (mockFails.length >= 8) throw new AuthError('RATE_LIMITED', { retryAfter: 20 });
     if (email === 'demo@syntrace.dev' && password === 'SynTrace#2026') {
-      const user = { id: 'u-demo', name: 'Demo Admin', email, role: 'Admin', roles: ['Admin'], companyId: 'c-demo' };
+      const user = { id: 'u-demo', name: 'Demo User', email, role: 'Member', roles: ['Member'], companyId: 'c-demo' };
       tokenStore.set('mock-access-token');
       tokenStore.setRefresh('mock-refresh-token');
       try { sessionStorage.setItem(MOCK_KEY, JSON.stringify(user)); } catch { /* ignore */ }
@@ -152,6 +161,14 @@ const mockAuth = {
       if (raw) { tokenStore.set('mock-access-token'); tokenStore.setRefresh('mock-refresh-token'); return JSON.parse(raw); }
     } catch { /* ignore */ }
     return null;
+  },
+  async updateProfile({ firstName, lastName, phoneNumber }) {
+    let user = {};
+    try { user = JSON.parse(sessionStorage.getItem(MOCK_KEY) || '{}'); } catch { /* ignore */ }
+    const updated = { ...user, firstName: String(firstName || '').trim(), lastName: String(lastName || '').trim(), phoneNumber: String(phoneNumber || '').trim() || null };
+    updated.name = `${updated.firstName} ${updated.lastName}`.trim();
+    try { sessionStorage.setItem(MOCK_KEY, JSON.stringify(updated)); } catch { /* ignore */ }
+    return updated;
   },
   async logout() {
     tokenStore.clear();

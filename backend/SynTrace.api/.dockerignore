@@ -46,3 +46,7 @@
 
 # Documentation
 **/docs/
+# Firebase and Google service account files
+**/firebase-service-account*.json
+**/*-firebase-adminsdk-*.json
+**/service-account*.json

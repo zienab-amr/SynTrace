@@ -1,3 +1,4 @@
+import 'package:syntrace/features/notifications/data/services/push_notification_runtime.dart';
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -5,6 +6,7 @@ import 'package:syntrace/core/models/user_profile_model.dart';
 import 'package:syntrace/core/network/api_endpoints.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/services/secure_storage_service.dart';
+import 'package:syntrace/core/services/self_profile_service.dart';
 import 'settings_state.dart';
 
 class SettingsCubit extends Cubit<SettingsState> {
@@ -12,12 +14,26 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   Future<void> loadProfile() async {
     if (isClosed) return;
-    final user = CurrentUserService.instance.user;
+    final current = CurrentUserService.instance;
+    final generation = CacheSession.instance.generation;
+    final user = current.user;
     if (user == null) {
       emit(const SettingsError('Profile unavailable.'));
       return;
     }
     emit(SettingsLoaded(profile: UserProfileModel.fromUser(user)));
+    try {
+      await SelfProfileService().refresh();
+    } catch (_) {
+      // Retain the same account's last verified display details if offline.
+      return;
+    }
+    if (isClosed ||
+        CacheSession.instance.generation != generation ||
+        current.user == null) {
+      return;
+    }
+    emit(SettingsLoaded(profile: UserProfileModel.fromUser(current.user!)));
   }
 
   Future<void> logout() async {
@@ -25,6 +41,9 @@ class SettingsCubit extends Cubit<SettingsState> {
     final generation = CacheSession.instance.generation;
     final storage = SecureStorageService.instance;
     // Invalidate immediately, before any network call.
+    final deviceId = PushNotificationRuntime.instance.deviceIdForSession(
+      generation,
+    );
     final tokenFuture = storage.getRefreshToken();
     final accessFuture = storage.getToken();
     final clearing = current.clearUser(expectedGeneration: generation);
@@ -48,6 +67,16 @@ class SettingsCubit extends Cubit<SettingsState> {
         ),
       );
       try {
+        if (deviceId != null && access != null) {
+          try {
+            await dio.delete(
+              '/notifications/devices/${Uri.encodeComponent(deviceId)}',
+            );
+          } catch (_) {
+            // Push cleanup must never prevent session revocation.
+          }
+        }
+
         await dio.post(ApiEndpoints.logout, data: {'refreshToken': refresh});
       } finally {
         dio.close();

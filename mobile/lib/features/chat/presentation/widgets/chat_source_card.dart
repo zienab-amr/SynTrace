@@ -157,7 +157,27 @@ class ChatSourceCard extends StatelessWidget {
           ),
         ],
 
-        if (source.hasLineRange) ...[
+        if (source.isAvailable &&
+            source.metadataMatchesUrl &&
+            source.title != null &&
+            source.title != source.displayTitle &&
+            source.title != source.key) ...[
+          const SizedBox(height: 4),
+          Text(
+            source.title!,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+        if (source.isAvailable && source.sourceUpdatedAt != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            'Source updated: ${source.sourceUpdatedAt!.toIso8601String().substring(0, 10)} UTC',
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+        if (source.hasLineRange && source.metadataMatchesUrl) ...[
           const SizedBox(height: 8),
 
           _buildLineReference(context),

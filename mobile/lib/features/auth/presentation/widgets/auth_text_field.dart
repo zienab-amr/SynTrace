@@ -35,6 +35,9 @@ class _AuthTextFieldState extends State<AuthTextField> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final muted = dark ? AppColors.textMutedDark : AppColors.textMutedLight;
+    final accent = dark ? AppColors.brandBlue : AppColors.primary;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -44,10 +47,10 @@ class _AuthTextFieldState extends State<AuthTextField> {
           style: TextStyle(
             color: theme.colorScheme.onSurface,
             fontSize: 13,
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.w500,
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         TextFormField(
           controller: widget.controller,
           keyboardType: widget.keyboardType,
@@ -55,51 +58,53 @@ class _AuthTextFieldState extends State<AuthTextField> {
           onChanged: widget.onChanged,
           validator: widget.validator,
           textInputAction: widget.textInputAction,
-          style: TextStyle(color: theme.colorScheme.onSurface),
+          style: TextStyle(color: theme.colorScheme.onSurface, fontSize: 15),
           decoration: InputDecoration(
             hintText: widget.hint,
-            hintStyle: TextStyle(
-              color: theme.colorScheme.onSurface.withValues(alpha: 0.3),
-            ),
-            prefixIcon: Icon(
-              widget.icon,
-              color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
-              size: 20,
-            ),
+            hintStyle: TextStyle(color: muted),
+            prefixIcon: Icon(widget.icon, color: muted, size: 20),
             suffixIcon: widget.isPassword
                 ? IconButton(
                     onPressed: () => setState(() => _obscure = !_obscure),
                     icon: Icon(
                       _obscure ? Icons.visibility_off : Icons.visibility,
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                      color: muted,
                       size: 20,
                     ),
                   )
                 : null,
             filled: true,
-            fillColor: theme.colorScheme.surface,
+            fillColor: dark
+                ? AppColors.authInputDark
+                : AppColors.authInputLight,
+            isDense: true,
+            constraints: const BoxConstraints(minHeight: 50),
+            prefixIconConstraints: const BoxConstraints(
+              minWidth: 46,
+              minHeight: 48,
+            ),
             contentPadding: const EdgeInsets.symmetric(
-              horizontal: 20,
-              vertical: 18,
+              horizontal: 15,
+              vertical: 14,
             ),
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(16), // ← 16
+              borderRadius: BorderRadius.circular(12),
               borderSide: BorderSide(color: theme.dividerColor),
             ),
             enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(16), // ← 16
+              borderRadius: BorderRadius.circular(12),
               borderSide: BorderSide(color: theme.dividerColor),
             ),
             focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(16), // ← 16
-              borderSide: const BorderSide(color: AppColors.primary, width: 2),
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: accent, width: 1.5),
             ),
             errorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(16), // ← 16
+              borderRadius: BorderRadius.circular(12),
               borderSide: const BorderSide(color: AppColors.error, width: 1.5),
             ),
             focusedErrorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(16), // ← 16
+              borderRadius: BorderRadius.circular(12),
               borderSide: const BorderSide(color: AppColors.error, width: 2),
             ),
           ),

@@ -1,8 +1,8 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/network/api_client.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
-import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/sync/services/connectivity_service.dart';
 import 'models/project_client_model.dart';
 import 'cache/clients_local_data_source.dart';
@@ -21,10 +21,9 @@ class ProjectClientsRepository {
   ProjectClientsRepository({ApiClient? apiClient})
     : _apiClient = apiClient ?? ApiClient.instance;
 
-  CacheSessionGuard _guard({bool mutation = false}) {
+  CacheSessionGuard _guard({String permission = 'Clients.Read'}) {
     final scope = CacheScope.fromCurrentUser();
-    if (scope == null ||
-        (mutation && CurrentUserService.instance.user?.isAdmin != true)) {
+    if (scope == null || !PermissionRuntime.instance.cubit.allows(permission)) {
       throw StateError('Operation not permitted.');
     }
     return CacheSessionGuard.capture(scope);
@@ -40,6 +39,9 @@ class ProjectClientsRepository {
   }
 
   Future<void> syncClients(CacheScope scope, {CancelToken? cancelToken}) {
+    if (!PermissionRuntime.instance.cubit.allows('Clients.Read')) {
+      throw StateError('Client read access required.');
+    }
     final guard = CacheSessionGuard.capture(scope);
     return _serial(() async {
       await _refresh(guard, cancelToken);
@@ -138,7 +140,8 @@ class ProjectClientsRepository {
     String? phoneNumber,
     CancelToken? cancelToken,
   }) async {
-    final guard = _guard(mutation: true);
+    final permission = clientId == null ? 'Clients.Create' : 'Clients.Update';
+    final guard = _guard(permission: permission);
     final body = _body(name, email, phoneNumber, status);
     final path = clientId == null ? '/Client' : _path(clientId);
     if (!await ConnectivityService().hasNetworkConnection()) {

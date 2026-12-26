@@ -1,0 +1,111 @@
+/* Authenticated workspace only. The document must never become a third scroll owner.
+   All height calculations are relative to the actual shell, not duplicated vh offsets. */
+html:has(#root .st-stage.st-executive-shell),
+body:has(#root .st-stage.st-executive-shell),
+#root:has(.st-stage.st-executive-shell) {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+#root .st-stage.st-executive-shell {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+  box-sizing: border-box;
+}
+#root .st-stage.st-executive-shell > .st-frame {
+  display: flex !important;
+  flex-direction: column;
+  flex: 1 1 0% !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: 100%;
+  overflow: hidden !important;
+}
+#root .st-stage.st-executive-shell > .st-frame > .st-topbar { flex: 0 0 auto; }
+#root .st-stage.st-executive-shell > .st-frame > .st-frame__body {
+  display: grid !important;
+  flex: 1 1 0% !important;
+  height: auto !important;
+  min-height: 0 !important;
+  min-width: 0;
+  overflow: hidden !important;
+}
+#root .st-stage.st-executive-shell .st-frame__body > .st-workspace {
+  min-width: 0;
+  min-height: 0 !important;
+  height: 100% !important;
+  overflow: hidden;
+}
+#root .st-stage.st-executive-shell .st-workspace > .st-workspace__scroll {
+  box-sizing: border-box;
+  height: 100% !important;
+  min-height: 0 !important;
+  max-height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+/* Chat owns its thread/history scrolling; never scroll the entire chat page. */
+#root .st-stage.st-executive-shell .st-workspace__scroll:has(> .st-chat-page) {
+  overflow: hidden !important;
+  padding: 0 !important;
+  scrollbar-gutter: auto;
+}
+#root .st-stage.st-executive-shell .st-chat-main__body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (min-width: 761px) {
+  #root .st-stage.st-executive-shell > .st-frame > .st-frame__body {
+    grid-template-rows: minmax(0, 1fr) !important;
+  }
+  #root .st-stage.st-executive-shell .st-frame__body > .st-rail {
+    height: 100%;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+  #root .st-stage.st-executive-shell .st-rail__primary,
+  #root .st-stage.st-executive-shell .st-rail__bottom {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+  #root .st-stage.st-executive-shell .st-frame__body.is-sidebar-hidden > .st-rail { overflow: hidden; }
+}
+/* The existing compact chat CSS switches its own history drawer at 850px.
+   Keep the workspace's separate desktop navigation column until 760px. */
+@media (min-width: 761px) and (max-width: 850px) {
+  #root .st-stage.st-executive-shell > .st-frame > .st-frame__body:not(.is-sidebar-hidden) {
+    grid-template-columns: minmax(190px, 22vw) minmax(0, 1fr) !important;
+  }
+}
+@media (max-width: 760px) {
+  #root .st-stage.st-executive-shell > .st-frame > .st-frame__body {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: auto minmax(0, 1fr) !important;
+  }
+  #root .st-stage.st-executive-shell > .st-frame > .st-frame__body.is-sidebar-hidden {
+    grid-template-rows: 0 minmax(0, 1fr) !important;
+  }
+  #root .st-stage.st-executive-shell .st-frame__body > .st-rail {
+    grid-row: 1;
+    height: auto;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: contain;
+  }
+  #root .st-stage.st-executive-shell .st-frame__body > .st-workspace { grid-row: 2; }
+  #root .st-stage.st-executive-shell .st-rail__primary { overflow: visible; }
+}

@@ -9,7 +9,8 @@ internal sealed class JiraProjectionScope(SynTraceDbContext db, string companyId
 {
     public Task<bool> IsActiveAsync(CancellationToken ct) =>
         db.JiraConnections.AnyAsync(x => x.Id == connectionId && x.CompanyId == companyId && x.status
-            && x.JiraConnectionType == JiraConnectionType.Company, ct);
+            && x.JiraConnectionType == JiraConnectionType.Company &&
+            db.Companies.Any(c => c.CompanyId == companyId && c.SuspendedAtUtc == null), ct);
 
     public async Task RequireActiveAsync(CancellationToken ct)
     {

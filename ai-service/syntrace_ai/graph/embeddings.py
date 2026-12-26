@@ -29,11 +29,31 @@ def _post(batch):
         raise EmbeddingError(f"Ollama embed failed: {e}") from e
     if not r.ok:
         raise EmbeddingError(f"Ollama embed failed: HTTP {r.status_code}: {r.text[:300]}", r.status_code)
-    embs = r.json().get("embeddings")
-    if not embs or len(embs) != len(batch):
+    try:
+        payload = r.json()
+    except ValueError as e:
+        raise EmbeddingError("Ollama returned invalid JSON", r.status_code) from e
+    embs = payload.get("embeddings") if isinstance(payload, dict) else None
+    if not isinstance(embs, list) or not embs or len(embs) != len(batch):
         raise EmbeddingError("Ollama returned an unexpected embeddings payload", r.status_code)
-    if not all(math.isfinite(x) for v in embs for x in v):
-        raise EmbeddingError("Ollama returned a non-finite embedding", r.status_code)
+    dimension = None
+    for vector in embs:
+        if not isinstance(vector, list) or not vector:
+            raise EmbeddingError("Ollama returned an empty or malformed embedding", r.status_code)
+        if dimension is None:
+            dimension = len(vector)
+        elif len(vector) != dimension:
+            raise EmbeddingError("Ollama returned inconsistent embedding dimensions", r.status_code)
+        if any(type(x) not in (int, float) for x in vector):
+            raise EmbeddingError("Ollama returned a non-numeric embedding", r.status_code)
+        try:
+            finite = all(math.isfinite(x) for x in vector)
+        except OverflowError:
+            finite = False
+        if not finite:
+            raise EmbeddingError("Ollama returned a non-finite embedding", r.status_code)
+        if not any(vector):
+            raise EmbeddingError("Ollama returned a zero embedding", r.status_code)
     return embs
 
 
@@ -47,13 +67,13 @@ def embed_texts(texts, batch_size=EMBED_BATCH_SIZE):
 def _embed_one_by_one(text):
     """(vector, used_chars, error). A text Ollama rejects is retried shorter."""
     error = None
-    for limit in (len(text), 1000, 500):
+    for limit in dict.fromkeys((len(text), 1000, 500)):
         if limit > len(text):
             continue
         try:
             return _post([text[:limit]])[0], limit, None
         except EmbeddingError as e:
-            if e.status is None:
+            if e.status is None or e.status in (401, 403, 429, 503):
                 raise
             error = str(e)
     return None, 0, error
@@ -70,7 +90,7 @@ def embed_batches(texts, batch_size=EMBED_BATCH_SIZE):
             yield indexes, _post(batch), [None] * len(batch)
             continue
         except EmbeddingError as e:
-            if e.status is None:
+            if e.status is None or e.status in (401, 403, 429, 503):
                 raise
         vectors, errors = [], []
         for text in batch:

@@ -81,17 +81,25 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
 
   void _hideUnavailable() {
     _verifiedStatus = null;
-    emit(const GitHubActivityState(
-      status: GitHubActivityStatus.unavailable,
-      errorMessage: 'Repository activity is no longer available.',
-    ));
+    emit(
+      const GitHubActivityState(
+        status: GitHubActivityStatus.unavailable,
+        errorMessage: 'Repository activity is no longer available.',
+      ),
+    );
   }
 
   /// Check the authoritative binding without fetching every activity page.
   /// A new binding, branch, name or sync revision invalidates old activity.
   Future<void> verifyAccess() async {
-    if (isClosed || !_sessionValid || !_active || _checkingAccess ||
-        state.isBusy || state.status != GitHubActivityStatus.success) return;
+    if (isClosed ||
+        !_sessionValid ||
+        !_active ||
+        _checkingAccess ||
+        state.isBusy ||
+        state.status != GitHubActivityStatus.success) {
+      return;
+    }
     final source = state.source;
     final previous = _verifiedStatus;
     if (source == null || previous == null) return;
@@ -118,10 +126,12 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
   Future<void> loadActivity() async {
     if (isClosed || !_active) return;
     if (!_sessionValid) {
-      emit(const GitHubActivityState(
-        status: GitHubActivityStatus.forbidden,
-        errorMessage: 'Your session is unavailable.',
-      ));
+      emit(
+        const GitHubActivityState(
+          status: GitHubActivityStatus.forbidden,
+          errorMessage: 'Your session is unavailable.',
+        ),
+      );
       return;
     }
     _verifiedStatus = null;
@@ -234,7 +244,8 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
         return;
       }
       final previousStatus = _verifiedStatus;
-      if (previousStatus == null || !status.hasSameActivityRevision(previousStatus)) {
+      if (previousStatus == null ||
+          !status.hasSameActivityRevision(previousStatus)) {
         await loadActivity();
         return;
       }
@@ -312,8 +323,11 @@ class GitHubActivityCubit extends Cubit<GitHubActivityState> {
   }
 
   bool _isCurrentRequest(CancelToken token) {
-    return !isClosed && _sessionValid && _active &&
-        !token.isCancelled && identical(_cancelToken, token);
+    return !isClosed &&
+        _sessionValid &&
+        _active &&
+        !token.isCancelled &&
+        identical(_cancelToken, token);
   }
 
   // Error Handling
