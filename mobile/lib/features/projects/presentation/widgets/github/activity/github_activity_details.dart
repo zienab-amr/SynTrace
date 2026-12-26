@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/features/projects/data/models/github_activity_model.dart';
 import 'details/github_activity_overview.dart';
 import 'details/github_activity_metadata.dart';
@@ -30,9 +31,10 @@ class GitHubActivityDetails extends StatelessWidget {
 
             const SizedBox(height: 16),
 
-            GitHubJiraEvidenceSection(item: item),
-
-            const SizedBox(height: 16),
+            if (PermissionRuntime.instance.cubit.allows('Jira.Read')) ...[
+              GitHubJiraEvidenceSection(item: item),
+              const SizedBox(height: 16),
+            ],
 
             GitHubChangedFilesSection(item: item),
 

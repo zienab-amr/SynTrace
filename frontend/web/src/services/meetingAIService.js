@@ -1,6 +1,4 @@
-import { API_BASE_URL } from '../config/api.js';
-import { request, refreshSession } from './apiClient.js';
-import { tokenStore } from './tokenStore.js';
+import { request, downloadBlob } from './apiClient.js';
 
 const BASE = '/api/meetings';
 const own = (value, key) => value != null && Object.prototype.hasOwnProperty.call(value, key);
@@ -24,7 +22,8 @@ export function unwrapMeetingResponse(value) {
 function normalizeDraft(raw = {}) {
   return {
     ...raw,
-    id: first(raw, 'id', 'Id', 'uid', 'UID'),
+    id: first(raw, 'draftId', 'DraftId', 'id', 'Id', 'uid', 'UID'),
+    revision: first(raw, 'revision', 'Revision') ?? null,
     title: first(raw, 'title', 'Title') || 'Jira draft',
     description: first(raw, 'description', 'Description') || '',
     acceptance: first(raw, 'acceptance', 'Acceptance') || [],
@@ -46,6 +45,7 @@ function normalizeItem(raw = {}) {
     text: first(raw, 'text', 'Text') || '',
     evidence: first(raw, 'evidence', 'Evidence') || '',
     evidenceLines: first(raw, 'evidenceLines', 'EvidenceLines', 'evidence_lines') || [],
+    evidencePages: (() => { const pages = first(raw, 'evidencePages', 'EvidencePages', 'evidence_pages'); return Array.isArray(pages) ? pages : pages == null ? [] : [pages]; })(),
     status: String(first(raw, 'status', 'Status') || 'pending').toLowerCase(),
     needsReview: Boolean(first(raw, 'needsReview', 'NeedsReview', 'needs_review')),
     relatedKeys: first(raw, 'relatedKeys', 'RelatedKeys', 'related_keys') || [],
@@ -64,10 +64,17 @@ export function normalizeMeeting(value) {
   const scopeRaw = first(raw, 'scope', 'Scope') || {};
   const items = first(raw, 'items', 'Items') || [];
   const sourceId = first(raw, 'sourceId', 'SourceId', 'source_id', 'id', 'Id');
+  const unreadableRaw = first(raw, 'unreadablePages', 'UnreadablePages', 'unreadable_pages');
+  const unreadablePageNumbers = first(raw, 'unreadablePageNumbers', 'UnreadablePageNumbers', 'unreadable_page_numbers') || (Array.isArray(unreadableRaw) ? unreadableRaw : []);
   return {
     ...raw,
     sourceId,
     sourceType: first(raw, 'sourceType', 'SourceType', 'source_type') || 'note',
+    pdfKind: first(raw, 'pdfKind', 'PdfKind', 'pdf_kind') || null,
+    pageCount: first(raw, 'pageCount', 'PageCount', 'page_count') == null ? null : Number(first(raw, 'pageCount', 'PageCount', 'page_count')),
+    ocrPages: first(raw, 'ocrPages', 'OcrPages', 'ocr_pages') == null ? null : Number(first(raw, 'ocrPages', 'OcrPages', 'ocr_pages')),
+    unreadablePages: Array.isArray(unreadableRaw) ? unreadableRaw.length : (unreadableRaw ?? null),
+    unreadablePageNumbers,
     title: first(raw, 'title', 'Title') || '',
     meetingDate: first(raw, 'meetingDate', 'MeetingDate', 'meeting_date') || null,
     projectKey: first(raw, 'projectKey', 'ProjectKey', 'project_key') || '',
@@ -210,6 +217,12 @@ export async function rewriteAIMeetingDocument(sourceId, instruction, part = nul
 }
 
 /** Approve/delete item and draft IDs; the backend owns the final approval transaction. */
+export async function reviewMeetingDraft(sourceId, draftId, body) {
+  return normalizeMeeting(await jsonRequest(`${idPath(sourceId)}/drafts/${encodeURIComponent(draftId)}/review`, {
+    method: 'POST', body, timeoutMs: 60000, retryOn401: false,
+  }));
+}
+
 export async function reviewAIMeeting(sourceId, { approve = [], remove = [], links = {} } = {}) {
   return normalizeMeeting(await jsonRequest(`${idPath(sourceId)}/review`, {
     method: 'POST', body: { approve, delete: remove, links }, timeoutMs: 60000,
@@ -268,38 +281,10 @@ export async function deleteLiveMeeting(sessionId) {
   return jsonRequest(livePath(sessionId), { method: 'DELETE', timeoutMs: 60000 });
 }
 
-export async function publishMeetingDraft(sourceId, draftId) {
-  if (!draftId) throw new Error('A Jira draft ID is required for publishing.');
-  return jsonRequest(`${idPath(sourceId)}/drafts/${encodeURIComponent(String(draftId))}/publish`, {
-    method: 'POST', timeoutMs: 120000,
-  });
-}
 
 export async function downloadAIMeetingPdf(sourceId) {
-  const path = `${idPath(sourceId)}/requirements.pdf`;
-  const send = async () => {
-    const token = tokenStore.get();
-    return fetch(`${API_BASE_URL}${path}`, {
-      headers: { Accept: 'application/pdf', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      credentials: 'omit', cache: 'no-store', redirect: 'error',
-    });
-  };
-  let response = await send();
-  if (response.status === 401) {
-    await refreshSession();
-    response = await send();
-  }
-  if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    let message = body || `PDF export failed (${response.status}).`;
-    try {
-      const parsed = JSON.parse(body);
-      message = parsed.detail || parsed.message || parsed.title || message;
-    } catch { /* A plain-text error is already useful. */ }
-    throw new Error(message);
-  }
-  const blob = await response.blob();
-  if (!blob.size) throw new Error('The PDF endpoint returned an empty file.');
+  // Authenticated, session-scoped download (refreshes the token once, drops the file if the session changed).
+  const blob = await downloadBlob(`${idPath(sourceId)}/requirements.pdf`, { accept: 'application/pdf' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;

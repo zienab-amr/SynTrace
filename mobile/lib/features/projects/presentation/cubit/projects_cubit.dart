@@ -20,9 +20,7 @@ class ProjectsCubit extends Cubit<ProjectsState> {
   final _sync = ProjectsSyncService.instance;
   final _session = CurrentUserService.instance;
 
-  ProjectsCubit({ProjectsRepository? repository})
-    : _repository = repository,
-      super(const ProjectsInitial()) {
+  ProjectsCubit({this._repository}) : super(const ProjectsInitial()) {
     _session.userNotifier.addListener(_onSessionChanged);
   }
 
@@ -343,6 +341,15 @@ class ProjectsCubit extends Cubit<ProjectsState> {
         searchQuery: _searchQuery,
         selectedStatus: _selectedStatus,
         totalCount: _allProjects.length,
+        statusCounts: Map.unmodifiable({
+          for (final status in ProjectApiStatus.values)
+            status: _allProjects
+                .where(
+                  (project) =>
+                      (project.status ?? ProjectApiStatus.unknown) == status,
+                )
+                .length,
+        }),
         isRefreshing: _isLoading,
         isFromCache: _isFromCache,
         isStale: _isStale,

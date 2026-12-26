@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/theme/app_radius.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
@@ -85,13 +86,13 @@ class AppButton extends StatelessWidget {
             ),
             const SizedBox(width: AppSpacing.sm),
           ] else if (icon != null) ...[
-            Icon(icon, size: 18),
+            WebIcon(icon, size: 18),
             const SizedBox(width: AppSpacing.sm),
           ],
           Flexible(child: Text(label, textAlign: TextAlign.center)),
           if (!isLoading && trailingIcon != null) ...[
             const SizedBox(width: AppSpacing.sm),
-            Icon(trailingIcon, size: 18),
+            WebIcon(trailingIcon, size: 18),
           ],
         ],
       ),

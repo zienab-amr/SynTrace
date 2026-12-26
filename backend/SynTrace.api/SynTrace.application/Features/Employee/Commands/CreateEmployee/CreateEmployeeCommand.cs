@@ -12,4 +12,5 @@ public sealed class CreateEmployeeCommand : IRequest<Domain.Entities.Employee>
     [Required, StringLength(128, MinimumLength = 8)] public string Password { get; set; } = string.Empty;
     [StringLength(256)] public string? RoleId { get; set; }
     [StringLength(256)] public string? Role { get; set; }
+    public IReadOnlyList<string>? RoleIds { get; set; }
 }

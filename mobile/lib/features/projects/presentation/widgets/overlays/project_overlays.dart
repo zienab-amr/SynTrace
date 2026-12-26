@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'bugs_list_view.dart';
 import 'package:syntrace/features/projects/presentation/widgets/overlays/commits_list_view.dart';
 import 'package:syntrace/features/projects/presentation/widgets/overlays/detail_overlay.dart';
 import 'package:syntrace/features/projects/presentation/widgets/overlays/health_overlay_content.dart';
@@ -21,6 +22,14 @@ class ProjectOverlays {
       context: context,
       title: 'Tasks',
       child: TasksListView(projectId: projectId),
+    );
+  }
+
+  static void showBugs(BuildContext context, String projectId) {
+    DetailOverlay.show(
+      context: context,
+      title: 'Project bugs',
+      child: BugsListView(projectId: projectId),
     );
   }
 

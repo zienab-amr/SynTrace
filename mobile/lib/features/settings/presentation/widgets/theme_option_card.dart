@@ -45,41 +45,51 @@ class ThemeOptionCard extends StatelessWidget {
           },
           child: Padding(
             padding: const EdgeInsets.all(AppSpacing.sm),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ThemePreview(mode: mode),
+            child: LayoutBuilder(
+              builder: (context, constraints) => Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (constraints.maxWidth >= 112)
+                    Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 140),
+                        child: ThemePreview(mode: mode),
+                      ),
+                    ),
 
-                const SizedBox(height: AppSpacing.md),
+                  const SizedBox(height: 5),
 
-                Icon(
-                  icon,
-                  size: 20,
-                  color: selected ? primary : colors.textSecondary,
-                ),
-
-                const SizedBox(height: AppSpacing.xs),
-
-                Text(
-                  label,
-                  style: context.appText.labelMedium?.copyWith(
-                    color: selected ? primary : colors.textPrimary,
+                  Icon(
+                    icon,
+                    size: 17,
+                    color: selected ? primary : colors.textSecondary,
                   ),
-                  textAlign: TextAlign.center,
-                ),
 
-                const SizedBox(height: AppSpacing.sm),
+                  const SizedBox(height: AppSpacing.xs),
 
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 180),
-                  child: Icon(
-                    selected ? AppIcons.success : Icons.radio_button_unchecked,
-                    key: ValueKey(selected),
-                    size: 18,
-                    color: selected ? primary : colors.borderStrong,
+                  Text(
+                    label,
+                    style: context.appText.labelMedium?.copyWith(
+                      color: selected ? primary : colors.textPrimary,
+                    ),
+                    textAlign: TextAlign.center,
                   ),
-                ),
-              ],
+
+                  const SizedBox(height: AppSpacing.sm),
+
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    child: Icon(
+                      selected
+                          ? AppIcons.success
+                          : Icons.radio_button_unchecked,
+                      key: ValueKey(selected),
+                      size: 18,
+                      color: selected ? primary : colors.borderStrong,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

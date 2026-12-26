@@ -1,104 +1,178 @@
+import 'package:syntrace/core/cache/cache_scope.dart';
+import 'package:syntrace/core/cache/cache_session_guard.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:dio/dio.dart';
 import 'package:syntrace/core/network/api_client.dart';
 import 'package:syntrace/core/network/api_endpoints.dart';
 
 class GitHubRepository {
   final ApiClient _apiClient;
+  CacheSessionGuard _authorize(bool permitted) {
+    final scope = CacheScope.fromCurrentUser();
+    if (scope == null || !permitted) {
+      throw StateError('Integration access is not permitted.');
+    }
+    return CacheSessionGuard.capture(scope);
+  }
+
+  bool _allows(String permission) =>
+      PermissionRuntime.instance.cubit.allows(permission);
 
   GitHubRepository({ApiClient? apiClient})
     : _apiClient = apiClient ?? ApiClient.instance;
 
   Future<Response> startGitHubCompanyConnection({
     bool authorizeExisting = false,
-  }) {
-    return _apiClient.get(
+  }) async {
+    final guard = _authorize(_allows('GitHub.ManageCompanyConnection'));
+    final response = await _apiClient.get(
       authorizeExisting
           ? ApiEndpoints.githubAuthorizeCompany
           : ApiEndpoints.githubConnect,
       queryParameters: const {'platform': 'flutter'},
       options: Options(extra: {'allow_retry': false}),
     );
+    guard.ensureValid();
+    return response;
   }
 
-  Future<Response> startGitHubEmployeeConnection() {
-    return _apiClient.get(
+  Future<Response> startGitHubEmployeeConnection() async {
+    final guard = _authorize(_allows('GitHub.ConnectPersonal'));
+    final response = await _apiClient.get(
       ApiEndpoints.githubConnectEmployee,
       queryParameters: const {'platform': 'flutter'},
       options: Options(extra: {'allow_retry': false}),
     );
+    guard.ensureValid();
+    return response;
   }
 
-  Future<Response> getEmployeeIdentity() =>
-      _apiClient.get(ApiEndpoints.myIntegrationIdentities);
+  Future<Response> getEmployeeIdentity() async {
+    final guard = _authorize(true);
+    final response = await _apiClient.get(ApiEndpoints.myIntegrationIdentities);
+    guard.ensureValid();
+    return response;
+  }
 
-  Future<Response> getGitHubCompanyStatus() =>
-      _apiClient.get(ApiEndpoints.githubCompany);
+  Future<Response> getGitHubCompanyStatus() async {
+    final guard = _authorize(_allows('GitHub.ManageCompanyConnection'));
+    final response = await _apiClient.get(ApiEndpoints.githubCompany);
+    guard.ensureValid();
+    return response;
+  }
 
-  Future<Response> getGitHubEmployeeStatus() =>
-      _apiClient.get(ApiEndpoints.githubEmployee);
+  Future<Response> getGitHubEmployeeStatus() async {
+    final guard = _authorize(true);
+    final response = await _apiClient.get(ApiEndpoints.githubEmployee);
+    guard.ensureValid();
+    return response;
+  }
 
-  Future<Response> getGitHubPendingConnection(String completionId) {
-    return _apiClient.get(
+  Future<Response> getGitHubPendingConnection(String completionId) async {
+    final guard = _authorize(
+      _allows('GitHub.ConnectPersonal') ||
+          _allows('GitHub.ManageCompanyConnection'),
+    );
+    final response = await _apiClient.get(
       ApiEndpoints.githubPending,
       queryParameters: {'completionId': completionId},
     );
+    guard.ensureValid();
+    return response;
   }
 
   Future<Response> completeGitHubConnection(
     String completionId,
     int? installationId,
-  ) {
-    return _apiClient.post(
+  ) async {
+    final guard = _authorize(
+      _allows(
+        installationId == null
+            ? 'GitHub.ConnectPersonal'
+            : 'GitHub.ManageCompanyConnection',
+      ),
+    );
+    final response = await _apiClient.post(
       ApiEndpoints.githubComplete,
       options: Options(extra: {'allow_retry': false}),
       data: {'completionId': completionId, 'installationId': installationId},
     );
+    guard.ensureValid();
+    return response;
   }
 
-  Future<Response> disconnectGitHubCompany() => _apiClient.delete(
-    ApiEndpoints.githubCompany,
-    options: Options(extra: {'allow_retry': false}),
-  );
+  Future<Response> disconnectGitHubCompany() async {
+    final guard = _authorize(_allows('GitHub.ManageCompanyConnection'));
+    final response = await _apiClient.delete(
+      ApiEndpoints.githubCompany,
+      options: Options(extra: {'allow_retry': false}),
+    );
+    guard.ensureValid();
+    return response;
+  }
 
-  Future<Response> disconnectGitHubEmployee() => _apiClient.delete(
-    ApiEndpoints.githubEmployee,
-    options: Options(extra: {'allow_retry': false}),
-  );
+  Future<Response> disconnectGitHubEmployee() async {
+    final guard = _authorize(true);
+    final response = await _apiClient.delete(
+      ApiEndpoints.githubEmployee,
+      options: Options(extra: {'allow_retry': false}),
+    );
+    guard.ensureValid();
+    return response;
+  }
 
-  Future<Response> getGitHubRepositories() =>
-      _apiClient.get(ApiEndpoints.githubRepositories);
+  Future<Response> getGitHubRepositories() async {
+    final guard = _authorize(_allows('GitHub.ManageBindings'));
+    final response = await _apiClient.get(ApiEndpoints.githubRepositories);
+    guard.ensureValid();
+    return response;
+  }
 
   // ═══════════════════════════════════════════
   // GitHub Project Integration
   // ═══════════════════════════════════════════
 
-  Future<Response> getGitHubProjectStatus(String projectId) {
-    return _apiClient.get(ApiEndpoints.githubProject(projectId));
+  Future<Response> getGitHubProjectStatus(String projectId) async {
+    final guard = _authorize(_allows('GitHub.ReadActivity'));
+    final response = await _apiClient.get(
+      ApiEndpoints.githubProject(projectId),
+    );
+    guard.ensureValid();
+    return response;
   }
 
   Future<Response> mapGitHubRepository({
     required String projectId,
     required int repositoryId,
-  }) {
-    return _apiClient.put(
+  }) async {
+    final guard = _authorize(_allows('GitHub.ManageBindings'));
+    final response = await _apiClient.put(
       ApiEndpoints.githubProjectRepository(projectId),
       options: Options(extra: {'allow_retry': false}),
       data: {'repositoryId': repositoryId},
     );
+    guard.ensureValid();
+    return response;
   }
 
-  Future<Response> unmapGitHubRepository(String projectId) {
-    return _apiClient.delete(
+  Future<Response> unmapGitHubRepository(String projectId) async {
+    final guard = _authorize(_allows('GitHub.ManageBindings'));
+    final response = await _apiClient.delete(
       ApiEndpoints.githubProjectRepository(projectId),
       options: Options(extra: {'allow_retry': false}),
     );
+    guard.ensureValid();
+    return response;
   }
 
-  Future<Response> requestGitHubProjectSync(String projectId) {
-    return _apiClient.post(
+  Future<Response> requestGitHubProjectSync(String projectId) async {
+    final guard = _authorize(_allows('GitHub.Sync'));
+    final response = await _apiClient.post(
       ApiEndpoints.githubProjectSync(projectId),
       options: Options(extra: {'allow_retry': false}),
     );
+    guard.ensureValid();
+    return response;
   }
 
   Future<Response> getGitHubProjectActivity(
@@ -106,11 +180,14 @@ class GitHubRepository {
     String kind = 'commit',
     int offset = 0,
     CancelToken? cancelToken,
-  }) {
-    return _apiClient.get(
+  }) async {
+    final guard = _authorize(_allows('GitHub.ReadActivity'));
+    final response = await _apiClient.get(
       ApiEndpoints.githubProjectActivity(projectId),
       queryParameters: {'kind': kind, 'offset': offset},
       cancelToken: cancelToken,
     );
+    guard.ensureValid();
+    return response;
   }
 }

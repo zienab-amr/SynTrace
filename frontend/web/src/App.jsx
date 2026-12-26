@@ -1,5 +1,8 @@
 import { useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
+import { PermissionsProvider } from './context/PermissionsContext.jsx';
+import RealtimeProvider from './realtime/RealtimeProvider.jsx';
+import { NotificationsProvider } from './features/notifications/NotificationsContext.jsx';
 import { Link, navigate, useLocation } from './router/router.jsx';
 import Intro from './components/Intro/Intro';
 import Login from './components/Login/Login';
@@ -9,6 +12,8 @@ import StatusPage from './components/common/StatusPage.jsx';
 import WorkspacePlaceholder from './components/Workspace/WorkspacePlaceholder.jsx';
 import JiraCallbackRedirect from './components/Workspace/JiraCallbackRedirect.jsx';
 import GitHubCallbackRedirect from './components/Workspace/GitHubCallbackRedirect.jsx';
+import PlatformApp from './features/platform/PlatformApp.jsx';
+import MeetingJoinPage from './features/meetings/MeetingJoinPage.jsx';
 import './App.css';
 
 // Sends anonymous visitors to /login and brings them back after signing in.
@@ -42,9 +47,20 @@ function Routes() {
 }
 
 export default function App() {
+  const { pathname } = useLocation();
+  // Isolated platform session: do not mount Employee Auth, Permissions, SignalR or Notifications here.
+  // Public guest entry is deliberately outside employee auth, permissions and realtime providers.
+  if (pathname === '/meeting/join') return <MeetingJoinPage />;
+  if (pathname === '/platform' || pathname.startsWith('/platform/')) return <PlatformApp />;
   return (
     <AuthProvider>
-      <Routes />
+      <PermissionsProvider>
+        <RealtimeProvider>
+          <NotificationsProvider>
+            <Routes />
+          </NotificationsProvider>
+        </RealtimeProvider>
+      </PermissionsProvider>
     </AuthProvider>
   );
 }

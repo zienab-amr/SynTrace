@@ -59,7 +59,8 @@ public sealed class JiraWebhookIngestionService : IJiraWebhookIngestionService
         // 1) Authenticate: connection must exist + secret must match. Same answer for both failures (no enumeration).
         var connection = await _db.JiraConnections
             .AsNoTracking()
-            .Where(c => c.Id == connectionId && c.status && c.JiraConnectionType == JiraConnectionType.Company)
+            .Where(c => c.Id == connectionId && c.status && c.JiraConnectionType == JiraConnectionType.Company &&
+                _db.Companies.Any(company => company.CompanyId == c.CompanyId && company.SuspendedAtUtc == null))
             .Select(c => new { c.Id, c.CompanyId, c.CloudId, c.SiteUrl, c.WebhookSecretHash })
             .SingleOrDefaultAsync(cancellationToken);
 
@@ -105,7 +106,8 @@ public sealed class JiraWebhookIngestionService : IJiraWebhookIngestionService
 
         var connection = await _db.JiraConnections
             .AsNoTracking()
-            .Where(c => c.Id == connectionId && c.status && c.JiraConnectionType == JiraConnectionType.Company)
+            .Where(c => c.Id == connectionId && c.status && c.JiraConnectionType == JiraConnectionType.Company &&
+                _db.Companies.Any(company => company.CompanyId == c.CompanyId && company.SuspendedAtUtc == null))
             .Select(c => new { c.Id, c.CompanyId, c.CloudId, c.SiteUrl, c.EncryptedAdminWebhookSecret })
             .SingleOrDefaultAsync(cancellationToken);
 
@@ -145,10 +147,16 @@ public sealed class JiraWebhookIngestionService : IJiraWebhookIngestionService
             var now = DateTimeOffset.UtcNow;
 
             // 4) Replay / staleness window (SYNT-313).
-            if (_options.MaxEventAgeMinutes > 0 && root.ValueKind == JsonValueKind.Object && root.Long("timestamp") is { } ms)
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("timestamp", out _))
             {
+                if (root.Long("timestamp") is not long ms ||
+                    ms < DateTimeOffset.MinValue.ToUnixTimeMilliseconds() ||
+                    ms > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+                    return new(JiraWebhookIngestionStatus.BadRequest, Message: "Invalid event timestamp.");
                 var age = now - DateTimeOffset.FromUnixTimeMilliseconds(ms);
-                if (age > TimeSpan.FromMinutes(_options.MaxEventAgeMinutes))
+                // Allow modest clock skew, not arbitrary future-dated watermarks.
+                if (age < -TimeSpan.FromMinutes(5) ||
+                    (_options.MaxEventAgeMinutes > 0 && age > TimeSpan.FromMinutes(_options.MaxEventAgeMinutes)))
                     return new(JiraWebhookIngestionStatus.BadRequest, Message: "Event timestamp is outside the accepted window.");
             }
 

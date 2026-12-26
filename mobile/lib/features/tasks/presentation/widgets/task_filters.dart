@@ -1,14 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:syntrace/core/theme/app_colors.dart';
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 
+/// Jira statuses and priorities are configured per organization. Allow exact
+/// server-side filter values even when they are not present on the first page.
 class TaskFilters extends StatelessWidget {
-  final String? statusFilter;
-  final String? priorityFilter;
-  final bool hasActiveFilters;
-  final ValueChanged<String?> onStatusChanged;
-  final ValueChanged<String?> onPriorityChanged;
-  final VoidCallback onClearAll;
-
   const TaskFilters({
     super.key,
     this.statusFilter,
@@ -17,162 +13,165 @@ class TaskFilters extends StatelessWidget {
     required this.onStatusChanged,
     required this.onPriorityChanged,
     required this.onClearAll,
+    this.statuses = const [],
+    this.priorities = const [],
   });
+  final String? statusFilter, priorityFilter;
+  final bool hasActiveFilters;
+  final ValueChanged<String?> onStatusChanged, onPriorityChanged;
+  final VoidCallback onClearAll;
+  final List<String> statuses, priorities;
 
-  static const _statuses = <(String?, String)>[
-    (null, 'All'),
-    ('todo', 'Todo'),
-    ('in_progress', 'In Progress'),
-    ('done', 'Done'),
-    ('blocked', 'Blocked'),
-  ];
-
-  static const _priorities = <(String?, String)>[
-    (null, 'All Priority'),
-    ('critical', 'Critical'),
-    ('high', 'High'),
-    ('medium', 'Medium'),
-    ('low', 'Low'),
-  ];
+  Future<void> _pick(
+    BuildContext context,
+    String title,
+    String? selected,
+    List<String> values,
+    ValueChanged<String?> changed,
+    int maxLength,
+  ) async {
+    final access = PermissionRuntime.instance.cubit.state;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (_) => Dialog(
+        child: PermissionDetailBoundary(
+          access: access,
+          child: _FilterDialog(
+            title: title,
+            selected: selected,
+            values: values,
+            maxLength: maxLength,
+          ),
+        ),
+      ),
+    );
+    if (result != null &&
+        context.mounted &&
+        identical(access, PermissionRuntime.instance.cubit.state) &&
+        access.snapshot != null) {
+      changed(result.isEmpty ? null : result);
+    }
+  }
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+  Widget build(BuildContext context) => Wrap(
+    spacing: 8,
+    runSpacing: 4,
+    children: [
+      FilterChip(
+        label: Text(statusFilter ?? 'Status'),
+        selected: statusFilter != null,
+        onSelected: (_) => _pick(
+          context,
+          'Filter by status',
+          statusFilter,
+          statuses,
+          onStatusChanged,
+          128,
+        ),
+      ),
+      FilterChip(
+        label: Text(priorityFilter ?? 'Priority'),
+        selected: priorityFilter != null,
+        onSelected: (_) => _pick(
+          context,
+          'Filter by priority',
+          priorityFilter,
+          priorities,
+          onPriorityChanged,
+          256,
+        ),
+      ),
+      if (hasActiveFilters)
+        ActionChip(label: const Text('Clear filters'), onPressed: onClearAll),
+    ],
+  );
+}
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
+class _FilterDialog extends StatefulWidget {
+  const _FilterDialog({
+    required this.title,
+    required this.selected,
+    required this.values,
+    required this.maxLength,
+  });
+  final String title;
+  final String? selected;
+  final List<String> values;
+  final int maxLength;
+  @override
+  State<_FilterDialog> createState() => _FilterDialogState();
+}
+
+class _FilterDialogState extends State<_FilterDialog> {
+  late final _controller = TextEditingController(text: widget.selected ?? '');
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: 420, maxHeight: 520),
+    child: Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // ─── Status Chips ───
-          ..._statuses.map((s) {
-            final (value, label) = s;
-            return Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: _FilterChip(
-                label: label,
-                isSelected: statusFilter == value,
-                onTap: () => onStatusChanged(value),
-              ),
-            );
-          }),
-
-          // ─── Priority Chips ───
-          Container(
-            width: 1,
-            height: 24,
-            margin: const EdgeInsets.symmetric(horizontal: 8),
-            color: theme.dividerColor,
-          ),
-          ..._priorities.map((p) {
-            final (value, label) = p;
-            final color = value != null ? _priorityColor(value) : null;
-            return Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: _FilterChip(
-                label: label,
-                isSelected: priorityFilter == value,
-                onTap: () => onPriorityChanged(value),
-                customColor: color,
-              ),
-            );
-          }),
-
-          // ─── Clear ───
-          if (hasActiveFilters) ...[
-            const SizedBox(width: 8),
-            _ClearButton(onTap: onClearAll),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Color _priorityColor(String priority) {
-    return switch (priority) {
-      'critical' => const Color(0xFFEF4444),
-      'high' => const Color(0xFFF59E0B),
-      'medium' => const Color(0xFF3B82F6),
-      _ => const Color(0xFF6B7280),
-    };
-  }
-}
-
-class _FilterChip extends StatelessWidget {
-  final String label;
-  final bool isSelected;
-  final VoidCallback onTap;
-  final Color? customColor;
-
-  const _FilterChip({
-    required this.label,
-    required this.isSelected,
-    required this.onTap,
-    this.customColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final color = customColor ?? AppColors.primary;
-
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelected ? color : theme.colorScheme.surface,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: isSelected
-                ? color
-                : theme.dividerColor.withValues(alpha: 0.5),
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isSelected
-                ? Colors.white
-                : theme.colorScheme.onSurface.withValues(alpha: 0.7),
-            fontSize: 12,
-            fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ClearButton extends StatelessWidget {
-  final VoidCallback onTap;
-
-  const _ClearButton({required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: AppColors.error.withValues(alpha: 0.15),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: const Row(
-          children: [
-            Icon(Icons.close, size: 14, color: AppColors.error),
-            SizedBox(width: 4),
-            Text(
-              'Clear',
-              style: TextStyle(
-                color: AppColors.error,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
+          Text(widget.title, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 12),
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: _controller,
+                    maxLength: widget.maxLength,
+                    decoration: const InputDecoration(
+                      hintText: 'Exact Jira value',
+                    ),
+                  ),
+                  if (widget.values.isNotEmpty) ...[
+                    const Text('Values in loaded results'),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final value in widget.values)
+                          ActionChip(
+                            label: Text(value),
+                            onPressed: () => _controller.text = value,
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 6,
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, ''),
+                child: const Text('All'),
+              ),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.pop(context, _controller.text.trim()),
+                child: const Text('Apply'),
+              ),
+            ],
+          ),
+        ],
       ),
-    );
-  }
+    ),
+  );
 }

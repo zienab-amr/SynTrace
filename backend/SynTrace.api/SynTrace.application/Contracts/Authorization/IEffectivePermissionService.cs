@@ -9,6 +9,8 @@ public sealed record EffectivePermissionSnapshot(
     IReadOnlyList<EffectiveEmployeeRole> Roles,
     IReadOnlySet<string> Permissions)
 {
+    public bool IsCompanyManager => IsCompanyAdmin;
+
     public bool Allows(string? permission) =>
         PermissionGrantRules.Allows(permission, IsCompanyAdmin, Permissions);
 }

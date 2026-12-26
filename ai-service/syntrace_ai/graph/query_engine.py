@@ -47,6 +47,8 @@ def get_driver():
 
 def run_query(query, **params):
     """المكان الوحيد اللي بيكلّم Neo4j."""
+    from syntrace_ai import lifecycle
+    lifecycle.checkpoint()
     with get_driver().session() as session:
         return list(session.run(query, **params))
 
@@ -66,6 +68,32 @@ class AccessContext:
     permission_fingerprint: tuple = ()
     require_fresh: bool = False
     github_login: str = None
+    # featureAuthorization (contract 1): each knowledge kind and GitHub has its own scope. None = not sent
+    # (tests and tools): the shared `syntrace_projects` scope above applies to all of them.
+    documentation_projects: tuple = None
+    requirements_projects: tuple = None
+    meeting_knowledge_projects: tuple = None
+    github_projects: tuple = None
+    meeting_projects: tuple = None          # approved meetings (meetingProjectIds); Jira stays in allowed_projects
+    jira_projects: tuple = None             # set by meeting_ctx: the Jira scope while allowed_projects holds meetings
+    can_read_github_activity: bool = True   # commits and pull requests (GitHub.ReadActivity)
+    can_read_github_code: bool = True       # files and code (GitHub.ReadCode)
+    authorization_revision: str = None      # the backend's grants revision: part of every cache key
+    github_jira_project_bindings: tuple = None  # None for older callers; empty for an explicit empty scope
+
+
+KNOWLEDGE_KINDS = ("Documentation", "Requirements", "MeetingNotes")
+
+
+def knowledge_scopes(ctx):
+    """{knowledge source kind: SynTrace project ids the asker may read it in}. Each kind has its own
+    permission (Documentation/Requirements/Meetings.ReadApproved); without featureAuthorization all kinds
+    share `syntrace_projects`. A kind not listed here is never read."""
+    shared = tuple(getattr(ctx, "syntrace_projects", ()) or ())
+    own = {"Documentation": getattr(ctx, "documentation_projects", None),
+           "Requirements": getattr(ctx, "requirements_projects", None),
+           "MeetingNotes": getattr(ctx, "meeting_knowledge_projects", None)}
+    return {kind: list(scope if scope is not None else shared) for kind, scope in own.items()}
 
 
 def default_context():
@@ -550,6 +578,42 @@ def find_tickets(ctx, project=None, issuetype=None, status=None, assignee=None, 
         open_words=OPEN_WORDS,
         **low, **_scope(ctx))
     return rows[0] if rows else {"total": 0, "items": []}
+
+
+PROJECT_OVERVIEW_MAX = 20000
+
+
+def project_tickets(project, ctx, limit=PROJECT_OVERVIEW_MAX):
+    """Every ticket of one project the asker may see, a few fields each, for an overview written by code."""
+    rows = run_query(
+        """
+        MATCH (w:WorkItem {tenant_id: $tenant})
+        WHERE w.project_key = $project AND w.project_key IN $allowed AND w.summary IS NOT NULL
+        OPTIONAL MATCH (w)-[:ASSIGNED_TO]->(a:Person)
+        RETURN w.key AS key, w.summary AS summary, w.status AS status,
+               coalesce(w.statusCategory, '') AS category, w.issuetype AS type, w.updated AS updated,
+               coalesce(a.displayName, 'Unassigned') AS assignee, w.url AS url
+        LIMIT $limit
+        """,
+        project=(project or "").upper(), limit=limit, **_scope(ctx))
+    return [dict(r) for r in rows]
+
+
+def ticket_lines(keys, ctx):
+    """Key, summary, status and assignee of the given tickets the asker may see, in one query."""
+    if not keys:
+        return []
+    rows = run_query(
+        """
+        MATCH (w:WorkItem {tenant_id: $tenant})
+        WHERE w.key IN $keys AND w.project_key IN $allowed AND w.summary IS NOT NULL
+        OPTIONAL MATCH (w)-[:ASSIGNED_TO]->(a:Person)
+        RETURN w.key AS key, w.summary AS summary, w.status AS status,
+               coalesce(a.displayName, 'Unassigned') AS assignee, w.url AS url
+        """,
+        keys=[k.upper() for k in keys], **_scope(ctx))
+    found = {r["key"]: dict(r) for r in rows}
+    return [found[k.upper()] for k in keys if k.upper() in found]
 
 
 def my_tasks(ctx, scope="active"):

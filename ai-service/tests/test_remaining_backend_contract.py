@@ -146,7 +146,8 @@ def test_split_topology_exact_bindings_and_no_legacy_queue():
         assert all(args[-1]!="ai.#" for args in bound)
 
 
-def test_historical_correlation_required_and_conflicts_rejected():
+def test_historical_correlation_required_and_conflicts_rejected(monkeypatch):
+    monkeypatch.setattr(jira.lifecycle, "revision", lambda company: "initial")
     import json
     catalog=mock.Mock()
     processor=jira.EventProcessor(catalog=catalog,historical=True)
@@ -159,6 +160,7 @@ def test_historical_correlation_required_and_conflicts_rejected():
 
 
 def test_historical_snapshot_uses_its_run_catalog(monkeypatch):
+    monkeypatch.setattr(jira.lifecycle, "revision", lambda company: "initial")
     import json
     catalog=mock.Mock()
     catalog.get_run.return_value={"customfield_1": {"name":"Priority"}}

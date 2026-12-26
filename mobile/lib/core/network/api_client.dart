@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'models/api_problem_details.dart';
 import 'package:flutter/foundation.dart';
 import 'package:syntrace/core/network/api_endpoints.dart';
 import 'package:syntrace/core/network/api_exceptions.dart';
@@ -85,6 +86,7 @@ class ApiClient {
     Map<String, dynamic>? queryParameters,
     Options? options,
     CancelToken? cancelToken,
+    ProgressCallback? onSendProgress,
   }) {
     return _dio.post(
       path,
@@ -92,6 +94,7 @@ class ApiClient {
       queryParameters: queryParameters,
       options: options,
       cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
     );
   }
 
@@ -173,7 +176,10 @@ class ApiClient {
       }
 
       return ApiResponse.failure(
-        message: 'Unexpected status: ${response.statusCode}',
+        message:
+            (response.extra[ErrorInterceptor.problemKey] as ApiProblemDetails?)
+                ?.message ??
+            'Unexpected status: ${response.statusCode}',
         statusCode: response.statusCode,
       );
     } on DioException catch (e) {

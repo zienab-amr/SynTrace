@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -18,7 +19,11 @@ class ProjectGitHubCubit extends Cubit<ProjectGitHubState> {
   final ProjectStatusService _projectStatusService;
 
   final String projectId;
-  final bool canManage;
+  final bool _canManage;
+  bool get canManage =>
+      _canManage &&
+      PermissionRuntime.instance.cubit.allows('GitHub.ManageBindings');
+  bool get canSync => PermissionRuntime.instance.cubit.allows('GitHub.Sync');
   final _session = CurrentUserService.instance;
   CacheSessionGuard? _guard;
   bool get _sessionValid => _guard?.isValid == true;
@@ -39,7 +44,7 @@ class ProjectGitHubCubit extends Cubit<ProjectGitHubState> {
 
   ProjectGitHubCubit({
     required this.projectId,
-    required this.canManage,
+    required this._canManage,
     GitHubRepository? repository,
     ProjectStatusService? projectStatusService,
   }) : _repository = repository ?? GitHubRepository(),
@@ -131,8 +136,8 @@ class ProjectGitHubCubit extends Cubit<ProjectGitHubState> {
       _accessLost = false;
 
       final previous = state.integration;
-      final bindingChanged = previous == null ||
-          !integration.hasSameActivityRevision(previous);
+      final bindingChanged =
+          previous == null || !integration.hasSameActivityRevision(previous);
 
       emit(
         state.copyWith(
@@ -327,7 +332,7 @@ class ProjectGitHubCubit extends Cubit<ProjectGitHubState> {
   // ─────────────────────────────────────────
 
   Future<bool> requestSync() async {
-    if (_unavailable || _accessLost || !canManage || !state.canRequestSync) {
+    if (_unavailable || _accessLost || !canSync || !state.canRequestSync) {
       return false;
     }
 
@@ -367,7 +372,7 @@ class ProjectGitHubCubit extends Cubit<ProjectGitHubState> {
     if (_unavailable ||
         !_isActive ||
         _accessLost ||
-        !canManage ||
+        !(action == ProjectGitHubAction.syncing ? canSync : canManage) ||
         state.isBusy ||
         state.status != ProjectGitHubRequestStatus.success ||
         _isFetching) {

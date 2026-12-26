@@ -5,10 +5,40 @@ the answer. ai_service logs it with the correlation id at the end of each questi
 question text, so a slow or failed answer can be traced to its stage.
 """
 import contextvars
+import logging
 import time
 from contextlib import contextmanager
 
 _current = contextvars.ContextVar("syntrace_timing", default=None)
+
+
+_attempts = contextvars.ContextVar("groq_http_attempts", default=None)
+log = logging.getLogger("syntrace.timing")
+
+
+def groq_request(request):
+    """Count actual HTTP attempts, including SDK retries, without storing request content."""
+    attempts = _attempts.get()
+    if attempts is not None:
+        _attempts.set(attempts + 1)
+
+
+@contextmanager
+def groq_call(name, model):
+    token = _attempts.set(0)
+    started = time.time()
+    clock = time.monotonic()
+    outcome = "ok"
+    try:
+        with stage(name, llm=True):
+            yield
+    except Exception as exc:
+        outcome = error_label(exc)
+        raise
+    finally:
+        log.info("Groq stage=%s model=%s start=%.3f end=%.3f seconds=%.3f attempts=%d outcome=%s",
+                 name, model, started, time.time(), time.monotonic() - clock, _attempts.get(), outcome)
+        _attempts.reset(token)
 
 
 def begin():

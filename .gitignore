@@ -17,3 +17,13 @@ unanswered*.jsonl
 
 # Local backend integration tests (not tracked)
 /backend/SynTrace.api/SynTrace.IntegrationChecks/
+
+# Local credential files (never commit private keys)
+**/.env.*
+!**/.env.example
+**/firebase-service-account*.json
+**/*-firebase-adminsdk-*.json
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.p12

@@ -1,6 +1,6 @@
 import ChatIcon from './ChatIcons.jsx';
 
-export default function ChatHeader({ title, sourceCount = 0, onToggleSources, sourcesOpen, onToggleHistory, sidebarExpanded = true, onNew }) {
+export default function ChatHeader({ title, sourceCount = 0, onToggleSources, sourcesOpen, onToggleHistory, sidebarExpanded = true, onNew, companion }) {
   return (
     <header className="st-chat-header">
       <div className="st-chat-header__title-group">
@@ -16,11 +16,12 @@ export default function ChatHeader({ title, sourceCount = 0, onToggleSources, so
           <ChatIcon name="panel" size={18}/>
         </button>
         <div className="st-chat-header__titles">
-          <span className="st-chat-header__eyebrow">JARVIS / 5.1</span>
+          <span className="st-chat-header__eyebrow">JARVIS / WORKSPACE AI</span>
           <h1 title={title}>{title || 'New conversation'}</h1>
         </div>
       </div>
       <div className="st-chat-header__actions">
+        {companion}
         <span className="st-chat-scope" title="The backend limits assistant context to projects accessible to your account">
           <ChatIcon name="folder" size={15}/><span>Accessible workspace</span><ChatIcon name="shield" size={14}/>
         </span>

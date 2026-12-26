@@ -10,7 +10,7 @@ public sealed class PermissionPolicyProvider(IOptions<AuthorizationOptions> opti
 
     public override Task<AuthorizationPolicy?> GetPolicyAsync(string policyName)
     {
-        // Existing policies, including CurrentCompanyAdmin, are resolved by ASP.NET Core.
+        // Other existing policies are resolved by ASP.NET Core.
         if (!policyName.StartsWith(Prefix, StringComparison.Ordinal))
             return base.GetPolicyAsync(policyName);
 

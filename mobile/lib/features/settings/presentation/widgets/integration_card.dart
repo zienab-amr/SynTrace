@@ -1,7 +1,10 @@
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter/material.dart';
 
 import '../../data/models/integration_model.dart';
 import 'integration_status_badge.dart';
+import 'package:syntrace/core/theme/app_theme_extension.dart';
+import 'package:syntrace/shared/widgets/design_system/app_status_badge.dart';
 
 class IntegrationCard extends StatelessWidget {
   final IntegrationModel integration;
@@ -20,62 +23,102 @@ class IntegrationCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          _IntegrationLogo(type: integration.type),
-
-          const SizedBox(width: 14),
-
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  integration.name,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
+    final account = integration.accountName?.trim();
+    final knownUuid =
+        account != null &&
+        RegExp(
+          r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+        ).hasMatch(account);
+    final safeAccount = account == null || account.isEmpty || knownUuid
+        ? null
+        : account;
+    final title = switch (integration.name) {
+      'Company Jira' => 'Company Jira Site',
+      'Company GitHub' => 'Company GitHub App',
+      _ => integration.name,
+    };
+    final action = _IntegrationAction(
+      integration: integration,
+      onConnect: onConnect,
+      onDisconnect: onDisconnect,
+    );
+    final identity = Row(
+      children: [
+        _IntegrationLogo(type: integration.type),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
                 ),
-
-                const SizedBox(height: 5),
-
-                Text(
-                  integration.accountName ?? integration.description,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                safeAccount ?? integration.description,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
                 ),
-
-                const SizedBox(height: 8),
-
-                if (integration.suspended)
-                  Text(
-                    integration.isFromCache ? 'Suspended · Saved' : 'Suspended',
-                    style: theme.textTheme.labelSmall,
-                  )
-                else
-                  IntegrationStatusBadge(
-                    status: integration.status,
-                    isFromCache: integration.isFromCache,
-                  ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 4),
+              if (integration.suspended)
+                AppStatusBadge(
+                  label: integration.isFromCache
+                      ? 'Suspended · Saved'
+                      : 'Suspended',
+                  tone: integration.isFromCache
+                      ? AppStatusTone.neutral
+                      : AppStatusTone.warning,
+                  icon: Icons.pause_circle_outline,
+                )
+              else
+                IntegrationStatusBadge(
+                  status: integration.status,
+                  isFromCache: integration.isFromCache,
+                ),
+            ],
           ),
-
-          const SizedBox(width: 10),
-
-          _IntegrationAction(
-            integration: integration,
-            onConnect: onConnect,
-            onDisconnect: onDisconnect,
+        ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final narrow =
+            constraints.maxWidth < 520 ||
+            MediaQuery.textScalerOf(context).scale(1) > 1.25;
+        return Container(
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            border: Border.all(color: context.appColors.borderStrong),
+            borderRadius: BorderRadius.circular(16),
           ),
-        ],
-      ),
+          child: narrow
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    identity,
+                    const SizedBox(height: 12),
+                    Divider(height: 1, color: context.appColors.border),
+                    const SizedBox(height: 12),
+                    Align(alignment: Alignment.centerRight, child: action),
+                  ],
+                )
+              : Row(
+                  children: [
+                    Expanded(child: identity),
+                    const SizedBox(width: 8),
+                    action,
+                  ],
+                ),
+        );
+      },
     );
   }
 }
@@ -89,19 +132,27 @@ class _IntegrationLogo extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
 
-    final (icon, color) = switch (type) {
-      IntegrationType.jira => (Icons.task_alt_rounded, const Color(0xFF0052CC)),
-      IntegrationType.github => (Icons.code_rounded, colors.onSurface),
+    final (asset, color) = switch (type) {
+      IntegrationType.jira => ('jira', const Color(0xFF0052CC)),
+      IntegrationType.github => ('github', colors.onSurface),
     };
 
     return Container(
-      width: 44,
-      height: 44,
+      width: 36,
+      height: 36,
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.07),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Icon(icon, color: color, size: 23),
+      child: Center(
+        child: SvgPicture.asset(
+          'assets/icons/workspace/$asset-brand.svg',
+          width: 22,
+          height: 22,
+          colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+          excludeFromSemantics: true,
+        ),
+      ),
     );
   }
 }
@@ -137,7 +188,7 @@ class _IntegrationAction extends StatelessWidget {
 
     if (!integration.canModify) {
       return Tooltip(
-        message: 'Connect to verify integration status',
+        message: 'Verify connection status before making changes',
         child: Icon(
           Icons.lock_outline_rounded,
           color: colors.onSurfaceVariant,

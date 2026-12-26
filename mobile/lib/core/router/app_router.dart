@@ -1,9 +1,21 @@
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/features/chat/presentation/jira_write/jira_write_screen.dart';
+import 'package:syntrace/features/meetings/presentation/screens/meeting_contract_screen.dart';
+import 'package:syntrace/features/traceability/presentation/traceability_screen.dart';
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
+import 'package:syntrace/shared/widgets/layouts/project_workflow_screen.dart';
+import 'package:flutter/foundation.dart';
+import 'package:syntrace/features/live_meetings/presentation/screens/project_live_meetings_screen.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/features/auth/presentation/cubit/forgot_password_cubit.dart';
 import 'package:syntrace/features/auth/presentation/screens/forgot_password_screen.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
+import 'package:syntrace/features/projects/presentation/widgets/knowledge/knowledge_library_screen.dart';
+import 'package:syntrace/features/audit/presentation/cubit/audit_cubit.dart';
+import 'package:syntrace/features/audit/presentation/screens/audit_screen.dart';
+import 'package:syntrace/core/permissions/permission_route_gate.dart';
 import 'package:syntrace/features/auth/presentation/cubit/login_cubit.dart';
 import 'package:syntrace/features/auth/presentation/cubit/signup_cubit.dart';
 import 'package:syntrace/features/auth/presentation/screens/login_screen.dart';
@@ -16,12 +28,13 @@ import 'package:syntrace/features/dashboard/presentation/screens/dashboard_scree
 import 'package:syntrace/features/employees/presentation/cubit/employees_cubit.dart';
 import 'package:syntrace/features/employees/presentation/screens/employees_screen.dart';
 import 'package:syntrace/core/services/session_navigation_service.dart';
-import 'package:syntrace/features/graph/presentation/screens/graph_screen.dart';
+import 'package:syntrace/features/graph/presentation/screens/workspace_graph_screen.dart';
 import 'package:syntrace/features/intro/presentation/screens/intro_screen.dart';
 import 'package:syntrace/features/meetings/presentation/cubit/meeting_notes_cubit.dart';
 import 'package:syntrace/features/meetings/presentation/screens/meeting_notes_screen.dart';
 import 'package:syntrace/features/notifications/presentation/cubit/jira_events_cubit.dart';
 import 'package:syntrace/features/notifications/presentation/screens/jira_activity_screen.dart';
+import 'package:syntrace/features/notifications/presentation/screens/notification_center_screen.dart';
 import 'package:syntrace/features/profile/presentation/screens/employee_profile_screen.dart';
 import 'package:syntrace/features/projects/presentation/cubit/projects_cubit.dart';
 import 'package:syntrace/features/projects/presentation/screens/create_project_screen.dart';
@@ -40,7 +53,6 @@ import 'package:syntrace/features/onboarding/presentation/cubit/onboarding_cubit
 import 'package:syntrace/features/onboarding/presentation/screens/onboarding_wizard_screen.dart';
 import 'package:syntrace/features/tasks/presentation/cubit/tasks_cubit.dart';
 import 'package:syntrace/features/tasks/presentation/screens/tasks_screen.dart';
-import 'package:syntrace/features/workspace/presentation/screens/workspace_screen.dart';
 import 'package:syntrace/shared/widgets/app_shell.dart';
 import 'package:syntrace/features/projects/presentation/screens/clients_screen.dart';
 
@@ -133,7 +145,7 @@ final appRouter = GoRouter(
         final status = state.uri.queryParameters['status'] ?? '';
         final pendingId = state.uri.queryParameters['pendingId'];
         return BlocProvider(
-          create: (context) => JiraCubit(),
+          create: (context) => JiraCubit(callbackOnly: true),
           child: JiraCallbackScreen(status: status, pendingId: pendingId),
         );
       },
@@ -144,7 +156,7 @@ final appRouter = GoRouter(
         final status = state.uri.queryParameters['status'] ?? '';
         final completionId = state.uri.queryParameters['completionId'];
         return BlocProvider(
-          create: (context) => GitHubCubit(),
+          create: (context) => GitHubCubit(callbackOnly: true),
           child: GitHubCallbackScreen(
             status: status,
             completionId: completionId,
@@ -167,57 +179,156 @@ final appRouter = GoRouter(
         ),
         GoRoute(
           path: AppRoutes.jiraActivity,
-          builder: (context, state) => BlocProvider(
-            create: (context) => JiraEventsCubit()..loadEvents(),
-            child: const JiraActivityScreen(),
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (context) => BlocProvider(
+              create: (context) => JiraEventsCubit()..loadEvents(),
+              child: const JiraActivityScreen(),
+            ),
+          ),
+        ),
+        GoRoute(
+          path: AppRoutes.notifications,
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (context) => const NotificationCenterScreen(),
           ),
         ),
         // Chat
         GoRoute(
           path: AppRoutes.chat,
-          builder: (context, state) => BlocProvider(
-            create: (context) => ChatCubit(),
-            child: const ChatScreen(),
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (context) => BlocProvider(
+              create: (context) => ChatCubit(),
+              child: ChatScreen(
+                openHistory: state.uri.queryParameters['history'] == '1',
+              ),
+            ),
           ),
         ),
 
         // Graph
         GoRoute(
           path: AppRoutes.graph,
-          builder: (context, state) => const GraphScreen(),
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (context) => const WorkspaceGraphScreen(),
+          ),
+        ),
+
+        // Project-scoped tools use the same authorized project list and
+        // existing feature pages; no duplicate backend operation.
+        GoRoute(
+          path: AppRoutes.traceability,
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (_) => BlocProvider(
+              create: (_) => ProjectsCubit()..loadProjects(),
+              child: const ProjectWorkflowScreen(traceability: true),
+            ),
+          ),
+        ),
+        GoRoute(
+          path: '${AppRoutes.traceability}/:id',
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (_) =>
+                TraceabilityScreen(projectId: state.pathParameters['id']!),
+          ),
+        ),
+        GoRoute(
+          path: AppRoutes.liveMeetings,
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (_) => BlocProvider(
+              create: (_) => ProjectsCubit()..loadProjects(),
+              child: const ProjectWorkflowScreen(traceability: false),
+            ),
+          ),
+        ),
+        GoRoute(
+          path: AppRoutes.jiraWrite,
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (_) => BlocProvider(
+              create: (_) => ProjectsCubit(),
+              child: const JiraWriteScreen(inWorkspace: true),
+            ),
+          ),
+        ),
+        GoRoute(
+          path: AppRoutes.meetingAi,
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (_) => AppPageScaffold(
+              title: 'Meeting AI',
+              subtitle: 'Analyze meeting transcripts and documents.',
+              child: MeetingContractScreen(
+                embedded: true,
+                access: PermissionRuntime.instance.cubit.state,
+              ),
+            ),
+          ),
         ),
 
         // Projects
         GoRoute(
           path: AppRoutes.projects,
-          builder: (context, state) => BlocProvider(
-            create: (context) => ProjectsCubit(),
-            child: const ProjectsScreen(),
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (context) => BlocProvider(
+              create: (context) => ProjectsCubit(),
+              child: ProjectsScreen(
+                key: ValueKey(state.extra is String ? state.extra : null),
+                initialSearch: state.extra is String
+                    ? state.extra as String
+                    : null,
+              ),
+            ),
           ),
         ),
 
         // Create Project Screen
         GoRoute(
           path: AppRoutes.createProject,
-          builder: (context, state) => const CreateProjectScreen(),
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (_) => const CreateProjectScreen(),
+          ),
         ),
 
         GoRoute(
           path: '/projects/clients',
-          builder: (context, state) => const ClientsScreen(),
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (_) => const ClientsScreen(),
+          ),
         ),
 
+        GoRoute(
+          path: '/projects/:id/live-meetings',
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (_) => ProjectLiveMeetingsScreen(
+              projectId: state.pathParameters['id']!,
+            ),
+          ),
+        ),
         // Project Details
         GoRoute(
           path: '/projects/:id',
           builder: (context, state) {
             final id = state.pathParameters['id']!;
-            return ProjectDetailsScreen(projectId: id);
+            return PermissionRouteGate(
+              path: state.uri.path,
+              builder: (_) => ProjectDetailsScreen(projectId: id),
+            );
           },
         ),
         GoRoute(
           path: AppRoutes.workspace,
-          builder: (context, state) => const WorkspaceScreen(),
+          redirect: (context, state) => AppRoutes.dashboard,
         ),
 
         GoRoute(
@@ -226,44 +337,78 @@ final appRouter = GoRouter(
         ),
         GoRoute(
           path: AppRoutes.employees,
-          builder: (context, state) => BlocProvider(
-            create: (context) => EmployeesCubit(),
-            child: const AllEmployeesScreen(),
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (context) => BlocProvider(
+              create: (context) => EmployeesCubit(),
+              child: const AllEmployeesScreen(),
+            ),
           ),
         ),
         GoRoute(
           path: AppRoutes.tasks,
-          builder: (context, state) => BlocProvider(
-            create: (context) => TasksCubit(),
-            child: const TasksScreen(),
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (context) => BlocProvider(
+              create: (context) => TasksCubit(),
+              child: const TasksScreen(),
+            ),
           ),
         ),
         GoRoute(
           path: AppRoutes.profile,
-          redirect: (context, state) => AppRoutes.settings,
+          redirect: (context, state) => "${AppRoutes.settings}?tab=profile",
         ),
 
         GoRoute(
           path: '/profile/:id',
           builder: (context, state) {
             final id = state.pathParameters['id']!;
-            return EmployeeProfileScreen(employeeId: id);
+            return PermissionRouteGate(
+              path: state.uri.path,
+              builder: (_) => EmployeeProfileScreen(employeeId: id),
+            );
           },
         ),
 
         // Meetings
         GoRoute(
           path: AppRoutes.meetings,
-          builder: (context, state) => BlocProvider(
-            create: (context) => MeetingNotesCubit(),
-            child: const MeetingNotesScreen(),
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (context) => BlocProvider(
+              create: (context) => MeetingNotesCubit(),
+              child: const MeetingNotesScreen(savedOnly: true),
+            ),
           ),
         ),
         GoRoute(
           path: AppRoutes.roles,
-          builder: (context, state) => BlocProvider(
-            create: (context) => RolesCubit(),
-            child: const RolesScreen(),
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (context) => BlocProvider(
+              create: (context) => RolesCubit(),
+              child: const RolesScreen(),
+            ),
+          ),
+        ),
+
+        GoRoute(
+          path: AppRoutes.knowledgeLibrary,
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (_) => const KnowledgeLibraryScreen(),
+          ),
+        ),
+
+        GoRoute(
+          path: AppRoutes.audit,
+          builder: (context, state) => PermissionRouteGate(
+            path: state.uri.path,
+            builder: (_) => BlocProvider(
+              create: (_) => AuditCubit()..refresh(),
+              child: const AuditScreen(),
+            ),
           ),
         ),
 
@@ -277,7 +422,9 @@ final appRouter = GoRouter(
               BlocProvider(create: (context) => GitHubCubit()),
             ],
             child: SettingsScreen(
-              openIntegrations: state.uri.queryParameters['tab'] == 'integrations',
+              openProfile: state.uri.queryParameters['tab'] == 'profile',
+              openIntegrations:
+                  state.uri.queryParameters['tab'] == 'integrations',
             ),
           ),
         ),

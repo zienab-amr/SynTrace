@@ -66,5 +66,9 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+<key>NSCameraUsageDescription</key>
+<string>SynTrace uses your camera for live project meetings when you enable video.</string>
+<key>NSMicrophoneUsageDescription</key>
+<string>SynTrace uses your microphone for live meetings when you enable audio.</string>
 </dict>
 </plist>

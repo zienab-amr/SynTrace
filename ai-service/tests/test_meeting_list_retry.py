@@ -1,4 +1,5 @@
 """The project's meetings list and retrying a failed meeting (API contract; the graph is replaced)."""
+from organization_fixture import active_organization as setUpModule
 import os
 import unittest
 from unittest.mock import patch

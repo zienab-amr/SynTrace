@@ -21,20 +21,21 @@ class ProjectDetailsTabs extends StatelessWidget {
         isScrollable: true,
         tabAlignment: TabAlignment.start,
 
-        labelPadding: const EdgeInsets.symmetric(horizontal: 12),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 9),
 
         indicator: BoxDecoration(
-          color: colors.primary,
+          color: colors.primary.withValues(alpha: .12),
           borderRadius: BorderRadius.circular(7),
+          border: Border.all(color: colors.primary.withValues(alpha: .24)),
         ),
 
         indicatorSize: TabBarIndicatorSize.tab,
 
-        indicatorPadding: const EdgeInsets.all(4),
+        indicatorPadding: const EdgeInsets.all(3),
 
         dividerColor: Colors.transparent,
 
-        labelColor: colors.onPrimary,
+        labelColor: colors.primary,
 
         unselectedLabelColor: colors.onSurfaceVariant,
 
@@ -46,13 +47,10 @@ class ProjectDetailsTabs extends StatelessWidget {
         ),
 
         tabs: const [
-          Tab(text: 'Overview', height: 48),
-          Tab(text: 'Tasks', height: 48),
-          Tab(text: 'Pull Requests', height: 48),
-          Tab(text: 'Commits', height: 48),
-          Tab(text: 'Bugs', height: 48),
-          Tab(text: 'Team Notes', height: 48),
-          Tab(text: 'AI Notes', height: 48),
+          Tab(text: 'Overview', height: 44),
+          Tab(text: 'GitHub', height: 44),
+          Tab(text: 'Meeting notes', height: 44),
+          Tab(text: 'Knowledge', height: 44),
         ],
       ),
     );

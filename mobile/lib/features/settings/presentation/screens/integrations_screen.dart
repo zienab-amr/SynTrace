@@ -17,7 +17,8 @@ class IntegrationsScreen extends StatelessWidget {
       title: 'Integrations',
       subtitle: 'Connect your engineering tools',
       showBackButton: true,
-      child: IntegrationsTab(),
+      scrollable: true,
+      child: IntegrationsTab(embedded: true),
     ),
   );
 }

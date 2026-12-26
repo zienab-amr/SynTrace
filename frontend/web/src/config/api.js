@@ -15,6 +15,10 @@ function normalizeApiOrigin(value) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
     throw new Error('VITE_API_URL must use HTTP(S) and must not contain credentials.');
   }
+  // Tokens travel in the Authorization header: a production build must never send them over plain HTTP.
+  if (import.meta.env.PROD && url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    throw new Error('VITE_API_URL must use HTTPS in production builds.');
+  }
 
   if (url.pathname !== '/' || url.search || url.hash) {
     console.warn('VITE_API_URL should contain only the backend origin. The URL path, query and fragment were ignored.');
@@ -26,7 +30,17 @@ function normalizeApiOrigin(value) {
 export const API_BASE_URL = normalizeApiOrigin(import.meta.env.VITE_API_URL);
 
 // Mocks are opt-in for isolated UI work only. Real backend is the default.
+// import.meta.env.PROD is a build-time constant, so this is `false` and tree-shaken in production bundles.
 export const USE_MOCK_AUTH = !import.meta.env.PROD && import.meta.env.VITE_USE_MOCK_AUTH === 'true';
+
+// ngrok's browser interstitial header is only meaningful (and only allowed by CORS) for ngrok gateways.
+// When VITE_API_URL is empty, API calls are same-origin, so inspect the browser hostname instead.
+export function isNgrokHostname(hostname) {
+  return /\.ngrok(-free)?\.(dev|app|io)$/i.test(String(hostname || '').trim().toLowerCase());
+}
+
+const apiHostname = API_BASE_URL ? new URL(API_BASE_URL).hostname : globalThis.location?.hostname;
+export const NEEDS_NGROK_HEADER = isNgrokHostname(apiHostname);
 
 export const ENDPOINTS = {
   login: '/api/Auth/login',

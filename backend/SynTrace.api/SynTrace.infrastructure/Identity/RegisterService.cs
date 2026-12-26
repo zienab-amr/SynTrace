@@ -1,6 +1,7 @@
 using System.Data;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.DTOs.Requests;
 using SynTrace.Application.DTOs.Responses;
 using SynTrace.Application.Exceptions;
@@ -36,9 +37,23 @@ public sealed class RegisterService(
         };
         EnsureSuccess(await users.CreateAsync(employee, request.Password));
 
-        var admin = new Role { Name = "Admin", CompanyId = company.CompanyId };
-        EnsureSuccess(await roles.CreateAsync(admin));
-        db.UserRoles.Add(new IdentityUserRole<string> { UserId = employee.Id, RoleId = admin.Id });
+        var manager = new Role { Name = "Manager", CompanyId = company.CompanyId };
+        EnsureSuccess(await roles.CreateAsync(manager));
+
+        // Only seed the freshly created role, in the registration transaction.
+        // Never run this on existing roles: even an empty permission set may be intentional.
+        foreach (var key in DefaultRolePermissions.NewCompanyManager)
+        {
+            var definition = PermissionCatalog.Find(key)!;
+            db.RoleClaims.Add(new IdentityRoleClaim<string>
+            {
+                RoleId = manager.Id,
+                ClaimType = definition.ClaimType,
+                ClaimValue = definition.Key
+            });
+        }
+
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = employee.Id, RoleId = manager.Id });
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
 

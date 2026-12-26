@@ -1,20 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:syntrace/core/theme/app_colors.dart';
+import 'package:syntrace/core/theme/app_gradients.dart';
+import 'package:syntrace/core/theme/app_theme_extension.dart';
 import 'package:syntrace/features/auth/presentation/widgets/auth_branding_panel.dart';
 import 'package:syntrace/features/auth/presentation/widgets/auth_header.dart';
 
-/// ═══════════════════════════════════════════════════════════
-/// AuthScreenLayout
-///
-/// Widget(Login + Signup)
-/// Layout, background, branding panel, and header.
-/// ═══════════════════════════════════════════════════════════
 class AuthScreenLayout extends StatelessWidget {
-  final String title;
-  final String subtitle;
+  final String title, subtitle;
   final List<Widget> formFields;
-  final Widget submitButton;
+  final Widget submitButton, footer;
   final Widget? demoHint;
-  final Widget footer;
 
   const AuthScreenLayout({
     super.key,
@@ -28,110 +23,95 @@ class AuthScreenLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isWide = MediaQuery.of(context).size.width >= 900;
-
+    final dark = context.isDarkMode;
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      body: isWide ? _buildWebLayout(context) : _buildMobileLayout(context),
-    );
-  }
-
-  // ═══════════════════════════════════════════════════════
-  // Web Layout — Split
-  // ═══════════════════════════════════════════════════════
-  Widget _buildWebLayout(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Row(
-      children: [
-        // ═══ Left: Branding ═══
-        const Expanded(flex: 6, child: AuthBrandingPanel()),
-
-        // ═══ Right: Form ═══
-        Expanded(
-          flex: 4,
-          child: Container(
-            color: theme.scaffoldBackgroundColor,
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 48,
-                  vertical: 32,
-                ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 400),
-                  child: _buildContent(context),
-                ),
-              ),
-            ),
+      backgroundColor: dark
+          ? AppColors.authBackgroundDark
+          : AppColors.authBackgroundLight,
+      body: DecoratedBox(
+        decoration: BoxDecoration(gradient: AppGradients.signature(context)),
+        child: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final wide =
+                  constraints.maxWidth >= 900 && constraints.maxHeight >= 640;
+              return Row(
+                children: [
+                  if (wide)
+                    Expanded(
+                      flex: 54,
+                      child: TickerMode(
+                        enabled: !MediaQuery.disableAnimationsOf(context),
+                        child: const RepaintBoundary(
+                          child: AuthBrandingPanel(),
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    flex: 46,
+                    child: Center(
+                      child: SingleChildScrollView(
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: wide ? 34 : 18,
+                          vertical: 24,
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 460),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: dark
+                                  ? AppColors.authSurfaceDark
+                                  : AppColors.authSurfaceLight,
+                              border: Border.all(
+                                color: context.appColors.borderStrong,
+                              ),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                wide ? 34 : 20,
+                                28,
+                                wide ? 34 : 20,
+                                22,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  AuthHeader(title: title, subtitle: subtitle),
+                                  const SizedBox(height: 24),
+                                  ...formFields,
+                                  const SizedBox(height: 20),
+                                  submitButton,
+                                  if (demoHint != null) ...[
+                                    const SizedBox(height: 16),
+                                    demoHint!,
+                                  ],
+                                  const SizedBox(height: 20),
+                                  footer,
+                                  const SizedBox(height: 16),
+                                  Text(
+                                    'SynTrace · Engineering workspace',
+                                    textAlign: TextAlign.center,
+                                    style: context.appText.bodySmall?.copyWith(
+                                      color: context.appColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
-      ],
-    );
-  }
-
-  // ═══════════════════════════════════════════════════════
-  // Mobile Layout
-  // ═══════════════════════════════════════════════════════
-  Widget _buildMobileLayout(BuildContext context) {
-    return SafeArea(
-      child: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
-            child: _buildContent(context),
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ═══════════════════════════════════════════════════════
-  // Content (Web , Mobile)
-  // ═══════════════════════════════════════════════════════
-  Widget _buildContent(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // ═══ Header ═══
-        AuthHeader(title: title, subtitle: subtitle),
-        const SizedBox(height: 40),
-
-        // ═══ Form Fields ═══
-        ...formFields,
-
-        const SizedBox(height: 24),
-
-        // ═══ Submit Button ═══
-        submitButton,
-
-        // ═══ Demo Hint ═══
-        if (demoHint != null) ...[const SizedBox(height: 16), demoHint!],
-
-        const SizedBox(height: 24),
-
-        // ═══ Footer ═══
-        footer,
-
-        const SizedBox(height: 20),
-
-        // ═══ Workspace Note ═══
-        _buildWorkspaceNote(context),
-      ],
-    );
-  }
-
-  Widget _buildWorkspaceNote(BuildContext context) {
-    return Text(
-      'SynTrace · Engineering workspace',
-      textAlign: TextAlign.center,
-      style: TextStyle(
-        color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.3),
-        fontSize: 10,
-        letterSpacing: 0.3,
       ),
     );
   }

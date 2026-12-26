@@ -59,7 +59,8 @@ public sealed class JiraMaintenanceHostedService : BackgroundService
         {
             var db = scope.ServiceProvider.GetRequiredService<SynTraceDbContext>();
             connections = (await db.JiraConnections.AsNoTracking()
-                    .Where(c => c.status && c.JiraConnectionType == JiraConnectionType.Company)
+                    .Where(c => c.status && c.JiraConnectionType == JiraConnectionType.Company &&
+                        db.Companies.Any(company => company.CompanyId == c.CompanyId && company.SuspendedAtUtc == null))
                     .Select(c => new { c.Id, c.WebhookId, c.WebhookExpiresAt, c.SyncStatus })
                     .ToListAsync(ct))
                 .Select(c => (c.Id, c.WebhookId, c.WebhookExpiresAt, c.SyncStatus))

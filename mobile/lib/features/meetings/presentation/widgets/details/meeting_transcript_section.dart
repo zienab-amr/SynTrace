@@ -20,7 +20,7 @@ class MeetingTranscriptSection extends StatelessWidget {
       children: [
         _buildSectionTitle(context, 'Original Meeting Notes'),
 
-        const SizedBox(height: 12),
+        const SizedBox(height: 8),
 
         _buildSurface(
           context,
@@ -56,7 +56,7 @@ class MeetingTranscriptSection extends StatelessWidget {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(10),
 
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,

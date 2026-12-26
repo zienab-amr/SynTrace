@@ -1,30 +1,53 @@
-# SynTrace frontend/backend connection status
+# SynTrace React ↔ Backend integration status
 
-## What is connected in this frontend package
+This report is based on the supplied `frontend/web` and ASP.NET Backend archives. It describes source-level integration only; it does not certify a deployed environment or a completed security release.
 
-- All frontend API calls use the root `/api/...` namespace; the React mount path `/web/` is never added to API routes.
-- The API base accepts the backend origin only. It trims trailing whitespace (including non-breaking spaces) and strips mistakenly pasted paths such as `/api`, `/scalar/v1`, query strings and Scalar URL fragments.
-- Local React development (`npm run dev`) proxies `/api` to the current remote ngrok gateway using `.env.development.local`. The browser calls the Vite dev server, avoiding a browser cross-origin request.
-- Production builds use `.env.production`, set `VITE_BASE_PATH=/web/`, and call the provided ngrok gateway origin. The root Docker Compose build argument `SYNTRACE_REACT_API_URL`, when non-empty, overrides the checked-in production fallback.
-- Existing auth, refresh-token handling, workspace, Jira/GitHub integration, assistant chat, Meeting AI, project memory, Live Meeting, PDF and Jira-publish client requests all share the same API client and bearer-token flow.
-- Chat transcript context is not sent unless `/api/meetings/permissions` confirms `Meetings.UseAgent`.
+## Verified React integrations present in the supplied source
 
-## Current API origin
+- **Authentication and authorization:** employee session handling, `GET /api/permissions/me`, permission-aware navigation/actions/routes, fail-closed permission loading, permission-revision cache invalidation, role permission editing, multi-role employee assignment, and isolated Platform Admin browser sessions.
+- **Workspace:** dashboard statistics, clients, projects, employee directory, project membership, task/bug views, Jira mapping, GitHub activity, and onboarding flows where the supplied controllers expose matching endpoints.
+- **Jarvis Chat:** authenticated history and message APIs, conversation title/pin/delete, SSE, cancellation, citations, request IDs, and Project Status Hub completion hints. The `assistantAnswerReady` event carries identifiers/status only; React must fetch protected conversation data through REST.
+- **Knowledge Graph:** backend graph and neighbor APIs; React does not synthesize a production graph from unrelated client-side data.
+- **Traceability:** project/evidence-scoped matrix and requirement detail/history, Jira/GitHub evidence, tests, defects, coverage, impact, delivery decisions and graph endpoints.
+- **Jira Write:** preview/revision/metadata/confirmation/ledger workflow. Backend currently returns execution disabled; React must keep mutation execution unavailable.
+- **Meeting AI:** existing notes, text/PDF source analysis, editing, review/approval and revision-bound Jira draft publication preparation/staging/recovery/completion. Staging stores a plan, not Jira issues. Actual publication execution remains disabled by the supplied Backend.
+- **Notifications:** in-app inbox/read state/preferences via `/api/notifications`; `notificationsChanged` is a hint from `/hubs/notifications`.
+- **Platform Admin:** separate operator login/session, cookie-based browser authentication, organization status and audit views. This is separate from Employee auth.
+- **Meeting API groundwork:** `meetingRoomService.js`, `guestApiClient.js` and guest invitation helpers exist, but there is no completed live room UI.
 
-`https://jackeline-cibarious-supergallantly.ngrok-free.dev`
+## Exact SignalR split
 
-This is a public API origin, not a secret. If the ngrok hostname changes, update `.env.development.local` (`VITE_API_PROXY_TARGET`) and `.env.production` (`VITE_API_URL`). Do not append `/api`, `/web`, `/scalar/v1` or a Scalar hash fragment.
+| Hub | Purpose | Events / methods |
+|---|---|---|
+| `/hubs/notifications` | Employee notification refresh | `notificationsChanged` |
+| `/hubs/project-status` | Project and meeting status; assistant completion hints | `WatchProject`, `UnwatchProject`, `WatchMeeting`, `UnwatchMeeting`, `ProjectStatusChanged`, `meetingRoomChanged`, `assistantAnswerReady` |
 
-## What this package cannot change
+The signal payloads are refresh hints, not trusted business records. React fetches protected state from REST after receiving a hint. Reconnect must replay the active watches and refresh missed notification/history state.
 
-This delivery contains `frontend/web` only. The ASP.NET backend and AI service source folders were not present in the local files available for this work, so no server code, database permission, Docker Compose at repository root, or AI-service code was modified. A frontend cannot create a missing backend route. If the remote server returns `404` for `/api/meetings/permissions` or `503` for Meeting endpoints, the matching Meeting API/Gateway and AI Meeting service must already be deployed and enabled on that backend. Regular chat and other existing API routes remain independent of that optional Meeting contract.
+## Intelligent Live Meetings — not implemented as a user flow yet
 
-If React and the API are ultimately hosted on different origins, the backend CORS policy must allow the React origin and the `Authorization` and `Content-Type` headers. When both are served through the same ngrok Nginx gateway, `/web/` and `/api/` are same-origin and do not require browser CORS.
+The Backend includes authenticated Meeting Room endpoints, anonymous Guest endpoints, invitation management, capabilities, participant management, consent, transcript, private Copilot, recovered answers, SignalR meeting events and finalization. React currently has service/token helper groundwork only. The supplied React source has no `livekit-client` dependency, no public `/meeting/join` route, no Guest Lobby/Room, no Employee/Host Room, no participant/invitation UI, and no finalization-to-existing-review navigation.
 
-## Validation performed in this workspace
+Do not expose invitation links as usable until the route is implemented outside the Employee auth guard, the LiveKit integration is built and tested, and the deployed `/web/meeting/join` route is verified over HTTPS. The intended URL shape is `/web/meeting/join#token=...`; never put the invitation token in a query string or browser storage.
 
-- TypeScript parser checked 50 `.js`/`.jsx` source files: 0 syntax diagnostics.
-- Checked 104 relative imports: 0 unresolved paths (Vite's `intro-markup.html?raw` import was accounted for).
-- Tested API-origin normalization with the current ngrok URL plus trailing non-breaking whitespace, a pasted Scalar URL, an `/api/` suffix and an empty value: 4/4 passed.
-- `npm run build` could not run because Vite was not installed in the available `node_modules` directory. `npm ci` could not restore packages because the npm registry DNS lookup failed (`EAI_AGAIN`). Run `npm ci` and `npm run build` on the Windows development machine when npm registry access is available.
-- No request was made to the live ngrok endpoint from this workspace, so remote availability, sign-in, permissions, Meeting AI extraction, Jira ticket creation and PDF export are not represented as live-tested.
+## Confirmed backend-controlled limits / missing contracts
+
+- Jira Write execution and Meeting publication execution are disabled by the supplied Backend. The React UI must not claim a mutation occurred.
+- Employee refresh credentials are returned in JSON by the current auth API; React stores the rotating refresh token in `sessionStorage`. A Secure/HttpOnly/SameSite refresh cookie requires a Backend contract change.
+- No dedicated Organization Settings controller/API was found.
+- No dedicated actor-scoped assignable-role listing endpoint was found. Backend delegation remains authoritative; React does not invent a role list contract.
+- No dedicated authorization-changed SignalR event was found. The UI refreshes its effective-permission snapshot on available hints and relies on Backend enforcement for every request.
+- No server-side paginated Jira Write preview list endpoint was found; preview recovery is by known preview ID.
+- The Backend invitation response contains the one-time token; no `PUBLIC_REACT_URL` configuration was found in the supplied Backend. React must construct the URL from the actual deployed origin and Vite base path after the public route exists.
+
+## Source review and execution status
+
+- JavaScript/JSX parser pass: 128 `.js`/`.jsx` source/config files, zero syntax diagnostics after two syntax repairs.
+- Relative import resolution: 338 relative imports checked, zero unresolved local targets.
+- Secure UUID helper smoke checks: 3/3 passed.
+- `npm run lint`, `npm test`, and `npm run build` were attempted but the supplied `node_modules` does not contain the `oxlint`, `vitest`, or `vite` executables.
+- Offline dependency installation could not complete because a required package was not cached; npm registry audit was blocked by DNS (`EAI_AGAIN`).
+- Docker CLI was unavailable in this environment. No Docker build was run.
+- No authorized staging URL, tenant, employee/Platform Admin test accounts, or connected test Jira/GitHub identities were supplied. No live API, E2E, cross-tenant, IDOR, or penetration test is claimed.
+
+See [IMPLEMENTATION-STATUS.md](./IMPLEMENTATION-STATUS.md), [SECURITY-VALIDATION-REPORT.md](./SECURITY-VALIDATION-REPORT.md), and [SECURITY-RISK-REGISTER.md](./SECURITY-RISK-REGISTER.md) for the detailed handoff and release blockers.

@@ -20,13 +20,13 @@ class PreferencesStep extends StatelessWidget {
     final theme = Theme.of(context);
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             'Personalize your workspace',
-            style: theme.textTheme.headlineMedium,
+            style: theme.textTheme.headlineSmall,
           ),
           const SizedBox(height: 8),
           Text(
@@ -35,7 +35,7 @@ class PreferencesStep extends StatelessWidget {
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 28),
+          const SizedBox(height: 10),
           ValueListenableBuilder<ThemeMode>(
             valueListenable: ThemeController.themeMode,
             builder: (context, mode, _) {
@@ -48,7 +48,7 @@ class PreferencesStep extends StatelessWidget {
                     selected: mode == ThemeMode.light,
                     onTap: () => onDarkModeChanged(false),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
                   _ThemeOption(
                     icon: Icons.dark_mode_outlined,
                     title: 'Dark',
@@ -56,7 +56,7 @@ class PreferencesStep extends StatelessWidget {
                     selected: mode == ThemeMode.dark,
                     onTap: () => onDarkModeChanged(true),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
                   _ThemeOption(
                     icon: Icons.settings_brightness_outlined,
                     title: 'System',
@@ -70,7 +70,7 @@ class PreferencesStep extends StatelessWidget {
               );
             },
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 14),
           Text(
             'You can change your appearance anytime in Settings.',
             style: theme.textTheme.bodySmall?.copyWith(
@@ -113,7 +113,7 @@ class _ThemeOption extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(12),
           child: Row(
             children: [
               Icon(
