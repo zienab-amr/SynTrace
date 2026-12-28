@@ -57,3 +57,29 @@ jobs:
         env:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
         run: '"$RUNNER_TEMP/lab/bin/python" -I scripts/stt_lab/probe.py "$RUNNER_TEMP" --confirmed-free-live'
+
+  access:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' &&
+      github.ref == 'refs/heads/feature/stt-provider-lab' &&
+      github.actor == github.repository_owner &&
+      github.run_attempt == 1 &&
+      github.event.head_commit.message == 'Check Scribe access without streaming audio'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: stt-lab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install verified client libraries
+        run: |
+          set -euo pipefail
+          python3.12 -m venv "$RUNNER_TEMP/lab"
+          grep -Ev '^(imageio-ffmpeg|pyarrow|numpy)==' scripts/stt_lab/requirements.txt > "$RUNNER_TEMP/access.txt"
+          "$RUNNER_TEMP/lab/bin/python" -I -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/access.txt"
+          "$RUNNER_TEMP/lab/bin/python" -I scripts/stt_lab/access_checks.py
+      - name: Check subscription visibility and read one Scribe event without sending audio
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: '"$RUNNER_TEMP/lab/bin/python" -I scripts/stt_lab/check_access.py'

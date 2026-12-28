@@ -39,3 +39,7 @@ Five excerpts are resampled and concatenated with half-second gaps. The second v
 * [EGYSpeak](https://huggingface.co/datasets/MohamedGomaa30/EGYSpeak) by MohamedGomaa30, derived from fadisarwat/egyptian-arabic-lines, 001IWH_1218.wav, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 * [LibriSpeech](https://www.openslr.org/12/) by Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur, 2015, 1272-128104-0006 via [hf-internal-testing](https://huggingface.co/datasets/hf-internal-testing/librispeech_asr_dummy), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 * [Perle AI ASR Code Switch](https://huggingface.co/datasets/Perle-ai/ASR_Code_Switch), Egyptian Arabic and English, MIT license. Clip identifiers are listed in `samples.py`.
+
+## Access diagnostics
+
+A separate owner push using the exact access-check message in the workflow checks whether the free tier is visible and reads at most the first Scribe WebSocket event. It never sends audio. A Speech to Text only key may have no subscription read access. Keep that restriction in place. The diagnostic prints fixed categories only. Its trigger and the two-clip trigger are mutually exclusive.
