@@ -43,3 +43,7 @@ Five excerpts are resampled and concatenated with half-second gaps. The second v
 ## Access diagnostics
 
 A separate owner push using the exact access-check message in the workflow checks whether the free tier is visible and reads at most the first Scribe WebSocket event. It never sends audio. A Speech to Text only key may have no subscription read access. Keep that restriction in place. The diagnostic prints fixed categories only. Its trigger and the two-clip trigger are mutually exclusive.
+
+## Bounded session mode
+
+The live CI step requests one [single-use Scribe token](https://elevenlabs.io/docs/api-reference/tokens/create) per fixture with a 55-second session limit. It waits for the server to confirm the session before sending audio. It never forwards the long-lived credential on the WebSocket, follows no redirects and does not retry a rejected session. A new owner push with the exact approval message in the reviewed workflow is required. Local replay and ordinary pushes still use loopback by default.

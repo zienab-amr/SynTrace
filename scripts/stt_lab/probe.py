@@ -106,7 +106,7 @@ class Meter:
             yield Observed()
 
 
-async def run_sample(path, key, simulation):
+async def run_sample(path, key, simulation, *, meter=None):
     received = bytearray()
 
     async def simulate(ws):
@@ -153,7 +153,7 @@ async def run_sample(path, key, simulation):
         return result
 
     if not simulation:
-        return await stream(Meter())
+        return await stream(meter or Meter())
     async with serve(simulate, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
         result = await stream(Meter(f"ws://127.0.0.1:{port}"))
@@ -163,7 +163,7 @@ async def run_sample(path, key, simulation):
     return {"complete": result["complete"], "pcmVerified": True, "seconds": result["seconds"]}
 
 
-async def run(directory, live=False):
+async def run(directory, live=False, *, tickets=None):
     paths = {name: directory / (name + ".wav") for name in WAV_HASHES}
     for name, path in paths.items():
         if path.is_symlink() or path.stat().st_size != 44 + FRAMES * 2:
@@ -174,7 +174,25 @@ async def run(directory, live=False):
         print("No lab credential. No audio sent.")
         return 2
     for name, path in paths.items():
-        result = await run_sample(path, key, simulation=not live)
+        if live and tickets:
+            # Mint one bounded STT credential. A rejection stops both runs before any audio.
+            meter, reason = await tickets(key)
+            if meter is None:
+                print(
+                    json.dumps(
+                        {
+                            "sample": name,
+                            "mode": "token",
+                            "complete": False,
+                            "error": reason,
+                            "seconds": 0,
+                        }
+                    )
+                )
+                return 1
+            result = await run_sample(path, "ephemeral", simulation=False, meter=meter)
+        else:
+            result = await run_sample(path, key, simulation=not live)
         print(
             json.dumps(dict(sample=name, mode="live" if live else "loopback", **result)), flush=True
         )

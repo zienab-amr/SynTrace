@@ -1,0 +1,67 @@
+"""Opt-in replay with one provider-issued, short-lived Scribe token per test clip."""
+
+import argparse
+import asyncio
+import json
+import logging
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import urlencode
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_access import reason
+from probe import Meter, run
+from syntrace_ai.capture.routing import Unavailable
+
+
+class TokenMeter(Meter):
+    def __init__(self, token):
+        super().__init__()
+        self.token = token
+
+    @asynccontextmanager
+    async def socket(self, url, **options):
+        if not self.token:
+            raise Unavailable()
+        query = urlencode({"token": self.token})
+        self.token = None
+        options.pop("additional_headers", None)
+        async with super().socket(url + "&" + query, **options) as ws:
+            async with asyncio.timeout(7):
+                welcome = json.loads(await ws.recv())
+            if not self.session:
+                self.error = reason(welcome)
+                raise Unavailable()
+            yield ws
+
+
+async def issue(key):
+    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=8) as client:
+        response = await client.post(
+            "https://api.elevenlabs.io/v1/single-use-token/realtime_scribe",
+            params={"max_session_duration_seconds": 55},
+            headers={"xi-api-key": key},
+        )
+    data = response.json()
+    if response.status_code != 200:
+        return None, reason(data)
+    token = data.get("token")
+    if not isinstance(token, str) or not token.strip():
+        return None, "empty_token"
+    return TokenMeter(token), None
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--confirmed-free-live", required=True, action="store_true")
+    args = parser.parse_args()
+    logging.disable(logging.CRITICAL)
+    try:
+        sys.exit(asyncio.run(run(args.directory, live=True, tickets=issue)))
+    except Exception:  # noqa: BLE001 - never log a token-bearing WebSocket URL
+        print("Token replay stopped. Provider response suppressed.", file=sys.stderr)
+        sys.exit(2)
