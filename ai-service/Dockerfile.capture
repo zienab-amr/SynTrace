@@ -3,6 +3,9 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY requirements-capture.txt .
 RUN pip install --no-cache-dir -r requirements-capture.txt && useradd --create-home capture && mkdir /state && chown capture /state
+ARG WITH_WHISPER=0
+COPY requirements-whisper.txt .
+RUN if [ "$WITH_WHISPER" = "1" ]; then pip install --no-cache-dir -r requirements-whisper.txt; fi
 COPY syntrace_ai/__init__.py ./syntrace_ai/
 COPY syntrace_ai/capture ./syntrace_ai/capture
 USER capture

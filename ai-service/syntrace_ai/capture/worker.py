@@ -22,6 +22,7 @@ class Capture:
         self.backend, self.room, self.rtc = backend, room, rtc
         self.media = rtc.Room()
         self.transcribe = transcribe
+        self.drain_budget = min(45, getattr(transcribe, "drain_timeout", 12) + 3)
         self.max_speakers = max_speakers
         self.policy = None
         self.slots = {}
@@ -78,7 +79,7 @@ class Capture:
         self.closing.set()
         self.closing.ready.set()
         try:
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(self.drain_budget):
                 while self.pending:
                     _, pending = await asyncio.wait(self.pending.copy(), timeout=0.5)
                     if pending:
@@ -323,7 +324,8 @@ async def supervise(backend, factory, limit=4, interval=2, *, journal=None, stop
         if stop.is_set() and jobs and not asyncio.current_task().cancelling():
             for capture in list(rooms.values()):
                 capture.shutdown()
-            await asyncio.wait(jobs.values(), timeout=20)
+            budget = max((getattr(c, "drain_budget", 15) for c in rooms.values()), default=15)
+            await asyncio.wait(jobs.values(), timeout=budget+5)
         for task in jobs.values():
             task.cancel()
         await asyncio.gather(*jobs.values(), return_exceptions=True)

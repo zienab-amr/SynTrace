@@ -9,13 +9,23 @@ from capture_config import enabled
 
 class CaptureTests(unittest.TestCase):
     def setUp(self):
-        self.env = dict(CAPTURE_ENABLED="1", CAPTURE_MAX_ROOMS="4", AI_API_KEY="test", SONIOX_API_KEY="test",
+        self.env = dict(CAPTURE_ENABLED="1", STT_CLOUD_ALLOWLIST="soniox", CAPTURE_MAX_ROOMS="4", AI_API_KEY="test", SONIOX_API_KEY="test",
                         RABBITMQ_USER="test", RABBITMQ_PASSWORD="test")
         self.backend = dict(LiveKit__Enabled="true", AiService__EnableMeetingContract="true")
         self.services = {"ai-capture": {"environment": self.env}, "backend": {"environment": self.backend}}
 
     def test_off_requires_no_secrets(self):
         self.assertFalse(enabled({"ai-capture": {"environment": {"CAPTURE_ENABLED": "0"}}}))
+
+    def test_local_only_and_cloud_consent(self):
+        self.env.pop("SONIOX_API_KEY")
+        self.env.update(STT_PROVIDER="local", STT_LOCAL_MODEL="/models/whisper", STT_CLOUD_ALLOWLIST="")
+        self.assertTrue(enabled(self.services))
+        self.env.update(STT_MODE="fallback", STT_FALLBACK="deepgram", DEEPGRAM_API_KEY="fixture")
+        with self.assertRaises(ValueError):
+            enabled(self.services)
+        self.env.update(STT_CLOUD_ALLOWLIST="deepgram")
+        self.assertTrue(enabled(self.services))
 
     def test_explicit_opt_in(self):
         self.assertTrue(enabled(self.services))

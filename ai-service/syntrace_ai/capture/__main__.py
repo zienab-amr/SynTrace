@@ -1,18 +1,22 @@
 """Run with python -m syntrace_ai.capture on a single trusted worker."""
+
 import asyncio
 import logging
 import os
-from pathlib import Path
 import signal
 import sys
 import time
+from pathlib import Path
 
 import httpx
 
 from .backend import Backend
-from .speech import Soniox
-from .worker import Capture, supervise
+from .comparison import ComparisonBackend, ComparisonCapture
+from .factory import build
 from .recovery import Journal
+from .routing import Router
+from .settings import Plan
+from .worker import Capture, supervise
 
 STATE = Path(os.getenv("CAPTURE_STATE", ".capture-state"))
 HEALTH = STATE / "ready"
@@ -39,46 +43,73 @@ async def run_owned(channel, start):
 
 async def main():
     if os.getenv("CAPTURE_ENABLED") != "1" or not all(
-        os.getenv(key, "").strip() for key in ("AI_API_KEY", "SONIOX_API_KEY", "RABBITMQ_USER", "RABBITMQ_PASSWORD")
+        os.getenv(key, "").strip() for key in ("AI_API_KEY", "RABBITMQ_USER", "RABBITMQ_PASSWORD")
     ):
         raise SystemExit("Capture disabled or credentials missing")
+    try:
+        plan = Plan.parse(os.environ)
+    except ValueError:
+        raise SystemExit("Invalid speech plan, missing approval or provider settings") from None
     import aio_pika
+
     try:
         async with await aio_pika.connect(
-            host=os.environ["RABBITMQ_HOST"], port=int(os.getenv("RABBITMQ_PORT", "5672")),
-            login=os.environ["RABBITMQ_USER"], password=os.environ["RABBITMQ_PASSWORD"],
-            virtualhost=os.getenv("RABBITMQ_VHOST", "/"), heartbeat=10, timeout=10,
+            host=os.environ["RABBITMQ_HOST"],
+            port=int(os.getenv("RABBITMQ_PORT", "5672")),
+            login=os.environ["RABBITMQ_USER"],
+            password=os.environ["RABBITMQ_PASSWORD"],
+            virtualhost=os.getenv("RABBITMQ_VHOST", "/"),
+            heartbeat=10,
+            timeout=10,
         ) as broker:
             async with broker.channel() as channel:
-                await run_owned(channel, run_capture)
+                await run_owned(channel, lambda: run_capture(plan))
     except Exception as exc:
         raise SystemExit(f"Capture unavailable ({type(exc).__name__})") from None
 
 
-async def run_capture():
+async def run_capture(plan):
     url = os.getenv("CAPTURE_BACKEND_URL", "http://backend:8080")
     key = os.getenv("AI_API_KEY", "").strip()
-    provider = os.getenv("SONIOX_API_KEY", "").strip()
+    providers = await asyncio.to_thread(build, plan, os.environ)
+    comparison = plan.mode == "compare"
     from livekit import rtc
+
     STATE.mkdir(parents=True, exist_ok=True)
     HEALTH.unlink(missing_ok=True)
-    journal = Journal(STATE / "completion.db")
+    journal = None if comparison else Journal(STATE / "completion.db")
     stop = asyncio.Event()
     if sys.platform != "win32":
         for sig in (signal.SIGINT, signal.SIGTERM):
             asyncio.get_running_loop().add_signal_handler(sig, stop.set)
-    terms = [t.strip() for t in os.getenv("CAPTURE_TERMS", "").split(",") if t.strip()]
-    speech = Soniox(provider, os.getenv("SONIOX_MODEL", "stt-rt-v6"), terms)
-    async with httpx.AsyncClient(base_url=url, headers={"X-Internal-Api-Key": key},
-                                 trust_env=False, timeout=5) as client:
-        backend = Backend(client)
+    async with httpx.AsyncClient(
+        base_url=url, headers={"X-Internal-Api-Key": key}, trust_env=False, timeout=5
+    ) as client:
+        if comparison:
+            backend = ComparisonBackend(client, plan.meeting)
+
+            def factory(room):
+                return ComparisonCapture(backend, room, rtc, providers)
+        else:
+            backend = Backend(client)
+            speech = Router(providers)
+
+            def factory(room):
+                return Capture(backend, room, rtc, speech)
+
         try:
-            await supervise(backend, lambda room: Capture(backend, room, rtc, speech),
-                            limit=int(os.getenv("CAPTURE_MAX_ROOMS", "4")),
-                            journal=journal, stop=stop, heartbeat=HEALTH.touch)
+            await supervise(
+                backend,
+                factory,
+                limit=int(os.getenv("CAPTURE_MAX_ROOMS", "4")),
+                journal=journal,
+                stop=stop,
+                heartbeat=HEALTH.touch,
+            )
         finally:
             HEALTH.unlink(missing_ok=True)
-            journal.db.close()
+            if journal is not None:
+                journal.db.close()
 
 
 if __name__ == "__main__":
@@ -89,6 +120,8 @@ if __name__ == "__main__":
     logger.propagate = False
     logger.setLevel(logging.INFO)
     handler = logging.StreamHandler()
-    handler.setFormatter(logging.Formatter('{"component":"capture","level":"%(levelname)s","event":"%(message)s"}'))
+    handler.setFormatter(
+        logging.Formatter('{"component":"capture","level":"%(levelname)s","event":"%(message)s"}')
+    )
     logger.addHandler(handler)
     asyncio.run(main())
