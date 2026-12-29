@@ -313,3 +313,53 @@ def test_release_only_pcm_confirmed_inside_backend_cutoff():
         assert not await asyncio.wait_for(late, 1)
         assert await drain.within_policy(1020)
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_concurrent_drain_serializes_sql_writes_and_rechecks_waiting_speaker(revoke):
+    from syntrace_ai.capture.routing import Router
+    from syntrace_ai.capture.worker import Drain
+    from test_capture_speech import ROOM, GUEST, receipt
+
+    async def exercise():
+        first, second, release = (asyncio.Event() for _ in range(3))
+        saved = []
+        closing = Drain()
+        closing.cutoff = 6000
+        closing.set()
+        valid = [True, True]
+
+        async def request(method, path, json):
+            row, = json["segments"]
+            saved.append(row["text"])
+            first.set()
+            await release.wait()
+            return {"items": [receipt(row, "accepted")]}
+
+        async def silent():
+            if False:
+                yield None
+
+        async def mic(i):
+            async def recognize(packets, emit, allowed):
+                async for _ in packets:
+                    raise AssertionError("Expected only a final result")
+                if i:
+                    second.set()
+                await emit(2000, 4000, str(i), "en")
+            return await Router({"test": Obj(run=recognize)})(
+                Obj(request=request), ROOM, Grant(str(i), str(i), GUEST.consent), silent(),
+                lambda: valid[i], lambda: 5000, closing)
+
+        a = asyncio.create_task(mic(0))
+        await first.wait()
+        b = asyncio.create_task(mic(1))
+        await second.wait()
+        assert saved == ["0"]
+        valid[1] = not revoke
+        release.set()
+        assert await a
+        assert await b is (not revoke)
+        assert saved == (["0"] if revoke else ["0", "1"])
+
+    asyncio.run(asyncio.wait_for(exercise(), 2))

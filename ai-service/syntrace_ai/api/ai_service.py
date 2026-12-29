@@ -925,6 +925,22 @@ def _complete_publication(source, draft, request):
 app.include_router(publication_router(_authorize, _reserve_publication, _complete_publication))
 
 
+def _stated_criteria(entries):
+    """The backend and Flutter require strings. Keep structured evidence in the graph."""
+    output = []
+    for entry in entries or ():
+        if isinstance(entry, str):
+            output.append(entry)
+            continue
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid meeting criterion")
+        criterion, quote = entry.get("criterion"), entry.get("quote")
+        if not all(isinstance(v, str) and v.strip() for v in (criterion, quote)):
+            raise ValueError("Missing criterion or evidence")
+        output.append(criterion if criterion == quote else f"{criterion} — “{quote}”")
+    return output
+
+
 def _meeting_response(result, correlation):
     """camelCase for the backend."""
     source, items = result["source"], result["items"]
@@ -951,7 +967,7 @@ def _meeting_response(result, correlation):
                    "relatedKeys": i.get("related_keys") or [], "relationNote": i.get("relation_note"),
                    "userStory": i.get("user_story"), "category": i.get("category"), "clarity": i.get("clarity"),
                    "clarifyingQuestion": i.get("clarify_question"), "priority": i.get("priority"),
-                   "priorityQuote": i.get("priority_quote"), "acceptanceSaid": i.get("acceptance_said") or [],
+                   "priorityQuote": i.get("priority_quote"), "acceptanceSaid": _stated_criteria(i.get("acceptance_said")),
                    "acceptanceSuggested": i.get("acceptance_suggested") or [],
                    "answeredBy": [{"id": a["uid"], "text": a["text"], "meetingDate": a["date"], "title": a["title"]}
                                   for a in i.get("answered_by") or []],

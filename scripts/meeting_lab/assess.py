@@ -1,6 +1,5 @@
 """Poll the real .NET finalizer and read its new, unapproved AI source. No raw model output."""
 import json
-import os
 import re
 import sys
 import time
@@ -19,11 +18,24 @@ def has(text, *patterns):
 
 def topics(s):
     return [int(has(s, p)) for p in (r"pdf|بي دي إف", r"invoic|فاتور|فواتير", r"test|اختبار|تست",
-                                    "nora|norah|نورا|نورة", "friday|الجمعة", r"log\s?out|تسجيل الخروج",
+                                    "nora|norah|نورا|نورة", "friday|الجمعة", r"log(?:ged|ging)?[ -]?out|تسجيل الخروج",
                                     r"stag|بيئة الاختبار", "csv|سي إس في", "scope|excluded|خارج")]
 
 
-def evaluate(result):
+def normalized(s):
+    return "".join(ch.lower() for ch in s if ch.isalnum())
+
+
+def supported(item, rows):
+    lines = item.get("evidenceLines") or []
+    if not lines or any(number not in rows for number in lines):
+        return False
+    body = normalized(" ".join(rows[n] for n in lines))
+    parts = [normalized(v) for v in re.split(r"…|\.\.\.", item.get("evidence") or "")]
+    return bool(any(parts)) and all(part in body for part in parts)
+
+
+def evaluate(result, rows):
     status = result["status"]
     summary = result.get("summary")
     items = result.get("items", [])
@@ -31,12 +43,26 @@ def evaluate(result):
            analysisError=bool(result.get("analysisError")), rejected=result["rejectedItems"],
            summary=bool(summary), summaryTopics=topics(summary), items=len(items),
            excludedCSV=any(has(i["text"], "csv") and i["id"] in result["scope"]["outOfScope"] for i in items))
+    actions = [i for i in items if i["type"] == "action_item"]
+    requirements = [i for i in items if i["type"] == "requirement"]
+    drafts_all = [d for i in items for d in i["drafts"]]
+    report(stage="quality", exactQuotes=sum(supported(i, rows) for i in items),
+           tasks=len(actions), requirements=len(requirements),
+           pdfRequirement=any(has(i["text"], "invoic", "pdf", "download") for i in requirements),
+           pdfTestAssigned=any(has(i["text"], "test", "pdf") and has(i["owner"], "nora")
+                               and has(i["due"], "friday") for i in actions),
+           logoutFix=any(has(i["text"], r"log(?:ged|ging)?[ -]?out", "fix|resolv|correct|address") for i in actions),
+           stagingTask=any(has(i["text"], "stag", "push|deploy") for i in actions),
+           csvTask=any(has(i["text"], "csv") for i in actions),
+           csvDraft=any(has(d["title"], "csv") for d in drafts_all),
+           pdfDraft=any(has(d["title"], "pdf", "invoic") for d in drafts_all),
+           published=sum(bool(d["jiraKey"]) for d in drafts_all))
     for i in items:
         category = i["type"]
         drafts = i.get("drafts", [])
         report(kind=category if category in {"requirement", "action_item", "decision", "blocker", "open_question"} else "other",
                topics=topics(i["text"]), agreed=i["id"] in result["scope"]["agreed"],
-               excluded=i["id"] in result["scope"]["outOfScope"], quote=bool(i["evidence"]), lines=len(i["evidenceLines"]),
+               excluded=i["id"] in result["scope"]["outOfScope"], quote=supported(i, rows), lines=len(i["evidenceLines"]),
                speaker=[int(has(i["speaker"], n)) for n in ("Mona", "Nora", "Omar", "Sam")],
                ownerNora=has(i["owner"], "nora|نورا|نورة"), dueFriday=has(i["due"], "friday|الجمعة"),
                needsReview=i["needsReview"], story=bool(i["userStory"]), drafts=len(drafts))
@@ -49,6 +75,7 @@ def evaluate(result):
 def main(folder):
     mid = (folder / "id").read_text()
     secret = (folder / "internal").read_text()
+    failures = 0
     with httpx.Client(headers={"X-Internal-Api-Key": secret}, trust_env=False, timeout=180) as c:
         for turn in range(120):
             state = c.post("http://127.0.0.1:18993/fixture/process/" + mid).raise_for_status().json()
@@ -56,10 +83,15 @@ def main(folder):
             if turn % 6 == 0 or state["status"] in ("Failed", "Completed"):
                 report(stage="finalizer", elapsedPolls=turn, source=bool(source), error=state["error"],
                        completed=state["status"] == "Completed", incomplete=state["captureIncomplete"])
-            if source and state["status"] in ("Failed", "Completed"):
+            failures = failures + 1 if state["error"] else 0
+            if source and (state["status"] in ("Failed", "Completed") or failures >= 2):
                 view = c.get("http://127.0.0.1:18000/meetings/" + source,
                              params=dict(companyId=state["company"], allowedProjects=state["project"]))
-                ok = evaluate(view.raise_for_status().json())
+                if failures >= 2 and view.is_success and view.json().get("status") == "processing" and failures < 3:
+                    time.sleep(10)
+                    continue
+                rows = c.get("http://127.0.0.1:18993/fixture/segments/" + mid).raise_for_status().json()
+                ok = evaluate(view.raise_for_status().json(), {s["sequenceNumber"]: s["text"] for s in rows})
                 return ok and state["status"] == "Completed" and not state["captureIncomplete"]
             if not source and (turn >= 6 or state["status"] == "Failed"):
                 return False
