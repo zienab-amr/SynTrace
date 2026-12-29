@@ -893,6 +893,22 @@ def run_info(seconds, injected=False):
             "models": models}
 
 
+def _rejection_counts(meta, rejected):
+    """Expose bounded reason codes only. Extra readings may supply just a count."""
+    codes = {"unknown type": "type", "no text": "empty",
+             "contact details are not project items": "contact",
+             "evidence not found in the source": "evidence",
+             "blame or judgement about a person": "judgement"}
+    totals = {}
+    for row in (meta.get("rejected") or [])[:rejected]:
+        code = codes.get(row.get("reason"), "other")
+        totals[code] = totals.get(code, 0) + 1
+    missing = rejected - sum(totals.values())
+    if missing:
+        totals["other"] = totals.get("other", 0) + missing
+    return totals
+
+
 def process_job(uid, job, llm=None):
     """Extract, check and store the items of one submitted source. A failure is stored on the source,
     so the backend and the app can show it; the source can then be sent again."""
@@ -944,6 +960,7 @@ def process_job(uid, job, llm=None):
             final_transcript.review_scope(items, analysis)
         lap("analyze")
         analysis = dict(analysis or {}, run_info=dict(run_info(seconds, injected=llm is not None),
+                                                      rejection_counts=_rejection_counts(meta, rejected),
                                                       extract_fallback=meta.get("fallback"),
                                                       extract_route=meta.get("route")))
         if meta.get("summary"):   # written from the whole transcript, not only from the items

@@ -46,7 +46,10 @@ def evaluate(result, rows):
     actions = [i for i in items if i["type"] == "action_item"]
     requirements = [i for i in items if i["type"] == "requirement"]
     drafts_all = [d for i in items for d in i["drafts"]]
-    report(stage="quality", exactQuotes=sum(supported(i, rows) for i in items),
+    counts = result.get("runInfo", {}).get("rejection_counts") or {}
+    report(reasons={k: counts[k] for k in ("type", "empty", "contact", "evidence", "judgement", "other")
+                    if type(counts.get(k)) is int})
+    metrics = dict(exactQuotes=sum(supported(i, rows) for i in items),
            tasks=len(actions), requirements=len(requirements),
            pdfRequirement=any(has(i["text"], "invoic", "pdf", "download") for i in requirements),
            pdfTestAssigned=any(has(i["text"], "test", "pdf") and has(i["owner"], "nora")
@@ -57,6 +60,8 @@ def evaluate(result, rows):
            csvDraft=any(has(d["title"], "csv") for d in drafts_all),
            pdfDraft=any(has(d["title"], "pdf", "invoic") for d in drafts_all),
            published=sum(bool(d["jiraKey"]) for d in drafts_all))
+    passed = meets_expectations(metrics, topics(summary), len(items))
+    report(stage="quality", qualityPassed=passed, **metrics)
     for i in items:
         category = i["type"]
         drafts = i.get("drafts", [])
@@ -69,7 +74,16 @@ def evaluate(result, rows):
         for d in drafts:
             report(draftTopics=topics(d["title"]), subtasks=len(d["subtasks"]), acceptance=len(d["acceptance"]),
                    published=bool(d.get("jiraKey")))
-    return status == "pending_review" and bool(items and summary) and not result.get("analysisError")
+    return passed and status == "pending_review" and not result.get("analysisError")
+
+
+def meets_expectations(metrics, summary_topics, count):
+    """Only the public lab scenario has this rubric. Never change product data to fit it."""
+    return (metrics["tasks"] == 3 and metrics["exactQuotes"] == count
+            and all(metrics[name] for name in ("pdfRequirement", "pdfTestAssigned", "logoutFix",
+                                                "stagingTask", "pdfDraft"))
+            and not any(metrics[name] for name in ("csvTask", "csvDraft", "published"))
+            and all(summary_topics[i] for i in (0, 1, 5, 6)))
 
 
 def main(folder):

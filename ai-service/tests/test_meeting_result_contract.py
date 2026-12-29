@@ -23,3 +23,13 @@ def test_stated_acceptance_keeps_evidence_and_does_not_mutate_graph_values():
 def test_malformed_stated_criteria_are_never_silently_accepted(entry):
     with pytest.raises(ValueError):
         _stated_criteria([entry])
+
+
+def test_rejection_counters_exclude_quotes_and_never_echo_unrecognized_reasons():
+    from syntrace_ai.meetings.meeting_notes import _rejection_counts
+
+    meta = {"rejected": [{"reason": "evidence not found in the source", "text": "private"},
+                         {"reason": "unknown type", "evidence": "private"},
+                         {"reason": "private"}]}
+    assert _rejection_counts(meta, 4) == {"evidence": 1, "type": 1, "other": 2}
+    assert _rejection_counts({}, 0) == {}
