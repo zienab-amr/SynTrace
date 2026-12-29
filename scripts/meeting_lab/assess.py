@@ -16,9 +16,12 @@ def has(text, *patterns):
     return all(re.search(p, text or "", re.I) is not None for p in patterns)
 
 
+LOGOUT = r"\blog(?:s|ged|ging)?(?:[ -]+(?:the )?users? )?[ -]?out\b|تسجيل الخروج"
+
+
 def topics(s):
     return [int(has(s, p)) for p in (r"pdf|بي دي إف", r"invoic|فاتور|فواتير", r"test|اختبار|تست",
-                                    "nora|norah|نورا|نورة", "friday|الجمعة", r"log(?:ged|ging)?[ -]?out|تسجيل الخروج",
+                                    "nora|norah|نورا|نورة", "friday|الجمعة", LOGOUT,
                                     r"stag|بيئة الاختبار", "csv|سي إس في", "scope|excluded|خارج")]
 
 
@@ -32,7 +35,13 @@ def supported(item, rows):
         return False
     body = normalized(" ".join(rows[n] for n in lines))
     parts = [normalized(v) for v in re.split(r"…|\.\.\.", item.get("evidence") or "")]
-    return bool(any(parts)) and all(part in body for part in parts)
+    start = 0
+    for part in parts:
+        pos = body.find(part, start)
+        if pos < 0:
+            return False
+        start = pos + len(part)
+    return bool(any(parts))
 
 
 def evaluate(result, rows):
@@ -45,20 +54,26 @@ def evaluate(result, rows):
            excludedCSV=any(has(i["text"], "csv") and i["id"] in result["scope"]["outOfScope"] for i in items))
     actions = [i for i in items if i["type"] == "action_item"]
     requirements = [i for i in items if i["type"] == "requirement"]
+    excluded = set(result["scope"]["outOfScope"])
+    pdf = [i for i in requirements if has(i["text"], "invoic", "pdf", "download")
+           and i["id"] in result["scope"]["agreed"] and has(i["speaker"], "nora")]
     drafts_all = [d for i in items for d in i["drafts"]]
     counts = result.get("runInfo", {}).get("rejection_counts") or {}
     report(reasons={k: counts[k] for k in ("type", "empty", "contact", "evidence", "judgement", "other")
                     if type(counts.get(k)) is int})
     metrics = dict(exactQuotes=sum(supported(i, rows) for i in items),
            tasks=len(actions), requirements=len(requirements),
-           pdfRequirement=any(has(i["text"], "invoic", "pdf", "download") for i in requirements),
-           pdfTestAssigned=any(has(i["text"], "test", "pdf") and has(i["owner"], "nora")
+           pdfRequirement=bool(pdf),
+           excludedCSV=any(has(i["text"], "csv") and i["id"] in excluded
+                           and has(i["speaker"], "nora") and not i["drafts"] for i in items),
+           pdfTestAssigned=any(has(i["text"], "test", "pdf") and has(i["owner"], "nora") and has(i["speaker"], "nora")
                                and has(i["due"], "friday") for i in actions),
-           logoutFix=any(has(i["text"], r"log(?:ged|ging)?[ -]?out", "fix|resolv|correct|address") for i in actions),
-           stagingTask=any(has(i["text"], "stag", "push|deploy") for i in actions),
+           logoutFix=any(has(i["text"], LOGOUT, "fix|resolv|correct|address")
+                         and has(i["speaker"], "omar") for i in actions),
+           stagingTask=any(has(i["text"], "stag", "push|deploy") and has(i["speaker"], "omar") for i in actions),
            csvTask=any(has(i["text"], "csv") for i in actions),
            csvDraft=any(has(d["title"], "csv") for d in drafts_all),
-           pdfDraft=any(has(d["title"], "pdf", "invoic") for d in drafts_all),
+           pdfDraft=any(has(d["title"], "pdf", "invoic") for i in pdf for d in i["drafts"]),
            published=sum(bool(d["jiraKey"]) for d in drafts_all))
     passed = meets_expectations(metrics, topics(summary), len(items))
     report(stage="quality", qualityPassed=passed, **metrics)
@@ -81,7 +96,7 @@ def meets_expectations(metrics, summary_topics, count):
     """Only the public lab scenario has this rubric. Never change product data to fit it."""
     return (metrics["tasks"] == 3 and metrics["exactQuotes"] == count
             and all(metrics[name] for name in ("pdfRequirement", "pdfTestAssigned", "logoutFix",
-                                                "stagingTask", "pdfDraft"))
+                                                "stagingTask", "pdfDraft", "excludedCSV"))
             and not any(metrics[name] for name in ("csvTask", "csvDraft", "published"))
             and all(summary_topics[i] for i in (0, 1, 5, 6)))
 

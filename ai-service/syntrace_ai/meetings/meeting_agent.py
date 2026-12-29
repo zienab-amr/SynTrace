@@ -61,7 +61,12 @@ def attach_speakers(items, text):
     for item in items:
         first = next((mn.normalize(p) for p in re.split(r"\.\.\.|…", item.get("evidence") or "") if mn.normalize(p)), "")
         head = first[:40]
-        item["speaker"] = next((name for name, body in lines if head and head in body), None)
+        # Repeated phrases can belong to different people. For sealed transcripts use
+        # only the checked segment lines, never a look-alike elsewhere in the room.
+        candidates = lines
+        if item.get("segment_ids"):
+            candidates = [lines[n - 1] for n in item.get("lines", ()) if 1 <= n <= len(lines)]
+        item["speaker"] = next((name for name, body in candidates if head and head in body), None)
     return items
 
 
@@ -399,6 +404,9 @@ def plan(items, ctx, project, details, llm):
             if label in ids and label not in placed:
                 placed.add(label)
                 scope[part].append(ids[label]["id"])
+    # A planner can contradict its own scope, including on the retry for missing drafts.
+    withheld = set(scope["out_of_scope"] + scope["open"])
+    draftable = [label for label in draftable if ids[label]["id"] not in withheld]
     owners = tag_owners(ctx, project, tags)
     drafts = []
     _take_drafts(data.get("drafts"), ids, draftable, tags, owners, details, drafts)

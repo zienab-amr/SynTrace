@@ -118,7 +118,8 @@ class Routes:
             raise RuntimeError("No repeat streams")
         speech = self.used[i] = Speech(i, self.tickets[i])
         try:
-            result = await Router({"elevenlabs" if speech.ticket else "fixture": speech})(backend, room, grant, *args)
+            async with asyncio.timeout(32):
+                result = await Router({"elevenlabs" if speech.ticket else "fixture": speech})(backend, room, grant, *args)
             report(mic=i, delivered=result)
             return result
         except (Exception, asyncio.CancelledError) as e:
@@ -156,9 +157,9 @@ async def call(c, folder, live):
             if client.local_participant.identity != person["participantIdentity"]:
                 raise RuntimeError("Identity")
         if live:
-            # Three single-use sessions, at most 55 seconds each, no retries.
+            # Three single-use sessions, 96 seconds total at most. No retries.
             for i in range(3):
-                ticket, reason = await issue(key)
+                ticket, reason = await issue(key, max_seconds=32)
                 if ticket is None:
                     report(stage="ticket", reason=reason)
                     raise RuntimeError("No ticket")

@@ -53,11 +53,13 @@ def token_error(reply):
     return category
 
 
-async def issue(key):
+async def issue(key, *, max_seconds=55):
+    if type(max_seconds) is not int or not 1 <= max_seconds <= 55:
+        raise ValueError("Invalid session budget")
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=8) as client:
         response = await client.post(
             "https://api.elevenlabs.io/v1/single-use-token/realtime_scribe",
-            params={"max_session_duration_seconds": 55},
+            params={"max_session_duration_seconds": max_seconds},
             headers={"xi-api-key": key},
         )
     data = response.json()

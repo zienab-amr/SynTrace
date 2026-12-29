@@ -189,7 +189,7 @@ def check_item(raw, index):
     kind = raw.get("type")
     text = _clean(raw.get("text"), 400)
     evidence = _clean(raw.get("evidence"), MAX_EVIDENCE_CHARS)
-    if kind not in ITEM_TYPES:
+    if not isinstance(kind, str) or kind not in ITEM_TYPES:
         return None, "unknown type"
     if not text:
         return None, "no text"
@@ -409,6 +409,13 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
         # and deduplication on every pass, including retries after a restart.
         size = min(size, max(EXTRACT_OVERLAP * 2 + 1, MAX_SOURCE_CHARS))
     whole = len(text.strip()) <= size
+    spans = {}
+    if (whole and source_type == "online" and meta and meta.get("paged")
+            and len(text) <= EXTRACT_CHARS and not second
+            and os.getenv("MEETING_EXTRACT_PROVIDER", "").strip().lower() == "ollama"):
+        from syntrace_ai.meetings.final_transcript import explicit_exclusion, sentence_spans, resolve_span
+        from syntrace_ai.meetings.prompts import LIVE_EXTRACT, LIVE_EXTRACT_VERSION
+        spans = sentence_spans(text)
     index = evidence_index(text)
     items, seen, rejected = [], set(), 0
     note = GLOSSARY_NOTE.strip().format(terms="; ".join(glossary)) + "\n\n" if glossary else ""
@@ -424,7 +431,11 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
                                        else (CONTEXT_RULE if _earlier_mode() != "items" else ""),
                                        text=part.replace("SOURCE>>>", "SOURCE >>>"))
         prompt = with_rules(prompt)
-        if isinstance(second, list):   # review: only what the first reading missed
+        if spans:
+            sentences = {key: sentence for key, (_, sentence) in spans.items()}
+            prompt = LIVE_EXTRACT.format(spans=json.dumps(sentences, ensure_ascii=False))
+            meta["span_version"] = LIVE_EXTRACT_VERSION
+        elif isinstance(second, list):   # review: only what the first reading missed
             prompt = REVIEW_READING.format(found=_found_list(second)) + prompt
         elif second:   # a prompt of its own: never the first reading's cached reply
             prompt = SECOND_READING + prompt
@@ -443,7 +454,10 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
             meta["summary"] = _reply_summary(reply)
             meta["notes"] = _reply_summary(reply, "notes", MAX_NOTES_CHARS, keep_lines=True)
         for raw in raws:
-            if isinstance(raw.get("evidence"), str) and not evidence_found(raw["evidence"], index):
+            if spans:
+                line, quote = resolve_span(raw, spans)
+                raw = {**raw, "evidence": quote}
+            elif isinstance(raw.get("evidence"), str) and not evidence_found(raw["evidence"], index):
                 fixed = repair_evidence(raw["evidence"], text)
                 if not (fixed and evidence_found(fixed, index)):
                     fixed = split_evidence(raw["evidence"], text)   # two places joined without " ... "
@@ -459,13 +473,17 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
                         {"reason": reason, "type": raw.get("type"), "text": _clean(raw.get("text"), 200),
                          "evidence": _clean(raw.get("evidence"), 300)})
                 continue
+            if spans and explicit_exclusion(quote):
+                item.update(type="decision", owner=None, due=None, explicit_exclusion=True)
+                if not explicit_exclusion(item["text"]):
+                    item.update(text=quote, needs_review=True)
             key = (item["type"], normalize(item["text"]))
             if meta and meta.get("paged"):
                 key += (normalize(item["owner"]), normalize(item["due"]))
             if key in seen:
                 continue
             seen.add(key)
-            item["lines"] = evidence_lines(item["evidence"], text)
+            item["lines"] = [line] if spans else evidence_lines(item["evidence"], text)
             if any(o["type"] == item["type"] and set(o["lines"]) & set(item["lines"])
                    and (not (meta and meta.get("paged")) or
                         (o["owner"], o["due"]) == (item["owner"], item["due"]))
@@ -900,6 +918,9 @@ def _rejection_counts(meta, rejected):
              "evidence not found in the source": "evidence",
              "blame or judgement about a person": "judgement"}
     totals = {}
+    for reason, count in meta.get("window_rejections", {}).items():
+        code = codes.get(reason, "other")
+        totals[code] = totals.get(code, 0) + count
     for row in (meta.get("rejected") or [])[:rejected]:
         code = codes.get(row.get("reason"), "other")
         totals[code] = totals.get(code, 0) + 1
@@ -963,6 +984,11 @@ def process_job(uid, job, llm=None):
                                                       rejection_counts=_rejection_counts(meta, rejected),
                                                       extract_fallback=meta.get("fallback"),
                                                       extract_route=meta.get("route")))
+        if meta.get("span_version"):
+            analysis["run_info"]["prompts"]["live_extract"] = meta["span_version"]
+            verified = final_transcript.checked_summary(items, analysis.get("scope") or {})
+            if verified:
+                meta["summary"] = verified
         if meta.get("summary"):   # written from the whole transcript, not only from the items
             analysis = dict(analysis or {}, summary=meta["summary"])
         # the notes list every checked item; the model adds the summary and the topics

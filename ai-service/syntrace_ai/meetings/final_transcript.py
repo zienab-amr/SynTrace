@@ -3,7 +3,71 @@ import re
 from collections import defaultdict
 
 from syntrace_ai.meetings.errors import MeetingError
-from syntrace_ai.meetings.text import normalize
+from syntrace_ai.meetings.text import (EMAIL_MASK, MASK, MAX_EVIDENCE_CHARS, MIN_EVIDENCE_CHARS,
+                                      normalize)
+
+
+def sentence_spans(text):
+    """Map a short, sealed transcript to original words and 1-based segment lines.
+
+    Don't truncate long utterances or expose display names as possible assignees.
+    Fall back to the general extractor if the transcript doesn't fit this contract.
+    """
+    spans = {}
+    for line, row in enumerate(text.split("\n"), 1):
+        label, sep, words = row.partition(": ")
+        if not sep or not label.strip() or len(label) > 40:
+            return {}
+        for sentence in re.split(r"(?<=[.!?؟])\s+", words.strip()):
+            if not sentence or len(sentence) > MAX_EVIDENCE_CHARS or len(spans) >= 80:
+                return {}
+            spans[len(spans) + 1] = (line, sentence)
+    return spans
+
+
+def resolve_span(raw, spans):
+    """A model index alone cannot establish provenance. Require its words there too."""
+    key, anchor = raw.get("span"), raw.get("anchor")
+    if type(key) is not int or key not in spans or not isinstance(anchor, str):
+        return None, None
+    line, sentence = spans[key]
+    phrase = normalize(anchor)
+    if (len(phrase) < MIN_EVIDENCE_CHARS or len(phrase.split()) < 2
+            or f" {phrase} " not in f" {normalize(sentence)} "
+            or MASK in sentence or EMAIL_MASK in sentence):
+        return None, None
+    return line, sentence
+
+
+def explicit_exclusion(sentence):
+    """Only an unqualified statement of exclusion, never a question or negated claim."""
+    if not sentence or re.search(r"[?؟]|\b(?:if|whether|not|never|مش|لو|هل|ليس)\b", sentence, re.I):
+        return False
+    return bool(re.search(r"\b(?:is|are|remains?) out of scope[.!]?$|"
+                          r"\b(?:خارج (?:النطاق|نطاق العمل)|بر[اه] (?:السكوب|النطاق))[.!]?$",
+                          sentence.strip(), re.I))
+
+
+def checked_summary(items, scope):
+    """Summarize short reviews from their checked items so a task isn't silently dropped."""
+    if not 1 <= len(items) <= 7:
+        return None
+    lines = []
+    for item in items:
+        body = item["text"].strip()
+        if item["id"] in scope.get("out_of_scope", ()):
+            if not explicit_exclusion(body):
+                body = "Out of scope — " + body
+        elif item.get("needs_review") or item["id"] in scope.get("open", ()):
+            body = "For review — " + body
+        elif item["type"] == "action_item":
+            if item.get("owner") and normalize(item["owner"]) not in normalize(body):
+                body = item["owner"] + " — " + body
+            if item.get("due") and normalize(item["due"]) not in normalize(body):
+                body = body.rstrip(".") + " (due " + item["due"] + ")"
+        lines.append(body if body.endswith((".", "?", "!", "؟")) else body + ".")
+    summary = " ".join(lines)
+    return summary if len(summary) <= 800 else None
 
 
 def windows(lines, budget):
@@ -62,11 +126,16 @@ def extract(source, budget, read, meta):
         part_meta = {"paged": True}
         items, bad = read(text, part_meta)
         rejected += bad
-        for name in ("route", "fallback"):
+        for name in ("route", "fallback", "span_version"):
             if part_meta.get(name):
                 meta[name] = part_meta[name]
         if len(text) == len(source["text"]):
             meta.update(part_meta)
+        elif part_meta.get("rejected"):
+            # Keep diagnostics bounded across windows and never carry raw quotes here.
+            counts = meta.setdefault("window_rejections", defaultdict(int))
+            for row in part_meta["rejected"]:
+                counts[row["reason"]] += 1
         last = offset + text.count("\n") + 1
         for item in items:
             numbers = [offset + n for n in item.get("lines", [])]
@@ -110,13 +179,15 @@ def review_scope(items, analysis):
     """Keep conflicts open even if the planner is unavailable or proposed a draft."""
     flag_conflicts(items)
     conflicts = [i["id"] for i in items if i.get("conflict_line")]
-    if not conflicts:
+    excluded = [i["id"] for i in items if i.get("explicit_exclusion") and i["id"] not in conflicts]
+    if not conflicts and not excluded:
         return
-    blocked = set(conflicts)
+    blocked = set(conflicts + excluded)
     scope = analysis.setdefault("scope", {})
     for section in ("agreed", "out_of_scope", "open"):
         scope[section] = [key for key in scope.get(section, []) if key not in blocked]
     scope["open"].extend(conflicts)
+    scope["out_of_scope"].extend(excluded)
     analysis["drafts"] = [d for d in analysis.get("drafts", []) if d["item_id"] not in blocked]
 
 

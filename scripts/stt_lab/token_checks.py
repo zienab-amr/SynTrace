@@ -51,6 +51,12 @@ class TokenChecks(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await replay.issue("sentinel"), (None, "permission"))
             post.assert_awaited_once()
             self.assertEqual(post.await_args.kwargs["params"]["max_session_duration_seconds"], 55)
+            await replay.issue("sentinel", max_seconds=32)
+            self.assertEqual(post.await_args.kwargs["params"]["max_session_duration_seconds"], 32)
+            for invalid in (True, 0, -1, 56, None):
+                with self.assertRaises(ValueError):
+                    await replay.issue("sentinel", max_seconds=invalid)
+            self.assertEqual(post.await_count, 2)
 
     def test_only_fixed_scope_labels(self):
         for scope in ("speech_to_text", "speech_to_text_realtime", "single_use_token"):
