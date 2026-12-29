@@ -64,7 +64,7 @@ def attach_speakers(items, text):
         # Repeated phrases can belong to different people. For sealed transcripts use
         # only the checked segment lines, never a look-alike elsewhere in the room.
         candidates = lines
-        if item.get("segment_ids"):
+        if item.get("lines"):
             candidates = [lines[n - 1] for n in item.get("lines", ()) if 1 <= n <= len(lines)]
         item["speaker"] = next((name for name, body in candidates if head and head in body), None)
     return items

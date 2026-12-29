@@ -48,6 +48,48 @@ def explicit_exclusion(sentence):
                           sentence.strip(), re.I))
 
 
+_OBLIGATION = re.compile(
+    r"\b(?:must|shall|needs?|necessary|required|requires?|agreed|should|have to|has to|"
+    r"لازم|مطلوب|ضروري|يجب|محتاج\w*|عايز\w*|عاوز\w*|نحتاج|اتفقنا|المفروض|ينبغي|طلبات?|يلزم)\b")
+_TENTATIVE = re.compile(r"\b(?:maybe|perhaps|we could|you can|might|ممكن|يمكن|احتمال)\b")
+_QUESTION = re.compile(
+    r"\b(?:who|what|why|when|how|which|whether|unclear|undecided|unknown|unresolved|confirm|"
+    r"هل|ليه|مين|امتي|ازاي|ايه|فين|كام|لسه|مش واضح|محتاجين نتاكد)\b")
+_DIRECTIVE = re.compile(
+    r"\b(?:(?:we|you) (?:must|need to|have to)|(?:لازم|ضروري|محتاجين|يجب ان) (?:ان )?[نت]\w+)\b")
+
+
+def check_commitment(item):
+    """Reject an invented commitment even if the model copied a real sentence."""
+    quote = item["evidence"]
+    source = normalize(quote)
+    claim = normalize(item["text"])
+    kind = item["type"]
+    if explicit_exclusion(quote):
+        item.update(type="decision", owner=None, due=None, explicit_exclusion=True)
+        if not explicit_exclusion(item["text"]):
+            item.update(text=quote, needs_review=True)
+        return True
+    if kind == "open_question" and not (_QUESTION.search(source) or re.search(r"[?؟]", quote)):
+        return False
+    if kind == "requirement" and _OBLIGATION.search(claim) and not _OBLIGATION.search(source):
+        # The model turned an ambiguous future statement into a must-have.
+        if re.search(r"\b(?:he|she|it) will\b|\b(?:هيكون|هيبقي|حيكون|هيبقا|سيكون)\b", source):
+            return False
+    if (kind == "action_item" and not item["owner"] and not item["due"]
+            and _TENTATIVE.search(source) and not _OBLIGATION.search(source)):
+        return False
+    # An obstacle can include a direct repair instruction. Both the utterance
+    # and the extracted sentence must describe an obligation to act.
+    if kind == "blocker" and _DIRECTIVE.search(source) and not _NEGATIVE.search(source):
+        repair = re.search(r"\b(?:fix|resolve|repair|correct|نصلح|نحل|نعالج|اصلاح)\b", source)
+        if repair or (_OBLIGATION.search(claim) and not _NEGATIVE.search(claim)):
+            item["type"] = "action_item"
+            if repair and not re.search(r"\b(?:fix|resolv|repair|correct|address)\w*\b", claim):
+                item["text"] = ("Fix the reported issue — " + item["text"])[:400]
+    return True
+
+
 def checked_summary(items, scope):
     """Summarize short reviews from their checked items so a task isn't silently dropped."""
     if not 1 <= len(items) <= 7:

@@ -376,7 +376,7 @@ class LiveSessions:
             metadata = {} if segment_ids is None else dict(segment_ids=segment_ids,
                                                             capture_incomplete=capture_incomplete)
             self.submit(ctx, source_id, s["project_key"], "online", s.get("title"), meeting_date, transcript,
-                        created_by=created_by, **metadata)
+                        created_by=created_by, live_session=True, **metadata)
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.status = $ended, l.ended_at = $at, "
                        "l.source_id = $source", uid=s["uid"], ended=ENDED, at=_now(), source=source_id)
         return {"session_id": s["session_id"], "status": ENDED, "source_id": source_id,

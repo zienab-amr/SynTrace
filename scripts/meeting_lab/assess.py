@@ -58,8 +58,10 @@ def evaluate(result, rows):
     pdf = [i for i in requirements if has(i["text"], "invoic", "pdf", "download")
            and i["id"] in result["scope"]["agreed"] and has(i["speaker"], "nora")]
     drafts_all = [d for i in items for d in i["drafts"]]
-    counts = result.get("runInfo", {}).get("rejection_counts") or {}
-    report(reasons={k: counts[k] for k in ("type", "empty", "contact", "evidence", "judgement", "other")
+    info = result.get("runInfo") or {}
+    report(indexedEvidence=bool((info.get("prompts") or {}).get("live_extract")))
+    counts = info.get("rejection_counts") or {}
+    report(reasons={k: counts[k] for k in ("type", "empty", "contact", "evidence", "judgement", "commitment", "other")
                     if type(counts.get(k)) is int})
     metrics = dict(exactQuotes=sum(supported(i, rows) for i in items),
            tasks=len(actions), requirements=len(requirements),

@@ -126,3 +126,37 @@ def test_checked_summary_includes_every_checked_commitment_and_owner():
                                  "ده مش خارج النطاق", "If billing is out of scope", "What is out of scope?"])
 def test_ambiguous_scope_is_not_forced(line):
     assert not final.explicit_exclusion(line)
+
+
+def test_cumulative_room_uses_same_references_and_suppresses_speculation(monkeypatch):
+    from test_live_session import CTX, service, model
+    room = service(model([]))
+    submit = Mock()
+    room.submit = submit
+    room.start(CTX, "room-a", "SYNT", "Review")
+    text = ("May: فيه عطل في البحث، لازم نصلح المشكلة.\n"
+            "Dan: You can try a different tool.\n"
+            "Alex: The meeting was long.\n"
+            "John: هيكون عنده وقت أكتر.")
+    room.end(CTX, "room-a", transcript=text)
+    assert submit.call_args.kwargs["live_session"] is True
+    info = dict(live_session=True)
+    monkeypatch.setenv("MEETING_EXTRACT_PROVIDER", "ollama")
+    proposals = [
+        dict(span=1, anchor="فيه عطل في البحث", type="blocker", text="Search is broken."),
+        dict(span=2, anchor="try a different tool", type="action_item", text="Try a different tool."),
+        dict(span=3, anchor="meeting was long", type="open_question", text="Will the meeting be short?"),
+        dict(span=4, anchor="هيكون عنده وقت", type="requirement", text="The system must be faster.")]
+    items, bad = mn.extract_items(text, "SYNT", "online", "Review", None,
+                                  llm=lambda p: json.dumps({"items": proposals}), meta=info)
+    assert info["span_version"] and mn._rejection_counts(info, bad) == {"commitment": 3}
+    item, = items
+    assert item["type"] == "action_item" and "Fix" in item["text"]
+    assert item["lines"] == [1] and item["evidence"] == text.splitlines()[0].split(": ")[1]
+
+
+@pytest.mark.parametrize("quote", ["We must not fix this until approval.", "The installation is blocked.",
+                                   "مش لازم نصلح المشكلة دلوقتي."])
+def test_no_task_from_a_negation_or_plain_blocker(quote):
+    item = dict(type="blocker", text="Installation is blocked.", evidence=quote)
+    assert final.check_commitment(item) and item["type"] == "blocker"
