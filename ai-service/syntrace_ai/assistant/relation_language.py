@@ -94,6 +94,9 @@ def nested(text):
         start = op.end()
     if not _empty(_BINDER.sub(" ", left[start:])):
         return False
+    # "Both" quantifies exactly two levels, never an arbitrary chain.
+    if len(ops) == 2:
+        tail = re.sub(r"\b(?:on|at|in|across) both (hops|steps|levels|tiers|stages)\b", r"at all \1", tail)
     every = bool(_EVERY.search(tail))
     if not _empty(tail):
         if not every or dc._state(tail) != dc.State.OPEN:

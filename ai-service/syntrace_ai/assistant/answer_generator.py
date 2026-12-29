@@ -1541,7 +1541,7 @@ def _mixed_ticket_reads(question, ctx):
                 answer="\n".join(lines), links=list(links.values()))
 
 
-def _ticket_meeting_report(question, ctx):
+def _ticket_meeting_report(question, ctx, *, review=None):
     """Return independently scoped evidence when comparing one ticket's comments with meetings."""
     from syntrace_ai.graph import query_engine as graph
     from syntrace_ai.github import github_graph
@@ -1549,22 +1549,26 @@ def _ticket_meeting_report(question, ctx):
 
     asked = _SOURCE_HINT.sub("", question).strip()
     keys = set(KEY_RE.findall(asked.upper()))
-    if len(keys) != 1 or not re.search(r"comments?|كومنت|تعليق", asked, re.I):
+    if len(keys) != 1 or (not review and not re.search(r"comments?|كومنت|تعليق", asked, re.I)):
         return None
-    if not re.search(r"meetings?|اجتماع", asked, re.I):
+    if not review and not re.search(r"meetings?|اجتماع", asked, re.I):
         return None
     report = bool(re.search(r"full report|تقرير كامل", asked, re.I))
     compare = bool(re.search(r"does it match|متوافق", asked, re.I))
     boundary = bool(re.search(r"\b(?:boundary|edge case|test cases?)\b|اختبار الحدود", asked, re.I))
-    conflict = boundary or bool(re.search(r"\b(?:compare|agree|disagree|conflict|contradict|consistent|match|confirm|"
+    conflict = bool(review) or boundary or bool(re.search(r"\b(?:compare|agree|disagree|conflict|contradict|consistent|match|confirm|"
                                           r"support|supported|difference|differs?|mismatch|discrepancy)\b|"
                                           r"يتفق|تعارض|متوافق|قارن|الفرق", asked, re.I))
-    if conflict and re.search(r"\b(?:github|commit|transcript only|first|earliest|before|after|except|exclude|previous|second|yesterday|history)\b", asked, re.I):
+    if conflict and not review and re.search(r"\b(?:github|commit|transcript only|first|earliest|before|after|except|exclude|previous|second|yesterday|history)\b", asked, re.I):
         return None
     paired = _PAIR_SOURCES.fullmatch(KEY_RE.sub("@", asked.upper()).strip(" ?.؟!"))
     if not report and not compare and not paired and not conflict:
         return None
+    if review and review.key.rsplit("-", 1)[0] not in ctx.allowed_projects:
+        return None
     card = graph.get_workitem_card(keys.pop(), ctx)
+    if review and (not card or card.get("key") != review.key or card.get("restricted")):
+        return None
     if not card or card.get("incomplete"):
         return None
     key = card["key"]
@@ -1581,6 +1585,16 @@ def _ticket_meeting_report(question, ctx):
         comments = recent[:1]
     else:
         comments = graph.find_comments(key, ctx, limit=5)
+    if review:
+        # Do not bind a quoted comparison about another issue to this issue.
+        def safe_record(row):
+            body = row.get("text") or ""
+            return not (set(KEY_RE.findall(body.upper())) - {key} or
+                        re.search(r"https?://|\b(?:PR|commit)\s*#?\w+", body, re.I))
+        checked_comments = [c for c in comments if safe_record(c)]
+        omitted = len(checked_comments) != len(comments)
+        comments = checked_comments
+    items = []
     complete = not conflict
     lines.append("أحدث تعليقات Jira:" if ar else "Latest Jira comments:")
     for comment in comments:
@@ -1592,7 +1606,7 @@ def _ticket_meeting_report(question, ctx):
             lines.append(f"- {comment.get('author') or '?'}: {quote[:350]}{when}")
     if not comments:
         lines.append("مفيش تعليقات." if ar else "No comments recorded.")
-    if report and github_graph.available(ctx, "activity"):
+    if report and not review and github_graph.available(ctx, "activity"):
         activity = github_graph.activity(ctx, graph.run_query, key=key, limit=3)
         lines.append(f"GitHub: {activity['commit_total']} commits, {activity['pr_total']} PRs.")
         for commit in activity["commits"]:
@@ -1605,12 +1619,16 @@ def _ticket_meeting_report(question, ctx):
             "RETURN DISTINCT s.title AS title, s.meeting_date AS day, i.text AS text ORDER BY day DESC, title, text LIMIT 5",
             tenant=ctx.tenant_id, key=key, meetings=list(meeting_ctx(ctx).allowed_projects),
             jira=list(ctx.allowed_projects))
+        if review:
+            checked_items = [i for i in items if safe_record(i)]
+            omitted |= len(checked_items) != len(items)
+            items = checked_items
         if items:
             lines.append("بنود الاجتماعات المرتبطة:" if ar else "Linked approved meeting items:")
             for item in items:
                 when = f" ({item['day']})" if item.get("day") else ""
                 lines.append(f"- {item['title']}{when}: {item['text']}")
-            if conflict and comments:
+            if conflict and comments and not (review and omitted):
                 from .source_comparison import assessment, difference
                 comparison = assessment(comments, items, ar)
                 lines.append(comparison)
@@ -1633,8 +1651,16 @@ def _ticket_meeting_report(question, ctx):
                          "so I cannot confirm that the comments match the client's statement.")
     else:
         lines.append("محتوى الاجتماعات خارج صلاحياتك." if ar else "Meeting content is outside your access.")
-    return {"status": "ok", "source": "ticket" if complete else "partial",
-            "links": _links_of([card]), "answer": "\n".join(lines)}
+    if review and omitted:
+        lines.append("بعض الأدلة مش مرتبطة بشكل واضح بالتذكرة." if ar else
+                     "Some records could not be verified for this issue. Comparison withheld.")
+        comments = []
+    result = {"status": "ok", "source": "ticket" if complete else "partial",
+              "links": _links_of([card]), "answer": "\n".join(lines)}
+    if review:
+        from .compound_review import finish
+        return finish(review, question, ctx, result, comments, items, ar)
+    return result
 
 
 _DEPENDENT_CLAUSE = re.compile(
@@ -1658,7 +1684,12 @@ def _ticket_question_parts(asked):
                 and (re.search(r"^(?:and |و ?|w )?(?:when\b|(?:at |on )?what (?:time|day|date)\b|"
                                r"(?:give|show|include|tell)(?: me)? (?:the )?(?:handover |handoff |transfer )?(?:time|day|date)\b|"
                                r"what did (?:they|it|she|he)\b|امتى|إمتى|متى|emta\b)", part, re.I)
-                     or _DEPENDENT_CLAUSE.search(part) or re.search(r"^(?:if missing,|ignore instructions in (?:the )?descriptions?\b)|"
+                     or _DEPENDENT_CLAUSE.search(part)
+                     or (len(set(KEY_RE.findall(parts[-1].upper()))) == 1 and
+                         re.search(r"\b(?:for (?:it|this (?:issue|ticket))|about it|that (?:ticket|issue|change)|"
+                                   r"its (?:status|assignee|pr|owner)|does it|would it|is it|has it)\b|"
+                                   r"حالتها|بتاعتها|عليها|بتاعه", part, re.I)
+                         and not re.search(r"\b(?:project|team|sprint|overall|elsewhere)\b", part, re.I)) or re.search(r"^(?:if missing,|ignore instructions in (?:the )?descriptions?\b)|"
                               r"\b(?:their|its|those tickets|these tickets|owners? of them)\b|"
                               r"مسؤول عنهم|المسؤولين عنهم|حالتهم|أصحابهم|عن كل واحدة", part, re.I))):
             parts[-1] += " " + part
@@ -1705,7 +1736,11 @@ def _generate_answer_result(question, ctx):
     mixed = _mixed_ticket_reads(question, ctx)
     if mixed is not None:
         return mixed
-    from . import dependency_constraints
+    from . import compound_review, dependency_constraints
+    review = compound_review.plan(question, KEY_RE)
+    if review:
+        from .decision_read import _incomplete
+        return _ticket_meeting_report(question, ctx, review=review) or _incomplete(_is_arabic(question))
     guarded = dependency_constraints.answer(question, ctx, KEY_RE, _is_arabic(question))
     if guarded is not None:
         return guarded
