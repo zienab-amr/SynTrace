@@ -14,8 +14,44 @@ _ONLY = re.compile(
     r"|\b(?:meeting|meetings|meeting notes) (?:bas|bs|fa2at)\b", re.I)
 
 
+_QUALIFIED = re.compile(
+    r"(?:محاضر|محضر|ملاحظات|ملخص|نص|تفريغ)?\s*(?:ال)?(?:اجتماع(?:ات)?|ميتنج)"
+    r"(?:\s+(?:ال)?(?:معتمد[هة]?|اخير[هة]?|سابق[هة]?|رسمي[هة]?))*\s+(?:فقط|بس|لوحده[ا]?)\b|"
+    r"(?:فقط|بس|حصريا)\s+(?:من|علي)\s+(?:محضر |ملاحظات )?(?:ال)?(?:اجتماع|ميتنج)|"
+    r"\b(?:meeting|minutes|transcript)(?: notes)? (?:el )?(?:approved )?(?:bas|bs|fa2at|فقط|بس)\b", re.I)
+_RESTRICTED = re.compile(
+    r"\b(?:only|solely|exclusively|strictly)\s+(?:(?:use|from|in|using|on|based|the)\s+)*(jira|github)\b|"
+    r"\b(jira|github)(?: (?:data|records|activity))? (?:alone|only|exclusively|بس|فقط)\b|"
+    r"(?:بس|فقط)\s+من\s+(jira|github)\b", re.I)
+
+
+def sources(question):
+    from .semantic_plan import normalized
+    text = normalized(question).translate(str.maketrans("أإآىـ", "اااي "))
+    result = {next(v for v in m.groups() if v) for m in _RESTRICTED.finditer(text)}
+    if _ONLY.search(text) or _QUALIFIED.search(text):
+        result.add("meeting")
+    return result
+
+
+def restrict(ctx, source):
+    """Apply the same access ceiling to tools, retrieval and recovery paths."""
+    from dataclasses import replace
+    jira = source == "jira"
+    return replace(ctx, allowed_projects=ctx.allowed_projects if jira else (),
+                   jira_projects=ctx.allowed_projects if jira else (),
+                   can_read_meetings=False, meeting_projects=(), meeting_knowledge_projects=(),
+                   requirements_projects=(), documentation_projects=(),
+                   syntrace_projects=() if jira else ctx.syntrace_projects,
+                   github_projects=() if jira else ctx.github_projects,
+                   allowed_github_binding_ids=() if jira else ctx.allowed_github_binding_ids,
+                   can_read_github_activity=not jira and ctx.can_read_github_activity,
+                   can_read_github_code=not jira and ctx.can_read_github_code,
+                   github_jira_project_bindings=() if jira else ctx.github_jira_project_bindings)
+
+
 def answer(question, ctx, key_pattern, arabic):
-    if not _ONLY.search(" ".join(question.split())):
+    if "meeting" not in sources(question):
         return None
     from syntrace_ai.meetings import meeting_notes
 
@@ -43,7 +79,9 @@ def answer(question, ctx, key_pattern, arabic):
         excerpt = " ".join((hit.get("excerpt") or "").split())
         if not excerpt or not keys <= set(key_pattern.findall(excerpt.upper())):
             continue
-        excerpt = relevant(question, excerpt, key_pattern, keys)
+        # An approved source describes provenance, not the claim being sought.
+        claim = re.sub(r"\bapproved (?=meeting|minutes|transcript)", "", question, flags=re.I)
+        excerpt = relevant(claim, excerpt, key_pattern, keys)
         if not excerpt:
             continue
         title = hit.get("title") or hit["project"]

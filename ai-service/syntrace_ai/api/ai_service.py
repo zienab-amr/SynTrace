@@ -741,7 +741,9 @@ def _answer(request, correlation, deadline=None, background=False):
             )
         asked = conversation.merge([m[:2000] for m in request.added_to] + [question], turns) if request.added_to else question
         cancel.check()
-        meeting = _chat_meeting(request, ctx, asked)
+        from syntrace_ai.assistant import meeting_only
+        restricted = meeting_only.sources(asked)
+        meeting = None if restricted else _chat_meeting(request, ctx, asked)
         if meeting is not None:
             log.info("ask correlation=%s meeting", correlation)
             timing.end(timer)
@@ -752,7 +754,7 @@ def _answer(request, correlation, deadline=None, background=False):
                                       choices=[str(c.get("name") if isinstance(c, dict) else c)
                                                for c in info.get("choices") or []][:4]
                                       if info.get("needsProject") else [])
-        commit_keys = conversation.commit_followup_keys(question, turns) if not request.added_to else []
+        commit_keys = conversation.commit_followup_keys(question, turns) if not (restricted or request.added_to) else []
         if len(commit_keys) > 1:   # "commits?" after several tickets: ask which one first
             cancel.check()
             timing.end(timer)

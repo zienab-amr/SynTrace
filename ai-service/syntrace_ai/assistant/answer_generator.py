@@ -1137,7 +1137,16 @@ def generate_answer_result(question, ctx):
     if isinstance(question, UnresolvedReference):
         return dict(status="ok", source="partial", links=[],
                     answer="تقصد أنهي تذكرة؟" if _is_arabic(question) else "Which ticket do you mean?")
-    return _github_checked(_generate_answer_result(question, ctx), question, ctx)
+    from . import meeting_only
+    scope = meeting_only.sources(question)
+    if len(scope) > 1:
+        return dict(status="ok", source="partial", links=[],
+                    answer="حدد مصدر واحد من فضلك." if _is_arabic(question) else "Which single source should I use?")
+    if scope and "meeting" not in scope:
+        ctx = meeting_only.restrict(ctx, next(iter(scope)))
+    from .decision_read import check_coverage
+    result = _github_checked(_generate_answer_result(question, ctx), question, ctx)
+    return check_coverage(question, result, KEY_RE, _is_arabic(question))
 
 
 def _github_checked(result, question, ctx):
@@ -1546,7 +1555,10 @@ def _ticket_meeting_report(question, ctx):
         return None
     report = bool(re.search(r"full report|تقرير كامل", asked, re.I))
     compare = bool(re.search(r"does it match|متوافق", asked, re.I))
-    conflict = bool(re.search(r"\b(?:compare|agree|disagree|conflict|contradict|consistent|match|confirm|support|supported)\b|يتفق|تعارض|متوافق", asked, re.I))
+    boundary = bool(re.search(r"\b(?:boundary|edge case|test cases?)\b|اختبار الحدود", asked, re.I))
+    conflict = boundary or bool(re.search(r"\b(?:compare|agree|disagree|conflict|contradict|consistent|match|confirm|"
+                                          r"support|supported|difference|differs?|mismatch|discrepancy)\b|"
+                                          r"يتفق|تعارض|متوافق|قارن|الفرق", asked, re.I))
     if conflict and re.search(r"\b(?:github|commit|transcript only|first|earliest|before|after|except|exclude|previous|second|yesterday|history)\b", asked, re.I):
         return None
     paired = _PAIR_SOURCES.fullmatch(KEY_RE.sub("@", asked.upper()).strip(" ?.؟!"))
@@ -1569,6 +1581,7 @@ def _ticket_meeting_report(question, ctx):
         comments = recent[:1]
     else:
         comments = graph.find_comments(key, ctx, limit=5)
+    complete = not conflict
     lines.append("أحدث تعليقات Jira:" if ar else "Latest Jira comments:")
     for comment in comments:
         # A Jira comment may quote a private branch URL. Cite the ticket and quote its prose.
@@ -1598,15 +1611,30 @@ def _ticket_meeting_report(question, ctx):
                 when = f" ({item['day']})" if item.get("day") else ""
                 lines.append(f"- {item['title']}{when}: {item['text']}")
             if conflict and comments:
-                from .source_comparison import assessment
-                lines.append(assessment(comments, items, ar))
+                from .source_comparison import assessment, difference
+                comparison = assessment(comments, items, ar)
+                lines.append(comparison)
+                complete = not comparison.startswith(("المصدرين مش", "The evidence does not"))
+                if boundary:
+                    complete = False
+                    if len(comments) == len(items) == 1 and max(len(i.get("text") or "") for i in (comments[0], items[0])) <= 350:
+                        pair = difference(comments[0].get("text") or "", items[0].get("text") or "")
+                        if pair and not pair[3] and re.search(r"limit|cap|maximum|حد", items[0]["text"], re.I):
+                            reference = f"{pair[1]} {pair[2]}"
+                            lines.append((f"اختبر أقل من {reference} وعنده وفوقه مباشرة على الخادم. "
+                                          "تأكد من رفض التجاوز حتى عند تخطي الواجهة." if ar else
+                                          f"Test just below, exactly at and just above {reference} on the server. "
+                                          "Check the boundary rule and reject excess even when bypassing the UI. "
+                                          "A display check alone can miss an enforcement gap."))
+                            complete = True
         else:
             lines.append("مفيش بند اجتماع معتمد مرتبط بالتذكرة في نطاقك عشان نأكد المقارنة."
                          if ar else "I found no approved meeting item linked to this ticket in your scope, "
                          "so I cannot confirm that the comments match the client's statement.")
     else:
         lines.append("محتوى الاجتماعات خارج صلاحياتك." if ar else "Meeting content is outside your access.")
-    return {"status": "ok", "source": "ticket", "links": _links_of([card]), "answer": "\n".join(lines)}
+    return {"status": "ok", "source": "ticket" if complete else "partial",
+            "links": _links_of([card]), "answer": "\n".join(lines)}
 
 
 _DEPENDENT_CLAUSE = re.compile(
@@ -1687,6 +1715,10 @@ def _generate_answer_result(question, ctx):
     report = _ticket_meeting_report(question, ctx)
     if report:
         return report
+    from . import decision_read
+    decision = decision_read.answer(question, ctx, KEY_RE, _is_arabic(question))
+    if decision is not None:
+        return decision
     from syntrace_ai.assistant.structured_read import structured
     direct = (_unavailable_ticket_request(question, ctx) or _closure_comparison(question, ctx)
               or structured(question, ctx, KEY_RE, _is_arabic(question))

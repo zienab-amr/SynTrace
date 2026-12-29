@@ -3,8 +3,8 @@ import re
 from .semantic_plan import normalized
 
 _FIELDS = {
-    "owner": r"\b(?:assignee|owner|owns|assigned to|responsible for|in charge of|ماسك|مسؤول)\b",
-    "decision": r"\b(?:approv\w*|decid\w*|decision|agreed|authorized|وافق\w*|اتقرر|قرار)\b",
+    "owner": r"\b(?:assignee|owner|owns|assigned to|responsible for|in charge of|ماسك(?:ها)?|(?:ال)?مس[ؤئ]ول(?:ة)?)\b",
+    "decision": r"\b(?:approv\w*|decid\w*|decision|agreed|authorized|وافق\w*|اتوافق|اتقرر|قرار)\b",
     "blocker": r"\b(?:blocks?|blocked|blocking|blockers?|prerequisites?|dependencies|depends on|holding up|in the way|waiting for)\b|معطل|موقف|بيعطل",
     "deadline": r"\b(?:deadline|due date|due on|موعد)\b",
 }

@@ -1429,6 +1429,27 @@ def answer(question, ctx):
         _trace_active.reset(active_token)
 
 
+def _read_once(walk, call, seen):
+    """Reuse successful ticket reads only within this authorized turn."""
+    name = call.function.name
+    if name not in {"get_ticket", "get_comments", "get_links", "get_history", "get_worklogs", "get_attachments"}:
+        return walk.run(call), False
+    try:
+        args = json.loads(call.function.arguments or "{}")
+    except (ValueError, TypeError):
+        return walk.run(call), False
+    if not isinstance(args, dict) or not args.get("key"):
+        return walk.run(call), False
+    signature = name, json.dumps(args, sort_keys=True)
+    if signature in seen:
+        return seen[signature], True
+    reads = walk.read
+    text = walk.run(call)
+    if walk.read > reads and text and str(args["key"]).upper() in walk.urls:
+        seen[signature] = text
+    return text, False
+
+
 def _answer(question, ctx):
     """-> the same result shape as generate_answer_result, or None to use the normal path."""
     walk = Walk(ctx, question)
@@ -1443,12 +1464,14 @@ def _answer(question, ctx):
         system += f"\nThe user's projects: {', '.join(projects)}."
     messages = [{"role": "system", "content": system}, {"role": "user", "content": question}]
     try:
+        seen = {}
+        repeated = False
         messages += _github_first_step(question, walk)
         for step in range(MAX_STEPS):
             # Little time left after a tool answered: answer now from what it returned, not one more tool.
             short = step > 0 and _seconds_left() <= FINAL_SECONDS
             from syntrace_ai.assistant import streaming
-            terminal = step == MAX_STEPS - 1 or short
+            terminal = step == MAX_STEPS - 1 or short or repeated
             live = streaming.sink.get() is not None
             message = None if live and terminal else _ask(messages, terminal)
             ready = message and (not message.tool_calls or any(c.function.name == "finish_answer" for c in message.tool_calls))
@@ -1499,8 +1522,13 @@ def _answer(question, ctx):
             if any(c.function.name == "change_request" for c in message.tool_calls):
                 from syntrace_ai.assistant import general
                 return general.action_result(ag._is_arabic(question))
+            if repeated:
+                return _limited_evidence(walk) or _not_found(question)
+            repeated = bool(message.tool_calls)
             for call in message.tool_calls:
-                messages.append({"role": "tool", "tool_call_id": call.id, "content": walk.run(call)})
+                output, reused = _read_once(walk, call, seen)
+                repeated = repeated and reused
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": output})
             if walk.empty_searches >= MAX_EMPTY_SEARCHES and not walk.urls:
                 # Two searches by meaning found nothing, so asking the model again only costs tokens.
                 return _not_found(question)

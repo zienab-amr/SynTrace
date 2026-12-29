@@ -117,6 +117,9 @@ def merge(messages, turns, complete=None):
     """Messages sent before an answer came back, as one question. Without the model, they are
     joined, which the planner can still split into parts."""
     messages = [m.strip() for m in messages if m and m.strip()]
+    from .meeting_only import sources
+    if len(messages) > 1 and any(sources(m) for m in messages):
+        return " ".join(messages)
     if len(messages) <= 1:
         return standalone(messages[0] if messages else "", turns, complete)
     history = "".join(f"Earlier in this chat (oldest first):\n" +
@@ -548,6 +551,9 @@ def _explicit_subject(question):
 def standalone(question, turns, complete=None):
     """The question to answer: the follow-up rewritten with what it refers to, or the question itself."""
     from . import comparison_read
+    from .meeting_only import sources
+    if sources(question):
+        return question
     selected = getattr(turns[-1][3], "selected", None) if turns else None
     if selected is not None and not ag.KEY_RE.search(question.upper()):
         from . import structured_read as sr
