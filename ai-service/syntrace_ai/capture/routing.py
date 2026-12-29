@@ -59,12 +59,14 @@ class Router:
         async def packets(queue, name):
             while True:
                 packet = await queue.get()
-                await closing.ready.wait()
-                if not allowed():
-                    raise Rejected("Permission expired")
                 if packet is None:
                     return
                 pcm, end = packet
+                if closing.confirmed is not None and not await closing.within_policy(end):
+                    continue
+                await closing.ready.wait()
+                if not allowed():
+                    raise Rejected("Permission expired")
                 if closing.is_set() and end > closing.cutoff:
                     raise Rejected("After cutoff")
                 if self.report:

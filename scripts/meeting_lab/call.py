@@ -98,7 +98,13 @@ class Routes:
         if i in self.used:
             raise RuntimeError("No repeat streams")
         speech = self.used[i] = Speech(i, self.tickets[i])
-        return await Router({"elevenlabs" if speech.ticket else "fixture": speech})(backend, room, grant, *args)
+        try:
+            result = await Router({"elevenlabs" if speech.ticket else "fixture": speech})(backend, room, grant, *args)
+            report(mic=i, delivered=result)
+            return result
+        except (Exception, asyncio.CancelledError) as e:
+            report(mic=i, stopped=type(e).__name__)
+            raise
 
 
 async def call(c, folder, live):
@@ -156,7 +162,7 @@ async def call(c, folder, live):
             await play(*track)
         await asyncio.gather(*(timed(t) for t in tracks))
         await asyncio.sleep(0.33)
-        report(stage="end")
+        report(stage="end", activeSlots=len(worker.slots), impaired=worker.incomplete)
         (await c.post("/fixture/end/" + mid)).raise_for_status()
         flushed = await asyncio.wait_for(task, 19)
         incomplete = await api.complete(mid, room.worker, flushed is True)
