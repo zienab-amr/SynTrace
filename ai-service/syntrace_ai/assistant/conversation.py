@@ -207,7 +207,8 @@ def _selection(question, answer, projects):
     from . import dependency_constraints as dc
     keys = ag.KEY_RE.findall(question.upper())
     text = dc.normalize(ag.KEY_RE.sub("@", question.upper()))
-    if len(keys) != 1 or not dc._INCOMING.search(text) or not (
+    relation = dc._INCOMING.search(text) or dc.implicit_direction(text) is not None or dc._OBSTACLE.search(text)
+    if len(keys) != 1 or not relation or not (
             dc._OPEN.search(text) or dc._DONE.search(text) or dc._EXCLUDE.search(text)):
         return None
     root = keys[0]
@@ -549,6 +550,9 @@ def standalone(question, turns, complete=None):
         owner = re.fullmatch(
             rf"{sr._OWNER} ?(?:it|that|this|that one|this one|that issue|that ticket|ها|ه)", text)
         status = re.fullmatch(r"(?:what(?:'s| is) (?:its|that ticket's) status|حالتها(?: ايه| إيه)?)", text)
+        if not owner and not status:
+            from . import semantic_plan
+            owner = semantic_plan.owner_reference(text)
         if owner or status:
             if len(selected) != 1:
                 return UnresolvedReference(question)

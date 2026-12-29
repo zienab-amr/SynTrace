@@ -29,7 +29,7 @@ class Request:
 _DONE = re.compile(r"\b(?:closed|done|finished|completed|resolved)\b|مقفول|مغلق|منتهي|خلص|اتقفل|اتحل|انته")
 _OPEN = re.compile(r"\b(?:open|unfinished|unresolved|incomplete|outstanding|pending)\b|مفتوح|شغال|معلق")
 _EXCLUDE = re.compile(
-    r"\b(?:skip|exclude|excluding|except|ignore|omit|without|discard|not|leave out|"
+    r"\b(?:skip|exclude|excluding|except|ignor(?:e|ing)|omit|without|discard|not|leave out|"
     r"don['’]?t (?:count|show|include|list|consider)|do not (?:count|show|include|list|consider))\b|"
     r"سيبك من|سيب |طنش|مش شامل|من غير|باستثناء|ماعدا|بلاش|شيل|تجاهل|استبعد|مش عايز[هة]?|"
     r"(?:ما ?|م)ت(?:حسب|عرض|حط|ذكر|جيب|دخل|قول|ورين)[^ ]*ش|(?<!\w)مش(?!\w)")
@@ -54,6 +54,9 @@ _UNSUPPORTED = re.compile(
 def _state(text):
     if re.search(r"(?:do not|don['’]?t|never) (?:exclude|skip|ignore|omit)|م(?:ا ?)?تستبعدش", text):
         return None
+    # "without a ticket" binds a prerequisite, not a negated status.
+    if _PROVIDER.search(text):
+        text = re.sub(r"\bwithout @", "@", text)
     selected = set()
     for clause in re.split(r"[.?!؟،,;؛]", text):
         if _EXCLUDE.search(clause) and not (_DONE.search(clause) or _OPEN.search(clause)):
@@ -139,7 +142,31 @@ def normalize(text):
     return " ".join(text.replace("’", "'").split())
 
 
+# A waiting subject consumes a prerequisite. A ticket used as the
+# complement of the same predicate provides it. Bind this before routing.
+_WAIT = r"(?:wait(?:s|ing)?|depend(?:s|ing)?|rel(?:y|ies|ying)|held up|stuck|مستني\w*|منتظر\w*|متوقف\w*|واقف[هة]?)"
+_PROVIDER = re.compile(rf"{_WAIT}\s+(?:(?:on|upon|for|by|علي)\s+)?@|(?:cannot|can['’]t|unable to) (?:proceed|start|continue|move forward) without @")
+_CONSUMER = re.compile(rf"@\s+(?:(?:is|still|currently|لسه)\s+)*{_WAIT}")
+_OBSTACLE = re.compile(r"\b(?:obstacles?|prevent\w*|imped\w*|hind\w*|stall\w*|stopping|between|"
+                      r"clear\w*|progress\w*|proceed\w*|move\w*|advance\w*|gating|barriers?)\b|تعوق|مانع|عقبه")
+_EXTRA = re.compile(r"\b(?:milestone|labels?|versions?|epic|team|reporter|authors?|dates?|history|"
+                    r"deadline|time|when|schedule|calendar|roadmap|plan|estimate|compare|summary|customer|client|named|worklog|assignee|reported|approval|earlier|today|tomorrow|previous|last|next|only from|"
+                    r"including|unless|or|either|both|indirect|chain|hops?|steps?|all levels)\b|"
+                    r"النهارده|بكره|امس|الاسبوع|قبل|بعد|الماضي")
+
+
+def implicit_direction(text):
+    """True for downstream, False for upstream, None for unbound."""
+    provider = _PROVIDER.search(text)
+    consumer = _CONSUMER.search(text)
+    if bool(provider) == bool(consumer):
+        return None
+    return bool(provider)
+
+
 def is_outgoing(text):
+    if implicit_direction(text) is True:
+        return True
     return bool(re.search(
             r"\bdoes @ (?:directly )?block\b|@ (?:is )?(?:directly )?block(?:ing|s)\b|blocked by @|@ بيعطل", text))
 
@@ -152,7 +179,30 @@ def answer(question, ctx, key_pattern, ar):
     excluded = _EXCLUDE.search(text)
     incoming = _INCOMING.search(text)
     effect = _EFFECT.search(text) or (_LATE.search(text) and re.search(r"\b(?:if|لو|اذا)\b", text))
-    constrained = incoming and (excluded or _OPEN.search(text) or _DONE.search(text))
+    filtered = excluded or _OPEN.search(text) or _DONE.search(text)
+    implicit = False
+    if len(keys) == 1 and filtered:
+        direction = implicit_direction(text)
+        implicit = direction is not None or (not incoming and _OBSTACLE.search(text))
+        if implicit and (_SOURCE.search(text) or _UNSUPPORTED.search(text) or _EXTRA.search(text)
+                         or len(text) > 240 or keys[0].rsplit("-", 1)[0] not in ctx.allowed_projects):
+            return _partial(ar)
+        if implicit and (_state(text) not in (State.OPEN, State.DONE)
+                         or re.search(r"\b(?:not waiting|never|not blocked|not dependent|not relying|"
+                                      r"not held|except for|only if|disregard)\b|مش مستني", text)):
+            return _partial(ar)
+        if implicit and direction is None:
+            # A bounded obstacle reading needs a goal for the named subject.
+            # Never infer a release filter from a named version or milestone.
+            goal = re.search(r"(?:between @ and (?:release|delivery|completion)\b|"
+                             r"(?:for|preventing|stopping|keeping|hindering) @\b|@ (?:from|to)\b)", text)
+            predicate = " ".join(part for part in re.split(r"[.?!؟،,;؛]", text)
+                                 if "@" in part or not _EXCLUDE.search(part))
+            if not goal or not semantic_plan.matches_role(
+                    text.replace("@", "the issue"), "obstacle",
+                    predicate=predicate.replace("@", "the issue").strip()):
+                return _partial(ar)
+    constrained = (incoming or implicit) and filtered
     if not constrained and not (len(keys) >= 2 and effect):
         return None
     if _SOURCE.search(text):

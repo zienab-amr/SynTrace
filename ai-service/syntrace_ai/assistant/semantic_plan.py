@@ -43,8 +43,12 @@ _DESCRIPTIONS = {
 
 @lru_cache(maxsize=1)
 def warmup():
+    return _prototypes(_DESCRIPTIONS)
+
+
+def _prototypes(descriptions):
     from syntrace_ai.graph.embeddings import embed_texts
-    pairs = [(op, s) for op, texts in _DESCRIPTIONS.items() for s in texts]
+    pairs = [(op, s) for op, texts in descriptions.items() for s in texts]
     vectors = embed_texts([s for _, s in pairs])
     if len(vectors) != len(pairs) or len({len(v) for v in vectors}) != 1:
         raise ValueError("incomplete planner embeddings")
@@ -52,13 +56,17 @@ def warmup():
 
 
 def scores(text):
+    return _rank(text, warmup())
+
+
+def _rank(text, prototypes):
     from syntrace_ai.graph.semantic_search import _query_vector
     cancel.check()
     v = intent._normalize(_query_vector(text))
     best = {}
     if not any(v):
         return {}
-    for op, prototype in warmup():
+    for op, prototype in prototypes:
         if not any(prototype) or len(v) != len(prototype):
             return {}
         score = sum(a*b for a, b in zip(v, prototype))
@@ -66,6 +74,63 @@ def scores(text):
             return {}
         best[op] = max(best.get(op, -1), score)
     return best
+
+
+# Keep the existing route classifier calibrated separately. Here similarity
+# resolves only a missing role, never a key, source, direction or state filter.
+_ROLES_BANK = {
+    "obstacle": ("What prevents the ticket from progressing?",
+                 "What obstacles stand in the way of delivering the issue?",
+                 "Identify dependencies that must be cleared for work to continue.",
+                 "ما الذي يعوق تقدم التذكرة؟", "ايه سبب تعطيل الشغل؟"),
+    "owner": ("Who is currently in charge of this work?", "Whose responsibility is this task?",
+              "Which person is taking care of it?", "Who has the task in their work queue?",
+              "مين اللي شغال عليها؟", "التذكرة دي مع مين؟", "meen el mas2ool 3anha"),
+    "other": ("Show release milestones and dates.", "Which work is complete?",
+              "What is the status of the ticket?", "Who requested this change?",
+              "Who approved it?", "Who did the work previously?", "Who reported it?",
+              "مين طلبها؟", "مين وافق عليها؟", "امتى هتخلص؟"),
+}
+
+
+@lru_cache(maxsize=1)
+def _role_vectors():
+    return _prototypes(_ROLES_BANK)
+
+
+def matches_role(text, role, *, predicate=None):
+    """Require a clear positive reading, with no strong conflicting view."""
+    cancel.check()
+    supported = False
+    for view in dict.fromkeys((text, predicate or text)):
+        try:
+            ranked = _rank(view, _role_vectors())
+        except Exception:
+            return False
+        cancel.check()
+        if set(ranked) != set(_ROLES_BANK) or not all(map(math.isfinite, ranked.values())):
+            return False
+        margin = ranked[role] - max(value for key, value in ranked.items() if key != role)
+        if margin <= -.02:
+            return False
+        supported |= ranked[role] >= .52 and margin >= .02
+    return supported
+
+
+def owner_reference(text):
+    """Resolve short singular personal questions only after a scoped result."""
+    if len(text.split()) > 9 or not re.search(r"\b(?:who|whose|مين|من|meen|min)\b", text):
+        return False
+    if not re.search(r"\b(?:it|that|this|one|هي|هو|دي|ده|ديت)\b|(?:ها|ha)$", text):
+        return False
+    # Phrasal verbs do not introduce a temporal constraint.
+    guard = re.sub(r"\blook(?:s|ing)? after\b", "handle", text)
+    if (_UNSAFE.search(guard) or _COMMENT.search(text) or
+            re.search(r"\b(?:was|were|did|will|prior|formerly|has been|had|should|can|and|or|used|opened|filed|owns? the|"
+                      r"approv\w*|author|creator|report(?:er|ed|ing)?|review\w*|manager|requested|wrote|fixed|resolved|tested|changed|created|escalated|managed|closed|approved|"
+                      r"كان|هيكون|عمل|كتب|فتح|قفل|راجع|بعت|خلص|طلب|وافق)\b|[.,;،]|وافق|فتحها|كتبها", text)):
+        return False
+    return matches_role(text, "owner")
 
 
 def _confirm(text, op):
