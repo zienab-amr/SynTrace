@@ -31,7 +31,9 @@ jobs:
           dotnet-version: 10.0.405
       - name: Compile the isolated host before generating any test credentials
         run: |
-          dotnet --version
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          test "$(dotnet --version)" = 10.0.405
           dotnet restore scripts/meeting_lab/Host/Host.csproj --disable-parallel
           dotnet build scripts/meeting_lab/Host/Host.csproj --no-restore -clp:ErrorsOnly
       - name: Prepare a fresh SFU, SQL Server, Neo4j, SynTrace and CPU models
