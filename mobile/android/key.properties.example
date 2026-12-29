@@ -1,0 +1,6 @@
+# Copy to key.properties (gitignored) and replace all values locally.
+# storeFile is resolved relative to the android directory.
+storeFile=/path/to/your-release-keystore.jks
+storePassword=
+keyAlias=
+keyPassword=

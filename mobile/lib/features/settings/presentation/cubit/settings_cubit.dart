@@ -7,6 +7,7 @@ import 'package:syntrace/core/network/api_endpoints.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/core/services/secure_storage_service.dart';
 import 'package:syntrace/core/services/self_profile_service.dart';
+
 import 'settings_state.dart';
 
 class SettingsCubit extends Cubit<SettingsState> {
@@ -61,7 +62,7 @@ class SettingsCubit extends Cubit<SettingsState> {
           receiveTimeout: const Duration(seconds: 10),
           sendTimeout: const Duration(seconds: 10),
           headers: {
-            'ngrok-skip-browser-warning': 'true',
+            if (ApiEndpoints.usesNgrok) 'ngrok-skip-browser-warning': 'true',
             if (access != null) 'Authorization': 'Bearer $access',
           },
         ),

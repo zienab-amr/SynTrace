@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
+
 import 'models/api_problem_details.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:syntrace/core/network/api_endpoints.dart';
 import 'package:syntrace/core/network/api_exceptions.dart';
@@ -37,7 +39,7 @@ class ApiClient {
         sendTimeout: const Duration(seconds: 30),
         headers: {
           'Content-Type': 'application/json',
-          'ngrok-skip-browser-warning': 'true',
+          if (ApiEndpoints.usesNgrok) 'ngrok-skip-browser-warning': 'true',
           'Accept': 'application/json',
         },
         validateStatus: (status) {

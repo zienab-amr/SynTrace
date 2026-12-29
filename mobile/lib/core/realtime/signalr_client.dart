@@ -1,4 +1,6 @@
 import 'dart:async';
+
+import 'package:syntrace/core/config/deployment_config.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
 import 'package:syntrace/core/network/services/token_refresh_service.dart';
 
@@ -14,11 +16,8 @@ import 'signalr_connection_state.dart';
 
 class SignalRClient {
   static bool shouldSendNgrokSkipHeader(String url) {
-    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
-    return host.endsWith('.ngrok-free.dev') ||
-        host.endsWith('.ngrok-free.app') ||
-        host.endsWith('.ngrok.io') ||
-        host.endsWith('.ngrok.app');
+    final host = Uri.tryParse(url)?.host ?? '';
+    return DeploymentConfig.isNgrokHost(host);
   }
 
   SignalRClient({required String url}) {

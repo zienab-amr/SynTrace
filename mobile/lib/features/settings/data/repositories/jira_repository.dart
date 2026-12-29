@@ -1,3 +1,5 @@
+import 'oauth_platform.dart';
+
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
@@ -43,7 +45,7 @@ class JiraRepository {
     );
     final response = await _apiClient.get(
       employee ? ApiEndpoints.jiraConnectEmployee : ApiEndpoints.jiraConnect,
-      queryParameters: const {'platform': 'flutter'},
+      queryParameters: {'platform': integrationOAuthPlatform},
       options: Options(
         extra: {'allow_retry': false},
         followRedirects: false,
