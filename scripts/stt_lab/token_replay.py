@@ -4,6 +4,8 @@ import argparse
 import asyncio
 import json
 import logging
+import os
+import re
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -38,6 +40,19 @@ class TokenMeter(Meter):
             yield ws
 
 
+def token_error(reply):
+    category = reason(reply)
+    if category != "permission":
+        return category
+    # Never echo the server's message, any part of a credential, or unknown scopes.
+    value = re.sub(r"[- ]+", "_", json.dumps(reply).casefold())
+    for name in ("speech_to_text_realtime", "realtime_scribe", "single_use_tokens",
+                 "single_use_token", "speech_to_text", "token_generation"):
+        if name in value:
+            return "missing_" + name
+    return category
+
+
 async def issue(key):
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=8) as client:
         response = await client.post(
@@ -47,7 +62,7 @@ async def issue(key):
         )
     data = response.json()
     if response.status_code != 200:
-        return None, reason(data)
+        return None, token_error(data)
     token = data.get("token")
     if not isinstance(token, str) or not token.strip():
         return None, "empty_token"
@@ -56,11 +71,22 @@ async def issue(key):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("directory", type=Path)
-    parser.add_argument("--confirmed-free-live", required=True, action="store_true")
+    parser.add_argument("directory", type=Path, nargs="?")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--confirmed-free-live", action="store_true")
+    mode.add_argument("--scope-only", action="store_true")
     args = parser.parse_args()
     logging.disable(logging.CRITICAL)
     try:
+        if args.scope_only:
+            key = os.environ.pop("ELEVENLABS_API_KEY", "").strip()
+            if not key:
+                sys.exit("No lab credential.")
+            ticket, error = asyncio.run(issue(key))
+            print("Scribe token scope", "ready" if ticket else error)
+            sys.exit(0 if ticket else 1)
+        if args.directory is None:
+            parser.error("Missing approved fixture directory")
         sys.exit(asyncio.run(run(args.directory, live=True, tickets=issue)))
     except Exception:  # noqa: BLE001 - never log a token-bearing WebSocket URL
         print("Token replay stopped. Provider response suppressed.", file=sys.stderr)

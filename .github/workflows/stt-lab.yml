@@ -65,7 +65,8 @@ jobs:
       github.ref == 'refs/heads/feature/stt-provider-lab' &&
       github.actor == github.repository_owner &&
       github.run_attempt == 1 &&
-      github.event.head_commit.message == 'Check Scribe access without streaming audio'
+      (github.event.head_commit.message == 'Check Scribe access without streaming audio' ||
+       github.event.head_commit.message == 'Identify Scribe token permission without audio')
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     environment: stt-lab
@@ -80,7 +81,14 @@ jobs:
           grep -Ev '^(imageio-ffmpeg|pyarrow|numpy)==' scripts/stt_lab/requirements.txt > "$RUNNER_TEMP/access.txt"
           "$RUNNER_TEMP/lab/bin/python" -I -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/access.txt"
           "$RUNNER_TEMP/lab/bin/python" -I scripts/stt_lab/access_checks.py
+          "$RUNNER_TEMP/lab/bin/python" -I scripts/stt_lab/token_checks.py
+      - name: Identify the token scope without opening a speech stream
+        if: github.event.head_commit.message == 'Identify Scribe token permission without audio'
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: '"$RUNNER_TEMP/lab/bin/python" -I scripts/stt_lab/token_replay.py --scope-only'
       - name: Check subscription visibility and read one Scribe event without sending audio
+        if: github.event.head_commit.message == 'Check Scribe access without streaming audio'
         env:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
         run: '"$RUNNER_TEMP/lab/bin/python" -I scripts/stt_lab/check_access.py'

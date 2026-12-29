@@ -52,6 +52,13 @@ class TokenChecks(unittest.IsolatedAsyncioTestCase):
             post.assert_awaited_once()
             self.assertEqual(post.await_args.kwargs["params"]["max_session_duration_seconds"], 55)
 
+    def test_only_fixed_scope_labels(self):
+        for scope in ("speech_to_text", "speech_to_text_realtime", "single_use_token"):
+            response = {"detail": {"status": "missing_permissions", "message": "sentinel " + scope}}
+            self.assertEqual(replay.token_error(response), "missing_" + scope)
+        self.assertEqual(replay.token_error({"message": "invalid api key"}), "invalid_key")
+        self.assertEqual(replay.token_error({"status": "missing_permissions", "message": "sentinel"}), "permission")
+
     async def test_deny_other_destinations(self):
         with self.assertRaises(ValueError):
             async with replay.TokenMeter("example").socket("wss://example.invalid"):
