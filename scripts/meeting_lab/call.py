@@ -62,6 +62,25 @@ async def play(source, track, data):
     await source.wait_for_playout()
 
 
+class ObservedBackend(Backend):
+    async def request(self, method, path, **kwargs):
+        try:
+            result = await super().request(method, path, **kwargs)
+        except (Exception, asyncio.CancelledError) as exc:
+            report(route=path.split("/")[-1], failure=type(exc).__name__,
+                   code=exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0)
+            raise
+        if path.endswith("/transcript"):
+            report(receipts=len(result["items"]), accepted=sum(i["status"] == "accepted" for i in result["items"]))
+        return result
+
+    async def policy(self, room, *, drain=False):
+        result = await super().policy(room, drain=drain)
+        if drain:
+            report(drainGrants=len(result.grants), cutoff=result.cutoff is not None)
+        return result
+
+
 class Speech:
     def __init__(self, index, ticket):
         self.i, self.ticket, self.ms, self.signal = index, ticket, 0, 0
@@ -112,7 +131,7 @@ async def call(c, folder, live):
     key = os.environ.pop("ELEVENLABS_API_KEY", "").strip()
     if bool(key) != live:
         raise RuntimeError("Unexpected credential state")
-    api = Backend(c)
+    api = ObservedBackend(c)
     report(stage="start", live=live)
     r = (await c.post("/fixture/start")).raise_for_status().json()
     mid = r["id"]
@@ -128,6 +147,7 @@ async def call(c, folder, live):
         raise ValueError("Invalid grants")
     clients = [rtc.Room() for _ in people]
     worker = Capture(api, room, rtc, routes)
+    worker.media.on("disconnected", lambda reason: report(disconnect=int(reason)))
     task = None
     try:
         report(stage="join", grants=len(grants))

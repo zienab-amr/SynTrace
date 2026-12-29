@@ -80,7 +80,10 @@ class Router:
                     raise Rejected("Outside consent")
                 rows = list(segments(room, grant, start, end, text, language))
                 if not self.compare:
-                    await deliver(backend, room, rows, allowed)
+                    # All mics allocate sequence numbers on the same SQL row.
+                    # Queue writes per room, then recheck consent inside deliver.
+                    async with closing.submission:
+                        await deliver(backend, room, rows, allowed)
                 if self.report:
                     self.report.final(name, text, end, max(0, offset() - end))
 

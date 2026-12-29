@@ -15,6 +15,7 @@ class Drain(asyncio.Event):
         super().__init__()
         self.ready = asyncio.Event()
         self.ready.set()
+        self.submission = asyncio.Lock()
         self.confirmed = None
         self.updated = asyncio.Event()
 
