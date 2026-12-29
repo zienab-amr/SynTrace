@@ -188,6 +188,9 @@ def answer(spec, ctx, ar, *, either_direction=False, active_path=False, indirect
                 f"No recorded blockers of the unfinished direct blockers of {root}.")
             msg = (f"مفيش مسار تعطيل مسجل من {origin} إلى {root} بطول {depth} خطوات." if origin else
                    f"مفيش معطلات مسجلة للمعطلات المباشرة المفتوحة لـ {root}.") if ar else en
+            if not origin and not filtered:
+                msg = (f"لم أجد سلسلة تعطيل مسجلة تنتهي عند {root} بطول {depth} خطوات." if ar
+                       else f"No recorded {depth}-hop blocking chain ending at {root}.")
             if active_path:
                 msg = ("بعد استبعاد التذاكر المنتهية، " if ar else "Excluding completed blockers: ") + msg
             return _result([msg], [cards[k] for k in (root, origin) if k])

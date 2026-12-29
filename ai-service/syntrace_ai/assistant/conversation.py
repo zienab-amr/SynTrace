@@ -207,6 +207,12 @@ def _selection(question, answer, projects):
     from . import dependency_constraints as dc
     keys = ag.KEY_RE.findall(question.upper())
     text = dc.normalize(ag.KEY_RE.sub("@", question.upper()))
+    chain = dc.relation_language.nested(text)
+    if chain is not None:
+        if not chain or len(keys) != 1 or keys[0].rsplit("-", 1)[0] not in projects:
+            return ()
+        return dc.relation_language.endpoints(
+            (answer or "").splitlines(), keys[0], chain.depth, projects, ag.KEY_RE)
     relation = dc._INCOMING.search(text) or dc.implicit_direction(text) is not None or dc._OBSTACLE.search(text)
     if len(keys) != 1 or not relation or not (
             dc._OPEN.search(text) or dc._DONE.search(text) or dc._EXCLUDE.search(text)):
@@ -550,6 +556,14 @@ def standalone(question, turns, complete=None):
         owner = re.fullmatch(
             rf"{sr._OWNER} ?(?:it|that|this|that one|this one|that issue|that ticket|ها|ه)", text)
         status = re.fullmatch(r"(?:what(?:'s| is) (?:its|that ticket's) status|حالتها(?: ايه| إيه)?)", text)
+        if not owner and not status:
+            from . import dependency_constraints as dc
+            slot = dc.relation_language.owner_slot(dc.normalize(text))
+            if slot == "upstream":
+                prior = dc.normalize(ag.KEY_RE.sub("@", turns[-1][1].upper()))
+                if not dc.relation_language.nested(prior):
+                    return UnresolvedReference(question)
+            owner = slot is not None
         if not owner and not status:
             from . import semantic_plan
             owner = semantic_plan.owner_reference(text)

@@ -4,7 +4,7 @@ from enum import Enum
 import logging
 import re
 
-from . import cancel, dependency_walk, semantic_plan, structured_read
+from . import cancel, dependency_walk, relation_language, semantic_plan, structured_read
 
 
 class State(Enum):
@@ -139,7 +139,7 @@ def execute(request, ctx, ar):
 def normalize(text):
     text = semantic_plan.normalized(text)
     text = text.translate(str.maketrans("أإآىـ", "اااي "))
-    return " ".join(text.replace("’", "'").split())
+    return relation_language.canonical(text.replace("’", "'"))
 
 
 # A waiting subject consumes a prerequisite. A ticket used as the
@@ -152,7 +152,7 @@ _OBSTACLE = re.compile(r"\b(?:obstacles?|prevent\w*|imped\w*|hind\w*|stall\w*|st
 _EXTRA = re.compile(r"\b(?:milestone|labels?|versions?|epic|team|reporter|authors?|dates?|history|"
                     r"deadline|time|when|schedule|calendar|roadmap|plan|estimate|compare|summary|customer|client|named|worklog|assignee|reported|approval|earlier|today|tomorrow|previous|last|next|only from|"
                     r"including|unless|or|either|both|indirect|chain|hops?|steps?|all levels)\b|"
-                    r"النهارده|بكره|امس|الاسبوع|قبل|بعد|الماضي")
+                    r"النهارده|بكره|امس|الاسبوع|(?<!\w)[وفلب]?(?:قبل|بعد)|الماضي")
 
 
 def implicit_direction(text):
@@ -176,6 +176,21 @@ def answer(question, ctx, key_pattern, ar):
     if not keys or "@" in question:
         return None
     text = normalize(key_pattern.sub("@", question.upper()))
+    chain = relation_language.nested(text)
+    if chain is not None and (chain or not dependency_walk.plan(text.rstrip(" ?.؟!"), keys)):
+        if not chain or keys[0].rsplit("-", 1)[0] not in ctx.allowed_projects:
+            return _partial(ar)
+        try:
+            return dependency_walk.answer(
+                (keys[0], None, chain.depth, chain.inner_open), ctx, ar,
+                active_path=chain.every_open) or _partial(ar)
+        except Exception:
+            logging.getLogger(__name__).warning("Nested dependency read unavailable")
+            return _partial(ar)
+    if len(keys) == 1 and _INCOMING.search(text) and re.search(
+            r"\b(?:not|never) (?:blocking|delaying|holding up)|مش (?:معطل|موقف)|"
+            r"\b(?:msh|mesh|mish) blocking", text):
+        return _partial(ar)
     excluded = _EXCLUDE.search(text)
     incoming = _INCOMING.search(text)
     effect = _EFFECT.search(text) or (_LATE.search(text) and re.search(r"\b(?:if|لو|اذا)\b", text))
