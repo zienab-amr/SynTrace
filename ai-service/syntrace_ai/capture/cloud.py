@@ -108,6 +108,7 @@ class ElevenSession:
         self.pending = deque()
         self.begin = 0
         self.silence = 0
+        self.has_signal = False
         self.ending = False
 
     def chunk(self, pcm, clock, commit):
@@ -118,6 +119,7 @@ class ElevenSession:
             self.pending.append((self.begin, stop))
             self.begin = stop
             self.silence = 0
+            self.has_signal = False
         return json.dumps(
             dict(
                 message_type="input_audio_chunk",
@@ -129,12 +131,18 @@ class ElevenSession:
 
     def audio(self, pcm, clock):
         duration = clock.samples // 16 - self.begin
-        quiet = max(map(abs, memoryview(pcm).cast("h"))) < 328
+        peak = max(map(abs, memoryview(pcm).cast("h")))
+        self.has_signal = self.has_signal or peak != 0
+        quiet = peak < 328
         self.silence = self.silence + len(pcm) if quiet else 0
         return self.chunk(pcm, clock, duration >= 20000 or (duration >= 2000 and self.silence >= 22400))
 
     def end(self, clock):
         self.ending = True
+        # A trailing zero-filled packet after a commit needs no second commit.
+        # Still drain previous replies and flush even sub-threshold nonzero audio.
+        if self.begin and not self.has_signal:
+            return None
         if clock.samples // 16 > self.begin:
             return self.chunk(b"", clock, True)
         return None

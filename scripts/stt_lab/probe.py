@@ -38,6 +38,8 @@ TERMS = [
     "optimization",
 ]
 ENGLISH = ["general", "principles", "art", "writes", "equal", "lucidity"]
+EGYPTIAN = "هيكون عنده استيعاب افضل ولكن احنا بصراحه الاربع سنين ممكن".split()
+REFERENCE = "on the general principles of art mister quilter writes with equal lucidity"
 ERRORS = {
     "auth_error",
     "quota_exceeded",
@@ -53,10 +55,15 @@ ERRORS = {
 
 def score(text):
     words = " ".join(tokens(text))
-    words = set((" " + words + " ").replace(" log out ", " logout ").split())
+    normalized = (" " + words + " ").replace(" log out ", " logout ").replace(" mr ", " mister ")
+    words = set(normalized.split())
+    arabic = {word.replace("ة", "ه") for word in words}
     return {
         "technicalTerms": len(words.intersection(TERMS)),
         "englishMarkers": len(words.intersection(ENGLISH)),
+        "egyptianMarkers": len(arabic.intersection(EGYPTIAN)),
+        "englishPhraseMatched": (" " + REFERENCE + " ") in normalized,
+        "technicalHits": [int(term in words) for term in TERMS],
         "arabicPresent": any("ء" <= c <= "ي" for c in text),
     }
 
@@ -158,6 +165,8 @@ async def run_sample(path, key, simulation, *, meter=None):
         port = server.sockets[0].getsockname()[1]
         result = await stream(Meter(f"ws://127.0.0.1:{port}"))
     with wave.open(str(path), "rb") as wav:
+        if result["segments"] != 5:
+            raise ValueError("Expected exactly five manual commits on public fixtures")
         if received != wav.readframes(FRAMES) or result["firstPartialMs"] is None:
             raise ValueError("Loopback mismatch")
     return {"complete": result["complete"], "pcmVerified": True, "seconds": result["seconds"]}

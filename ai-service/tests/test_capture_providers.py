@@ -546,3 +546,37 @@ def test_same_track_rechecks_consent_on_both_shadows():
         assert stopped and not report.segments
 
     run(case())
+
+
+@pytest.mark.parametrize("acknowledged", [True, False])
+def test_scribe_silent_tail_keeps_previous_commit(acknowledged):
+    clock = Timeline()
+    el = ElevenSession()
+    final = {"message_type": "committed_transcript", "text": "done"}
+    frame = bytes(64000)
+    clock.append(frame, 3000)
+    assert json.loads(el.audio(frame, clock))["commit"]
+    if acknowledged:
+        assert el.read(final, clock)[1] is False
+    for ms, end in [(20, 3020), (47, 3067)]:
+        tail = bytes(ms * 32)
+        clock.append(tail, end)
+        assert not json.loads(el.audio(tail, clock))["commit"]
+    assert el.end(clock) is None
+    if not acknowledged:
+        assert el.read(final, clock) == ([(1000, 3000, "done", "en")], True)
+    assert not el.pending
+
+
+def test_scribe_faint_tail_is_not_discarded():
+    clock = Timeline()
+    el = ElevenSession()
+    frame = bytes(64000)
+    clock.append(frame, 3000)
+    el.audio(frame, clock)
+    el.read({"message_type": "committed_transcript", "text": "done"}, clock)
+    for pcm, end in [(b"\x01\x00" + bytes(638), 3020), (bytes(1504), 3067)]:
+        clock.append(pcm, end)
+        el.audio(pcm, clock)
+    assert json.loads(el.end(clock))["commit"]
+    assert list(el.pending) == [(2000, 2067)]

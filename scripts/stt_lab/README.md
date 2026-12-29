@@ -47,3 +47,9 @@ A separate owner push using the exact access-check message in the workflow check
 ## Bounded session mode
 
 The live CI step requests one [single-use Scribe token](https://elevenlabs.io/docs/api-reference/tokens/create) per fixture with a 55-second session limit. It waits for the server to confirm the session before sending audio. It never forwards the long-lived credential on the WebSocket, follows no redirects and does not retry a rejected session. A new owner push with the exact approval message in the reviewed workflow is required. Local replay and ordinary pushes still use loopback by default.
+
+## Fixture diagnostics
+
+The loopback requires exactly five manual commits per public fixture, including when final acknowledgement arrives after end of input. A zero-only tail after the final commit adds no new request. All audio bytes still travel to the adapter.
+
+Live output adds a fixed 12-bit hit list in the order of TERMS in probe.py, ten Egyptian Arabic markers from the opening and a contiguous match for the English sentence after normalizing punctuation, case and Mr./Mister. Marker counts apply across the full transcript. None of these values is a general accuracy estimate.

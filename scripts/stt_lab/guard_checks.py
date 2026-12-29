@@ -19,9 +19,17 @@ class Checks(unittest.IsolatedAsyncioTestCase):
         english = "On the general principles of art, Mr. Quilter writes with equal lucidity."
         self.assertEqual(
             probe.score(f"فيه {terms} {english}"),
-            {"technicalTerms": 12, "englishMarkers": 6, "arabicPresent": True},
+            {"technicalTerms": 12, "englishMarkers": 6, "arabicPresent": True,
+             "technicalHits": [1] * 12, "englishPhraseMatched": True, "egyptianMarkers": 0},
         )
         self.assertEqual(probe.score("Lookout بUG FIKS push staging server 1")["technicalTerms"], 3)
+
+    def test_english_markers_are_not_a_sentence(self):
+        result = probe.score("عنده استيعاب أفضل بصراحة general principles art writes equal lucidity")
+        self.assertEqual(result["englishMarkers"], 6)
+        self.assertFalse(result["englishPhraseMatched"])
+        self.assertEqual(result["egyptianMarkers"], 4)
+        self.assertEqual(result["technicalHits"], [0] * 12)
 
     def test_integrity(self):
         with self.assertRaises(ValueError):
