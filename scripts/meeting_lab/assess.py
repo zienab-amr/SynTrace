@@ -30,12 +30,13 @@ def evaluate(result):
     report(pending=status == "pending_review", failed=status == "failed",
            analysisError=bool(result.get("analysisError")), rejected=result["rejectedItems"],
            summary=bool(summary), summaryTopics=topics(summary), items=len(items),
-           excludedCSV=any(has(str(x), "csv") for x in result["scope"]["outOfScope"]))
+           excludedCSV=any(has(i["text"], "csv") and i["id"] in result["scope"]["outOfScope"] for i in items))
     for i in items:
         category = i["type"]
         drafts = i.get("drafts", [])
         report(kind=category if category in {"requirement", "action_item", "decision", "blocker", "open_question"} else "other",
-               topics=topics(i["text"]), quote=bool(i["evidence"]), lines=len(i["evidenceLines"]),
+               topics=topics(i["text"]), agreed=i["id"] in result["scope"]["agreed"],
+               excluded=i["id"] in result["scope"]["outOfScope"], quote=bool(i["evidence"]), lines=len(i["evidenceLines"]),
                speaker=[int(has(i["speaker"], n)) for n in ("Mona", "Nora", "Omar", "Sam")],
                ownerNora=has(i["owner"], "nora|نورا|نورة"), dueFriday=has(i["due"], "friday|الجمعة"),
                needsReview=i["needsReview"], story=bool(i["userStory"]), drafts=len(drafts))

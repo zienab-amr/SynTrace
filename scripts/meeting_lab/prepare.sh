@@ -5,6 +5,15 @@ umask 077
 [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted ]]
 lab="$RUNNER_TEMP/meeting"
 mkdir "$lab"
+diagnostics() {
+  for file in build host schema ai media pull.log ollama.log graph.log sql.log; do
+    if [[ -s "$lab/$file" ]]; then
+      echo "LAB diagnostic $file"
+      grep -Eo 'error (CS|NETSDK|MSB|NU)[0-9]+|[[:alpha:]]+(Error|Exception)|Error Number:[0-9]+|HTTP [45][0-9][0-9]|[0-9]+ (Not Found|Unauthorized|Forbidden|Bad Request)' "$lab/$file" | sort -u | head -10 || true
+    fi
+  done
+}
+trap 'rc=$?; if [[ $rc -ne 0 ]]; then diagnostics; fi' EXIT
 export LAB_INTERNAL="$(openssl rand -hex 32)" LAB_MEDIA_ID="$(openssl rand -hex 18)" LAB_MEDIA_SECRET="$(openssl rand -hex 32)"
 export MSSQL_SA_PASSWORD="R9!$(openssl rand -hex 24)"
 printf '%s' "$LAB_INTERNAL" >"$lab/internal"
@@ -29,7 +38,7 @@ graph=$!
   test -f models/blobs/sha256-970aa74c0a90ef7482477cf803618e776e173c007bf957f635f1015bfcfef0e6
 ) &
 models=$!
-dotnet build scripts/meeting_lab/Host -m:2 >"$lab/build" 2>&1 &
+dotnet build scripts/meeting_lab/Host -m:1 -p:UseSharedCompilation=false >"$lab/build" 2>&1 &
 build=$!
 echo "LAB prepare audio"
 python3.12 -m venv "$lab/voice"
