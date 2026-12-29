@@ -31,8 +31,12 @@ DOCTOR = chat(("what is the status of mxnet-1402", "MXNET-1402 is To Do in Jira.
 class FollowUpTests(unittest.TestCase):
     def test_one_field_follow_ups_get_the_chats_ticket_without_the_model(self):
         for question in ("the logs?", "original time?", "list the subtasks", "any blockers?", "status of the ticket?",
-                         "status", "estimation?", "work logs now?", "اللوجز؟", "السب تاسكس"):
+                         "estimation?", "work logs now?", "اللوجز؟", "السب تاسكس"):
             self.assertEqual(cv.standalone(question, DOCTOR, complete=no_model), f"{question} (MXNET-1402)", question)
+
+    def test_status_follow_up_is_a_standalone_lookup_without_the_model(self):
+        self.assertEqual(cv.standalone("status", DOCTOR, complete=no_model),
+                         "What is the status of MXNET-1402?")
 
     def test_double_check_asks_the_last_question_again(self):
         self.assertEqual(cv.standalone("double check", DOCTOR, complete=no_model), "original time? (MXNET-1402)")

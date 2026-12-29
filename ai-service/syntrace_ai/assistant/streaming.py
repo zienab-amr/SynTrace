@@ -7,6 +7,10 @@ from syntrace_ai.assistant import cancel, timing
 sink = contextvars.ContextVar("assistant_stream", default=None)
 
 
+class ProviderUnavailable(RuntimeError):
+    """No stream output was released and no route remains."""
+
+
 def generate(messages, validate):
     """Only the terminal provider call streams. Validate complete lines before releasing them."""
     from syntrace_ai.assistant import answer_generator as ag
@@ -48,4 +52,4 @@ def generate(messages, validate):
                 ag.note_limit(exc, route)
             elif type(exc).__name__ not in ("APITimeoutError", "APIConnectionError") or not routes:
                 raise
-    raise RuntimeError("stream provider unavailable")
+    raise ProviderUnavailable("stream provider unavailable")

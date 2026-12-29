@@ -78,7 +78,12 @@ def _example_vectors():
 
 def warmup():
     """Precompute intent embeddings before serving requests."""
-    return len(_example_vectors())
+    from . import graph_plan
+    count = len(_example_vectors())
+    graph_plan.warmup()
+    from . import semantic_plan
+    semantic_plan.warmup()
+    return count
 
 
 def _shape(question):

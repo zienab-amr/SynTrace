@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from syntrace_ai.assistant import answer_generator as agent
+from syntrace_ai.graph.query_engine import AccessContext
 
 import os
 from fastapi.testclient import TestClient
@@ -102,7 +103,8 @@ class MixedAssistantQuestionTests(unittest.TestCase):
         with patch("syntrace_ai.assistant.intent.route", return_value=None), \
              patch.object(agent, "answer_key_question", return_value=[{"type": "no_key_found"}]) as lookup, \
              patch.object(agent, "_keyless_question_result", side_effect=[missing, counted]) as answer:
-            result = agent._generate_answer_result(f"{ticket}\n{count}", object())
+            context = AccessContext("test", ("SYNTECH", "SYNT"))
+            result = agent._generate_answer_result(f"{ticket}\n{count}", context)
 
         lookup.assert_not_called()
         self.assertEqual([call.args[0] for call in answer.call_args_list], [ticket, count])
@@ -111,7 +113,7 @@ class MixedAssistantQuestionTests(unittest.TestCase):
 
     def test_single_ticket_question_keeps_ticket_lookup(self):
         question = "Who closed SYNT-5?"
-        context = object()
+        context = AccessContext("test", ("SYNT",))
         with patch("syntrace_ai.assistant.intent.route", return_value=None), \
              patch.object(agent, "answer_key_question", return_value=[]) as lookup:
             agent._generate_answer_result(question, context)
