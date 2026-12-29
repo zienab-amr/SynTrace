@@ -164,8 +164,12 @@ def _groq(model, prompt, temperature):
     client, model = ag.client_for(model)
     try:
         seed = {k: v for k, v in _payload(model, prompt, temperature).items() if k == "seed"}
-        completion = client.chat.completions.create(
-            model=model, messages=[{"role": "user", "content": prompt}], temperature=temperature, **seed)
+        from syntrace_ai.assistant import timing, cancel
+        if cancel.left() is not None:
+            seed["timeout"] = ag.call_timeout()
+        with timing.groq_call("meeting", model):
+            completion = client.chat.completions.create(
+                model=model, messages=[{"role": "user", "content": prompt}], temperature=temperature, **seed)
     except Exception as exc:
         if type(exc).__name__ == "RateLimitError":
             ag.note_limit(exc, route)
@@ -438,7 +442,8 @@ def _try(step, provider, models, prompt, temperature, attempts, wait):
         if not rate_limited:
             break
         if attempt < attempts - 1:
-            time.sleep(backoff(wait, attempt))
+            from syntrace_ai.assistant import cancel
+            cancel.retry_pause(backoff(wait, attempt), time.sleep)
     raise _Exhausted(rate_limited, until)
 
 

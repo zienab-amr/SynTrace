@@ -115,10 +115,24 @@ class AnswerWithoutIntentRegexTests(unittest.TestCase):
                "blocks": lambda k, c: {"key": k, "items": [{"key": "FIX-8", "summary": "Blocked", "status": "Open",
                                                             "assignee": "Amr", "url": "http://x/FIX-8"}]},
                "related": lambda k, c: {"key": k, "items": []}}
-        with patch.object(ag, "answer_key_question", lambda q, c: [{"type": "found", "card": self.CARD}]), \
+        # Exercise fallback rendering when the structured read has no complete relation set.
+        with patch.object(qe, "get_workitem_card", return_value=self.CARD), \
+                patch.object(qe, "get_all_relations", return_value=None), \
+                patch.object(ag, "answer_key_question", lambda q, c: [{"type": "found", "card": self.CARD}]), \
                 patch.object(ag, "get_ticket_details", lambda k, c: self.DETAILS), \
                 patch.object(ag, "RELATION_FETCHERS", rel), patch.object(ag, "call_llm", llm):
             return ag.generate_answer(question, CTX), seen["context"]
+
+    def test_complete_blocker_read_uses_scoped_graph_without_a_model(self):
+        row = dict(self.BLOCKER["items"][0], relation="BLOCKS", outgoing=False)
+        with patch.object(qe, "get_workitem_card", return_value=self.CARD) as card, \
+                patch.object(qe, "get_all_relations", return_value=[row]) as relations, \
+                patch.object(ag, "call_llm", side_effect=AssertionError("unexpected model call")):
+            result = ag.generate_answer_result("What blocks FIX-1?", CTX)
+        card.assert_called_once_with("FIX-1", CTX)
+        relations.assert_called_once_with("FIX-1", CTX)
+        self.assertIn("FIX-9 blocks FIX-1", result["answer"])
+        self.assertEqual({item["key"] for item in result["links"]}, {"FIX-1", "FIX-9"})
 
     def test_same_context_for_english_and_arabic_questions(self):
         _, english = self.run_q("What blocks FIX-1?", "FIX-9 blocks FIX-1.")

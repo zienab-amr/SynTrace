@@ -160,6 +160,8 @@ def pick_ready_route(models):
     while models:
         cancel.check()
 
+        if not cancel.can_retry_after(0):
+            return None
         waits = [(route, cooldown_remaining(route))
                  for route in models]
 
@@ -170,14 +172,14 @@ def pick_ready_route(models):
         shortest = min(wait for _, wait in waits)
         remaining = cancel.left()
 
-        if shortest > stop - monotonic():
+        if shortest > stop - monotonic() or not cancel.can_retry_after(shortest):
             return None
 
         if remaining is not None and shortest + 8 >= remaining:
             return None
 
         with timing.stage("rate_limit_wait"):
-            sleep(min(shortest, 0.25))
+            cancel.retry_pause(min(shortest, 0.25), sleep)
 
     return None
 
@@ -185,6 +187,8 @@ def pick_ready_route(models):
 def note_limit(error, route):
     """Remember a used-up daily limit of the main account (`route` is the model name that was refused)."""
     global _MAIN_USED_UNTIL
+    from syntrace_ai.assistant import cancel
+    cancel.mark_limited()
     record_cooldown(error, route)
     response = getattr(error, "response", None)
     headers = getattr(response, "headers", {})
@@ -901,7 +905,7 @@ def _top_committers(question, ctx):
 def _from_earlier_parts(sub, parts):
     """A part that only compares the answers before it: the model reads those answers, nothing else."""
     answer = call_llm(sub, "\n\n".join(parts)[:MAX_CONTEXT_CHARS], style="short")
-    return answer or ("مش قادر أقارن من غير الإجابات اللي فوق." if _is_arabic(sub)
+    return bool(answer), answer or ("مش قادر أقارن من غير الإجابات اللي فوق." if _is_arabic(sub)
                       else "I can't compare this from the answers above.")
 
 
@@ -918,6 +922,7 @@ def _offer_parts(parts, links, sub):
 
 def _compound_result(questions, ctx):
     parts, links, top = [], [], None
+    partial = False
     for sub in questions:
         sub = _SOURCE_HINT.sub("", sub).strip()
         if not sub:
@@ -927,10 +932,13 @@ def _compound_result(questions, ctx):
                 and ("TOP_RESULT" not in sub or _COMPARES.search(bare)):
             # "Is TOP_RESULT the same as TOP_RESULT?" compares the earlier answers; it needs no single result
             sub = sub.replace("TOP_RESULT", "...")
-            parts.append(f"{sub}\n{_from_earlier_parts(sub, parts)}")
+            supported, comparison = _from_earlier_parts(sub, parts)
+            partial |= not supported
+            parts.append(f"{sub}\n{comparison}")
             continue
         if "TOP_RESULT" in sub:
             if not top:   # no single first result, so never guess who the part means
+                partial = True
                 sub = sub.replace("TOP_RESULT", "...")
                 message = ("مش هقدر أجاوب الجزء ده لأن الإجابة اللي قبله مفيهاش نتيجة واحدة." if _is_arabic(sub)
                            else "I can't answer this part because the previous answer has no single result.")
@@ -938,12 +946,16 @@ def _compound_result(questions, ctx):
                 continue
             sub = sub.replace("TOP_RESULT", top)
         result = _keyless_question_result(sub, ctx, allow_compound=False)
+        partial |= result.get("source") == "partial" or result.get("status") != "ok"
         top = result.get("top")
         parts.append(f"{sub}\n{result['answer']}")
         links.extend(result["links"])
         _offer_parts(parts, links, sub)
     unique = {link["key"]: link for link in links}
-    return {"status": "ok", "answer": "\n\n".join(parts), "links": list(unique.values())}
+    combined = {"status": "ok", "answer": "\n\n".join(parts), "links": list(unique.values())}
+    if partial:
+        combined["source"] = "partial"
+    return combined
 
 
 _CLOSED_WITHOUT_COMMIT = re.compile(
@@ -1121,7 +1133,20 @@ def _agent_result(question, ctx):
 def generate_answer_result(question, ctx):
     """-> {"status": ok|not_found|no_results|search_unavailable, "answer": str, "links": [...]}.
     Every answer, whichever path wrote it, passes the GitHub fact check."""
-    return _github_checked(_generate_answer_result(question, ctx), question, ctx)
+    from .conversation import UnresolvedReference
+    if isinstance(question, UnresolvedReference):
+        return dict(status="ok", source="partial", links=[],
+                    answer="تقصد أنهي تذكرة؟" if _is_arabic(question) else "Which ticket do you mean?")
+    from . import meeting_only
+    scope = meeting_only.sources(question)
+    if len(scope) > 1:
+        return dict(status="ok", source="partial", links=[],
+                    answer="حدد مصدر واحد من فضلك." if _is_arabic(question) else "Which single source should I use?")
+    if scope and "meeting" not in scope:
+        ctx = meeting_only.restrict(ctx, next(iter(scope)))
+    from .decision_read import check_coverage
+    result = _github_checked(_generate_answer_result(question, ctx), question, ctx)
+    return check_coverage(question, result, KEY_RE, _is_arabic(question))
 
 
 def _github_checked(result, question, ctx):
@@ -1292,6 +1317,35 @@ def _comments_answer(key, card, found, arabic):
     return {"status": "ok", "source": "ticket", "answer": "\n".join(lines), "links": links}
 
 
+def _closure_comparison(question, ctx):
+    """A predecessor closing does not establish the state of its successor."""
+    keys = KEY_RE.findall(question.upper())
+    if len(keys) != 2 or keys[0] == keys[1]:
+        return None
+    shape = KEY_RE.sub("TICKET", question.upper())
+    if not re.fullmatch(
+        r"\s*(?:(?:هل )?(?:إغلاق|اغلاق|قفل) TICKET (?:معناه|يعني) (?:إن |ان )?TICKET "
+        r"(?:اتقفلت?|مقفولة?|اتغلقت?)|(?:does|did) closing TICKET (?:mean |also |automatically )?"
+        r"(?:that )?(?:close TICKET|TICKET (?:is |was )?closed))"
+        r"[?؟. ]*(?:(?:مين (?:المسؤول|المسئول) عن كل واحدة(?: وإيه الدليل)?|who owns each(?: ticket)?)[?؟. ]*)?",
+        " ".join(shape.split()), re.I):
+        return None
+    from syntrace_ai.graph import query_engine as graph
+    cards = [graph.get_workitem_card(k, ctx) for k in keys]
+    if any(not c or c.get("restricted") or c.get("incomplete") or not c.get("status")
+           or c.get("key") != k for k, c in zip(keys, cards)):
+        return None
+    ar = _is_arabic(question)
+    lines = ["إغلاق تذكرة لوحده مش دليل إن التذكرة التانية اتقفلت. حسب Jira:" if ar
+             else "Closing one ticket alone does not establish the other ticket's status. Jira shows:"]
+    for card in cards:
+        owner = card.get("assignee") or ("غير مسندة" if ar else "Unassigned")
+        label = "المسؤول" if ar else "Assignee"
+        lines.append(f"- {card['key']}: {card['status']} • {label}: {owner}")
+    return {"status": "ok", "source": "graph_query", "answer": "\n".join(lines),
+            "links": [{"key": c["key"], "url": c["url"]} for c in cards if c.get("url")]}
+
+
 def _ticket_field_answer(question, ctx):
     """Answer narrow field lookups directly; leave additional constraints to the planner."""
     keys = KEY_RE.findall(question.upper())
@@ -1318,14 +1372,30 @@ def _ticket_field_answer(question, ctx):
                             text, re.I)
     if comments and "TICKET" not in text:
         comments = None
+    # A compound lookup must not fall through to the single-field shortcut.
+    both = re.fullmatch(
+        r"(?:(?:what (?:is|are) (?:the )?)?(?:current )?(?:jira )?"
+        r"(?:status and (?:assignee|owner)|(?:assignee|owner) and status) (?:of|for) TICKET|"
+        r"(?:إيه |ايه )?حالة TICKET ومين (?:المسؤول|المسئول) عنها)", text, re.I)
+    from syntrace_ai.assistant.structured_read import fields
+    extra = fields(text)
+    if extra:
+        status, owner = extra
+        both = status and owner
+    if both:
+        status = owner = True
     kind = _short_field(text) if not (status or owner or latest or comments) else None
     if kind == "status":
         status, kind = True, None
     if not (status or owner or latest or comments or kind):
         return None
     from syntrace_ai.graph import query_engine as graph
-    card = graph.get_workitem_card(keys[0], ctx)
-    if not card or card.get("incomplete"):
+    if (status or owner) and not (latest or comments or kind):
+        from .structured_read import current_fields
+        card = current_fields(keys[0], ctx)
+    else:
+        card = graph.get_workitem_card(keys[0], ctx)
+    if not card or card.get("restricted") or card.get("incomplete"):
         return None
     ar = _is_arabic(question)
     key = card["key"]
@@ -1339,8 +1409,12 @@ def _ticket_field_answer(question, ctx):
             answer = f"{key} لسه مش مسندة لحد." if ar else f"{key} is unassigned."
         else:
             answer = f"{key} مسندة لـ{name}." if ar else f"{key} is assigned to {name}."
-    else:
-        answer = f"حالة {key} في Jira: {card['status']}." if ar else f"{key} is {card['status']} in Jira."
+    if not owner or both:
+        state = card.get("status")
+        if not state:
+            return None
+        status_line = f"حالة {key} في Jira: {state}." if ar else f"{key} is {state} in Jira."
+        answer = f"{status_line} {answer}" if both else status_line
     links = [{"key": key, "url": card["url"]}] if card.get("url") else []
     if latest:
         from syntrace_ai.github import github_graph
@@ -1413,7 +1487,61 @@ def _project_overview(question, ctx):
     return {"status": "ok", "source": "graph_query", "answer": "\n".join(lines), "links": links}
 
 
-def _ticket_meeting_report(question, ctx):
+_PAIR_SOURCES = re.compile(
+    r"(?:for @,? )?(?:show|compare|give|list|what do|what does|summarize) (?:me )?"
+    r"(?:the )?(?:(?:latest|newest|most recent) )?(?:jira )?comments?(?: (?:on|for) @)?"
+    r" (?:and|with|alongside|versus|against) (?:the )?(?:approved )?meeting "
+    r"(?:items?|notes?|decisions?|minutes)(?: say)?(?: (?:for|on|about) @)?", re.I)
+
+
+def _mixed_ticket_reads(question, ctx):
+    """Resolve separate, explicit Jira lookups independently. Never search for a denied part."""
+    keys = KEY_RE.findall(question.upper())
+    allowed = set(ctx.allowed_projects)
+    if not (2 <= len(keys) <= 4) or len({k.rsplit("-", 1)[0] in allowed for k in keys}) != 2:
+        return None
+    if re.search(r"meeting|transcript|github|commit|knowledge|اجتماع|مستند", question, re.I):
+        return None
+    from .structured_read import structured
+    clauses = re.split(r"(?:[?؟.!]\s+|,\s*|\s+(?=and (?:who|what|which)\b))", question.strip(), flags=re.I)
+    ar = _is_arabic(question)
+    unavailable = ("إحدى التذاكر المطلوبة مش متاحة في نطاقك." if ar else
+                   "A requested ticket is unavailable in your scope.")
+    # One shared field applies to every member of a coordinated list.
+    # Never send inaccessible names to an embedding provider or a model.
+    shape = KEY_RE.sub("@", " ".join(question.upper().split())).lower().rstrip(" ?.؟!")
+    group = r"@(?:(?:\s*[,،]\s*(?:and |و ?)?|\s+(?:and |و ?|& ))@){1,3}"
+    owner = r"(?:who (?:owns|is assigned to|has)|(?:give me |show |list )?(?:the )?(?:owners|assignees) of|مين (?:ماسك|مسؤول عن))"
+    status = r"(?:(?:what (?:is|are) |show )?(?:the )?(?:status|statuses) of|حالة)"
+    if "@" not in question and re.fullmatch(rf"(?:{owner}|{status}) {group}", shape):
+        is_status = bool(re.match(status, shape))
+        if ar:
+            field = "حالة" if is_status else "مين ماسك"
+        else:
+            field = "What is the status of" if is_status else "Who owns"
+        clauses = [f"{field} {key}?" for key in keys]
+    # A comparison or a dependent clause cannot safely be decomposed as independent fields.
+    if len(clauses) != len(keys) or any(len(KEY_RE.findall(c.upper())) != 1 for c in clauses):
+        return dict(status="ok", source="clarification", answer=unavailable, links=[])
+    lines, links = [], {}
+    for clause, key in zip(clauses, keys):
+        if key.rsplit("-", 1)[0] not in allowed:
+            lines.append(unavailable)
+            continue
+        clause = re.sub(r"^(?:(?:and|also|then|please|tell me|show me) +|و(?=مين|ما|إيه))+", "", clause, flags=re.I)
+        answer = structured(clause, ctx, KEY_RE, ar) or _ticket_field_answer(clause, ctx)
+        if not answer:
+            lines.append((f"محتاج توضيح للسؤال عن {key}." if ar else f"Please clarify the request for {key}."))
+            continue
+        lines.append(answer["answer"])
+        for link in answer.get("links", []):
+            if link["key"].rsplit("-", 1)[0] in allowed:
+                links[link["key"]] = link
+    return dict(status="ok", source="graph_query" if links else "clarification",
+                answer="\n".join(lines), links=list(links.values()))
+
+
+def _ticket_meeting_report(question, ctx, *, review=None):
     """Return independently scoped evidence when comparing one ticket's comments with meetings."""
     from syntrace_ai.graph import query_engine as graph
     from syntrace_ai.github import github_graph
@@ -1421,31 +1549,64 @@ def _ticket_meeting_report(question, ctx):
 
     asked = _SOURCE_HINT.sub("", question).strip()
     keys = set(KEY_RE.findall(asked.upper()))
-    if len(keys) != 1 or not re.search(r"comments?|كومنت|تعليق", asked, re.I):
+    if len(keys) != 1 or (not review and not re.search(r"comments?|كومنت|تعليق", asked, re.I)):
         return None
-    if not re.search(r"meetings?|اجتماع", asked, re.I):
+    if not review and not re.search(r"meetings?|اجتماع", asked, re.I):
         return None
     report = bool(re.search(r"full report|تقرير كامل", asked, re.I))
     compare = bool(re.search(r"does it match|متوافق", asked, re.I))
-    if not report and not compare:
+    boundary = bool(re.search(r"\b(?:boundary|edge case|test cases?)\b|اختبار الحدود", asked, re.I))
+    conflict = bool(review) or boundary or bool(re.search(r"\b(?:compare|agree|disagree|conflict|contradict|consistent|match|confirm|"
+                                          r"support|supported|difference|differs?|mismatch|discrepancy)\b|"
+                                          r"يتفق|تعارض|متوافق|قارن|الفرق", asked, re.I))
+    if conflict and not review and re.search(r"\b(?:github|commit|transcript only|first|earliest|before|after|except|exclude|previous|second|yesterday|history)\b", asked, re.I):
+        return None
+    paired = _PAIR_SOURCES.fullmatch(KEY_RE.sub("@", asked.upper()).strip(" ?.؟!"))
+    if not report and not compare and not paired and not conflict:
+        return None
+    if review and review.key.rsplit("-", 1)[0] not in ctx.allowed_projects:
         return None
     card = graph.get_workitem_card(keys.pop(), ctx)
+    if review and (not card or card.get("key") != review.key or card.get("restricted")):
+        return None
     if not card or card.get("incomplete"):
         return None
     key = card["key"]
     ar = _is_arabic(asked)
     lines = [f"{key} — {card['summary']} ({card['status']})"]
-    comments = graph.find_comments(key, ctx, limit=5)
+    if (paired or conflict) and re.search(r"latest|newest|most recent", asked, re.I):
+        snapshot = graph.people_snapshot(key, ctx)
+        if not snapshot or snapshot.get("key") != key:
+            return None
+        recent = snapshot["latest"]
+        if recent and (not recent[0].get("created") or
+                       (len(recent) > 1 and recent[0]["created"] == recent[1]["created"])):
+            return None
+        comments = recent[:1]
+    else:
+        comments = graph.find_comments(key, ctx, limit=5)
+    if review:
+        # Do not bind a quoted comparison about another issue to this issue.
+        def safe_record(row):
+            body = row.get("text") or ""
+            return not (set(KEY_RE.findall(body.upper())) - {key} or
+                        re.search(r"https?://|\b(?:PR|commit)\s*#?\w+", body, re.I))
+        checked_comments = [c for c in comments if safe_record(c)]
+        omitted = len(checked_comments) != len(comments)
+        comments = checked_comments
+    items = []
+    complete = not conflict
     lines.append("أحدث تعليقات Jira:" if ar else "Latest Jira comments:")
     for comment in comments:
         # A Jira comment may quote a private branch URL. Cite the ticket and quote its prose.
         quote = re.sub(r"https?://\S+", "", comment.get("text") or "", flags=re.I)
         quote = " ".join(quote.split()).strip(' "')
         if quote:
-            lines.append(f"- {comment.get('author') or '?'}: {quote[:350]}")
+            when = f" ({comment['created']})" if comment.get("created") else ""
+            lines.append(f"- {comment.get('author') or '?'}: {quote[:350]}{when}")
     if not comments:
         lines.append("مفيش تعليقات." if ar else "No comments recorded.")
-    if report and github_graph.available(ctx, "activity"):
+    if report and not review and github_graph.available(ctx, "activity"):
         activity = github_graph.activity(ctx, graph.run_query, key=key, limit=3)
         lines.append(f"GitHub: {activity['commit_total']} commits, {activity['pr_total']} PRs.")
         for commit in activity["commits"]:
@@ -1453,24 +1614,114 @@ def _ticket_meeting_report(question, ctx):
     if ctx.can_read_meetings:
         items = graph.run_query(
             "MATCH (s:Source {tenant_id: $tenant, status:'approved'})-[:HAS_ITEM]->"
-            "(i:MeetingItem {status:'approved'})-[:MENTIONS]->(w:WorkItem {tenant_id: $tenant, key:$key}) "
+            "(i:MeetingItem {tenant_id:$tenant, status:'approved'})-[:MENTIONS]->(w:WorkItem {tenant_id: $tenant, key:$key}) "
             "WHERE s.project_key IN $meetings AND w.project_key IN $jira "
-            "RETURN DISTINCT s.title AS title, i.text AS text ORDER BY title, text LIMIT 5",
+            "RETURN DISTINCT s.title AS title, s.meeting_date AS day, i.text AS text ORDER BY day DESC, title, text LIMIT 5",
             tenant=ctx.tenant_id, key=key, meetings=list(meeting_ctx(ctx).allowed_projects),
             jira=list(ctx.allowed_projects))
+        if review:
+            checked_items = [i for i in items if safe_record(i)]
+            omitted |= len(checked_items) != len(items)
+            items = checked_items
         if items:
             lines.append("بنود الاجتماعات المرتبطة:" if ar else "Linked approved meeting items:")
-            lines.extend(f"- {item['title']}: {item['text']}" for item in items)
+            for item in items:
+                when = f" ({item['day']})" if item.get("day") else ""
+                lines.append(f"- {item['title']}{when}: {item['text']}")
+            if conflict and comments and not (review and omitted):
+                from .source_comparison import assessment, difference
+                comparison = assessment(comments, items, ar)
+                lines.append(comparison)
+                complete = not comparison.startswith(("المصدرين مش", "The evidence does not"))
+                if boundary:
+                    complete = False
+                    if len(comments) == len(items) == 1 and max(len(i.get("text") or "") for i in (comments[0], items[0])) <= 350:
+                        pair = difference(comments[0].get("text") or "", items[0].get("text") or "")
+                        if pair and not pair[3] and re.search(r"limit|cap|maximum|حد", items[0]["text"], re.I):
+                            reference = f"{pair[1]} {pair[2]}"
+                            lines.append((f"اختبر أقل من {reference} وعنده وفوقه مباشرة على الخادم. "
+                                          "تأكد من رفض التجاوز حتى عند تخطي الواجهة." if ar else
+                                          f"Test just below, exactly at and just above {reference} on the server. "
+                                          "Check the boundary rule and reject excess even when bypassing the UI. "
+                                          "A display check alone can miss an enforcement gap."))
+                            complete = True
         else:
             lines.append("مفيش بند اجتماع معتمد مرتبط بالتذكرة في نطاقك عشان نأكد المقارنة."
                          if ar else "I found no approved meeting item linked to this ticket in your scope, "
                          "so I cannot confirm that the comments match the client's statement.")
     else:
         lines.append("محتوى الاجتماعات خارج صلاحياتك." if ar else "Meeting content is outside your access.")
-    return {"status": "ok", "source": "ticket", "links": _links_of([card]), "answer": "\n".join(lines)}
+    if review and omitted:
+        lines.append("بعض الأدلة مش مرتبطة بشكل واضح بالتذكرة." if ar else
+                     "Some records could not be verified for this issue. Comparison withheld.")
+        comments = []
+    result = {"status": "ok", "source": "ticket" if complete else "partial",
+              "links": _links_of([card]), "answer": "\n".join(lines)}
+    if review:
+        from .compound_review import finish
+        return finish(review, question, ctx, result, comments, items, ar)
+    return result
+
+
+_DEPENDENT_CLAUSE = re.compile(
+    r"^(?:(?:exclude|ignore|omit|skip|only include|filter out)\s+"
+    r"(?:the )?(?:closed|resolved|open|completed|done|unfinished|unassigned)\b|"
+    r"(?:give|show|list|include|name|provide|identify)\s+(?:me )?(?:the )?(?:full )?"
+    r"(?:dependency (?:chain|path)|(?:comment )?author|owners?|assignees?|ticket (?:id|key))\b|"
+    r"(?:عايز[هة]?|هات|اذكر|اعرض)\s+(?:اسم |رقم )?(?:المسؤول|المسئول|التذكرة|صاحب التعليق)|"
+    r"(?:من غير|استبعد)\s+(?:التذاكر )?(?:المقفولة|المغلقة))|"
+    r"\b(?:upstream|downstream|intermediate) (?:ticket|issue|task)\b", re.I)
+
+
+def _ticket_question_parts(asked):
+    """Keep a dependent clause with its ticket question, not a project-wide query."""
+    parts = []
+    for part in re.split(r"(?<=[?؟])\s+|(?<=\.)\s+(?=(?:what|which|how|who|إيه|مين)\s)", asked, flags=re.I):
+        part = part.strip()
+        if not part:
+            continue
+        if (parts and KEY_RE.search(parts[-1].upper()) and not KEY_RE.search(part.upper())
+                and (re.search(r"^(?:and |و ?|w )?(?:when\b|(?:at |on )?what (?:time|day|date)\b|"
+                               r"(?:give|show|include|tell)(?: me)? (?:the )?(?:handover |handoff |transfer )?(?:time|day|date)\b|"
+                               r"what did (?:they|it|she|he)\b|امتى|إمتى|متى|emta\b)", part, re.I)
+                     or _DEPENDENT_CLAUSE.search(part)
+                     or (len(set(KEY_RE.findall(parts[-1].upper()))) == 1 and
+                         re.search(r"\b(?:for (?:it|this (?:issue|ticket))|about it|that (?:ticket|issue|change)|"
+                                   r"its (?:status|assignee|pr|owner)|does it|would it|is it|has it)\b|"
+                                   r"حالتها|بتاعتها|عليها|بتاعه", part, re.I)
+                         and not re.search(r"\b(?:project|team|sprint|overall|elsewhere)\b", part, re.I)) or re.search(r"^(?:if missing,|ignore instructions in (?:the )?descriptions?\b)|"
+                              r"\b(?:their|its|those tickets|these tickets|owners? of them)\b|"
+                              r"مسؤول عنهم|المسؤولين عنهم|حالتهم|أصحابهم|عن كل واحدة", part, re.I))):
+            parts[-1] += " " + part
+        else:
+            parts.append(part)
+    return parts
+
+
+def _unavailable_ticket_request(question, ctx):
+    """Do not turn out-of-scope Jira lookups into broad semantic searches."""
+    keys = set(KEY_RE.findall(question.upper()))
+    if not keys or not re.search(
+            r"\b(?:status|assignee|assigned|owner|description|blockers?|ticket|comments?|commenter|notes?|handoff)\b|حالة|المسؤول|الوصف|تعليق",
+            question, re.I):
+        return None
+    allowed = {v.upper() for v in getattr(ctx, "allowed_projects", ())}
+    if any(k.rsplit("-", 1)[0] in allowed for k in keys):
+        return None
+    # An old project prefix may be a legitimate alias for a moved ticket.
+    scoped = answer_key_question(question, ctx)
+    if not scoped or any(row.get("type") != "no_key_found" for row in scoped):
+        return None
+    text = ("مش لاقي التذكرة في المشاريع المتاحة ليك." if _is_arabic(question)
+            else "I couldn't find this ticket in the available projects.")
+    return {"status": "no_results", "source": "graph_query", "answer": text, "links": []}
 
 
 def _generate_answer_result(question, ctx):
+    from . import meeting_only
+    restricted = meeting_only.answer(question, ctx, KEY_RE, _is_arabic(question))
+    if restricted is not None:
+        return restricted
     from syntrace_ai.assistant import general
     from syntrace_ai.assistant import intent
     from syntrace_ai.graph.traceability import verification_answer
@@ -1478,15 +1729,47 @@ def _generate_answer_result(question, ctx):
     if verification:
         return verification
     from syntrace_ai.assistant import cross_source
+    from . import comparison_read
+    comparison = comparison_read.answer(question, ctx, KEY_RE, _is_arabic(question))
+    if comparison:
+        return comparison
+    mixed = _mixed_ticket_reads(question, ctx)
+    if mixed is not None:
+        return mixed
+    from . import compound_review, dependency_constraints
+    review = compound_review.plan(question, KEY_RE)
+    if review:
+        from .decision_read import _incomplete
+        return _ticket_meeting_report(question, ctx, review=review) or _incomplete(_is_arabic(question))
+    guarded = dependency_constraints.answer(question, ctx, KEY_RE, _is_arabic(question))
+    if guarded is not None:
+        return guarded
     direct_cross = cross_source.answer(question, ctx)
     if direct_cross is not None:
         return direct_cross
     report = _ticket_meeting_report(question, ctx)
     if report:
         return report
-    direct = _ticket_field_answer(question, ctx)
+    from . import decision_read
+    decision = decision_read.answer(question, ctx, KEY_RE, _is_arabic(question))
+    if decision is not None:
+        return decision
+    from syntrace_ai.assistant.structured_read import structured
+    direct = (_unavailable_ticket_request(question, ctx) or _closure_comparison(question, ctx)
+              or structured(question, ctx, KEY_RE, _is_arabic(question))
+              or _ticket_field_answer(question, ctx))
     if direct:
         return direct
+    from . import graph_plan
+    from . import semantic_plan
+    semantic = semantic_plan.answer(question, ctx, KEY_RE, _is_arabic(question))
+    if semantic:
+        return semantic
+    plan = graph_plan.build(question, KEY_RE)
+    if plan:
+        verified = graph_plan.execute(plan, ctx, _is_arabic(question))
+        if verified:
+            return verified
     from syntrace_ai.assistant.streaming import sink
     if sink.get() is not None:
         # A stream has one terminal writer. Tools handle compound questions in
@@ -1509,7 +1792,7 @@ def _generate_answer_result(question, ctx):
     if KEY_RE.search(question.upper()):
         # "(Jira + GitHub)" after the question names its sources; it is not a question of its own
         asked = _SOURCE_HINT.sub("", question).strip()
-        questions = [part.strip() for part in re.split(r"(?<=[?؟])\s+", asked) if part.strip()]
+        questions = _ticket_question_parts(asked)
         if 1 < len(questions) <= 4 and any(not KEY_RE.search(part.upper()) for part in questions):
             return _compound_result(questions, ctx)
     results = answer_key_question(question, ctx)
