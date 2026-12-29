@@ -1,5 +1,7 @@
 import 'dart:async';
+
 import '../models/api_problem_details.dart';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:syntrace/core/cache/cache_session.dart';
@@ -33,7 +35,7 @@ class TokenRefreshService {
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        'ngrok-skip-browser-warning': 'true',
+        if (ApiEndpoints.usesNgrok) 'ngrok-skip-browser-warning': 'true',
       },
       validateStatus: (status) => status != null,
     ),
