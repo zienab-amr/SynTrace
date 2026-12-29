@@ -141,13 +141,13 @@ def build_item(rkey, summary, status, url, assignee, project=None, allowed=None)
     عنصر مرتبط. incomplete لو الـ node فاضي (مايخترعش بيانات).
     restricted لو من مشروع مش مسموح: بنعرض key + summary بس (reference)، من غير status/assignee/url.
     """
-    if summary is None:
-        return {"key": rkey, "summary": None, "status": "Unknown",
-                "assignee": "Unknown", "url": url, "incomplete": True}
     if allowed is not None and project is not None and project not in allowed:
         return {"key": rkey, "summary": summary, "status": "Restricted",
                 "assignee": "Restricted", "url": None,
                 "incomplete": False, "restricted": True}
+    if summary is None:
+        return {"key": rkey, "summary": None, "status": "Unknown",
+                "assignee": "Unknown", "url": url, "incomplete": True}
     return {"key": rkey, "summary": summary, "status": normalize_status(status),
             "assignee": assignee or "Unassigned", "url": url, "incomplete": False}
 
@@ -188,7 +188,7 @@ def readable_custom_fields(fields_json, defs_json):
     return shown
 
 
-def get_workitem_card(key, ctx):
+def get_workitem_card(key, ctx, *, fields_only=False):
     records = run_query(
         """
         MATCH (w:WorkItem {tenant_id: $tenant})
@@ -214,7 +214,15 @@ def get_workitem_card(key, ctx):
         return None
     r = records[0]
     if r["summary"] is None:
-        return {"key": key, "incomplete": True}
+        # Sparse link placeholders have no reliable current state. Only a
+        # narrow read may project independently evidenced fields, never a
+        # full card, synthetic title or inferred "Unassigned" from absence.
+        if (not fields_only or len(records) != 1 or not r["url"] or not r["status"]
+                or not r["category"] or not r["assignee"] or r["project"] not in ctx.allowed_projects):
+            return {"key": key, "incomplete": True}
+        return {"key": r["key"], "project": r["project"], "url": r["url"],
+                "status": normalize_status(r["status"]), "status_category": r["category"],
+                "assignee": r["assignee"], "fields_only": True}
     return {
         "key": r["key"], "summary": r["summary"],
         "status": normalize_status(r["status"]), "status_category": r["category"],

@@ -21,6 +21,7 @@ class Request:
     depth: int | None = None
     either_direction: bool = False
     indirect: bool = False
+    outgoing: bool = False
 
 
 # Match predicates, not whole utterances. Bind each negator to its local
@@ -34,7 +35,7 @@ _EXCLUDE = re.compile(
     r"(?:ما ?|م)ت(?:حسب|عرض|حط|ذكر|جيب|دخل|قول|ورين)[^ ]*ش|(?<!\w)مش(?!\w)")
 _INCLUDE = re.compile(r"\b(?:including|include|also)\b|بما فيها|حتي لو|كمان")
 _INCOMING = re.compile(
-    r"\b(?:blockers?|blocks|blocking|blocked by|prerequisites?|dependencies|holding up|delaying|in the way)\b"
+    r"\b(?:blockers?|blocks?|blocking|blocked by|prerequisites?|dependencies|holding up|delaying|in the way)\b"
     r"|عطل|عطلا|موقف|ماخر|معوق|عائق|واقف[هة]? (?:علي|في)|بلوك|مانع")
 _EFFECT = re.compile(
     r"\b(?:jeopard\w*|impact\w*|affect\w*|risk|influence\w*|downstream|upstream|ripple\w*|cascade\w*|"
@@ -122,23 +123,32 @@ def execute(request, ctx, ar):
             (request.target, request.origin, request.depth, False), ctx, ar,
             active_path=request.state == State.OPEN, either_direction=request.either_direction,
             indirect=request.indirect)
-    if request.state == State.OPEN:
+    if request.state == State.OPEN and not request.outgoing:
         return structured_read._open_blockers(request.target, ctx, ar) or _partial(ar)
-    card = structured_read._read(request.target, ctx)
+    card = structured_read._filter_card(request.target, ctx)
     if not card:
         return _partial(ar)
     return structured_read._relationships(
-        request.target, ctx, [card], ar, outgoing=False,
+        request.target, ctx, [card], ar, outgoing=request.outgoing,
         filtered=request.state != State.ANY, done_only=request.state == State.DONE) or _partial(ar)
+
+
+def normalize(text):
+    text = semantic_plan.normalized(text)
+    text = text.translate(str.maketrans("أإآىـ", "اااي "))
+    return " ".join(text.replace("’", "'").split())
+
+
+def is_outgoing(text):
+    return bool(re.search(
+            r"\bdoes @ (?:directly )?block\b|@ (?:is )?(?:directly )?block(?:ing|s)\b|blocked by @|@ بيعطل", text))
 
 
 def answer(question, ctx, key_pattern, ar):
     keys = key_pattern.findall(question.upper())
     if not keys or "@" in question:
         return None
-    text = semantic_plan.normalized(key_pattern.sub("@", question.upper()))
-    text = text.translate(str.maketrans("أإآىـ", "اااي "))
-    text = " ".join(text.replace("’", "'").split())
+    text = normalize(key_pattern.sub("@", question.upper()))
     excluded = _EXCLUDE.search(text)
     incoming = _INCOMING.search(text)
     effect = _EFFECT.search(text) or (_LATE.search(text) and re.search(r"\b(?:if|لو|اذا)\b", text))
@@ -170,9 +180,12 @@ def answer(question, ctx, key_pattern, ar):
     if state is None:
         return _partial(ar)
     if len(keys) == 1:
-        if re.search(r"downstream|outgoing|@ (?:is )?(?:blocking|blocks)|blocked by @|@ بيعطل|does @ block|@ (?:معطل|موقف) مين", text):
+        outgoing = is_outgoing(text)
+        if re.search(r"downstream|outgoing|@ (?:معطل|موقف) مين|indirect|transitive|غير مباشر", text):
             return _partial(ar)
-        request = Request(keys[0], None, state)
+        if outgoing and (state == State.ANY or re.search(r"blockers?|prerequisites?|dependencies", text)):
+            return _partial(ar)
+        request = Request(keys[0], None, state, outgoing=outgoing)
     else:
         unordered = "between @ and @" in text
         roles = tuple(keys) if unordered else _roles(text, keys)

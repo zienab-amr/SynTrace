@@ -293,6 +293,8 @@ _answers = {}
 
 def _cached_answer(question, ctx):
     from copy import deepcopy
+    if isinstance(question, conversation.UnresolvedReference):
+        return generate_answer_result(question, ctx)
     if CACHE_SECONDS <= 0 or ctx.syntrace_projects or ctx.allowed_github_binding_ids or ctx.require_fresh:
         return generate_answer_result(question, ctx)
     version = cache_version.token(ctx.tenant_id, run_query)

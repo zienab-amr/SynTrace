@@ -35,6 +35,13 @@ def fields(text):
     return None
 
 
+def current_fields(key, ctx):
+    card = graph.get_workitem_card(key, ctx)
+    if card and card.get("incomplete") and not card.get("restricted"):
+        return graph.get_workitem_card(key, ctx, fields_only=True)
+    return card
+
+
 def _read(key, ctx):
     card = graph.get_workitem_card(key, ctx)
     if (card and card.get('key') == key and card.get('status') and card.get('url')
@@ -207,8 +214,17 @@ _VIA = re.compile(r"(?:show|explain|trace) (?:how )?@ (?:connects to|is connecte
                   r"(?:via|through|using) (?:blockers|blocking links|blocks)")
 
 
+def _filter_card(key, ctx):
+    card = _read(key, ctx)
+    if card:
+        return card
+    sparse = graph.get_workitem_card(key, ctx, fields_only=True)
+    if sparse and sparse.get("fields_only") and sparse.get("key") == key:
+        return sparse
+
+
 def _open_blockers(root, ctx, arabic):
-    card = _read(root, ctx)
+    card = _filter_card(root, ctx)
     if not card:
         return None
     result = _relationships(root, ctx, [card], arabic, outgoing=False, filtered=True)
@@ -297,6 +313,17 @@ def structured(question, ctx, pattern, arabic):
     return _relationships(root, ctx, cards, arabic, outgoing, filtered)
 
 
+def selection_title(root, arabic, outgoing, done):
+    """Stable heading shared with the backend text-history adapter."""
+    if outgoing:
+        if arabic:
+            return f"التذاكر {'المنتهية' if done else 'المفتوحة'} اللي بيعطلها {root}:"
+        return f"{'Finished' if done else 'Unfinished'} tickets blocked by {root}:"
+    if arabic:
+        return f"المعطلات المنتهية لـ {root}:" if done else f"التذاكر اللي لسه بتعطل {root}:"
+    return f"{'Finished' if done else 'Unfinished'} blockers of {root}:"
+
+
 def _relationships(root, ctx, cards, arabic, outgoing, filtered, *, done_only=False):
     lines = []
     rows = graph.get_all_relations(root, ctx)
@@ -306,11 +333,20 @@ def _relationships(root, ctx, cards, arabic, outgoing, filtered, *, done_only=Fa
     for r in rows:
         if r.get('relation') != 'BLOCKS':
             continue
-        if r.get('restricted') or r.get('incomplete') or type(r.get('outgoing')) is not bool:
+        if type(r.get('outgoing')) is not bool:
             return None
         if r['outgoing'] != outgoing:
             continue
+        if r.get('restricted'):
+            return None
         k = r.get('key')
+        if r.get('incomplete'):
+            if not filtered or not k or k.rsplit('-', 1)[0] not in ctx.allowed_projects:
+                return None
+            # Re-read under the same grants. Never use placeholder defaults.
+            r = _filter_card(k, ctx)
+            if not r:
+                return None
         if (not k or k == root or k.rsplit('-', 1)[0] not in ctx.allowed_projects
                 or not r.get('url') or not r.get('status') or not r.get('assignee')):
             return None
@@ -318,7 +354,8 @@ def _relationships(root, ctx, cards, arabic, outgoing, filtered, *, done_only=Fa
             return None
         seen.add(k)
         if filtered:
-            item = next((c for c in cards if c['key'] == k), None) or _read(k, ctx)
+            item = r if r.get('fields_only') else (
+                next((c for c in cards if c['key'] == k), None) or _filter_card(k, ctx))
             if not item or item['status'] != r['status'] or item['assignee'] != r['assignee']:
                 return None
             category = str(item.get('status_category')).casefold()
@@ -333,6 +370,11 @@ def _relationships(root, ctx, cards, arabic, outgoing, filtered, *, done_only=Fa
         left, right = (root, k) if outgoing else (k, root)
         lines.append(f'{left} يعطل {right}' if arabic else f'{left} blocks {right}')
     if not lines:
+        if filtered and outgoing:
+            state = ("المنتهية" if done_only else "المفتوحة") if arabic else ("finished" if done_only else "unfinished")
+            label = (f"مفيش تذاكر من فئة التذاكر {state} مسجل إن {root} بيعطلها." if arabic
+                     else f"No {state} tickets recorded as blocked by {root}.")
+            return _result([label], cards)
         if done_only:
             label = f"مفيش تذاكر منتهية مسجلة بتعطل {root}." if arabic else f"No finished blockers recorded for {root}."
             return _result([label], cards)
@@ -342,10 +384,7 @@ def _relationships(root, ctx, cards, arabic, outgoing, filtered, *, done_only=Fa
             return _result([label], cards)
         return None
     if filtered:
-        if done_only:
-            lines.insert(0, f'المعطلات المنتهية لـ {root}:' if arabic else f'Finished blockers of {root}:')
-        else:
-            lines.insert(0, f'التذاكر اللي لسه بتعطل {root}:' if arabic else f'Unfinished blockers of {root}:')
+        lines.insert(0, selection_title(root, arabic, outgoing, done_only))
         lines.append('الحالة والمسؤول:' if arabic else 'Status and assignee:')
     return _render(lines, cards, arabic)
 

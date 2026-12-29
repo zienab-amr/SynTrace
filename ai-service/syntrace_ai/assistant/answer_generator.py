@@ -905,7 +905,7 @@ def _top_committers(question, ctx):
 def _from_earlier_parts(sub, parts):
     """A part that only compares the answers before it: the model reads those answers, nothing else."""
     answer = call_llm(sub, "\n\n".join(parts)[:MAX_CONTEXT_CHARS], style="short")
-    return answer or ("مش قادر أقارن من غير الإجابات اللي فوق." if _is_arabic(sub)
+    return bool(answer), answer or ("مش قادر أقارن من غير الإجابات اللي فوق." if _is_arabic(sub)
                       else "I can't compare this from the answers above.")
 
 
@@ -932,10 +932,13 @@ def _compound_result(questions, ctx):
                 and ("TOP_RESULT" not in sub or _COMPARES.search(bare)):
             # "Is TOP_RESULT the same as TOP_RESULT?" compares the earlier answers; it needs no single result
             sub = sub.replace("TOP_RESULT", "...")
-            parts.append(f"{sub}\n{_from_earlier_parts(sub, parts)}")
+            supported, comparison = _from_earlier_parts(sub, parts)
+            partial |= not supported
+            parts.append(f"{sub}\n{comparison}")
             continue
         if "TOP_RESULT" in sub:
             if not top:   # no single first result, so never guess who the part means
+                partial = True
                 sub = sub.replace("TOP_RESULT", "...")
                 message = ("مش هقدر أجاوب الجزء ده لأن الإجابة اللي قبله مفيهاش نتيجة واحدة." if _is_arabic(sub)
                            else "I can't answer this part because the previous answer has no single result.")
@@ -943,7 +946,7 @@ def _compound_result(questions, ctx):
                 continue
             sub = sub.replace("TOP_RESULT", top)
         result = _keyless_question_result(sub, ctx, allow_compound=False)
-        partial |= result.get("source") == "partial"
+        partial |= result.get("source") == "partial" or result.get("status") != "ok"
         top = result.get("top")
         parts.append(f"{sub}\n{result['answer']}")
         links.extend(result["links"])
@@ -1130,6 +1133,10 @@ def _agent_result(question, ctx):
 def generate_answer_result(question, ctx):
     """-> {"status": ok|not_found|no_results|search_unavailable, "answer": str, "links": [...]}.
     Every answer, whichever path wrote it, passes the GitHub fact check."""
+    from .conversation import UnresolvedReference
+    if isinstance(question, UnresolvedReference):
+        return dict(status="ok", source="partial", links=[],
+                    answer="تقصد أنهي تذكرة؟" if _is_arabic(question) else "Which ticket do you mean?")
     return _github_checked(_generate_answer_result(question, ctx), question, ctx)
 
 
@@ -1374,7 +1381,11 @@ def _ticket_field_answer(question, ctx):
     if not (status or owner or latest or comments or kind):
         return None
     from syntrace_ai.graph import query_engine as graph
-    card = graph.get_workitem_card(keys[0], ctx)
+    if (status or owner) and not (latest or comments or kind):
+        from .structured_read import current_fields
+        card = current_fields(keys[0], ctx)
+    else:
+        card = graph.get_workitem_card(keys[0], ctx)
     if not card or card.get("restricted") or card.get("incomplete"):
         return None
     ar = _is_arabic(question)

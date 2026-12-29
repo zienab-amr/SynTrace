@@ -192,6 +192,54 @@ def _asked(answer, redact):
     return re.sub(ag.KEY_RE.pattern, redact, last, flags=re.IGNORECASE)[:ASKED_CHARS]
 
 
+class UnresolvedReference(str):
+    """Keep the original question while preventing a guess in the answer router."""
+
+
+class _References(list):
+    """Backward-compatible key list with a separate filtered result set."""
+    selected = None
+
+
+def _selection(question, answer, projects):
+    # Backend history carries only text. Decode the ordered edge section of
+    # our structured renderer, never names, card descriptions or all citations.
+    from . import dependency_constraints as dc
+    keys = ag.KEY_RE.findall(question.upper())
+    text = dc.normalize(ag.KEY_RE.sub("@", question.upper()))
+    if len(keys) != 1 or not dc._INCOMING.search(text) or not (
+            dc._OPEN.search(text) or dc._DONE.search(text) or dc._EXCLUDE.search(text)):
+        return None
+    root = keys[0]
+    if root.rsplit("-", 1)[0] not in projects:
+        return ()
+    lines = (answer or "").splitlines()
+    state = dc._state(text)
+    if not lines or state not in (dc.State.OPEN, dc.State.DONE) or dc._SOURCE.search(text):
+        return ()
+    outgoing = dc.is_outgoing(text)
+    arabic = has_arabic(question)
+    if lines[0] != dc.structured_read.selection_title(root, arabic, outgoing, state == dc.State.DONE):
+        return ()
+    selected = []
+    separator = "الحالة والمسؤول:" if arabic else "Status and assignee:"
+    for line in lines[1:]:
+        if line == separator:
+            break
+        edge = re.fullmatch(r"(\S+) (?:blocks|يعطل) (\S+)", line)
+        if not edge:
+            return ()
+        subject, other = edge.groups() if outgoing else edge.groups()[::-1]
+        if subject != root or other == root or not ag.KEY_RE.fullmatch(other):
+            return ()
+        if other.rsplit("-", 1)[0] not in projects:
+            return ()
+        selected.append(other)
+    else:
+        return ()  # truncated history
+    return tuple(selected)
+
+
 def authorized_references(turns, ctx):
     """Retain permitted references, not previous answer bodies: only the answer's ticket keys the asker
     may still see, and the question it ended with, if any (SYNT-1232)."""
@@ -231,6 +279,8 @@ def authorized_references(turns, ctx):
             flags=re.IGNORECASE,
         )
 
+        visible = _References(visible)
+        visible.selected = _selection(question or "", answer, projects)
         asked = _asked(answer, redact)
         safe.append((
             timestamp,
@@ -491,6 +541,21 @@ def _explicit_subject(question):
 def standalone(question, turns, complete=None):
     """The question to answer: the follow-up rewritten with what it refers to, or the question itself."""
     from . import comparison_read
+    selected = getattr(turns[-1][3], "selected", None) if turns else None
+    if selected is not None and not ag.KEY_RE.search(question.upper()):
+        from . import structured_read as sr
+        text = " ".join(question.casefold().split()).rstrip("?.!؟ ")
+        text = re.sub(r"^(?:طب|طيب|and|then|so) ", "", text)
+        owner = re.fullmatch(
+            rf"{sr._OWNER} ?(?:it|that|this|that one|this one|that issue|that ticket|ها|ه)", text)
+        status = re.fullmatch(r"(?:what(?:'s| is) (?:its|that ticket's) status|حالتها(?: ايه| إيه)?)", text)
+        if owner or status:
+            if len(selected) != 1:
+                return UnresolvedReference(question)
+            key = selected[0]
+            if has_arabic(question):
+                return f"مين ماسك {key}؟" if owner else f"حالة {key}؟"
+            return f"Who owns {key}?" if owner else f"What is the status of {key}?"
     comparison = comparison_read.followup(question, turns, ag.KEY_RE)
     if comparison:
         return comparison
