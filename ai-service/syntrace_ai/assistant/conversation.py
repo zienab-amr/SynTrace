@@ -117,6 +117,9 @@ def merge(messages, turns, complete=None):
     """Messages sent before an answer came back, as one question. Without the model, they are
     joined, which the planner can still split into parts."""
     messages = [m.strip() for m in messages if m and m.strip()]
+    from .meeting_only import sources
+    if len(messages) > 1 and any(sources(m) for m in messages):
+        return " ".join(messages)
     if len(messages) <= 1:
         return standalone(messages[0] if messages else "", turns, complete)
     history = "".join(f"Earlier in this chat (oldest first):\n" +
@@ -192,6 +195,61 @@ def _asked(answer, redact):
     return re.sub(ag.KEY_RE.pattern, redact, last, flags=re.IGNORECASE)[:ASKED_CHARS]
 
 
+class UnresolvedReference(str):
+    """Keep the original question while preventing a guess in the answer router."""
+
+
+class _References(list):
+    """Backward-compatible key list with a separate filtered result set."""
+    selected = None
+
+
+def _selection(question, answer, projects):
+    # Backend history carries only text. Decode the ordered edge section of
+    # our structured renderer, never names, card descriptions or all citations.
+    from . import dependency_constraints as dc
+    keys = ag.KEY_RE.findall(question.upper())
+    text = dc.normalize(ag.KEY_RE.sub("@", question.upper()))
+    chain = dc.relation_language.nested(text)
+    if chain is not None:
+        if not chain or len(keys) != 1 or keys[0].rsplit("-", 1)[0] not in projects:
+            return ()
+        return dc.relation_language.endpoints(
+            (answer or "").splitlines(), keys[0], chain.depth, projects, ag.KEY_RE)
+    relation = dc._INCOMING.search(text) or dc.implicit_direction(text) is not None or dc._OBSTACLE.search(text)
+    if len(keys) != 1 or not relation or not (
+            dc._OPEN.search(text) or dc._DONE.search(text) or dc._EXCLUDE.search(text)):
+        return None
+    root = keys[0]
+    if root.rsplit("-", 1)[0] not in projects:
+        return ()
+    lines = (answer or "").splitlines()
+    state = dc._state(text)
+    if not lines or state not in (dc.State.OPEN, dc.State.DONE) or dc._SOURCE.search(text):
+        return ()
+    outgoing = dc.is_outgoing(text)
+    arabic = has_arabic(question)
+    if lines[0] != dc.structured_read.selection_title(root, arabic, outgoing, state == dc.State.DONE):
+        return ()
+    selected = []
+    separator = "الحالة والمسؤول:" if arabic else "Status and assignee:"
+    for line in lines[1:]:
+        if line == separator:
+            break
+        edge = re.fullmatch(r"(\S+) (?:blocks|يعطل) (\S+)", line)
+        if not edge:
+            return ()
+        subject, other = edge.groups() if outgoing else edge.groups()[::-1]
+        if subject != root or other == root or not ag.KEY_RE.fullmatch(other):
+            return ()
+        if other.rsplit("-", 1)[0] not in projects:
+            return ()
+        selected.append(other)
+    else:
+        return ()  # truncated history
+    return tuple(selected)
+
+
 def authorized_references(turns, ctx):
     """Retain permitted references, not previous answer bodies: only the answer's ticket keys the asker
     may still see, and the question it ended with, if any (SYNT-1232)."""
@@ -202,11 +260,13 @@ def authorized_references(turns, ctx):
     safe = []
 
     for timestamp, question, answer, keys in turns:
-        candidates = [
-            *(keys or []),
-            *ag.KEY_RE.findall((question or "").upper()),
-            *ag.KEY_RE.findall((answer or "").upper()),
-        ]
+        subjects = ag.KEY_RE.findall((question or "").upper())
+        # Preserve citation order for ordinary follow-ups. When capped,
+        # prioritize the user's explicit subjects over intermediate nodes.
+        cited = [k for k in keys or [] if isinstance(k, str)]
+        candidates = (subjects + cited if len(set(cited + subjects)) > 5
+                      else cited + subjects)
+        candidates.extend(ag.KEY_RE.findall((answer or "").upper()))
 
         visible = list(dict.fromkeys(
             key.upper()
@@ -229,6 +289,8 @@ def authorized_references(turns, ctx):
             flags=re.IGNORECASE,
         )
 
+        visible = _References(visible)
+        visible.selected = _selection(question or "", answer, projects)
         asked = _asked(answer, redact)
         safe.append((
             timestamp,
@@ -413,13 +475,122 @@ def field_followup(question):
     return len(_FILLER.sub(" ", text).split()) <= 4
 
 
+def _ticket_continuation(question, turns):
+    """Reuse a single authorized reference, never copy a previous answer as evidence."""
+    if not turns:
+        return None
+    from . import ticket_context as tc, structured_read, meeting_only
+    _, previous, _, keys = turns[-1]
+    if "[unavailable ticket]" in previous:
+        return None
+    named = ag.KEY_RE.findall(previous.upper())
+    # A single explicitly selected subject can have several incidental links.
+    # Never infer the subject of a relational question from link order.
+    if len(keys) == 1:
+        key = keys[0]
+    elif (len(named) == 1 and named[0] in keys and
+          re.match(r"^(?:now |please )?(?:switch to|focus on|back to|let.s discuss|طب نغير)", previous, re.I)):
+        key = named[0]
+    else:
+        return None
+    if not ag.KEY_RE.fullmatch(key):
+        return None
+    current = " ".join(question.casefold().split()).strip(" ?!؟.")
+    previous_text = structured_read.shape(previous, ag.KEY_RE)
+    if tc._FOLLOW.fullmatch(current) and tc.handoff_event(tc._normalize(previous_text)):
+        # Named-event reads include the timestamp even if the earlier turn did not ask for it.
+        return previous
+    if ag.KEY_RE.search(question.upper()):
+        return None
+    if meeting_only._ONLY.search(previous):
+        return None
+    current = re.sub(r"^(?:and |طب |what about |و(?=مين|من|إيه|ايه)|و )", "", current)
+    if re.fullmatch(r"who (?:owns|has) (?:it|that ticket)(?: now| today)?|who is (?:its|the) (?:current )?(?:owner|assignee)", current):
+        return f"Who owns {key}?"
+    if re.fullmatch(r"مين (?:ماسكها|مسؤول عنها)(?: دلوقتي)?", current):
+        return f"مين ماسك {key}؟"
+    if re.fullmatch(r"(?:(?:what is|what was|show|read) )?(?:the |its )?(?:latest|last|most recent|newest) (?:comment|reply|note)", current):
+        return f"Show the latest comment on {key}?"
+    if re.fullmatch(r"(?:what is )?(?:its |the )?status(?: now)?", current):
+        return f"What is the status of {key}?"
+    normalized = tc._normalize(re.sub(r"\b(?:it|(?:this|that|the) (?:ticket|issue|task))\b", "@", current))
+    normalized = re.sub(r"ماسكها\b", "ماسك @", normalized)
+    # A field plus a time can omit the subject when focus is unambiguous.
+    # Only inherit the ticket; the field and time come from this turn.
+    fragment = re.fullmatch(
+        rf"(?:the )?(?:person in charge|owner|assignee|who was (?:responsible|assigned|in charge)|"
+        rf"مين كان (?:ماسكها|مسؤول عنها)) ({tc._TIME}) ({tc._ISO})", tc._normalize(current))
+    if fragment:
+        role = "مين كان ماسك" if has_arabic(question) else "who owned"
+        normalized = f"{role} @ {fragment[1]} {fragment[2]}"
+    if normalized.count("@") == 1 and tc._points(normalized):
+        return normalized.replace("@", key) + "?"
+    from . import semantic_plan
+    plan = semantic_plan.propose(semantic_plan.normalized(current), ())
+    if plan and plan.op == semantic_plan.Read.COMMENT:
+        return f"What was the latest comment on {key}?"
+    return None
+
+
+def _explicit_subject(question):
+    """Normalize a topic change only if the rest is a single supported field request."""
+    match = re.fullmatch(
+        r"(?:(?:now|please) )?(?:switch to|focus on|back to|let.s discuss|(?:طب )?نغير (?:لـ?|إلى) *)"
+        r"\s*([A-Z][A-Z0-9_]*-\d+)[,.?!،؟: ]+(.+)", question.strip(), re.I)
+    if not match:
+        return None
+    key, clause = match[1].upper(), match[2].strip()
+    if ag.KEY_RE.search(clause.upper()):
+        return None
+    clause = re.sub(r"\b(?:that|this)(?: ticket| issue)?\b", "it", clause, flags=re.I)
+    if re.fullmatch(r"who (?:is assigned to|owns|has) it(?: now)?[.!? ]*", clause, re.I):
+        return f"Who owns {key}?"
+    return _ticket_continuation(clause, [(0, key, "", [key])])
+
+
 def standalone(question, turns, complete=None):
     """The question to answer: the follow-up rewritten with what it refers to, or the question itself."""
+    from . import comparison_read
+    from .meeting_only import sources
+    if sources(question):
+        return question
+    selected = getattr(turns[-1][3], "selected", None) if turns else None
+    if selected is not None and not ag.KEY_RE.search(question.upper()):
+        from . import structured_read as sr
+        text = " ".join(question.casefold().split()).rstrip("?.!؟ ")
+        text = re.sub(r"^(?:طب|طيب|and|then|so) ", "", text)
+        owner = re.fullmatch(
+            rf"{sr._OWNER} ?(?:it|that|this|that one|this one|that issue|that ticket|ها|ه)", text)
+        status = re.fullmatch(r"(?:what(?:'s| is) (?:its|that ticket's) status|حالتها(?: ايه| إيه)?)", text)
+        if not owner and not status:
+            from . import dependency_constraints as dc
+            slot = dc.relation_language.owner_slot(dc.normalize(text))
+            if slot == "upstream":
+                prior = dc.normalize(ag.KEY_RE.sub("@", turns[-1][1].upper()))
+                if not dc.relation_language.nested(prior):
+                    return UnresolvedReference(question)
+            owner = slot is not None
+        if not owner and not status:
+            from . import semantic_plan
+            owner = semantic_plan.owner_reference(text)
+        if owner or status:
+            if len(selected) != 1:
+                return UnresolvedReference(question)
+            key = selected[0]
+            if has_arabic(question):
+                return f"مين ماسك {key}؟" if owner else f"حالة {key}؟"
+            return f"Who owns {key}?" if owner else f"What is the status of {key}?"
+    comparison = comparison_read.followup(question, turns, ag.KEY_RE)
+    if comparison:
+        return comparison
     if turns and re.fullmatch(r"[\w-]+", question.strip()):
         from syntrace_ai.assistant.cross_source import meeting_intent, project_prompt
         previous, prompt = turns[-1][1:3]
-        if prompt == project_prompt(previous) and meeting_intent(previous) in (("actions", None), ("implementation", None)):
+        if prompt == project_prompt(previous) and meeting_intent(previous) in (("actions", None), ("implementation", None), ("delivery", None)):
             return f"For project {question.strip()}, {previous}"
+    anchored = _explicit_subject(question) or _ticket_continuation(question, turns)
+    if anchored:
+        return anchored
     suggested = accepted_suggestion(question, turns)
     if suggested:
         return suggested
@@ -427,6 +598,13 @@ def standalone(question, turns, complete=None):
     topic = re.fullmatch(r"(?:what about |طب و\s*)([A-Z][A-Z0-9_]*-\d+)[?؟.! ]*", question.strip(), re.I)
     if turns and topic:
         previous, new_key = turns[-1][1], topic.group(1).upper()
+        if len(turns) >= 2 and not ag.KEY_RE.search(previous.upper()):
+            # A new subject after an event-date follow-up inherits the event,
+            # not a bare request for a date or a prior answer body.
+            event = _ticket_continuation(previous, turns[-2:-1])
+            if (event and event == turns[-2][1] and len(turns[-1][3]) == 1
+                    and list(turns[-1][3]) == list(turns[-2][3])):
+                previous = event
         if len(ag.KEY_RE.findall(previous.upper())) == 1:
             return re.sub(ag.KEY_RE.pattern, new_key, previous, flags=re.I)
         # The previous question was itself a follow-up ("who is assigned to it?") about one ticket:
@@ -454,6 +632,9 @@ def standalone(question, turns, complete=None):
             return corrected
     # Resolve singular follow-ups only when their immediate referent is unambiguous.
     current = question.casefold().strip().rstrip("?؟.! ")
+    if re.fullmatch(r"(?:(?:tab|tayeb) )?m(?:ee|i)n (?:el )?mas(?:2|o)?(?:oo|ou|u)l (?:3an|an)h[ao]", current):
+        keys = turns[-1][3]
+        return f"Who is assigned to {keys[0]}?" if len(keys) == 1 else question
     if re.fullmatch(r"(?:and )?(?:what(?: is|'s) its (?:status|priority)(?: now)?|who worked on it before|"
                     r"the comments|the commits)|ومين اشتغل عليها قبله|والـ? ?status بتاعتها إيه دلوقتي|"
                     r"والكومنتس|والـ? ?commits", current):
