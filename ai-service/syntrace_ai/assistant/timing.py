@@ -20,11 +20,16 @@ def groq_request(request):
     """Count actual HTTP attempts, including SDK retries, without storing request content."""
     attempts = _attempts.get()
     if attempts is not None:
+        if attempts:
+            from syntrace_ai.assistant import cancel
+            cancel.reserve_attempt()  # SDK retry within the same logical call
         _attempts.set(attempts + 1)
 
 
 @contextmanager
 def groq_call(name, model):
+    from syntrace_ai.assistant import cancel
+    cancel.reserve_attempt()
     token = _attempts.set(0)
     started = time.time()
     clock = time.monotonic()

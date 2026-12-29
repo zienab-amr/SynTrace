@@ -7,7 +7,13 @@ from syntrace_ai.graph import query_engine as graph
 from syntrace_ai.meetings.meeting_notes import meeting_ctx
 
 
+_DELIVERY = re.compile(
+    r"(?:did|have|were) (?:the )?(?:last|latest) meeting requirements "
+    r"(?:been )?(?:ship(?:ped)?|deployed|released)", re.I,
+)
 _IMPLEMENTATION = re.compile(
+    r"(?:(?:el|al) )?requirements (?:bta3et|beta3et|bta3t) (?:akher|a5er|akhr) "
+    r"meeting (?:etnafazet|etnafzet|etnafezet)(?: wala (?:la2?|lesa))?|"
     r"(?:has code been written for|have we implemented) (?:the )?requirements "
     r"(?:agreed|discussed) (?:in|at) (?:(?:the|its) )?(?:last|latest) meeting"
     r"|المتطلبات اللي اتفقنا عليها في (?:آخر|اخر) (?:اجتماع|ميتنج)[،,]? اتكتب لها كود(?: ولا لسه)?"
@@ -141,7 +147,10 @@ def _implementation(project, ctx, ar):
 
 
 def project_prompt(question):
-    if meeting_intent(question)[0] == "actions":
+    intent, _ = meeting_intent(question)
+    if intent == "delivery":
+        return "Which project do you mean? Confirming a release also requires deployment evidence."
+    if intent == "actions":
         return ("تقصدي بنود العمل من آخر اجتماع في أنهي مشروع؟" if re.search("[\u0600-\u06ff]", question) else
                 "Which project should I check for action items from the latest meeting?")
     if re.search("[\u0600-\u06ff]", question):
@@ -154,6 +163,8 @@ def meeting_intent(question):
     named = _PREFIX.search(text) or _SUFFIX.search(text)
     body = (text[:named.start()] + text[named.end():]).strip(" .!?؟") if named else text
     project = named[1] if named else None
+    if _DELIVERY.fullmatch(body):
+        return "delivery", project
     if _IMPLEMENTATION.fullmatch(body):
         return "implementation", project
     if _ACTIONS.fullmatch(body):
@@ -191,6 +202,9 @@ def answer(question, ctx):
             if not project:
                 return _result("مفيش مشروع متاح لقراءة الاجتماع المطلوب." if ar else
                                "The requested meeting project is outside your available scope.")
+            if intent == "delivery":
+                return _result(f"I cannot confirm a release for {project} from meeting notes or code activity alone. "
+                               "Deployment records are needed. I can check linked implementation evidence instead.")
             if intent == "actions":
                 return _actions(project, ctx, ar)
             return _implementation(project, ctx, ar)
