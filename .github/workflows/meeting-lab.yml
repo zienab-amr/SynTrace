@@ -1,0 +1,52 @@
+name: Meeting lab
+on:
+  push:
+    branches: [feature/stt-provider-lab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-livekit-lab
+  cancel-in-progress: false
+
+jobs:
+  meeting:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' &&
+      github.actor == github.repository_owner &&
+      github.ref == 'refs/heads/feature/stt-provider-lab' &&
+      github.run_attempt == 1 &&
+      (github.event.head_commit.message == 'Rehearse isolated LiveKit and meeting analysis' ||
+       github.event.head_commit.message == 'Run one free LiveKit meeting with three single-use Scribe tokens')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    environment: stt-lab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare a fresh SFU, SQL Server, Neo4j, SynTrace and CPU models
+        run: bash scripts/meeting_lab/prepare.sh
+      - name: Rehearse with reference captions and real media
+        if: github.event.head_commit.message == 'Rehearse isolated LiveKit and meeting analysis'
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          export LAB_INTERNAL="$(cat "$lab/internal")"
+          "$lab/client/bin/python" -I scripts/meeting_lab/call.py "$lab" rehearsal
+      - name: Test three consenting tracks with one ticket each
+        if: github.event.head_commit.message == 'Run one free LiveKit meeting with three single-use Scribe tokens'
+        timeout-minutes: 2
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          export LAB_INTERNAL="$(cat "$lab/internal")"
+          "$lab/client/bin/python" -I scripts/meeting_lab/call.py "$lab" live
+      - name: Finalize, inspect evidence and count unpublished drafts
+        if: always() && !cancelled()
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          if [[ -f "$lab/id" ]]; then
+            "$lab/client/bin/python" -I scripts/meeting_lab/assess.py "$lab"
+          fi

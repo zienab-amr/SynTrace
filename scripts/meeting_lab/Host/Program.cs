@@ -1,0 +1,149 @@
+// Single synthetic meeting. Only loopback and a fresh, randomized SQL catalog are accepted.
+using System.Security.Claims;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using SynTrace.Api.Controllers;
+using SynTrace.Application.Contracts;
+using SynTrace.Application.Contracts.Authorization;
+using SynTrace.Application.Contracts.Meetings;
+using SynTrace.Application.Exceptions;
+using SynTrace.Domain.Entities;
+using SynTrace.Infrastructure.ExternalServices;
+using SynTrace.Infrastructure.Integrations.GitHub;
+using SynTrace.Infrastructure.Options;
+using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Infrastructure.Services.Authorization;
+using SynTrace.Infrastructure.Services.Meetings;
+
+string Required(string name) => Environment.GetEnvironmentVariable(name) is { Length: >= 32 } v
+    ? v : throw new InvalidOperationException("Missing fixture credential");
+var key = Required("LAB_INTERNAL");
+var company = Guid.NewGuid().ToString("N");
+var project = Guid.NewGuid().ToString();
+var customer = Guid.NewGuid().ToString();
+string[] names = ["Mona", "Nora", "Omar", "Sam"];
+var users = names.Select(_ => Guid.NewGuid().ToString()).ToArray();
+var builder = WebApplication.CreateBuilder();
+builder.Logging.ClearProviders();
+builder.WebHost.UseUrls("http://127.0.0.1:18993");
+var sql = new SqlConnectionStringBuilder
+{
+    DataSource = "127.0.0.1,1433", UserID = "sa", Password = Required("MSSQL_SA_PASSWORD"),
+    InitialCatalog = "Lab_" + Guid.NewGuid().ToString("N"), Pooling = false
+};
+sql["TrustServerCertificate"] = true;
+var services = builder.Services;
+services.AddDbContext<SynTraceDbContext>(o => o.UseSqlServer(sql.ConnectionString));
+services.AddHttpContextAccessor();
+services.AddScoped<ICurrentTenant, CurrentTenant>();
+services.AddScoped<ICurrentEmployee, CurrentEmployee>();
+services.AddScoped<EmployeePermissionReader>();
+services.AddScoped<ProjectIntegrationAccess>();
+services.AddScoped<IEffectivePermissionService, EffectivePermissionService>();
+services.AddScoped<IMeetingPermissionService>(sp =>
+    new MeetingPermissionService(sp.GetRequiredService<IEffectivePermissionService>(), null!));
+services.AddScoped<IMeetingRoomService, MeetingRoomService>();
+services.AddScoped<IMeetingTranscriptService, MeetingTranscriptService>();
+services.AddScoped<ILiveKitTokenIssuer, LiveKitTokenIssuer>();
+services.AddHttpClient<ILiveKitRoomClient, LiveKitRoomClient>()
+    .ConfigurePrimaryHttpMessageHandler(() => new LocalMedia());
+services.AddScoped<LiveRoomCopilotAccess>(sp => new LiveRoomCopilotAccess(
+    sp.GetRequiredService<SynTraceDbContext>(), sp.GetRequiredService<EmployeePermissionReader>(),
+    sp.GetRequiredService<ProjectIntegrationAccess>(), null!, null!));
+services.AddScoped<LiveRoomFinalizationProcessor>();
+services.Configure<LiveKitOptions>(o =>
+{
+    o.Enabled = true;
+    o.Url = "wss://127.0.0.1:7880";
+    o.ApiKey = Required("LAB_MEDIA_ID");
+    o.ApiSecret = Required("LAB_MEDIA_SECRET");
+});
+services.Configure<AiServiceOptions>(o =>
+{
+    o.ApiKey = key;
+    o.BaseUrl = "http://127.0.0.1:18000";
+    o.TimeoutSeconds = 160;
+    o.EnableMeetingContract = true;
+});
+services.AddControllers().AddApplicationPart(typeof(InternalMeetingCaptureController).Assembly);
+var app = builder.Build();
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<SynTraceDbContext>();
+    await db.Database.MigrateAsync();
+    db.Add(new Company { CompanyId = company, CompanyName = "Lab" });
+    db.Add(new Client { CompanyId = company, ClientId = customer, ClientName = "Fixture" });
+    db.Add(new Project { CompanyId = company, ClientId = customer, ProjectId = project, ProjectName = "Demo" });
+    var role = new Role { CompanyId = company, Name = "Tester", NormalizedName = "TESTER" };
+    db.Add(role);
+    foreach (var permission in new[] { PermissionKeys.Projects.Read, PermissionKeys.Projects.AccessAll,
+        MeetingPermission.Create, MeetingPermission.ReadPending, MeetingPermission.ManageLiveSessions,
+        MeetingPermission.UseAgent, MeetingPermission.ReadApproved })
+        db.Add(new IdentityRoleClaim<string> { RoleId = role.Id, ClaimValue = permission,
+            ClaimType = PermissionCatalog.Find(permission)!.ClaimType });
+    for (var i = 0; i < users.Length; i++)
+    {
+        db.Add(new Employee { CompanyId = company, Id = users[i], FirstName = names[i], LastName = "Lab" });
+        db.Add(new IdentityUserRole<string> { RoleId = role.Id, UserId = users[i] });
+    }
+    await db.SaveChangesAsync();
+}
+app.Use(async (ctx, next) =>
+{
+    var path = ctx.Request.Path;
+    if (ctx.Request.Headers["X-Internal-Api-Key"].ToString() != key ||
+        !(path.StartsWithSegments("/api/internal/meetings") ||
+          path.StartsWithSegments("/api/internal/organizations") || path.StartsWithSegments("/fixture")))
+    {
+        ctx.Response.StatusCode = 404;
+        return;
+    }
+    var i = path.StartsWithSegments("/fixture/join") && int.TryParse(ctx.Request.RouteValues["i"]?.ToString(), out var n)
+        && n >= 0 && n < users.Length ? n : 0;
+    ctx.User = new ClaimsPrincipal(new ClaimsIdentity([
+        new Claim("CompanyId", company), new Claim(ClaimTypes.NameIdentifier, users[i])], "Fixture"));
+    try { await next(); }
+    catch (RequestFailureException e) { ctx.Response.StatusCode = e.StatusCode; }
+    catch (Exception e)
+    {
+        Console.WriteLine("Fixture exception " + e.GetBaseException().GetType().Name);
+        ctx.Response.StatusCode = 500;
+    }
+});
+app.MapControllers();
+app.MapGet("/fixture/ready", () => Results.Ok());
+app.MapPost("/fixture/start", async (IMeetingRoomService rooms, CancellationToken ct) =>
+{
+    var room = await rooms.CreateAsync(new(project, "Billing review"), ct);
+    return await rooms.StartAsync(room.Id, ct);
+});
+app.MapPost("/fixture/join/{i:int:range(0,3)}/{id:guid}", (int i, Guid id, IMeetingRoomService rooms, CancellationToken ct) =>
+    rooms.JoinAsync(id, new(i < 3), ct));
+app.MapPost("/fixture/end/{id:guid}", (Guid id, IMeetingRoomService rooms, CancellationToken ct) =>
+    rooms.EndAsync(id, ct));
+app.MapGet("/fixture/segments/{id:guid}", (Guid id, SynTraceDbContext db) =>
+    db.MeetingTranscriptSegments.AsNoTracking().Where(s => s.MeetingRoomId == id)
+        .OrderBy(s => s.SequenceNumber).Select(s => new { s.ParticipantId, s.Text, s.SequenceNumber }).ToListAsync());
+app.MapPost("/fixture/process/{id:guid}", async (Guid id, LiveRoomFinalizationProcessor processor,
+    SynTraceDbContext db, CancellationToken ct) =>
+{
+    await processor.ProcessAsync(id, ct);
+    var room = await db.MeetingRooms.AsNoTracking().SingleAsync(r => r.Id == id, ct);
+    return new { company, project, room.AnalysisSourceId, room.CaptureIncomplete,
+        status = room.ProcessingStatus.ToString(), error = room.AiAnalysisError != null };
+});
+await app.RunAsync();
+
+sealed class LocalMedia : HttpClientHandler
+{
+    public LocalMedia() { AllowAutoRedirect = false; UseProxy = false; }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        if (request.RequestUri is not { Scheme: "https", Host: "127.0.0.1", Port: 7880 })
+            throw new InvalidOperationException("Only the local test room is permitted");
+        request.RequestUri = new UriBuilder(request.RequestUri) { Scheme = "http" }.Uri;
+        return base.SendAsync(request, ct);
+    }
+}
