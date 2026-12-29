@@ -38,8 +38,6 @@ graph=$!
   test -f models/blobs/sha256-970aa74c0a90ef7482477cf803618e776e173c007bf957f635f1015bfcfef0e6
 ) &
 models=$!
-dotnet build scripts/meeting_lab/Host -m:1 -p:UseSharedCompilation=false >"$lab/build" 2>&1 &
-build=$!
 echo "LAB prepare audio"
 python3.12 -m venv "$lab/voice"
 (
@@ -68,8 +66,6 @@ printf 'keys:\n  "%s": "%s"\nrtc:\n  enable_loopback_candidate: true\n  udp_port
 "$lab/livekit-server" --config "$lab/rtc.yaml" --bind 127.0.0.1 --node-ip 127.0.0.1 >"$lab/media" 2>&1 &
 echo "LAB prepare sql"
 wait "$sql"
-echo "LAB prepare build"
-wait "$build"
 dotnet scripts/meeting_lab/Host/bin/Debug/net10.0/Host.dll >"$lab/host" 2>&1 &
 host=$!
 unset MSSQL_SA_PASSWORD LAB_MEDIA_ID LAB_MEDIA_SECRET

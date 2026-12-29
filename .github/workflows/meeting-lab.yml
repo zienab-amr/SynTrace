@@ -29,6 +29,11 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.405
+      - name: Compile the isolated host before generating any test credentials
+        run: |
+          dotnet --version
+          dotnet restore scripts/meeting_lab/Host/Host.csproj --disable-parallel
+          dotnet build scripts/meeting_lab/Host/Host.csproj --no-restore -clp:ErrorsOnly
       - name: Prepare a fresh SFU, SQL Server, Neo4j, SynTrace and CPU models
         run: bash scripts/meeting_lab/prepare.sh
       - name: Rehearse with reference captions and real media
