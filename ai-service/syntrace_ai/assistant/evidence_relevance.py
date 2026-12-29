@@ -3,7 +3,7 @@ import re
 from .semantic_plan import normalized
 
 _FIELDS = {
-    "owner": r"\b(?:assignee|owner|owns|assigned to|responsible for|in charge of|ماسك(?:ها)?|(?:ال)?مس[ؤئ]ول(?:ة)?)\b",
+    "owner": r"\b(?:assignees?|owners?|owns|assigned(?: to)?|responsible for|responsibility for|in charge of|accountable for|مسئولية|مسؤولية|ماسك(?:ها)?|(?:ال)?مس[ؤئ]ول(?:ة)?)\b",
     "decision": r"\b(?:approv\w*|decid\w*|decision|agreed|authorized|وافق\w*|اتوافق|اتقرر|قرار)\b",
     "blocker": r"\b(?:blocks?|blocked|blocking|blockers?|prerequisites?|dependencies|depends on|holding up|in the way|waiting for)\b|معطل|موقف|بيعطل",
     "deadline": r"\b(?:deadline|due date|due on|موعد)\b",
@@ -54,7 +54,9 @@ def relevant(question, excerpt, pattern, keys):
             continue
         if fields - {"blocker"} and subjects != keys:
             continue
-        if "owner" in fields and re.search(r"\b(?:unknown|unassigned|tbd|not assigned|no owner)\b", text):
+        if "owner" in fields and re.search(
+                r"\b(?:unknown|unassigned|tbd|not assigned|not responsible|no owner|not yet|nobody|vacant|"
+                r"who|not decided|to be assigned|no longer|مش|لسه|غير محدد)\b", text):
             continue
         if "blocker" in fields:
             if len(subjects) > 2:

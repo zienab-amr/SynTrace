@@ -22,6 +22,8 @@ class Review:
     key: str
     blockers: bool
     advice: bool
+    decision: bool = False
+    classified: bool = False
 
 
 def plan(question, pattern):
@@ -29,9 +31,6 @@ def plan(question, pattern):
     if len(keys) != 1 or len(question) > 600 or meeting_only.sources(question):
         return None
     text = pattern.sub("", question.upper()).lower()
-    if not (_CODE.search(text) and re.search(r"\bmeetings?\b|minutes|اجتماع|محضر", text)
-            and re.search(r"\bcomments?\b|تعليق|كومنت", text)):
-        return None
     if re.search(r"\b(?:without|not|no) (?:the |any |using )?(?:pr|pull request|commit|meetings?|comments?)\b|من غير|بلاش", text):
         return None
     if _OTHER.search(text) or re.search(r"\d{4}-\d{2}|\b(?:full report|transcript)\b", text):
@@ -41,7 +40,30 @@ def plan(question, pattern):
         return None
     advice = bool(re.search(r"\b(?:risk\w*|recommend\w*|trust|accept|wrong|advise|verify|test|safe|"
                             r"prove|settle|confidence|rely|concern\w*)\b|مخاطر|يثبت|اطمن|تنصح|خطر", text))
-    return Review(keys.pop(), blockers, advice)
+    explicit = (_CODE.search(text) and re.search(r"\bmeetings?\b|minutes|اجتماع|محضر", text)
+                and re.search(r"\bcomments?\b|تعليق|كومنت", text))
+    decision = bool(re.search(r"\b(?:sign[ -]?off|go/no.go|green light|give (?:final )?approval|"
+                              r"(?:should|can|could|may) (?:we|i|qa) (?:approve|accept|ship|release|launch))\b"
+                              r"|نعتمد|نوافق|نطلق|قرار الاعتماد", text))
+    if explicit:
+        return Review(keys.pop(), blockers, advice or decision, decision)
+
+    # Require independent local cues for each source before asking about the goal.
+    # The classifier receives no records, ticket IDs or access grants.
+    if not (_CODE.search(text) or re.search(r"\b(?:repo(?:sitory)?|code|patch|merge|diff)\b|الكود|المستودع", text)):
+        return None
+    if not re.search(r"\b(?:meetings?|minutes|workshop|session|call|notes|discussion record)\b|اجتماع|محضر|جلسة", text):
+        return None
+    if not re.search(r"\b(?:comments?|discussion|thread|remarks?|jira|replies|feedback)\b|تعليق|نقاش", text):
+        return None
+    if re.search(r"\b(?:not|no|without|avoid|unless|skip|never|excluding|disregard)\b|متستخدمش|تستبعد", text):
+        return None
+    from .semantic_plan import ReviewGoal, review_goal
+    goal = review_goal(text)
+    if goal not in (ReviewGoal.COMPARE, ReviewGoal.VERIFY, ReviewGoal.DECIDE):
+        return None
+    decision = decision or goal == ReviewGoal.DECIDE
+    return Review(keys.pop(), blockers, advice or decision or goal == ReviewGoal.VERIFY, decision, True)
 
 
 def _risk(pair, ar):
@@ -55,7 +77,7 @@ def _risk(pair, ar):
             "If the server applies the displayed limit, it could reject permitted files.")
 
 
-def _probe(question, pair, ar):
+def _probe(question, pair, ar, *, classified=False):
     """Model selects a discriminating test. Never render model-supplied facts or numbers."""
     from . import answer_generator as ag
     recorded, approved, unit, _ = pair
@@ -68,7 +90,7 @@ def _probe(question, pair, ar):
               json.dumps(dict(question=question, displayed=str(recorded), approved=str(approved), unit=unit),
                          ensure_ascii=False))
     try:
-        choice = json.loads(ag._complete(prompt, json_object=True) or "{}")
+        choice = {} if classified else json.loads(ag._complete(prompt, json_object=True) or "{}")
     except Exception:
         choice = {}
     if choice == {"probe": "boundary"}:
@@ -140,6 +162,17 @@ def finish(review, question, ctx, result, comments, items, ar):
             lines.append(blockers["answer"])
             links.update({link["key"]: link for link in blockers["links"]})
     if review.advice and pair and not partial and not re.search(r"boundary|test cases?|اختبار الحدود", question, re.I):
-        lines.append(_probe(question, pair, ar))
+        lines.append(_probe(question, pair, ar, classified=review.classified))
+    if review.decision:
+        if partial or not pair:
+            decision = ("الأدلة المتاحة مش كافية للاعتماد." if ar else
+                        "I cannot recommend sign-off on the available evidence.")
+        elif pair[0] != pair[1]:
+            decision = ("أنصح بتأجيل الاعتماد لحد ما يتراجع الاختلاف ويتأكد تطبيق الحد المعتمد باختبار فعلي." if ar else
+                        "Hold sign-off until the discrepancy is reconciled and a test confirms the approved limit.")
+        else:
+            decision = ("أجّل الاعتماد لحين التحقق باختبار فعلي، تطابق القيم وحده مش كفاية." if ar else
+                        "Wait for an enforcement test before sign-off. Matching records alone are insufficient.")
+        lines.insert(0, decision)
     return dict(result, source="partial" if partial else "graph_query",
                 answer="\n".join(filter(None, lines)), links=list(links.values()))
