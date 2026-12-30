@@ -49,12 +49,19 @@ test -e /dev/kvm
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 image='system-images;android-35;google_apis;x86_64'
 sdkmanager --install "$image" "emulator" >/dev/null
-echo no | avdmanager create avd -f -n syntrace -k "$image" -d pixel_5
-config="$(find "$HOME/.android" -path '*/syntrace.avd/config.ini' -print -quit)"
-if [[ -n "$config" ]]; then sed -i 's/^disk.dataPartition.size.*/disk.dataPartition.size=2048M/' "$config"; fi
+# Use one explicit home for the command-line tools and the emulator. Hosted
+# runners may set ANDROID_USER_HOME outside $HOME/.android.
+export ANDROID_USER_HOME="$RUNNER_TEMP/lab-android"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+echo no | avdmanager create avd -f -n syntrace -k "$image" -d pixel_5 -p "$ANDROID_AVD_HOME/syntrace.avd"
+config="$ANDROID_AVD_HOME/syntrace.avd/config.ini"
+sed -i 's/^disk.dataPartition.size.*/disk.dataPartition.size=2048M/' "$config"
+emulator -list-avds
 df -h "$HOME"
 emulator -version
-emulator -accel-check
+emulator -accel-check || true
 adb start-server
 emulator -avd syntrace -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -partition-size 2048 -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator" 2>&1 &
 trap 'adb -s emulator-5554 emu kill >/dev/null || true' EXIT
