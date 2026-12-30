@@ -64,7 +64,17 @@ async def watch(headers, mid, denied=False):
                     break
                 early.append(frame)
             pending[:0] = early
-        yield event
+        async def keepalive():
+            while True:
+                await asyncio.sleep(8)
+                await send({"type": 6})
+
+        task = asyncio.create_task(keepalive())
+        try:
+            yield event
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 async def main():

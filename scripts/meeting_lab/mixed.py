@@ -16,9 +16,9 @@ ARABIC = ["حساب", "مبيعات", "سجلات", "دفع", "أسبوع|اسب
 VOICE = "ar_JO-kareem-medium"
 
 
-def voices(folder):
+def voices(folder, speech=SPEECH):
     subprocess.run([sys.executable, "-m", "piper.download_voices", VOICE], check=True, cwd=folder)
-    for i, phrases in enumerate(SPEECH):
+    for i, phrases in enumerate(speech):
         chunks = []
         for voice, text in zip([VOICE, "lessac"], phrases, strict=True):
             subprocess.run([sys.executable, "-m", "piper", "-m", voice + ".onnx", "--noise-scale", "0",
@@ -39,4 +39,7 @@ def voices(folder):
 
 
 if __name__ == "__main__":
-    voices(Path(sys.argv[1]).resolve())
+    if sys.argv[2:] == ["engineering"]:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from technical import SPEECH
+    voices(Path(sys.argv[1]).resolve(), SPEECH)

@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -41,21 +41,22 @@ def voices(folder):
             raise ValueError("Voice length outside the scenario budget")
 
 
-def seed(context):
+def seed(context, requirement="Audit logs must be retained for 90 days.",
+         question="Which payment methods should checkout support?"):
     from neo4j import GraphDatabase
     with GraphDatabase.driver("bolt://127.0.0.1:7687", auth=None) as driver, driver.session() as db:
         db.run("""
         CREATE (s:Source {uid:'lab-kickoff', tenant_id:$tenant, project_key:$project,
                 title:'Kickoff', meeting_date:'2026-01-02', status:'approved'})
         CREATE (s)-[:HAS_ITEM]->(:MeetingItem {uid:'lab-pay', tenant_id:$tenant, project_key:$project,
-                status:'approved', type:'open_question', text:'Which payment methods should checkout support?'})
+                status:'approved', type:'open_question', text:$question})
         CREATE (s)-[:HAS_ITEM]->(:MeetingItem {uid:'lab-log-item',tenant_id:$tenant,project_key:$project,
-                status:'approved',type:'requirement',text:'Audit logs must be retained for 90 days.'})
+                status:'approved',type:'requirement',text:$requirement})
         CREATE (r:Requirement {uid:'lab-log',tenant_id:$tenant,project_key:$project,
-                status:'active',text:'Audit logs must be retained for 90 days.'})
+                status:'active',text:$requirement})
         CREATE (r)-[:HAS_CHANGE]->(:Change {uid:'lab-policy', type:'created',
                 after:r.text, at:'2026-01-02'})-[:FROM_MEETING]->(s)
-        """, tenant=context["company"], project=context["project"].upper()).consume()
+        """, tenant=context["company"], project=context["project"].upper(), requirement=requirement, question=question).consume()
 
 
 def norm(value):
@@ -77,7 +78,9 @@ def indicators(text):
     vocabulary = ("account", "suspend", "delete", "email", "sales", "report", "reports",
                   "who", "when", "often", "receive", "audit", "logs", "90", "ninety", "7",
                   "seven", "days", "payment", "methods", "mobile", "store", "delivered",
-                  "hour", "million", "migrate", "downtime", "testing")
+                  "hour", "million", "migrate", "downtime", "testing", "manual", "automatically", "payment", "retry",
+                  "inventory", "access", "tokens", "15", "60", "providers", "flutter", "deployed",
+                  "production", "backup", "backups", "database", "minutes", "ten", "10", "terabyte")
     words = set(re.findall(r"\w+", text.lower()))
     return [token for token in vocabulary if token in words]
 
@@ -175,8 +178,8 @@ def paired_evidence(delta, expected):
     return split
 
 
-def paired_score(index, segments, fresh, arabic_terms):
-    case = CASES[index]
+def paired_score(index, segments, fresh, arabic_terms, cases=CASES):
+    case = cases[index]
     words = " ".join(segments.values())
     arabic = bool(re.search(arabic_terms[index], words))
     english = bool(re.search(case[2], words, re.I))
@@ -209,19 +212,31 @@ async def speak_pair(group, people, route, tracks, media, play):
     return timings
 
 
-async def run(c, folder, live, mixed=False):
+async def run(c, folder, live, mixed=False, engineering=False):
+    async with AsyncExitStack() as resources:
+        return await _meeting(c, folder, live, mixed, engineering, resources)
+
+
+async def _meeting(c, folder, live, mixed, engineering, resources):
     import httpx
     from call import RTC, ObservedBackend, Capture, Router, rtc, publish, play
     from syntrace_ai.capture.local import LocalWhisper
     key = os.environ.pop("ELEVENLABS_API_KEY", "").strip()
     if bool(key) != live:
         raise RuntimeError("Unexpected credential state")
-    media = [(folder / f"{i}.pcm").read_bytes() for i in range(len(CASES))]
+    cases = CASES
+    answer_pattern = r"(?:one|1|an) hour|60 minutes"
+    records = {}
+    if engineering:
+        import technical
+        cases, answer_pattern = technical.CASES, technical.ANSWER
+        records.update(requirement=technical.APPROVED, question=technical.OPEN)
+    media = [(folder / f"{i}.pcm").read_bytes() for i in range(len(cases))]
     if any(not 32000 < len(audio) < 9 * 32000 for audio in media):
         raise ValueError("Invalid media")
     if not live:
         speech = LocalWhisper(folder / "whisper")
-    seed((await c.get("/fixture/context")).raise_for_status().json())
+    seed((await c.get("/fixture/context")).raise_for_status().json(), **records)
     receipts = {}
 
     class TimedBackend(ObservedBackend):
@@ -233,7 +248,17 @@ async def run(c, folder, live, mixed=False):
             return response
 
     api = TimedBackend(c)
-    mid = (await c.post("/fixture/start")).raise_for_status().json()["id"]
+    if engineering:
+        import realtime
+        client = await resources.enter_async_context(httpx.AsyncClient(
+            base_url=realtime.BASE, timeout=30, trust_env=False))
+        headers, refresh = await realtime.login(client, "host")
+        mid = (await client.post("/lab/start", headers=headers)).raise_for_status().json()["id"]
+        event = await resources.enter_async_context(realtime.watch(headers, mid))
+        await event("Active")
+        report(stage="hub", subscribed=True)
+    else:
+        mid = (await c.post("/fixture/start")).raise_for_status().json()["id"]
     people = [(await c.post(f"/fixture/join/{i}/{mid}")).raise_for_status().json() for i in range(4)]
     active = await api.active()
     room = replace(await api.connect(mid, active[mid]), server=RTC)
@@ -269,9 +294,11 @@ async def run(c, folder, live, mixed=False):
                speech="elevenlabs" if live else "whisper")
         rendered = True
         times_ms = []
-        if mixed:
+        if engineering:
+            ARABIC = technical.ARABIC
+        elif mixed:
             from mixed import ARABIC
-        waves = [(0, 1), (2, 3), (4, 5)] if mixed else [(i,) for i in range(len(CASES))]
+        waves = [(0, 1), (2, 3), (4, 5)] if mixed else [(i,) for i in range(len(cases))]
         for group in waves:
             expected = {people[i % 3]["participantId"]: i for i in group}
             if mixed:
@@ -279,7 +306,7 @@ async def run(c, folder, live, mixed=False):
             else:
                 i, = group
                 mic = i % 3
-                report(stage="speak", case=CASES[i][1], mic=mic)
+                report(stage="speak", case=cases[i][1], mic=mic)
                 voice = bytes(25600) + media[i]
                 async with route.turn(people[mic]["participantIdentity"]) if live else nullcontext():
                     await play(*tracks[mic][:2], voice)
@@ -306,14 +333,21 @@ async def run(c, folder, live, mixed=False):
             received = time.monotonic()
             state = await assist(c, mid, cursor)
             ready_at = time.monotonic()
+            if engineering:
+                await event("Active", cursor)
+                observed = (await client.get("/lab/state/" + mid, headers=headers)).raise_for_status().json()
+                if observed["suggestions"] != state["suggestions"] or observed["analyzedSequence"] != cursor:
+                    raise RuntimeError("Private read does not match committed analysis")
+                report(stage="hub-read", through=cursor, ms=round((time.monotonic()-ready_at)*1000))
+                state = observed
             snapshots.append(state)
             fresh = [r for r in state["suggestions"] if r["id"] not in seen]
             seen.update(r["id"] for r in fresh)
             for i in group:
-                case = CASES[i]
+                case = cases[i]
                 segments = parts[i]
                 ended = times[i][1]
-                native, transcribed, matched = paired_score(i, segments, fresh, ARABIC if mixed else [""]*len(CASES))
+                native, transcribed, matched = paired_score(i, segments, fresh, ARABIC if mixed else [""]*len(cases), cases)
                 hit = native and transcribed and matched
                 if hit:
                     hits.append(case[1])
@@ -333,7 +367,7 @@ async def run(c, folder, live, mixed=False):
                 rendered &= await render_update(folder, state, len(snapshots)-1)
         report(stage="six", hits=hits, count=len(hits), active=True,
                meanMs=round(sum(times_ms)/len(times_ms)), slowestMs=max(times_ms))
-        if (live or mixed) and {case[1] for case in CASES} <= {r["kind"] for r in snapshots[-1]["suggestions"]}:
+        if (live or mixed) and {case[1] for case in cases} <= {r["kind"] for r in snapshots[-1]["suggestions"]}:
             export_states(folder, snapshots)
         question_start = time.monotonic()
         answer = {}
@@ -341,7 +375,7 @@ async def run(c, folder, live, mixed=False):
             answer = (await c.post("/fixture/ask/" + mid)).raise_for_status().json()["answer"] or {}
         except httpx.HTTPStatusError as exc:
             report(stage="ask-error", status=exc.response.status_code)
-        answered = bool(re.search(r"(?:one|1|an) hour|60 minutes", answer.get("text", ""), re.I)
+        answered = bool(re.search(answer_pattern, answer.get("text", ""), re.I)
                         and answer.get("lines") and all(n in segments for n in answer["lines"])
                         and norm(answer.get("quote")) and norm(answer["quote"]) in norm(" ".join(segments.values())))
         report(stage="ask", grounded=answered, ms=round((time.monotonic()-question_start)*1000))
@@ -354,7 +388,13 @@ async def run(c, folder, live, mixed=False):
             report(stage="wrap", ms=round((time.monotonic()-wrap_start)*1000), extra=len(wrap["suggestions"]), repeated=repeated)
         except httpx.HTTPStatusError as exc:
             report(stage="wrap-error", status=exc.response.status_code)
-        (await c.post("/fixture/end/" + mid)).raise_for_status()
+        if engineering:
+            (await client.post("/lab/end/" + mid, headers=headers)).raise_for_status()
+            await event("Ended", cursor)
+            (await client.post("/lab/logout", headers=headers, json={"refreshToken": refresh})).raise_for_status()
+            report(stage="hub-ended", through=cursor)
+        else:
+            (await c.post("/fixture/end/" + mid)).raise_for_status()
         flushed = await asyncio.wait_for(task, 52)
         incomplete = await api.complete(mid, room.worker, flushed is True)
         data = (await c.get("/fixture/segments/" + mid)).raise_for_status().json()
@@ -362,7 +402,7 @@ async def run(c, folder, live, mixed=False):
         if incomplete or flushed is not True or data != rows:
             raise RuntimeError("Session not sealed correctly")
         (folder / "copilot-id").write_text(mid)
-        return len(hits) == len(CASES) and answered and wrap_ok and rendered
+        return len(hits) == len(cases) and answered and wrap_ok and rendered
     finally:
         if task:
             worker.stop()
@@ -397,6 +437,9 @@ async def main(folder, mode):
                                  headers={"X-Internal-Api-Key": os.environ.pop("LAB_INTERNAL")}) as c:
         if mode == "final":
             return await final(c, folder)
+        if mode == "engineering":
+            os.environ["LAB_HOST_PASS"] = (folder / "host-pass").read_text()
+            return await run(c, folder, live=True, mixed=True, engineering=True)
         return await run(c, folder, mode in ("live", "mixed"), mixed=mode in ("mixed", "mixed-local"))
 
 

@@ -52,7 +52,11 @@ python3.12 -m venv "$lab/voice"
   echo "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0  $lab/lessac.onnx.json" | sha256sum -c -
   ln -s "$(python -c 'import imageio_ffmpeg as f;print(f.get_ffmpeg_exe())')" "$lab/voice/bin/ffmpeg"
   if [[ ${1:-} == copilot-mixed* ]]; then
-    python -I scripts/meeting_lab/mixed.py "$lab"
+    if [[ "$1" == copilot-mixed-engineering ]]; then
+      python -I scripts/meeting_lab/mixed.py "$lab" engineering
+    else
+      python -I scripts/meeting_lab/mixed.py "$lab"
+    fi
   elif [[ ${1:-} == copilot* ]]; then
     python -I scripts/meeting_lab/copilot.py "$lab" voices
   else
@@ -81,9 +85,13 @@ printf 'keys:\n  "%s": "%s"\nrtc:\n  enable_loopback_candidate: true\n  udp_port
 "$lab/livekit-server" --config "$lab/rtc.yaml" --bind 127.0.0.1 --node-ip 127.0.0.1 >"$lab/media" 2>&1 &
 echo "LAB prepare sql"
 wait "$sql"
+if [[ "${1:-}" == copilot-mixed-engineering ]]; then
+  export LAB_REALTIME=1 LAB_HOST_PASS="$(openssl rand -hex 32)" LAB_MEMBER_PASS="$(openssl rand -hex 32)"
+  printf '%s' "$LAB_HOST_PASS" >"$lab/host-pass"
+fi
 dotnet scripts/meeting_lab/Host/bin/Debug/net10.0/Host.dll >"$lab/host" 2>&1 &
 host=$!
-unset MSSQL_SA_PASSWORD LAB_MEDIA_ID LAB_MEDIA_SECRET
+unset MSSQL_SA_PASSWORD LAB_MEDIA_ID LAB_MEDIA_SECRET LAB_HOST_PASS LAB_MEMBER_PASS
 echo "LAB prepare graph"
 wait "$graph"
 source scripts/meeting_lab/analysis-env.sh
