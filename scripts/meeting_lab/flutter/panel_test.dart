@@ -1,0 +1,78 @@
+// Lab-only target. The generated data contains synthetic .NET responses only.
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:syntrace/features/live_meetings/data/models/live_meeting_capabilities.dart';
+import 'package:syntrace/features/live_meetings/data/repositories/live_meeting_repository.dart';
+import 'package:syntrace/features/live_meetings/presentation/cubit/meeting_intelligence_controller.dart';
+import 'package:syntrace/features/live_meetings/presentation/widgets/copilot/meeting_intelligence_panel.dart';
+import 'package:syntrace/core/theme/app_theme_extension.dart';
+import 'lab_data.dart';
+
+class Replay implements LiveMeetingRepository {
+  Map state = {};
+  bool permitted = true;
+  @override
+  bool get isCurrent => true;
+  @override
+  Future<LiveMeetingCapabilities> capabilities(String id) async =>
+      LiveMeetingCapabilities(isHost: true, canJoin: true,
+        canManageParticipants: false, canManageInvitations: false,
+        canUseCopilot: permitted, canReadTranscript: false);
+  @override
+  Future<Map> copilot(String id) async => state;
+  @override
+  void dispose() {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+const labels = {
+  'ask_client': 'Ask the client', 'missing': 'Missing requirement',
+  'conflict': 'Conflict', 'reminder': 'Reminder', 'risk': 'Risk',
+  'unverified': 'Unverified',
+};
+
+void main() {
+  // BINDING
+  testWidgets('Live suggestions with RTL quotes, evidence and revoked access', (tester) async {
+    final replay = Replay();
+    final states = jsonDecode(utf8.decode(base64Decode(payload))) as List;
+    final controller = MeetingIntelligenceController(
+        meetingId: states.first['meetingId'], repository: replay);
+    final seen = <String>{};
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(extensions: const [AppThemeExtension.light]),
+        home: Scaffold(body: SafeArea(child: MeetingIntelligencePanel(controller: controller)))));
+    for (final state in states) {
+      replay.state = state;
+      await controller.refresh();
+      await tester.pumpAndSettle();
+      expect(controller.error, isNull);
+      expect(controller.analyzedSequence, state['transcriptSequence']);
+      for (final row in state['suggestions']) {
+        final kind = row['kind'] as String;
+        if (!seen.add(kind)) continue;
+        final label = find.text(labels[kind]!);
+        await tester.scrollUntilVisible(label, 170, scrollable: find.byType(Scrollable).first);
+        await tester.pumpAndSettle();
+        expect(label, findsOneWidget);
+        expect(find.text(row['text'], findRichText: true), findsWidgets);
+        if (row['quote'] is String) expect(find.text(row['quote']), findsWidgets);
+        expect(tester.takeException(), isNull);
+        debugPrint('LAB Flutter card $kind ok');
+      }
+    }
+    expect(seen, labels.keys.toSet());
+    replay.permitted = false;
+    await controller.refresh();
+    await tester.pumpAndSettle();
+    expect(controller.suggestions, isEmpty);
+    for (final label in labels.values) {
+      expect(find.text(label), findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+    debugPrint('LAB Flutter six cards and revocation passed');
+  });
+}

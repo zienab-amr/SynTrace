@@ -1,0 +1,22 @@
+name: Android panel lab
+on:
+  push:
+    branches: [feature/stt-provider-lab]
+permissions:
+  contents: read
+jobs:
+  android:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' &&
+      github.actor == github.repository_owner &&
+      github.event.head_commit.message == 'Exercise the private copilot panel on an Android emulator'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Render six fixture updates and revoke permission
+        env:
+          LAB_MODE: fixture
+        run: bash scripts/meeting_lab/flutter/replay.sh android
