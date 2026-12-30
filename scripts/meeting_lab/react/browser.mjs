@@ -33,7 +33,14 @@ try {
     try {
       if(p.startsWith('/api/meetings/')) {
         const input=req.postData()?req.postDataJSON():null;
-        return await route.fulfill(fixture.handle(p,method,input));
+        const result=fixture.handle(p,method,input);
+        if (p.endsWith('/execute')) {
+          // Lose the response *after* a successful remote write. Only read back the ledger.
+          await new Promise(r=>setTimeout(r,1200));
+          return await route.abort('connectionreset');
+        }
+        if (p.endsWith('/prepare')) await new Promise(r=>setTimeout(r,700));
+        return await route.fulfill(result);
       }
       if(!p.startsWith('/api/meeting-rooms')) return route.continue();
       if(p==='/api/meeting-rooms' && method==='POST'){
@@ -130,23 +137,33 @@ try {
   await button('Approve draft').click();
   await button('Open Jira publication').click();
   await button('Prepare publication').click();
-  const stageButton=button('Stage publication');
+  const stageButton=button('Stage publication plan');
   await stageButton.waitFor();
   assert.ok(await stageButton.isDisabled());
-  await page.getByRole('checkbox',{name:/I reviewed this exact/}).check();
+  const confirm=page.getByRole('checkbox',{name:/I reviewed this exact/});
+  await confirm.check();
+  await button('Re-validate selections').click();
+  await button('Validating…').waitFor();
+  assert.ok(await confirm.isDisabled());
+  assert.ok(await stageButton.isDisabled());
+  await button('Re-validate selections').waitFor();
+  assert.equal(await confirm.isChecked(),false);
+  await confirm.check();
   await stageButton.click();
   const send=button('Send this step to Jira');
   await send.waitFor();
   assert.equal(fixture.attempts.length,0);
   step('separate evidence, draft and plan approvals');
   await send.click();
+  await button('Processing…').waitFor();
+  assert.ok(await button('Refresh publication status').isDisabled());
   await button('Acknowledge AI completion').click();
   await page.getByText(/Publication status .*completed/).waitFor();
   await button('Refresh publication status').click();
   assert.equal(await send.count(),0);
   assert.deepEqual(failures,[]);
   console.log('LAB approved draft',JSON.stringify(fixture.exportApproved()));
-  step('one simulated Jira dispatch, completion and no replay');
+  step('one simulated Jira dispatch, lost response, completion and no replay');
 }catch(e){
   console.log('LAB web failure at',stage,e.name,e.stack?.split('\n').filter(l=>l.includes('browser.mjs')).map(l=>l.match(/mjs:(\d+)/)?.[1]));
   process.exitCode=1;
