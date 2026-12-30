@@ -66,6 +66,21 @@ def service(llm, submitted=None):
 
 
 class LiveSessionTests(unittest.TestCase):
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
+    def test_break_only_skips_model_and_keeps_cursor_and_real_requests(self):
+        prompts = []
+        svc = service(model([], prompts=prompts))
+        svc.start(CTX, "social", "SYNT")
+        first = "Ali: Thank you everyone.\nSam: ناخد استراحة."
+        self.assertEqual(svc.assist(CTX, "social", first, offset=0)["lines_seen"], 2)
+        self.assertEqual(prompts, [])
+        svc.assist(CTX, "social", "Sam: Thanks, we still need API alerts.", offset=2)
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("L3: Sam:", prompts[0])
+        for line in ("Let's pause for coffee and review the outage.", "Next up is the demo deadline.",
+                     "شكرا بس محتاجين تعديل", "Take a break if deployment fails."):
+            self.assertFalse(live.housekeeping(line))
+
     def test_clarification_labels_distinguish_explicit_options_from_unspecified_parameters(self):
         label = live.clarification_kind
         self.assertEqual(label("missing", "مش عارف نعرض الاسم ولا الكود", "Which identifier?"), "ask_client")

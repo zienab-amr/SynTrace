@@ -150,6 +150,21 @@ def cited_text(line):
     return re.sub(r"^[^:!?،.\n]{1,60}: +", "", line, count=1).strip()
 
 
+# Only discard whole social utterances. A greeting followed by a requirement,
+# risk, decision or project question is still a substantive turn.
+_HOUSEKEEPING = re.compile(
+    r"(?:(?:hi|hello|thanks|thank you|good morning|goodbye)(?: all| everyone| team)?|"
+    r"(?:تمام )?(?:شكرا|متشكرين|صباح الخير|السلام عليكم)(?: يا جماعه| لكم)?|"
+    r"(?:(?:ناخد|نخد) (?:بريك|استراحه) )?(?:let s |lets |can we )?(?:pause for (?:coffee|lunch)|"
+    r"take a (?:short |coffee )?break)|(?:ناخد|نخد) (?:بريك|استراحه)|"
+    r"(?:next (?:on the agenda|up) is|moving on to) (?:the )?(?:demo|presentation|break|next slide|next topic))")
+
+
+def housekeeping(line):
+    parts = [tx.normalize(part) for part in re.split(r"[.!؟?]+", cited_text(line)) if part.strip()]
+    return bool(parts) and all(_HOUSEKEEPING.fullmatch(part) for part in parts)
+
+
 def _ambiguity(statement):
     alternatives = re.search(r"\b(?:or|versus|vs|او|ولا|ام)\b", statement)
     unclear = re.search(r"\b(?:not sure|unsure|unclear|whether|decide between|do you mean|"
@@ -169,7 +184,9 @@ def clarification_kind(kind, quote, question):
     parameter = re.search(r"\b(?:who|when|where|how often|how many|how much|how long|"
                           r"recipients?|frequency|format|schedule|deadline|thresholds?|channels?|triggers?|conditions?|"
                           r"what time|which users|مين|امتي|كام|كم مره|الحد الاقصي|كل قد ايه)\b", detail)
-    if definite and parameter and not (unclear or alternatives):
+    if definite and not (unclear or alternatives) and (parameter or re.search(
+            r"\b(?:what|which) (?:specific |additional )?(?:details?|types?|parameters?|criteria|rules?|events?|"
+            r"failures?|information|data|fields?|methods?|users?|teams?|groups?|errors?|alerts?)\b", detail)):
         return "missing"
     return kind
 
@@ -193,7 +210,7 @@ def line_rows(rows, new, first, before):
         if not first <= line < first + len(new):
             continue
         quote = cited_text(new[line - first])
-        if not quote or len(quote) > tx.MAX_EVIDENCE_CHARS:
+        if not quote or len(quote) > tx.MAX_EVIDENCE_CHARS or housekeeping(new[line - first]):
             continue
         kind = clarification_kind(kind, quote, text)
         item = dict(kind=kind, text=text, quote=quote, ref=ref, _line=line)
@@ -451,7 +468,10 @@ class LiveSessions:
                                      before=numbered(prior, start - len(prior)) or "none",
                                      new=latest or "none", question=question or "none",
                                      limit=min(MAX_SUGGESTIONS, max(1, len(batch))), max=MAX_SUGGESTIONS)
-            data = parse(self.llm(prompt), window=(batch, start, prior) if window else None)
+            if window and all(housekeeping(line) for line in batch):
+                data = {"suggestions": []}
+            else:
+                data = parse(self.llm(prompt), window=(batch, start, prior) if window else None)
             decisions.extend(data["suggestions"])
             start += len(batch)
             prior = [*prior, *batch][-CONTEXT_LINES:]
