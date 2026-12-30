@@ -44,6 +44,8 @@ echo "LAB Flutter widget"
 flutter test --no-pub -r expanded test/meeting_lab/panel_test.dart
 if [[ "${1:-}" != android ]]; then exit 0; fi
 echo "LAB Android setup"
+sudo apt-get update -qq
+sudo apt-get install -y -qq libpulse0 libgl1 libnss3 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcomposite1 libxdamage1 libxtst6 libxrandr2 >"$RUNNER_TEMP/android-deps"
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 test -e /dev/kvm
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
@@ -60,7 +62,6 @@ config="$ANDROID_AVD_HOME/syntrace.avd/config.ini"
 sed -i 's/^disk.dataPartition.size.*/disk.dataPartition.size=2048M/' "$config"
 emulator -list-avds
 df -h "$HOME"
-emulator -version
 emulator -accel-check || true
 adb start-server
 emulator -avd syntrace -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -partition-size 2048 -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator" 2>&1 &
