@@ -64,6 +64,17 @@ def service(llm, submitted=None):
 
 
 class LiveSessionTests(unittest.TestCase):
+    def test_conflicting_values_come_from_the_granted_record_and_current_quote(self):
+        prior = "Files can be at most 50 MB."
+        spoken = "The upload limit is 15 MB."
+        row = dict(kind="conflict", ref="R1", text="Check a 12 MB limit.", quote=spoken)
+        refs = {"R1": dict(uid="upload", text=prior, type="requirement", status="active")}
+        found, = live.check([row], spoken, refs, set())
+        self.assertIn(prior, found["text"])
+        self.assertIn(spoken, found["text"])
+        self.assertNotIn("12 MB", found["text"])
+        self.assertFalse(live.check([row], spoken, {}, set()))
+
     def test_unchanged_tail_is_context_not_fresh_evidence(self):
         prompts = []
         line = "The deadline is too short."

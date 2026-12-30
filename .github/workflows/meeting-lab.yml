@@ -62,6 +62,7 @@ jobs:
         run: |
           lab="$RUNNER_TEMP/meeting"
           if [[ -f "$lab/copilot-id" ]]; then
+            export LAB_INTERNAL="$(cat "$lab/internal")"
             "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" final
           fi
 

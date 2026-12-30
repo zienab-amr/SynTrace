@@ -187,6 +187,15 @@ def check(rows, transcript, refs, known, limit=MAX_SUGGESTIONS, *, prior=(), new
                     continue
             elif not ref or refs[ref]["type"] not in ("requirement",) + ROOM_FACT_TYPES:
                 continue
+            elif refs[ref]["type"] == "requirement" and refs[ref].get("status") == "active":
+                # A model may say just "the limits conflict" or misquote a number.
+                # Keep both short, verified statements intact for the host to resolve.
+                recorded = refs[ref].get("text") or ""
+                old, current = tx.numbers_in(recorded), tx.numbers_in(quote)
+                if old and current and old != current and not tx.blames_a_person(recorded):
+                    detail = f'Approved requirement “{recorded}” This meeting “{quote}” Which applies?'
+                    if len(detail) <= 300 and tx.mask_sensitive(recorded) == recorded:
+                        text = detail
         if kind == "unverified" and ref and refs[ref]["type"] != "open_question":
             ref = None   # "not on record" points at nothing on record
         if kind == "reminder" and (not ref or refs[ref]["type"] != "open_question"):

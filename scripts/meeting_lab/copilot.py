@@ -60,6 +60,16 @@ def norm(value):
     return "".join(c for c in (value or "").lower() if c.isalnum())
 
 
+def details(text):
+    """Short semantic indicators for synthetic cases. Never log generated text or speech."""
+    axes = {"alternatives": r"suspend|delet|temporar|permanent", "audience": r"who|recipient|receive|audience",
+            "timing": r"when|often|frequen|schedule|daily|time", "data": r"field|include|content|detail",
+            "priorLimit": r"90|ninety", "newLimit": r"\b7\b|seven", "payment": r"pay|checkout|cash|card",
+            "verification": r"verif|confirm|record|check|evidence", "delivery": r"app|deliver|stor",
+            "constraint": r"hour|million|zero|downtime|test"}
+    return [key for key, pattern in axes.items() if re.search(pattern, text, re.I)]
+
+
 def judge(row, case, segments):
     _, kind, subject, meaning = case
     if row["kind"] != kind or not re.search(meaning, row["text"], re.I):
@@ -171,6 +181,7 @@ async def run(c, folder, live):
             report(stage="live", expected=case[1], through=cursor, subject=transcribed, passed=hit,
                    speechMs=round((received-ended)*1000), totalMs=round((time.monotonic()-ended)*1000),
                    returned=[dict(kind=r["kind"], lines=r["lines"], ref=(r.get("ref") or {}).get("type"),
+                                  signals=details(r["text"]),
                                   meaning=bool(re.search(case[3], r["text"], re.I))) for r in fresh])
         report(stage="six", hits=hits, count=len(hits), active=True)
         answer = {}

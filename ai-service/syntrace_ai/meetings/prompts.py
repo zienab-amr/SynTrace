@@ -6,7 +6,7 @@ Change a prompt -> bump its version.
 """
 
 PROMPT_VERSIONS = {"extract": "2026-11-27.3", "write": "2026-11-26.1", "compare": "2026-11-26.1",
-                   "plan": "2026-12-30.1", "classify": "2026-11-27.1", "session": "2026-12-30.1", "wrap_up": "2026-11-23.2"}
+                   "plan": "2026-12-30.1", "classify": "2026-11-27.1", "session": "2026-12-30.2", "wrap_up": "2026-11-23.2"}
 
 
 KIND_NAMES = {"online": "meeting transcript", "offline": "meeting notes written after an offline meeting",
@@ -179,7 +179,8 @@ Choose the single most useful kind per new point, or skip it if nothing needs at
 - unverified: an alleged prior agreement or delivery has no supporting record. Ask for confirmation, ref null.
 - risk: an explicit time, cost or capacity constraint threatens delivery. Explain it, ref null.
 - ask_client: an ambiguous phrase, uncertain meaning or choice between alternatives. Ask which meaning.
-- missing: a clear feature request lacks a necessary detail. Ask for the specific missing detail.
+- missing: a clear feature request lacks a necessary detail. In text, ask one concrete question.
+  For automated communications prioritize who should receive them and when, unless already stated.
 Return JSON only: {{"suggestions":[{{"kind":"...","text":"...","quote":"...","ref":null}}]}}.
 At most {limit}. Use short English text. Copy the NEW words exactly for quote, omit speaker and number.
 Use [] for no suggestions. No unrelated reminders. Keep Arabic and English quotes in their original language.
