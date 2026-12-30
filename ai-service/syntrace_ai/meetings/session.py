@@ -33,11 +33,12 @@ import hashlib
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 
 from syntrace_ai.meetings import text as tx
 from syntrace_ai.meetings.errors import MeetingError
-from syntrace_ai.meetings.prompts import (LIVE_QUESTION_PROMPT, LOCAL_SESSION_PROMPT, LOCAL_WRAP_UP_PROMPT,
+from syntrace_ai.meetings.prompts import (LOCAL_LINES_PROMPT, LIVE_QUESTION_PROMPT, LOCAL_SESSION_PROMPT, LOCAL_WRAP_UP_PROMPT,
                                          SESSION_PROMPT,
                                          SPOKEN_NOTE, WRAP_UP_PROMPT)
 
@@ -144,7 +145,45 @@ def memory_block(requirements, questions, facts=(), *, scoped=False):
     return refs, "\n".join(lines) or "none"
 
 
-def parse(reply):
+def cited_text(line):
+    # Only strip a short display name, never a URL or a full sentence.
+    return re.sub(r"^[^:!?،.\n]{1,60}: +", "", line, count=1).strip()
+
+
+def line_rows(rows, new, first, before):
+    """Resolve short-form citations only within the supplied window. A reference
+    cannot select another turn, and earlier evidence must precede the claim."""
+    out = []
+    for row in rows:
+        if isinstance(row, dict):
+            out.append(row)  # ordinary verbatim reply, checked below as usual
+            continue
+        if not isinstance(row, list) or len(row) not in (3, 4):
+            raise MeetingError("incomplete live analysis", 503)
+        line, kind, text = row[:3]
+        ref = row[3] if len(row) == 4 else None
+        if type(line) is not int or not isinstance(kind, str) or not isinstance(text, str):
+            raise MeetingError("incomplete live analysis", 503)
+        if line == 0 and kind == "reminder" and isinstance(ref, str) and ref.startswith("Q"):
+            out.append(dict(kind=kind, text=text, ref=ref))
+            continue
+        if not first <= line < first + len(new):
+            continue
+        quote = cited_text(new[line - first])
+        if not quote or len(quote) > tx.MAX_EVIDENCE_CHARS:
+            continue
+        item = dict(kind=kind, text=text, quote=quote, ref=ref, _line=line)
+        if kind == "conflict" and isinstance(ref, str) and re.fullmatch(r"L[0-9]{1,8}", ref):
+            earlier = int(ref[1:])
+            if not first - len(before) <= earlier < line:
+                continue
+            old = [*before, *new][earlier - first + len(before)]
+            item.update(earlier_quote=cited_text(old), ref=None)
+        out.append(item)
+    return out
+
+
+def parse(reply, *, window=None):
     """Only an explicit suggestions array acknowledges a completed analysis."""
     body = reply.rsplit("</think>", 1)[-1].strip() if isinstance(reply, str) else ""
     if body.startswith("```") and body.endswith("```"):
@@ -156,6 +195,8 @@ def parse(reply):
     except ValueError:
         raise MeetingError("incomplete live analysis", 503) from None
     rows = data.get("suggestions") if isinstance(data, dict) else None
+    if window and isinstance(rows, list):
+        rows = data["suggestions"] = line_rows(rows, *window)
     if not isinstance(rows, list) or any(
             not isinstance(row, dict) or not tx.clean_text(row.get("kind"), 50)
             or not tx.clean_text(row.get("text"), 300) for row in rows):
@@ -225,6 +266,10 @@ def check(rows, transcript, refs, known, limit=MAX_SUGGESTIONS, *, prior=(), new
             ref = None   # "not on record" points at nothing on record
         if kind == "reminder" and (not ref or refs[ref]["type"] != "open_question"):
             continue
+        if type(row.get("_line")) is int and quote:
+            # Never relabel an ambiguous or coincidentally matching earlier utterance.
+            if [i + offset for i in tx.evidence_lines(quote, transcript)] != [row["_line"]]:
+                continue
         key = _key(kind, text)
         if key in known:
             continue
@@ -350,15 +395,19 @@ class LiveSessions:
                                     self._facts(ctx, (question or "") + "\n" + new_text, s["project_key"]),
                                     scoped=bool(s.get("evidence_scope_id")))
         template = SESSION_PROMPT
+        window = None
         if question and not fresh:
             template = LIVE_QUESTION_PROMPT
         elif local and not question:
             template = LOCAL_SESSION_PROMPT
+            if all(len(x) <= tx.MAX_EVIDENCE_CHARS and not tx.blames_a_person(x) for x in new):
+                template = LOCAL_LINES_PROMPT
+                window = (new, first, before)
         prompt = template.format(project=s["project_key"], memory=memory, spoken=SPOKEN_NOTE,
                                  before=numbered(before, first - len(before)) or "none",
                                  new=numbered(new, first) or "none", question=question or "none",
                                  limit=min(MAX_SUGGESTIONS, max(1, len(new))), max=MAX_SUGGESTIONS)
-        data = parse(self.llm(prompt))
+        data = parse(self.llm(prompt), window=window)
         answer = answer_text(data, transcript) if question else None
         if question and not answer:
             raise MeetingError("incomplete live analysis", 503)
@@ -410,12 +459,14 @@ class LiveSessions:
             (os.getenv("MEETING_SESSION_MODEL") or os.getenv("OLLAMA_CHAT_MODEL")) ==
             (os.getenv("MEETING_EXTRACT_MODEL") or os.getenv("OLLAMA_CHAT_MODEL")))
         compact = LOCAL_WRAP_UP_PROMPT.format(**fields) if same_local else None
-        if compact and len(compact.encode()) <= 4800:
+        window = None
+        if compact and len(compact.encode()) <= 4800 and all(len(x) <= tx.MAX_EVIDENCE_CHARS for x in lines):
+            window = (lines, (offset or 0) + 1, [])
             reply = self.llm(compact)
         else:
             reply = self.wrap_llm(WRAP_UP_PROMPT.format(**fields))
         known = set(s.get("keys") or [])
-        found = check(parse(reply)["suggestions"], transcript, refs, known,
+        found = check(parse(reply, window=window)["suggestions"], transcript, refs, known,
                       limit=MAX_WRAP_UP, first=(offset or 0) + 1, offset=offset or 0)
         kept = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.lines_seen = $seen, l.suggestions = $given, "
