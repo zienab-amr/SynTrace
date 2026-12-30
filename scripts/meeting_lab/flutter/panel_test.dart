@@ -57,6 +57,7 @@ void main() {
         throw StateError('Missing frame');
       });
       final state = incoming as Map;
+      debugPrint('LAB Flutter update ${i+1} received');
       replay.state = state;
       await controller.refresh();
       await tester.pumpAndSettle();
@@ -65,12 +66,17 @@ void main() {
       for (final row in state['suggestions']) {
         final kind = row['kind'] as String;
         if (!seen.add(kind)) continue;
+        debugPrint('LAB Flutter locating $kind');
         final label = find.text(labels[kind]!);
         await tester.scrollUntilVisible(label, 170, scrollable: find.byType(Scrollable).first);
         await tester.pumpAndSettle();
         expect(label, findsOneWidget);
         expect(find.text(row['text'], findRichText: true), findsWidgets);
         if (row['quote'] is String) expect(find.text(row['quote']), findsWidgets);
+        if (row['ref'] is Map) {
+          final card = find.ancestor(of: label, matching: find.byType(Card)).first;
+          expect(find.descendant(of: card, matching: find.text('View source evidence')), findsOneWidget);
+        }
         expect(tester.takeException(), isNull);
         debugPrint('LAB Flutter card $kind ok');
       }

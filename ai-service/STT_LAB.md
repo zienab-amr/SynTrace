@@ -28,6 +28,50 @@ For the Egyptian model see [IbrahimAmin's checkpoint](https://huggingface.co/Ibr
 
 Replay accepts one approved mono 16-bit PCM WAV at 16 kHz, up to 5 minutes. Convert a separate test file if needed with `ffmpeg -n -i ../../input.wav -ac 1 -ar 16000 -c:a pcm_s16le ../../sample.wav`. Replay needs no LiveKit, RabbitMQ, backend, AWS or Docker. It sends frames at speech speed. No transcript is printed unless you pass `--show-text` in a private terminal. Do not put that option in CI logs. No WAV or transcript is written by this command.
 
+## Live Copilot verification
+
+The isolated host uses synthetic employees, three consenting tracks and a fourth track with
+no grant. Its internal endpoints drive the production pending-work check, analysis processor,
+private Copilot service and finalizer. The lab bypasses production login and background scheduling.
+It never approves a meeting or publishes a Jira issue.
+
+The six cases cover ambiguity, a missing parameter, a changed retention rule, an open question,
+an unsupported delivery claim and a migration risk. Keep the reference words, category and
+meaning checks in the evaluator. Only audio and the two authorized kickoff records enter the
+meeting. The assistant must return the correct type with appropriate evidence before the next
+turn. A reminder can cite the stored open question directly. A separate team question must cite
+the migration estimate. Closing checks all stored segments, a summary, pending review and zero
+published drafts. These checks count accepted evidence and selected semantic indicators. They
+do not score every word of the final summary.
+
+For the bilingual scenario, two different tracks play simultaneously in each of three waves.
+Each track contains Arabic and English. The three microphones rotate across the waves. Verify overlapping playback and SQL
+intervals, then group by participant ID even if the later speaker finishes first. A pass
+requires both the Arabic topic and English subject on that track. The runner sends only
+synthetic display fields to a Flutter widget test while the room is active. A separate Android
+emulator can replay the captured updates through the real controller and panel, with a fixture
+repository. Both tests exercise removal of the cards after access is withdrawn. Neither covers
+the production SignalR connection, physical microphones or login.
+
+Compare the same voices, provider and turn schedule before drawing performance conclusions.
+`receiptMs` measures time from the end of a clip to the last backend receipt for that speaker.
+`totalMs` includes waiting for the other speaker in a pair and the live analysis.
+`uiMs` measures the local test handoff and Flutter widget acknowledgement. The question,
+wrap-up and post-meeting processing run separately. The CPU runner primes static instructions
+before joining. The local model benchmark uses reference text and excludes audio and transport.
+
+Run the offline checks on a disposable checkout with the capture dependencies installed.
+
+```sh
+python -I -m unittest discover -s scripts/meeting_lab -p test_copilot.py -v
+```
+
+See the conditions in `.github/workflows/panel-lab.yml` and `.github/workflows/meeting-lab.yml`
+for the separate offline, multilingual local and opt-in cloud runs. The owner-only speech jobs
+on the lab branch use six single-use Scribe sessions at most, each limited to 16 seconds.
+They never retry a failed session. Provider billing is separate from the measured latency.
+Use synthetic test data only. Do not forward real room payloads to CI, even in encoded form.
+
 ## Reproduce the meeting settings in an isolated Compose project
 
 Use a fresh host with test data and dedicated credentials. From the repository root, supply
