@@ -11,6 +11,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  compatibility:
+    # Test the combined working tree on a disposable runner. No environment or provider keys.
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' &&
+      github.actor == github.repository_owner &&
+      github.event.head_commit.message == 'Verify meeting configuration against sprint-6 offline'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check integration with the sprint tip without committing
+        run: |
+          git rev-parse HEAD refs/remotes/origin/sprint-6
+          git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff refs/remotes/origin/sprint-6
+      - name: Check Compose overlays and deployment guards with fixtures
+        run: python3.12 -m unittest discover -s scripts/deployment -p 'test_*.py' -v
+      - name: Exercise meeting checks and the offline AI suite
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-dejavu-core tesseract-ocr-ara tesseract-ocr-eng
+          python3.12 -m venv "$RUNNER_TEMP/check"
+          source "$RUNNER_TEMP/check/bin/activate"
+          python -m pip install -q -r ai-service/requirements.txt -r ai-service/requirements-capture.txt pytest==9.2.0 reportlab==4.4.10
+          python -m pytest -q scripts/meeting_lab/test_assess.py
+          cd ai-service
+          python -m pytest -q -rs tests --ignore=tests/test_offline.py
+          PYTHONPATH=. python tests/test_offline.py
+
   meeting:
     if: >-
       github.repository == 'zienab-amr/SynTrace' &&

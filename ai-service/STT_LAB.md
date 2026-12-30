@@ -28,6 +28,29 @@ For the Egyptian model see [IbrahimAmin's checkpoint](https://huggingface.co/Ibr
 
 Replay accepts one approved mono 16-bit PCM WAV at 16 kHz, up to 5 minutes. Convert a separate test file if needed with `ffmpeg -n -i ../../input.wav -ac 1 -ar 16000 -c:a pcm_s16le ../../sample.wav`. Replay needs no LiveKit, RabbitMQ, backend, AWS or Docker. It sends frames at speech speed. No transcript is printed unless you pass `--show-text` in a private terminal. Do not put that option in CI logs. No WAV or transcript is written by this command.
 
+## Reproduce the meeting settings in an isolated Compose project
+
+Use a fresh host with test data and dedicated credentials. From the repository root, supply
+the required base Compose variables from a private lab environment. Validate without starting
+services or making a speech request.
+
+```sh
+EMBED_MODEL=nomic-embed-text docker compose -p syntrace-meeting-lab --profile ai --profile capture \
+  -f docker-compose.yml -f docker-compose.meeting-lab.yml config --quiet
+```
+
+The overlay runs the meeting steps on Ollama with `qwen3:4b-instruct` and waits for both
+model pulls. Keep `EMBED_MODEL=nomic-embed-text` across the fresh stack to match the lab.
+Never switch embedding models on an existing graph. Startup can download model weights.
+Both Jira dispatch paths are disabled. The release scripts do not include this overlay.
+
+Capture stays off even when the base environment enables it. A separately authorized live
+test requires `MEETING_LAB_CAPTURE_ENABLED=1`, `STT_CLOUD_ALLOWLIST=elevenlabs`, a server-side
+`ELEVENLABS_API_KEY`, working LiveKit and the dedicated [capture credentials](CAPTURE.md).
+The normal Docker worker uses the provider key directly. The one-use tickets and time limit
+in the GitHub meeting scenario only apply to that scenario. Validate consent, credit and
+limits before any live use. The configuration check never starts the worker.
+
 ## Choosing providers
 
 | Worker variable | Meaning |
