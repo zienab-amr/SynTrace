@@ -250,10 +250,10 @@ async def _meeting(c, folder, live, mixed, engineering, resources):
     api = TimedBackend(c)
     if engineering:
         import realtime
-        client = await resources.enter_async_context(httpx.AsyncClient(
+        host_http = await resources.enter_async_context(httpx.AsyncClient(
             base_url=realtime.BASE, timeout=30, trust_env=False))
-        headers, refresh = await realtime.login(client, "host")
-        mid = (await client.post("/lab/start", headers=headers)).raise_for_status().json()["id"]
+        headers, refresh = await realtime.login(host_http, "host")
+        mid = (await host_http.post("/lab/start", headers=headers)).raise_for_status().json()["id"]
         event = await resources.enter_async_context(realtime.watch(headers, mid))
         await event("Active")
         report(stage="hub", subscribed=True)
@@ -335,7 +335,7 @@ async def _meeting(c, folder, live, mixed, engineering, resources):
             ready_at = time.monotonic()
             if engineering:
                 await event("Active", cursor)
-                observed = (await client.get("/lab/state/" + mid, headers=headers)).raise_for_status().json()
+                observed = (await host_http.get("/lab/state/" + mid, headers=headers)).raise_for_status().json()
                 if observed["suggestions"] != state["suggestions"] or observed["analyzedSequence"] != cursor:
                     raise RuntimeError("Private read does not match committed analysis")
                 report(stage="hub-read", through=cursor, ms=round((time.monotonic()-ready_at)*1000))
@@ -389,9 +389,9 @@ async def _meeting(c, folder, live, mixed, engineering, resources):
         except httpx.HTTPStatusError as exc:
             report(stage="wrap-error", status=exc.response.status_code)
         if engineering:
-            (await client.post("/lab/end/" + mid, headers=headers)).raise_for_status()
+            (await host_http.post("/lab/end/" + mid, headers=headers)).raise_for_status()
             await event("Ended", cursor)
-            (await client.post("/lab/logout", headers=headers, json={"refreshToken": refresh})).raise_for_status()
+            (await host_http.post("/lab/logout", headers=headers, json={"refreshToken": refresh})).raise_for_status()
             report(stage="hub-ended", through=cursor)
         else:
             (await c.post("/fixture/end/" + mid)).raise_for_status()
