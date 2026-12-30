@@ -165,9 +165,10 @@ def clarification_kind(kind, quote, question):
     alternatives, unclear = _ambiguity(statement)
     if alternatives and unclear:
         return "ask_client"
-    definite = re.search(r"\b(?:must|should|need|needs|require|want|wants|لازم|نحتاج|عايزين|مطلوب)\b", statement)
+    definite = re.search(r"\b(?:must|should|need|needs|require|want|wants|لازم|نحتاج|محتاجين|عايزين|مطلوب)\b", statement)
     parameter = re.search(r"\b(?:who|when|where|how often|how many|how much|how long|"
-                          r"recipients?|frequency|format|schedule|deadline|مين|امتي|كام|كم مره)\b", detail)
+                          r"recipients?|frequency|format|schedule|deadline|thresholds?|channels?|triggers?|conditions?|"
+                          r"what time|which users|مين|امتي|كام|كم مره|الحد الاقصي|كل قد ايه)\b", detail)
     if definite and parameter and not (unclear or alternatives):
         return "missing"
     return kind

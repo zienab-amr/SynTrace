@@ -74,6 +74,8 @@ class LiveSessionTests(unittest.TestCase):
         self.assertEqual(label("ask_client", "لازم نبعت تنبيهات", "مين هيستلم؟"), "missing")
         self.assertEqual(label("ask_client", "Do we need day or night shifts?", "When?"), "ask_client")
         self.assertEqual(label("ask_client", "There is an issue.", "Where?"), "ask_client")
+        self.assertEqual(label("ask_client", "محتاجين مراقبة الأعطال", "Which threshold triggers an alert?"), "missing")
+        self.assertEqual(label("ask_client", "Should SMS or email be used?", "Which channel?"), "ask_client")
         self.assertEqual(label("risk", "We need to do it immediately.", "When?"), "risk")
 
     @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})

@@ -83,6 +83,7 @@ def trial(pair):
 
 if __name__ == "__main__":
     os.environ.update(MEETING_SESSION_PROVIDER="ollama", MEETING_EXTRACT_PROVIDER="ollama")
-    checks = [ok for pair in PAIRS for ok in trial(pair)]
+    checks = [ok for reverse in (False, True) for pair in PAIRS
+              for ok in trial(pair[::-1] if reverse else pair)]
     report(engineeringScore=sum(checks), total=len(checks))
     sys.exit(0 if all(checks) else 1)
