@@ -165,6 +165,20 @@ def housekeeping(line):
     return bool(parts) and all(_HOUSEKEEPING.fullmatch(part) for part in parts)
 
 
+def _guidance(batch, memory):
+    """Clarify the available evidence for small local models. Never supply an
+    inferred fact, speaker name, label per line or proposed answer."""
+    if any(housekeeping(line) for line in batch):
+        return "Ignore meeting logistics. A complete, unambiguous statement with no missing requirement needs no action.\n"
+    if memory == "none" and any(re.search(
+            r"\b(?:already|previously|last week|prior agreement|as agreed|اتفقنا|قبل كده|الاسبوع الماضي)\b",
+            tx.normalize(cited_text(line))) for line in batch):
+        return ("No earlier project records are available. Check every NEW line separately. "
+                "A claim of prior approval, delivery or deployment without evidence is unverified. "
+                "A delivery constraint can independently be a risk.\n")
+    return ""
+
+
 def _ambiguity(statement):
     alternatives = re.search(r"\b(?:or|versus|vs|او|ولا|ام)\b", statement)
     unclear = re.search(r"\b(?:not sure|unsure|unclear|whether|decide between|do you mean|"
@@ -468,6 +482,10 @@ class LiveSessions:
                                      before=numbered(prior, start - len(prior)) or "none",
                                      new=latest or "none", question=question or "none",
                                      limit=min(MAX_SUGGESTIONS, max(1, len(batch))), max=MAX_SUGGESTIONS)
+            if window:
+                guidance = _guidance(batch, memory)
+                if guidance:
+                    prompt = prompt.replace("<<<MEMORY", guidance + "<<<MEMORY", 1)
             if window and all(housekeeping(line) for line in batch):
                 data = {"suggestions": []}
             else:
