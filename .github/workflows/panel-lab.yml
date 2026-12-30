@@ -114,3 +114,29 @@ jobs:
         env:
           LAB_MODE: fixture
         run: bash scripts/meeting_lab/flutter/replay.sh realtime
+
+  react:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      github.event.head_commit.message == 'Verify React meeting creation through isolated publication'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.405
+      - name: Start authenticated meeting services and LiveKit
+        run: |
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
+          bash scripts/meeting_lab/realtime.sh
+      - name: Exercise the React meeting controls and approval gates in Chrome
+        run: bash scripts/meeting_lab/react/run.sh
+      - name: Run existing web checks
+        if: always()
+        working-directory: frontend/web
+        run: npm run check

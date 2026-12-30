@@ -73,6 +73,7 @@ internal static class LabRealtime
         app.MapHub<ProjectStatusHub>(ProjectStatusHub.Path);
         app.MapPost("/lab/login", (LoginRequestDTO request, LoginService login) => login.GetEmployeeByEmail(request));
         var lab = app.MapGroup("/lab").RequireAuthorization();
+        lab.MapGet("/project", () => new { projectId = project, projectName = "Engineering sandbox" });
         lab.MapPost("/start", async (IMeetingRoomService rooms, CancellationToken ct) =>
         {
             var room = await rooms.CreateAsync(new(project, "SignalR exercise"), ct);

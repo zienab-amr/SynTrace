@@ -47,6 +47,8 @@ services.AddScoped<IEffectivePermissionService, EffectivePermissionService>();
 services.AddScoped<IMeetingPermissionService>(sp =>
     new MeetingPermissionService(sp.GetRequiredService<IEffectivePermissionService>(), null!));
 services.AddScoped<IMeetingRoomService, MeetingRoomService>();
+services.AddScoped<IMeetingParticipantService, MeetingParticipantService>();
+services.AddScoped<IMeetingGuestService, MeetingGuestService>();
 services.AddScoped<IMeetingTranscriptService, MeetingTranscriptService>();
 services.AddScoped<ILiveKitTokenIssuer, LiveKitTokenIssuer>();
 services.AddHttpClient<ILiveKitRoomClient, LiveKitRoomClient>()
@@ -109,7 +111,8 @@ if (realtime)
 app.Use(async (ctx, next) =>
 {
     var path = ctx.Request.Path;
-    if (realtime && (path.StartsWithSegments("/lab") || path.StartsWithSegments("/hubs/project-status")))
+    if (realtime && (path.StartsWithSegments("/lab") || path.StartsWithSegments("/hubs/project-status")
+        || path.StartsWithSegments("/api/meeting-rooms")))
     {
         try { await next(); }
         catch (RequestFailureException e) { ctx.Response.StatusCode = e.StatusCode; }

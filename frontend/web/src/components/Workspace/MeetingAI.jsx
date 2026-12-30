@@ -136,7 +136,7 @@ function DraftEditor({ draft, busy, canEdit, canApprove, onClose, onSave, onAppr
   );
 }
 
-export default function MeetingAI({ projects = [], onBack }) {
+export default function MeetingAI({ projects = [], onBack, initialSourceId = '' }) {
   const projectOptions = useMemo(() => projects.map((project) => ({
     key: projectKeyOf(project), name: projectNameOf(project),
   })).filter((item) => item.key), [projects]);
@@ -237,6 +237,29 @@ export default function MeetingAI({ projects = [], onBack }) {
     }
     return next;
   }, []);
+
+  useEffect(() => {
+    if (!initialSourceId || !projectKey || loadingPermissions || (!canReadPending && !canReadApproved)) return undefined;
+    let current = true;
+    setBusy('opening-review');
+    getAIMeeting(initialSourceId).then(async (result) => {
+      if (!current) return;
+      if (result?.sourceId !== initialSourceId || result.projectKey?.toLowerCase() !== projectKey.toLowerCase() ||
+          !(result.status === 'approved' ? canReadApproved : canReadPending)) {
+        setError('This review is unavailable for the current project or account.');
+        return;
+      }
+      setMeeting(result);
+      if (['pending_review', 'approved'].includes(result.status)) {
+        try {
+          const doc = await getAIMeetingDocument(initialSourceId);
+          if (current) setDocumentText(String(field(doc, 'text', 'document', 'content') || ''));
+        } catch { /* Item review can continue without a generated document. */ }
+      }
+    }).catch((err) => { if (current) setError(messageOf(err, 'Could not open this meeting review.')); })
+      .finally(() => { if (current) setBusy(''); });
+    return () => { current = false; };
+  }, [initialSourceId, projectKey, loadingPermissions, canReadPending, canReadApproved]);
 
   useEffect(() => {
     if (!meeting?.sourceId || meeting.status !== 'processing') return undefined;
@@ -568,7 +591,7 @@ export default function MeetingAI({ projects = [], onBack }) {
       {publishingDraft && meeting?.sourceId && <MeetingPublicationPanel meetingId={meeting.sourceId} draft={publishingDraft} onClose={() => setPublishingDraft(null)} onChanged={() => refreshMeeting(meeting.sourceId)}/>}
       <header className="mai-heading">
         <div>
-          <div className="mai-breadcrumb"><button type="button" onClick={onBack}>Workspace</button><span>/</span><strong>Meeting AI</strong></div>
+          <div className="mai-breadcrumb"><button type="button" onClick={onBack}>{initialSourceId ? 'Back to meeting' : 'Workspace'}</button><span>/</span><strong>Meeting AI</strong></div>
           <span className="st-eyebrow">MEETING INTELLIGENCE</span>
           <h1>Meeting AI</h1>
           <p>Evidence-backed requirements, a traceable project memory and live meeting guidance.</p>

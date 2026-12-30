@@ -195,9 +195,9 @@ export const revokeMeetingInvitation = (id, invitationId) => request(path(id, `/
 
 export const getMeetingTranscript = (id, after = 0, take = 100) => request(path(id, `/transcript?${query({ after, take })}`), { retryOn401: false }).then(normalizeTranscript);
 export const getMeetingCopilot = (id) => request(path(id, '/copilot'), { retryOn401: false }).then(normalizeCopilot);
-export const askMeetingCopilot = (id, question) => request(path(id, '/copilot/ask'), { method: 'POST', body: { question }, retryOn401: false }).then(normalizeCopilotAction);
+export const askMeetingCopilot = (id, question) => request(path(id, '/copilot/ask'), { method: 'POST', body: { question }, timeoutMs: 180000, retryOn401: false }).then(normalizeCopilotAction);
 export const dismissMeetingSuggestion = (id, suggestionId) => request(path(id, '/copilot/dismiss'), { method: 'POST', body: { suggestionId }, retryOn401: false }).then(normalizeCopilotAction);
-export const wrapUpMeetingCopilot = (id) => request(path(id, '/copilot/wrap-up'), { method: 'POST', retryOn401: false }).then(normalizeCopilotAction);
+export const wrapUpMeetingCopilot = (id) => request(path(id, '/copilot/wrap-up'), { method: 'POST', timeoutMs: 180000, retryOn401: false }).then(normalizeCopilotAction);
 export const getRecoveredCopilotAnswer = (id, operationId) => request(path(id, `/copilot/recovered-answer/${encodeURIComponent(operationId)}`), { retryOn401: false });
 
 export const getMeetingFinalization = (id) => request(path(id, '/finalization'), { retryOn401: false }).then(normalizeFinalization);
