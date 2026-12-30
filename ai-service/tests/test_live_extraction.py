@@ -160,3 +160,44 @@ def test_cumulative_room_uses_same_references_and_suppresses_speculation(monkeyp
 def test_no_task_from_a_negation_or_plain_blocker(quote):
     item = dict(type="blocker", text="Installation is blocked.", evidence=quote)
     assert final.check_commitment(item) and item["type"] == "blocker"
+
+
+def test_repair_omitted_scope_and_draft_only_from_direct_clear_agreement(monkeypatch):
+    monkeypatch.setattr(agent, "project_tags", lambda *a: [])
+    monkeypatch.setattr(agent, "tag_owners", lambda *a: {})
+    rows = ["A: We agreed that guests must be able to print receipts.",
+            "B: The kiosk is offline.", "C: SMS delivery is out of scope."]
+    items, bad, _, _ = extract(monkeypatch,
+        dict(span=1, anchor="guests must be able", type="requirement", text="Guests can print receipts."),
+        dict(span=2, anchor="kiosk is offline", type="blocker", text="The kiosk is offline."), rows=rows)
+    assert not bad
+    for n, i in enumerate(items):
+        i.update(id=str(n), relation="new", clarity="clear",
+                 explicit_agreement=final.explicit_agreement(i, "\n".join(rows)))
+    assert items[0]["explicit_agreement"] and not items[1]["explicit_agreement"]
+    provider = Mock(return_value=json.dumps({"scope": {"agreed": ["I2"]}, "drafts": []}))
+    result = agent.plan(items, None, "APP", {}, provider)
+    assert set(result["scope"]["agreed"]) == {"0", "1"}
+    assert provider.call_count == 2 and "Explicitly agreed" in provider.call_args.args[0]
+    draft, = result["drafts"]
+    assert draft["item_id"] == "0" and draft["title"] == items[0]["text"]
+    assert not draft["subtasks"] and not draft["acceptance"]
+    for part in ("open", "out_of_scope"):
+        reply = json.dumps({"scope": {part: ["I1"]}, "drafts": [{"for": "I1", "title": "Print"}]})
+        result = agent.plan(items, None, "APP", {}, lambda p: reply)
+        assert not result["drafts"] and not result["scope"]["agreed"]
+    for change in (dict(relation="conflict"), dict(clarity="unclear"), dict(needs_review=True),
+                   dict(explicit_agreement=False), dict(relation="existing")):
+        result = agent.plan([dict(items[0], **change)], None, "APP", {}, lambda p: "{}")
+        assert not result["drafts"] and not result["scope"]["agreed"]
+
+
+@pytest.mark.parametrize("quote,other", [
+    ("We agreed that guests can print receipts if funding clears.", ""),
+    ("We agreed not to print receipts.", ""), ("We agreed to print receipts?", ""),
+    ("Guests can print receipts.", ""), ("We agreed to print receipts.", "B: Cancel printing receipts."),
+    ("We agreed to print receipts.", "B: Printing receipts is out of scope."),
+    ("We agreed to send receipts.", ""), ("We agreed that customers can delete receipts.", "")])
+def test_ambiguous_changed_or_invented_agreement_is_not_repaired(quote, other):
+    item = dict(type="requirement", evidence=quote, text="Guests can print receipts.")
+    assert not final.explicit_agreement(item, "A: " + quote + "\n" + other)

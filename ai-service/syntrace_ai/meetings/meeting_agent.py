@@ -344,6 +344,8 @@ def _clean(value, limit):
 def _written(item):
     """What the requirement writer made of the item, so the draft agrees with it."""
     parts = []
+    if item.get("explicit_agreement"):
+        parts.append("Explicitly agreed in the transcript. Include in scope.agreed.")
     if item.get("user_story"):
         parts.append(f"story: {item['user_story']}")
     said = [a["criterion"] for a in item.get("acceptance_said") or []]
@@ -404,6 +406,19 @@ def plan(items, ctx, project, details, llm):
             if label in ids and label not in placed:
                 placed.add(label)
                 scope[part].append(ids[label]["id"])
+    # An agreement retained by the extractor may be missing from the paraphrased
+    # text. A planning omission cannot erase it. Never override an exclusion.
+    confirmed = []
+    for label in draftable:
+        item = ids[label]
+        uid = item["id"]
+        if (not item.get("explicit_agreement") or item.get("needs_review") or item.get("conflict_line")
+                or item.get("relation") not in ("new", "change") or item.get("clarity") != "clear"
+                or uid in scope["out_of_scope"] or uid in scope["open"]):
+            continue
+        if uid not in scope["agreed"]:
+            scope["agreed"].append(uid)
+        confirmed.append(label)
     # A planner can contradict its own scope, including on the retry for missing drafts.
     withheld = set(scope["out_of_scope"] + scope["open"])
     draftable = [label for label in draftable if ids[label]["id"] not in withheld]
@@ -415,6 +430,15 @@ def plan(items, ctx, project, details, llm):
         again = parse_json(llm(PLAN_PROMPT.format(project=project, items="\n".join(lines),
                                                   tags=", ".join(tags) or "none", draftable=", ".join(missing)))) or {}
         _take_drafts(again.get("drafts"), ids, missing, tags, owners, details, drafts)
+        # Both replies can omit a draft. Reuse the checked requirement for a
+        # pending review draft only. Don't invent acceptance tests or assignments.
+        for label in confirmed:
+            item = ids[label]
+            if any(d["item_id"] == item["id"] for d in drafts):
+                continue
+            draft = {"for": label, "title": item["text"], "description": item.get("user_story") or item["text"],
+                     "acceptance": [a["criterion"] for a in item.get("acceptance_said") or []]}
+            _take_drafts([draft], ids, confirmed, tags, owners, details, drafts)
     return {"summary": _clean(data.get("summary"), 800), "scope": scope, "drafts": drafts}
 
 

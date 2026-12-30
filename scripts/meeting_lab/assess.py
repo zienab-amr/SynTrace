@@ -84,6 +84,9 @@ def evaluate(result, rows):
         drafts = i.get("drafts", [])
         report(kind=category if category in {"requirement", "action_item", "decision", "blocker", "open_question"} else "other",
                topics=topics(i["text"]), agreed=i["id"] in result["scope"]["agreed"],
+               openScope=i["id"] in result["scope"].get("open", []),
+               clear=i.get("clarity") == "clear", draftableRelation=i.get("relation") in ("new", "change"),
+               download=has(i["text"], "download"), agreementWords=has(i.get("evidence"), "agreed|decided|اتفقنا|قررنا"),
                excluded=i["id"] in result["scope"]["outOfScope"], quote=supported(i, rows), lines=len(i["evidenceLines"]),
                speaker=[int(has(i["speaker"], n)) for n in ("Mona", "Nora", "Omar", "Sam")],
                ownerNora=has(i["owner"], "nora|نورا|نورة"), dueFriday=has(i["due"], "friday|الجمعة"),

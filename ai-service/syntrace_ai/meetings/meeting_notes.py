@@ -967,6 +967,8 @@ def process_job(uid, job, llm=None):
             items, rejected = read(s["text"], meta)
         lap("extract")
         for item in items:
+            if meta.get("span_version"):
+                item["explicit_agreement"] = final_transcript.explicit_agreement(item, s["text"])
             if s.get("page_starts"):
                 item["pages"] = evidence_pages(s["page_starts"], item.get("lines") or [])
             item["id"] = item_uid(uid, item)

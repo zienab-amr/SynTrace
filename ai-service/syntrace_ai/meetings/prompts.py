@@ -6,7 +6,7 @@ Change a prompt -> bump its version.
 """
 
 PROMPT_VERSIONS = {"extract": "2026-11-27.3", "write": "2026-11-26.1", "compare": "2026-11-26.1",
-                   "plan": "2026-11-23.3", "classify": "2026-11-27.1", "session": "2026-11-26.2", "wrap_up": "2026-11-23.2"}
+                   "plan": "2026-12-30.1", "classify": "2026-11-27.1", "session": "2026-11-26.2", "wrap_up": "2026-11-23.2"}
 
 
 KIND_NAMES = {"online": "meeting transcript", "offline": "meeting notes written after an offline meeting",

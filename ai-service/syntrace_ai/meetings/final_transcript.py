@@ -4,7 +4,7 @@ from collections import defaultdict
 
 from syntrace_ai.meetings.errors import MeetingError
 from syntrace_ai.meetings.text import (EMAIL_MASK, MASK, MAX_EVIDENCE_CHARS, MIN_EVIDENCE_CHARS,
-                                      normalize)
+                                      content_words, normalize)
 
 
 def sentence_spans(text):
@@ -57,6 +57,45 @@ _QUESTION = re.compile(
     r"هل|ليه|مين|امتي|ازاي|ايه|فين|كام|لسه|مش واضح|محتاجين نتاكد)\b")
 _DIRECTIVE = re.compile(
     r"\b(?:(?:we|you) (?:must|need to|have to)|(?:لازم|ضروري|محتاجين|يجب ان) (?:ان )?[نت]\w+)\b")
+
+
+_AGREEMENT = re.compile(
+    r"^(?:we (?:have )?(?:agreed|decided)(?: that| to)?|اتفقنا(?: علي)?(?: ان)?|قررنا(?: ان)?) ")
+_RESERVATION = re.compile(
+    r"\b(?:if|unless|whether|pending|only if|except|subject to|but|until|later|instead|postpone\w*|"
+    r"defer\w*|cancel\w*|revoke\w*|retract\w*|exclude\w*|out of scope|no longer|"
+    r"لو|اذا|بس|لكن|بشرط|اجلنا|الغينا|خارج النطاق)\b")
+
+
+def explicit_agreement(item, transcript):
+    """Use agreement from checked speech only, never infer it from a generated story."""
+    if item["type"] != "requirement" or item.get("needs_review"):
+        return False
+    quote = item["evidence"]
+    words = normalize(quote)
+    marker = _AGREEMENT.match(words)
+    if not marker or "?" in quote or "؟" in quote:
+        return False
+    claim = normalize(item["text"])
+    for value in (words, claim):
+        if _TENTATIVE.search(value) or _NEGATIVE.search(value) or _RESERVATION.search(value):
+            return False
+    # Only repair an omitted scope label if the extract preserves the source capability.
+    body = words[marker.end():]
+    terms = content_words(body)
+    extracted = content_words(_AGREEMENT.sub("", claim))
+    if len(terms) < 2 or not extracted or not extracted <= terms or len(extracted) < .7 * len(terms):
+        return False
+    # Another turn may retract or question the same commitment.
+    for turn in re.split(r"(?<=[.!?؟])\s+|\n", transcript):
+        turn = turn.partition(": ")[2] or turn
+        other = normalize(turn)
+        if other == words or not terms.intersection(content_words(other)):
+            continue
+        if (_NEGATIVE.search(other) or _RESERVATION.search(other) or _TENTATIVE.search(other)
+                or re.search(r"[?؟]", turn)):
+            return False
+    return True
 
 
 def check_commitment(item):

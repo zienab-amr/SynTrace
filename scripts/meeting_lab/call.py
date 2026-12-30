@@ -103,6 +103,14 @@ class Speech:
                 start = end - len(pcm) // 32
         if self.signal < 75:
             raise RuntimeError("No voice")
+        # Reproduce the two mixed-language finals observed with the live provider.
+        # Keep each caption within the audio window of this consenting participant.
+        if self.i == 2:
+            first, second = REFERENCE[self.i].split(". ", 1)
+            boundary = start + (end - start) // 2
+            await emit(start, boundary, first + ".", "mul")
+            await emit(boundary, end, second, "mul")
+            return
         await emit(start, end, REFERENCE[self.i], ["ar", "en", "mul"][self.i])
 
 
