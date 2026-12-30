@@ -165,6 +165,22 @@ def housekeeping(line):
     return bool(parts) and all(_HOUSEKEEPING.fullmatch(part) for part in parts)
 
 
+def _fixed_ui_text(quote):
+    """A short, explicit UI string is already specified. Preserve questions,
+    alternatives, uncertain wording and contradictions with prior records."""
+    if any(c in quote for c in "?؟,،;:"):
+        return False
+    value = tx.normalize(quote)
+    if any(_ambiguity(value)) or re.search(
+            r"\b(?:maybe|unknown|uncertain|pending|tbd|unset|missing|empty|blank|not|if|but|and|unless|"
+            r"change|depends|possibly|probably|ممكن|لو|بس|لسه|مش|غير|حسب)\b", value):
+        return False
+    return bool(re.fullmatch(
+        r"(?:(?:the )?(?:(?:button|page|screen|menu|tab|field|dialog|form|link) )?"
+        r"(?:label|title|caption|placeholder|tooltip|heading) (?:is|reads) |"
+        r"(?:عنوان|نص|اسم) (?:الصفحه|الزر|الشاشه|القائمه|الحقل) (?:هو )?)[\w-]+(?: [\w-]+){0,3}", value))
+
+
 def _guidance(batch, memory):
     """Clarify the available evidence for small local models. Never supply an
     inferred fact, speaker name, label per line or proposed answer."""
@@ -225,6 +241,8 @@ def line_rows(rows, new, first, before):
             continue
         quote = cited_text(new[line - first])
         if not quote or len(quote) > tx.MAX_EVIDENCE_CHARS or housekeeping(new[line - first]):
+            continue
+        if kind in ("ask_client", "missing") and _fixed_ui_text(quote):
             continue
         kind = clarification_kind(kind, quote, text)
         item = dict(kind=kind, text=text, quote=quote, ref=ref, _line=line)

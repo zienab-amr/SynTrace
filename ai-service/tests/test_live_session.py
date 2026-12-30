@@ -81,6 +81,18 @@ class LiveSessionTests(unittest.TestCase):
                      "شكرا بس محتاجين تعديل", "Take a break if deployment fails."):
             self.assertFalse(live.housekeeping(line))
 
+    def test_resolved_ui_copy_still_allows_real_conflicts_and_unanswered_questions(self):
+        def rows(text, kind="missing"):
+            return live.line_rows([dict(line=1, kind=kind, text="Which wording?", ref="R1")],
+                                  ["Ali: " + text], 1, [])
+        for text in ("The screen title is My Orders.", "نص الزر هو حفظ"):
+            self.assertFalse(rows(text))
+            self.assertEqual(rows(text, "conflict")[0]["kind"], "conflict")
+        for text in ("The title is unknown.", "The label is Save or Confirm.",
+                     "The placeholder is blank.", "The title is Settings?", "The label is Save if logged in.",
+                     "نص الزر مش محدد", "We need a new title."):
+            self.assertTrue(rows(text), text)
+
     def test_clarification_labels_distinguish_explicit_options_from_unspecified_parameters(self):
         label = live.clarification_kind
         self.assertEqual(label("missing", "مش عارف نعرض الاسم ولا الكود", "Which identifier?"), "ask_client")
