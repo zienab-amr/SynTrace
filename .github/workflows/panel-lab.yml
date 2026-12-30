@@ -9,7 +9,8 @@ jobs:
     if: >-
       github.repository == 'zienab-amr/SynTrace' &&
       github.actor == github.repository_owner &&
-      github.event.head_commit.message == 'Exercise the private copilot panel on an Android emulator'
+      (github.event.head_commit.message == 'Exercise the private copilot panel on an Android emulator' ||
+       github.event.head_commit.message == 'Verify asynchronous Flutter rendering with references')
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     steps:

@@ -75,7 +75,20 @@ void main() {
         if (row['quote'] is String) expect(find.text(row['quote']), findsWidgets);
         if (row['ref'] is Map) {
           final card = find.ancestor(of: label, matching: find.byType(Card)).first;
-          expect(find.descendant(of: card, matching: find.text('View source evidence')), findsOneWidget);
+          final link = find.descendant(of: card, matching: find.text('View source evidence'));
+          expect(link, findsOneWidget);
+          await tester.ensureVisible(link);
+          await tester.pumpAndSettle();
+          await tester.tap(link);
+          await tester.pumpAndSettle();
+          final source = row['ref'] as Map;
+          expect(find.descendant(of: card, matching: find.text(source['text'], findRichText: true)), findsWidgets);
+          expect(find.descendant(of: card, matching: find.text('Reference ID: ${source['id']}', findRichText: true)), findsWidgets);
+          await tester.ensureVisible(link);
+          await tester.pumpAndSettle();
+          await tester.tap(link);
+          await tester.pumpAndSettle();
+          debugPrint('LAB Flutter evidence $kind opened and closed');
         }
         expect(tester.takeException(), isNull);
         debugPrint('LAB Flutter card $kind ok');
