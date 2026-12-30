@@ -48,6 +48,11 @@ class RubricTests(unittest.TestCase):
             self.assertTrue(copilot.judge(row, case, segments), kind)
             for change in (dict(lines=[n + 1]), dict(kind="other"), dict(quote="invented"), dict(text="unrelated")):
                 self.assertFalse(copilot.judge({**row, **change}, case, segments), (kind, change))
+            # A second segment by the same speaker cannot stand in for the quote.
+            same_mic = {**segments, n + 1: "Something unrelated."}
+            self.assertFalse(copilot.judge(dict(row, lines=[n + 1]), case, same_mic))
+            self.assertFalse(copilot.judge(dict(row, quote=None, lines=[]), case, segments))
+            self.assertFalse(copilot.judge(dict(row, lines=[n, n]), case, segments))
             if kind in refs or kind == "unverified":
                 wrong = dict(type="requirement", id="wrong")
                 self.assertFalse(copilot.judge(dict(row, ref=wrong), case, segments))

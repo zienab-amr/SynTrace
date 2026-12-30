@@ -93,12 +93,16 @@ def judge(row, case, segments):
         return False
     if kind == "reminder" and (ref.get("type"), ref.get("id")) != ("open_question", "lab-pay"):
         return False
-    if kind == "reminder" and not row.get("quote"):
-        return True
+    # These six cases each have an explicit spoken trigger, including the
+    # reminder. Require the exact cited lines even for multiple segments from
+    # the same microphone. Memory-only reminders remain valid outside this test.
     quote = row.get("quote") or ""
-    return bool(re.search(subject, quote, re.I) and row["lines"] and
-                all(n in segments for n in row["lines"]) and
-                norm(quote) in norm(" ".join(segments[n] for n in row["lines"])))
+    lines = row.get("lines")
+    if not (quote and re.search(subject, quote, re.I) and isinstance(lines, list) and lines
+            and all(type(n) is int and n in segments for n in lines)
+            and lines == sorted(set(lines))):
+        return False
+    return norm(quote) in norm(" ".join(segments[n] for n in lines))
 
 
 def project_states(snapshots):
@@ -264,6 +268,7 @@ async def run(c, folder, live, mixed=False):
         report(stage="started", subscriptions=len(worker.slots), deniedSubscribed=False,
                speech="elevenlabs" if live else "whisper")
         rendered = True
+        times_ms = []
         if mixed:
             from mixed import ARABIC
         waves = [(0, 1), (2, 3), (4, 5)] if mixed else [(i,) for i in range(len(CASES))]
@@ -300,6 +305,7 @@ async def run(c, folder, live, mixed=False):
             cursor = len(rows)
             received = time.monotonic()
             state = await assist(c, mid, cursor)
+            ready_at = time.monotonic()
             snapshots.append(state)
             fresh = [r for r in state["suggestions"] if r["id"] not in seen]
             seen.update(r["id"] for r in fresh)
@@ -311,11 +317,13 @@ async def run(c, folder, live, mixed=False):
                 hit = native and transcribed and matched
                 if hit:
                     hits.append(case[1])
+                times_ms.append(round((ready_at-ended)*1000))
                 report(stage="live", expected=case[1], through=cursor, mic=i % 3, lines=list(segments),
                        subject=transcribed, arabic=native if mixed else None, passed=hit,
                        heard=indicators(" ".join(segments.values())),
                        receiptMs=round((max(receipts[n] for n in segments)-ended)*1000),
-                       speechMs=round((received-ended)*1000), totalMs=round((time.monotonic()-ended)*1000),
+                       speechMs=round((received-ended)*1000), assistMs=round((ready_at-received)*1000),
+                       totalMs=times_ms[-1],
                        kinds=[r["kind"] for r in fresh],
                        returned=[dict(kind=r["kind"], lines=r["lines"], ref=(r.get("ref") or {}).get("type"),
                                       signals=details(r["text"]), terms=indicators(r["text"]),
@@ -323,7 +331,8 @@ async def run(c, folder, live, mixed=False):
                                  for r in fresh if r["kind"] == case[1]])
             if mixed:
                 rendered &= await render_update(folder, state, len(snapshots)-1)
-        report(stage="six", hits=hits, count=len(hits), active=True)
+        report(stage="six", hits=hits, count=len(hits), active=True,
+               meanMs=round(sum(times_ms)/len(times_ms)), slowestMs=max(times_ms))
         if (live or mixed) and {case[1] for case in CASES} <= {r["kind"] for r in snapshots[-1]["suggestions"]}:
             export_states(folder, snapshots)
         question_start = time.monotonic()

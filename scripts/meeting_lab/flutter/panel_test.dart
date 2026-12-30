@@ -71,10 +71,18 @@ void main() {
         await tester.scrollUntilVisible(label, 170, scrollable: find.byType(Scrollable).first);
         await tester.pumpAndSettle();
         expect(label, findsOneWidget);
-        expect(find.text(row['text'], findRichText: true), findsWidgets);
-        if (row['quote'] is String) expect(find.text(row['quote']), findsWidgets);
+        final card = find.ancestor(of: label, matching: find.byType(Card)).first;
+        Finder inCard(String text) =>
+            find.descendant(of: card, matching: find.text(text, findRichText: true));
+        expect(inCard(row['text'] as String), findsWidgets);
+        if (row['quote'] is String && (row['quote'] as String).isNotEmpty) {
+          expect(inCard(row['quote'] as String), findsOneWidget);
+        }
+        final lines = row['lines'] as List?;
+        if (lines != null && lines.isNotEmpty) {
+          expect(inCard('Evidence lines: ${lines.join(', ')}'), findsOneWidget);
+        }
         if (row['ref'] is Map) {
-          final card = find.ancestor(of: label, matching: find.byType(Card)).first;
           final link = find.descendant(of: card, matching: find.text('View source evidence'));
           expect(link, findsOneWidget);
           await tester.ensureVisible(link);
@@ -82,12 +90,14 @@ void main() {
           await tester.tap(link);
           await tester.pumpAndSettle();
           final source = row['ref'] as Map;
-          expect(find.descendant(of: card, matching: find.text(source['text'], findRichText: true)), findsWidgets);
-          expect(find.descendant(of: card, matching: find.text('Reference ID: ${source['id']}', findRichText: true)), findsWidgets);
+          final referenceId = inCard('Reference ID: ${source['id']}');
+          expect(inCard(source['text'] as String), findsWidgets);
+          expect(referenceId, findsWidgets);
           await tester.ensureVisible(link);
           await tester.pumpAndSettle();
           await tester.tap(link);
           await tester.pumpAndSettle();
+          expect(referenceId, findsNothing);
           debugPrint('LAB Flutter evidence $kind opened and closed');
         }
         expect(tester.takeException(), isNull);
