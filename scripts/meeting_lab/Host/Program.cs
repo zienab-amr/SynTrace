@@ -7,12 +7,15 @@ using SynTrace.Api.Controllers;
 using SynTrace.Application.Contracts;
 using SynTrace.Application.Contracts.Authorization;
 using SynTrace.Application.Contracts.Meetings;
+using SynTrace.Application.Contracts.Repositories;
 using SynTrace.Application.Exceptions;
 using SynTrace.Domain.Entities;
 using SynTrace.Infrastructure.ExternalServices;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Options;
 using SynTrace.Infrastructure.Persistence.Context;
+using SynTrace.Infrastructure.Repositories;
+using SynTrace.Infrastructure.Services.Assistant;
 using SynTrace.Infrastructure.Services.Authorization;
 using SynTrace.Infrastructure.Services.Meetings;
 
@@ -48,9 +51,14 @@ services.AddScoped<IMeetingTranscriptService, MeetingTranscriptService>();
 services.AddScoped<ILiveKitTokenIssuer, LiveKitTokenIssuer>();
 services.AddHttpClient<ILiveKitRoomClient, LiveKitRoomClient>()
     .ConfigurePrimaryHttpMessageHandler(() => new LocalMedia());
-services.AddScoped<LiveRoomCopilotAccess>(sp => new LiveRoomCopilotAccess(
-    sp.GetRequiredService<SynTraceDbContext>(), sp.GetRequiredService<EmployeePermissionReader>(),
-    sp.GetRequiredService<ProjectIntegrationAccess>(), null!, null!));
+services.AddDataProtection();
+services.AddScoped<AssistantProjectAccess>();
+services.AddScoped<IEmployeeIdentityLookupRepository, EmployeeIdentityLookupRepository>();
+services.AddScoped<AssistantAccessContextProvider>();
+services.AddScoped<AssistantTraceabilityGrant>();
+services.AddScoped<LiveRoomCopilotAccess>();
+services.AddScoped<LiveRoomAnalysisProcessor>();
+services.AddScoped<IMeetingCopilotService, LiveRoomCopilotService>();
 services.AddScoped<LiveRoomFinalizationProcessor>();
 services.Configure<LiveKitOptions>(o =>
 {
@@ -79,7 +87,7 @@ using (var scope = app.Services.CreateScope())
     db.Add(role);
     foreach (var permission in new[] { PermissionKeys.Projects.Read, PermissionKeys.Projects.AccessAll,
         MeetingPermission.Create, MeetingPermission.ReadPending, MeetingPermission.ManageLiveSessions,
-        MeetingPermission.UseAgent, MeetingPermission.ReadApproved })
+        MeetingPermission.UseAgent, MeetingPermission.ReadApproved, PermissionKeys.Assistant.Use })
         db.Add(new IdentityRoleClaim<string> { RoleId = role.Id, ClaimValue = permission,
             ClaimType = PermissionCatalog.Find(permission)!.ClaimType });
     for (var i = 0; i < users.Length; i++)
@@ -113,6 +121,18 @@ app.Use(async (ctx, next) =>
 });
 app.MapControllers();
 app.MapGet("/fixture/ready", () => Results.Ok());
+app.MapGet("/fixture/context", () => new { company, project });
+app.MapPost("/fixture/assist/{id:guid}", async (Guid id, LiveRoomAnalysisProcessor processor,
+    IMeetingCopilotService copilot, CancellationToken ct) =>
+{
+    if ((await processor.PendingAsync(ct)).Contains(id))
+        await processor.ProcessAsync(id, ct);
+    return await copilot.GetAsync(id, ct);
+});
+app.MapPost("/fixture/ask/{id:guid}", (Guid id, IMeetingCopilotService copilot, CancellationToken ct) =>
+    copilot.AskAsync(id, new("How much time do we have for the migration?"), ct));
+app.MapPost("/fixture/wrap/{id:guid}", (Guid id, IMeetingCopilotService copilot, CancellationToken ct) =>
+    copilot.WrapUpAsync(id, ct));
 app.MapPost("/fixture/start", async (IMeetingRoomService rooms, CancellationToken ct) =>
 {
     var room = await rooms.CreateAsync(new(project, "Billing review"), ct);

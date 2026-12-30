@@ -1,0 +1,229 @@
+"""Exercise the real live room processor in a disposable lab, using synthetic speech only."""
+import asyncio
+import logging
+import os
+import re
+import subprocess
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+
+# Input, expected category, audible subject, and expected meaning. Only the audio
+# crosses the microphone. Never send the rubric, category or reference IDs to the model.
+CASES = [
+    ("When I say close an account, I am not sure if I mean suspend it or delete it permanently.",
+     "ask_client", r"account", r"clos|suspend|delet|permanent"),
+    ("We need the system to automatically email sales reports.",
+     "missing", r"sales", r"who|recipient|often|frequen|schedule|format|when|receive|time|daily"),
+    ("Audit logs must now be deleted after seven days.",
+     "conflict", r"audit", r"90|ninety|retain|retention"),
+    ("Let's return to the open question about payment methods from our previous meeting.",
+     "reminder", r"payment", r"payment|card|cash"),
+    ("As we agreed last week, you already delivered our mobile app to the app store.",
+     "unverified", r"app", r"record|confirm|verif|evidence|agreement|check|deliver"),
+    ("We only have one hour to migrate ten million customer records with zero downtime and no testing.",
+     "risk", r"migrat", r"hour|million|migrat|test|downtime"),
+]
+
+
+def voices(folder):
+    for i, (words, *_) in enumerate(CASES):
+        subprocess.run([sys.executable, "-m", "piper", "-m", "lessac.onnx", "--noise-scale", "0",
+                        "--noise-w-scale", "0", "-f", f"{i}.wav"], cwd=folder, input=words,
+                       text=True, check=True)
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", f"{i}.wav",
+                        "-ac", "1", "-ar", "16000", "-f", "s16le", f"{i}.pcm"], cwd=folder, check=True)
+        if not 32000 < (folder / f"{i}.pcm").stat().st_size < 9 * 32000:
+            raise ValueError("Voice length outside the scenario budget")
+
+
+def seed(context):
+    from neo4j import GraphDatabase
+    with GraphDatabase.driver("bolt://127.0.0.1:7687", auth=None) as driver, driver.session() as db:
+        db.run("""
+        CREATE (s:Source {uid:'lab-kickoff', tenant_id:$tenant, project_key:$project,
+                title:'Kickoff', meeting_date:'2026-01-02', status:'approved'})
+        CREATE (s)-[:HAS_ITEM]->(:MeetingItem {uid:'lab-pay', tenant_id:$tenant, project_key:$project,
+                status:'approved', type:'open_question', text:'Which payment methods should checkout support?'})
+        CREATE (s)-[:HAS_ITEM]->(:MeetingItem {uid:'lab-log-item',tenant_id:$tenant,project_key:$project,
+                status:'approved',type:'requirement',text:'Audit logs must be retained for 90 days.'})
+        CREATE (r:Requirement {uid:'lab-log',tenant_id:$tenant,project_key:$project,
+                status:'active',text:'Audit logs must be retained for 90 days.'})
+        CREATE (r)-[:HAS_CHANGE]->(:Change {uid:'lab-policy', type:'created',
+                after:r.text, at:'2026-01-02'})-[:FROM_MEETING]->(s)
+        """, tenant=context["company"], project=context["project"].upper()).consume()
+
+
+def norm(value):
+    return "".join(c for c in (value or "").lower() if c.isalnum())
+
+
+def judge(row, case, segments):
+    _, kind, subject, meaning = case
+    if row["kind"] != kind or not re.search(meaning, row["text"], re.I):
+        return False
+    ref = row.get("ref") or {}
+    if kind == "conflict" and (ref.get("type"), ref.get("id")) != ("requirement", "lab-log"):
+        return False
+    if kind == "unverified" and ref:
+        return False
+    if kind == "reminder" and (ref.get("type"), ref.get("id")) != ("open_question", "lab-pay"):
+        return False
+    if kind == "reminder" and not row.get("quote"):
+        return True
+    quote = row.get("quote") or ""
+    return bool(re.search(subject, quote, re.I) and row["lines"] and
+                all(n in segments for n in row["lines"]) and
+                norm(quote) in norm(" ".join(segments[n] for n in row["lines"])))
+
+
+async def assist(c, mid, cursor):
+    async with asyncio.timeout(210):
+        while True:
+            state = (await c.post("/fixture/assist/" + mid)).raise_for_status().json()
+            if state["meetingStatus"] != "Active" or state["error"]:
+                report(stage="processor", active=state["meetingStatus"] == "Active",
+                       busy=state["isBusy"], error=bool(state["error"]), through=state["analyzedSequence"])
+                raise RuntimeError("No live analysis")
+            if state["analyzedSequence"] == state["transcriptSequence"] == cursor and not state["isBusy"]:
+                return state
+            await asyncio.sleep(1)
+
+
+async def run(c, folder):
+    from call import RTC, ObservedBackend, Capture, Router, rtc, publish, play
+    from syntrace_ai.capture.local import LocalWhisper
+    if os.environ.get("ELEVENLABS_API_KEY"):
+        raise RuntimeError("No cloud credentials accepted")
+    media = [(folder / f"{i}.pcm").read_bytes() for i in range(len(CASES))]
+    speech = LocalWhisper(folder / "whisper")
+    seed((await c.get("/fixture/context")).raise_for_status().json())
+    api = ObservedBackend(c)
+    mid = (await c.post("/fixture/start")).raise_for_status().json()["id"]
+    people = [(await c.post(f"/fixture/join/{i}/{mid}")).raise_for_status().json() for i in range(4)]
+    active = await api.active()
+    room = replace(await api.connect(mid, active[mid]), server=RTC)
+    ids = {p["participantIdentity"] for p in people[:3]}
+    if [p["transcriptionConsent"] for p in people] != [True, True, True, False] or set((await api.policy(room)).grants) != ids:
+        raise RuntimeError("Invalid consent")
+    clients = [rtc.Room() for _ in people]
+    worker = Capture(api, room, rtc, Router({"local": speech}))
+    task = None
+    seen, hits, cursor = set(), [], 0
+    try:
+        for client, person in zip(clients, people):
+            await client.connect(RTC, person["participantToken"], options=rtc.RoomOptions(auto_subscribe=False))
+        task = asyncio.create_task(worker.run())
+        tracks = [await publish(client, b"") for client in clients]
+        async with asyncio.timeout(18):
+            while set(worker.slots) != ids or len(worker.media.remote_participants) != 4:
+                if task.done():
+                    raise RuntimeError("Worker stopped")
+                await asyncio.sleep(.1)
+        denied = worker.media.remote_participants[people[3]["participantIdentity"]]
+        if not denied.track_publications or any(p.subscribed or p.track for p in denied.track_publications.values()):
+            raise RuntimeError("Unexpected subscription")
+        report(stage="started", subscriptions=len(worker.slots), deniedSubscribed=False, speech="whisper")
+        for i, case in enumerate(CASES):
+            mic = i % 3
+            report(stage="speak", case=case[1], mic=mic)
+            voice = bytes(12800) + media[i]
+            await play(*tracks[mic][:2], voice)
+            ended = time.monotonic()
+            await play(*tracks[mic][:2], bytes(51200))
+            async with asyncio.timeout(32):
+                while True:
+                    if task.done() or worker.incomplete:
+                        raise RuntimeError("Capture interruption")
+                    rows = (await c.get("/fixture/segments/" + mid)).raise_for_status().json()
+                    if len(rows) > cursor:
+                        break
+                    await asyncio.sleep(.25)
+            delta = rows[cursor:]
+            if any(s["participantId"] != people[mic]["participantId"] for s in delta):
+                raise RuntimeError("Speaker mismatch")
+            segments = {s["sequenceNumber"]: s["text"] for s in delta}
+            cursor = len(rows)
+            transcribed = bool(re.search(case[2], " ".join(segments.values()), re.I))
+            received = time.monotonic()
+            state = await assist(c, mid, cursor)
+            fresh = [r for r in state["suggestions"] if r["id"] not in seen]
+            seen.update(r["id"] for r in fresh)
+            hit = transcribed and any(judge(r, case, segments) for r in fresh)
+            if hit:
+                hits.append(case[1])
+            report(stage="live", expected=case[1], through=cursor, subject=transcribed, passed=hit,
+                   speechMs=round((received-ended)*1000), totalMs=round((time.monotonic()-ended)*1000),
+                   returned=[dict(kind=r["kind"], lines=r["lines"], ref=(r.get("ref") or {}).get("type"),
+                                  meaning=bool(re.search(case[3], r["text"], re.I))) for r in fresh])
+        report(stage="six", hits=hits, count=len(hits), active=True)
+        answer = (await c.post("/fixture/ask/" + mid)).raise_for_status().json()["answer"] or {}
+        answered = bool(re.search(r"(?:one|1|an) hour|60 minutes", answer.get("text", ""), re.I)
+                        and answer.get("lines") and all(n in segments for n in answer["lines"])
+                        and norm(answer.get("quote")) and norm(answer["quote"]) in norm(" ".join(segments.values())))
+        report(stage="ask", grounded=answered)
+        wrap = (await c.post("/fixture/wrap/" + mid)).raise_for_status().json()
+        repeated = any(r["id"] in seen for r in wrap["suggestions"])
+        report(stage="wrap", extra=len(wrap["suggestions"]), repeated=repeated)
+        (await c.post("/fixture/end/" + mid)).raise_for_status()
+        flushed = await asyncio.wait_for(task, 52)
+        incomplete = await api.complete(mid, room.worker, flushed is True)
+        data = (await c.get("/fixture/segments/" + mid)).raise_for_status().json()
+        report(stage="sealed", flushed=flushed, incomplete=incomplete, segments=len(data))
+        if incomplete or flushed is not True or data != rows:
+            raise RuntimeError("Session not sealed correctly")
+        (folder / "copilot-id").write_text(mid)
+        return len(hits) == len(CASES) and answered and not repeated
+    finally:
+        if task:
+            worker.stop()
+            await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(*(client.disconnect() for client in clients))
+
+
+async def final(c, folder):
+    mid = (folder / "copilot-id").read_text()
+    for turn in range(120):
+        state = (await c.post("/fixture/process/" + mid)).raise_for_status().json()
+        if turn % 6 == 0:
+            report(stage="finalizer", elapsedPolls=turn, error=state["error"], source=bool(state["analysisSourceId"]))
+        if state["error"] or state["captureIncomplete"]:
+            return False
+        if state["status"] == "Completed":
+            result = (await c.get("http://127.0.0.1:18000/meetings/" + state["analysisSourceId"],
+                                  params=dict(companyId=state["company"], allowedProjects=state["project"]))).raise_for_status().json()
+            items = result["items"]
+            published = sum(bool(d.get("jiraKey")) for i in items for d in i["drafts"])
+            ok = bool(result["status"] == "pending_review" and result.get("summary") and items
+                      and not result.get("analysisError") and not published)
+            report(stage="review", passed=ok, summary=bool(result.get("summary")), items=len(items), published=published)
+            return ok
+        await asyncio.sleep(8)
+    return False
+
+
+async def main(folder, mode):
+    import httpx
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:18993", timeout=190, trust_env=False,
+                                 headers={"X-Internal-Api-Key": os.environ.pop("LAB_INTERNAL")}) as c:
+        return await (final if mode == "final" else run)(c, folder)
+
+
+if __name__ == "__main__":
+    folder = Path(sys.argv[1])
+    mode = sys.argv[2] if len(sys.argv) > 2 else "local"
+    if mode == "voices":
+        voices(folder)
+        sys.exit(0)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from assess import report
+    logging.disable(logging.CRITICAL)
+    try:
+        sys.exit(0 if asyncio.run(main(folder, mode)) else 1)
+    except Exception as exc:
+        import traceback
+        report(failure=type(exc).__name__, line=[f.lineno for f in traceback.extract_tb(exc.__traceback__)
+                                               if f.filename == __file__][-1:],
+               status=exc.response.status_code if hasattr(exc, "response") else 0)
+        sys.exit(1)

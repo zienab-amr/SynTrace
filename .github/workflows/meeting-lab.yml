@@ -11,6 +11,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  copilot:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' &&
+      github.actor == github.repository_owner &&
+      github.event.head_commit.message == 'Check six live suggestions with local speech'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.405
+      - name: Compile the isolated .NET host
+        run: |
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
+      - name: Prepare LiveKit, local speech, SQL, Neo4j and Ollama
+        run: bash scripts/meeting_lab/prepare.sh copilot
+      - name: Check suggestions on live tracks before ending the meeting
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          export LAB_INTERNAL="$(cat "$lab/internal")"
+          "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab"
+      - name: Verify sealed meeting and unpublished analysis
+        if: always() && !cancelled()
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          if [[ -f "$lab/copilot-id" ]]; then
+            "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" final
+          fi
+
   compatibility:
     # Test the combined working tree on a disposable runner. No environment or provider keys.
     if: >-

@@ -43,7 +43,7 @@ python3.12 -m venv "$lab/voice"
 (
   source "$lab/voice/bin/activate"
   python -m pip install -q --only-binary=:all: --require-hashes -r scripts/stt_lab/requirements.txt
-  python -I scripts/stt_lab/samples.py "$lab"
+  if [[ ${1:-} != copilot* ]]; then python -I scripts/stt_lab/samples.py "$lab"; fi
   python -m pip install -q piper-tts==1.3.0
   for suffix in .onnx .onnx.json; do
     curl -fsSL --max-time 100 -o "$lab/lessac$suffix" "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium$suffix"
@@ -51,11 +51,22 @@ python3.12 -m venv "$lab/voice"
   echo "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f  $lab/lessac.onnx" | sha256sum -c -
   echo "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0  $lab/lessac.onnx.json" | sha256sum -c -
   ln -s "$(python -c 'import imageio_ffmpeg as f;print(f.get_ffmpeg_exe())')" "$lab/voice/bin/ffmpeg"
-  bash scripts/meeting_lab/voice.sh "$lab"
+  if [[ ${1:-} == copilot* ]]; then
+    python -I scripts/meeting_lab/copilot.py "$lab" voices
+  else
+    bash scripts/meeting_lab/voice.sh "$lab"
+  fi
 )
 echo "LAB prepare dependencies"
 python3.12 -m venv "$lab/client"
 "$lab/client/bin/python" -I -m pip install -q --only-binary=:all: -r ai-service/requirements-capture.txt httpx==0.28.1 websockets==15.0.1
+if [[ ${1:-} == copilot* ]]; then
+  "$lab/client/bin/python" -I -m pip install -q --only-binary=:all: 'neo4j>=5.20,<6'
+  if [[ $1 == copilot ]]; then
+    "$lab/client/bin/python" -I -m pip install -q --only-binary=:all: -r ai-service/requirements-whisper.txt
+    HF_HUB_DISABLE_XET=1 "$lab/client/bin/python" -I -c 'import sys; from faster_whisper.utils import download_model; download_model("small.en", output_dir=sys.argv[1])' "$lab/whisper"
+  fi
+fi
 python3.12 -m venv "$lab/analysis"
 source "$lab/analysis/bin/activate"
 python -m pip install -q --only-binary=:all: -r ai-service/requirements.txt
