@@ -324,7 +324,7 @@ async def run(c, folder, live, mixed=False):
             if mixed:
                 rendered &= await render_update(folder, state, len(snapshots)-1)
         report(stage="six", hits=hits, count=len(hits), active=True)
-        if (live or mixed) and len(hits) == len(CASES):
+        if (live or mixed) and {case[1] for case in CASES} <= {r["kind"] for r in snapshots[-1]["suggestions"]}:
             export_states(folder, snapshots)
         question_start = time.monotonic()
         answer = {}

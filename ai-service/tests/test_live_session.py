@@ -66,6 +66,16 @@ def service(llm, submitted=None):
 
 
 class LiveSessionTests(unittest.TestCase):
+    def test_clarification_labels_distinguish_explicit_options_from_unspecified_parameters(self):
+        label = live.clarification_kind
+        self.assertEqual(label("missing", "مش عارف نعرض الاسم ولا الكود", "Which identifier?"), "ask_client")
+        self.assertEqual(label("missing", "Unsure whether to archive or restore.", "Which?"), "ask_client")
+        self.assertEqual(label("ask_client", "We need stock alerts.", "How often?"), "missing")
+        self.assertEqual(label("ask_client", "لازم نبعت تنبيهات", "مين هيستلم؟"), "missing")
+        self.assertEqual(label("ask_client", "Do we need day or night shifts?", "When?"), "ask_client")
+        self.assertEqual(label("ask_client", "There is an issue.", "Where?"), "ask_client")
+        self.assertEqual(label("risk", "We need to do it immediately.", "When?"), "risk")
+
     @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
     def test_each_speaker_gets_a_separate_decision_even_in_reverse_order(self):
         from syntrace_ai.assistant.llm_client import live_format

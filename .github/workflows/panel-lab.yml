@@ -24,7 +24,8 @@ jobs:
   local-model:
     if: >-
       github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
-      github.event.head_commit.message == 'Check bilingual and English captions on the local meeting model'
+      (github.event.head_commit.message == 'Check bilingual and English captions on the local meeting model' ||
+       github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions')
     runs-on: ubuntu-24.04
     timeout-minutes: 21
     steps:

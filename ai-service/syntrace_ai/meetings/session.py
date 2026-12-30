@@ -150,6 +150,24 @@ def cited_text(line):
     return re.sub(r"^[^:!?،.\n]{1,60}: +", "", line, count=1).strip()
 
 
+def clarification_kind(kind, quote, question):
+    """Only disambiguate the two question labels. Never generate a question or evidence."""
+    if kind not in ("ask_client", "missing"):
+        return kind
+    statement, detail = tx.normalize(quote), tx.normalize(question)
+    alternatives = re.search(r"\b(?:or|versus|vs|او|ولا|ام)\b", statement)
+    unclear = re.search(r"\b(?:not sure|unsure|unclear|whether|decide between|do you mean|"
+                        r"مش متاكد|مش عارف|محتار|نختار|المقصود)\b", statement)
+    if alternatives and unclear:
+        return "ask_client"
+    definite = re.search(r"\b(?:must|should|need|needs|require|want|wants|لازم|نحتاج|عايزين|مطلوب)\b", statement)
+    parameter = re.search(r"\b(?:who|when|where|how often|how many|how much|how long|"
+                          r"recipients?|frequency|format|schedule|deadline|مين|امتي|كام|كم مره)\b", detail)
+    if definite and parameter and not (unclear or alternatives):
+        return "missing"
+    return kind
+
+
 def line_rows(rows, new, first, before):
     """Resolve short-form citations only within the supplied window. A reference
     cannot select another turn, and earlier evidence must precede the claim."""
@@ -171,6 +189,7 @@ def line_rows(rows, new, first, before):
         quote = cited_text(new[line - first])
         if not quote or len(quote) > tx.MAX_EVIDENCE_CHARS:
             continue
+        kind = clarification_kind(kind, quote, text)
         item = dict(kind=kind, text=text, quote=quote, ref=ref, _line=line)
         if kind == "conflict" and isinstance(ref, str) and re.fullmatch(r"L[0-9]{1,8}", ref):
             earlier = int(ref[1:])
