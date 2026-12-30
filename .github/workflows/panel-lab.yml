@@ -110,3 +110,7 @@ jobs:
           dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
       - name: Verify private meeting events, reconnect and logout
         run: bash scripts/meeting_lab/realtime.sh
+      - name: Test the Flutter SignalR client on Android
+        env:
+          LAB_MODE: fixture
+        run: bash scripts/meeting_lab/flutter/replay.sh realtime

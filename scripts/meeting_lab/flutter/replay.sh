@@ -56,7 +56,7 @@ if [[ "${1:-}" == live ]]; then
 fi
 echo "LAB Flutter widget"
 flutter test --no-pub -r expanded test/meeting_lab/panel_test.dart
-if [[ "${1:-}" != android ]]; then exit 0; fi
+if [[ "${1:-}" != android && "${1:-}" != realtime ]]; then exit 0; fi
 echo "LAB Android setup"
 sudo apt-get update -qq
 sudo apt-get install -y -qq libpulse0 libgl1 libnss3 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcomposite1 libxdamage1 libxtst6 libxrandr2 >"$RUNNER_TEMP/android-deps"
@@ -100,6 +100,10 @@ cp test/meeting_lab/{panel_test.dart,lab_data.dart} integration_test/
 sed -i "1i import 'package:integration_test/integration_test.dart';" integration_test/panel_test.dart
 sed -i 's@// BINDING@IntegrationTestWidgetsFlutterBinding.ensureInitialized();@' integration_test/panel_test.dart
 flutter pub get >"$RUNNER_TEMP/integration-pub"
+if [[ "${1:-}" == realtime ]]; then
+  bash "$base/drive_realtime.sh" emulator-5554 "$RUNNER_TEMP/meeting/device.json" "$base"
+  exit 0
+fi
 # The integration driver reports the binding's actual test result. This avoids
 # the flutter test golden-image proxy, which requires a separate DDS process
 # even when the integration suite has no image comparisons.
