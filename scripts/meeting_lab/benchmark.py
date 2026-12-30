@@ -13,6 +13,7 @@ sys.path[:0] = [str(HERE), str(HERE.parents[1] / "ai-service")]
 from copilot import CASES, judge, indicators
 from mixed import SPEECH
 from syntrace_ai.meetings.session import LiveSessions
+from syntrace_ai.assistant.llm_client import live_format
 
 
 def report(**data):
@@ -37,7 +38,7 @@ class Session:
 def predict(prompt):
     start = time.monotonic()
     response = requests.post("http://127.0.0.1:11434/api/chat", timeout=180, json=dict(
-        model="qwen3:4b-instruct", messages=[dict(role="user", content=prompt)], stream=False, format="json",
+        model="qwen3:4b-instruct", messages=[dict(role="user", content=prompt)], stream=False, format=live_format(prompt),
         options={"temperature": 0, "num_ctx": 8192}))
     response.raise_for_status()
     data = response.json()

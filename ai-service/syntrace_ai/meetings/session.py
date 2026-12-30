@@ -155,13 +155,12 @@ def line_rows(rows, new, first, before):
     cannot select another turn, and earlier evidence must precede the claim."""
     out = []
     for row in rows:
-        if isinstance(row, dict):
-            out.append(row)  # ordinary verbatim reply, checked below as usual
-            continue
-        if not isinstance(row, list) or len(row) not in (3, 4):
+        if not isinstance(row, dict):
             raise MeetingError("incomplete live analysis", 503)
-        line, kind, text = row[:3]
-        ref = row[3] if len(row) == 4 else None
+        if "line" not in row:
+            out.append(row)  # regular verbatim response from a fallback
+            continue
+        line, kind, text, ref = (row.get(k) for k in ("line", "kind", "text", "ref"))
         if type(line) is not int or not isinstance(kind, str) or not isinstance(text, str):
             raise MeetingError("incomplete live analysis", 503)
         if line == 0 and kind == "reminder" and isinstance(ref, str) and ref.startswith("Q"):

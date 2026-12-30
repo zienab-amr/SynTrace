@@ -261,13 +261,25 @@ def _openrouter(model, prompt, temperature):
     raise RateLimited("openrouter daily limit used up", max(_USED_UP_KEYS.values(), default=now + 3600))
 
 
+def live_format(prompt):
+    """Constrain the local citation protocol, leaving questions and other replies unchanged."""
+    if not prompt.startswith("Live line citations. "):
+        return "json"
+    fields = {"line": {"type": "integer"}, "kind": {"type": "string", "enum": [
+        "ask_client", "missing", "conflict", "reminder", "risk", "unverified"]},
+        "ref": {"type": "string"}, "text": {"type": "string"}}
+    item = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+    return {"type": "object", "properties": {"suggestions": {"type": "array", "items": item, "maxItems": 8}},
+            "required": ["suggestions"], "additionalProperties": False}
+
+
 def _ollama(model, prompt, temperature, *, live=False):
     """Ollama's own chat API: unlike its OpenAI-compatible one, it takes the context size."""
     import requests
     payload = {"model": model, "stream": False, "messages": [{"role": "user", "content": prompt}],
                "options": {"temperature": temperature, "num_ctx": OLLAMA_CONTEXT}}
     if live:
-        payload["format"] = "json"
+        payload["format"] = live_format(prompt)
     try:
         response = requests.post(f"{OLLAMA_URL.rstrip('/')}/api/chat", timeout=OLLAMA_TIMEOUT,
                                  json=payload)

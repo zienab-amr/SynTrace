@@ -70,19 +70,19 @@ class LiveSessionTests(unittest.TestCase):
     def test_compact_reply_can_only_cite_current_lines_with_the_right_speaker(self):
         first = "Client: المطلوب تقرير يومي."
         second = "Sam: Which file format?"
-        svc = service(model([[51, "missing", "Who receives the report?"],
-                             [50, "risk", "An earlier line."],
-                             [53, "risk", "An invented line."],
-                             [52, "conflict", "Check a record.", "R52"]]))
+        svc = service(model([dict(line=51, kind="missing", text="Who receives the report?", ref=""),
+                             dict(line=50, kind="risk", text="An earlier line.", ref=""),
+                             dict(line=53, kind="risk", text="An invented line.", ref=""),
+                             dict(line=52, kind="conflict", text="Check a record.", ref="R52")]))
         svc.start(CTX, "paired", "SYNT")
         row, = svc.assist(CTX, "paired", first + "\n" + second, offset=50)["suggestions"]
         self.assertEqual((row["quote"], row["lines"]), ("المطلوب تقرير يومي.", [51]))
 
     @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
     def test_compact_conflict_requires_ordered_lines_and_no_made_up_memory(self):
-        svc = service(model([[13, "conflict", "Which limit applies?", "L12"],
-                             [13, "conflict", "Backwards.", "L14"],
-                             [13, "reminder", "Ask this now.", "Q4"]]))
+        svc = service(model([dict(line=13, kind="conflict", text="Which limit applies?", ref="L12"),
+                             dict(line=13, kind="conflict", text="Backwards.", ref="L14"),
+                             dict(line=13, kind="reminder", text="Ask this now.", ref="Q4")]))
         svc.start(CTX, "order", "SYNT")
         result, = svc.assist(CTX, "order", "Host: Use 10 days.", offset=12,
                              context=["Client: Use 8 days."])["suggestions"]
