@@ -72,6 +72,44 @@ class Ticket:
 
 
 class BudgetTests(unittest.IsolatedAsyncioTestCase):
+    async def test_two_tickets_open_distinct_streams_with_an_actual_overlap(self):
+        people = [{"participantIdentity": mic} for mic in ("one", "two")]
+        route = turns.Turns("fixture", people)
+        packets = [asyncio.Queue(), asyncio.Queue()]
+        outputs = [AsyncMock(), AsyncMock()]
+
+        async def audio(queue):
+            while (packet := await queue.get()) is not None:
+                yield packet
+                queue.task_done()
+
+        async def play(index, track, payload):
+            if any(payload):
+                for n in range(10):
+                    await packets[index].put((bytes([64, 2]) * 320, 20 * (n + 1)))
+                await packets[index].join()
+                await asyncio.sleep(1.05)
+
+        tickets = [Ticket(), Ticket()]
+        mint = AsyncMock(side_effect=[(ticket, None) for ticket in tickets])
+        jobs = [asyncio.create_task(mic.run(audio(packets[i]), outputs[i], lambda: True))
+                for i, mic in enumerate(route.mics.values())]
+        try:
+            await asyncio.gather(*(m.connected.wait() for m in route.mics.values()))
+            with patch.object(turns, "issue", new=mint), patch.object(copilot, "report", create=True):
+                times = await copilot.speak_pair((0, 1), people, route, [(0, None), (1, None)],
+                                                 [b"one", b"two"], play)
+                self.assertEqual(len(times), 2)
+                self.assertEqual(mint.await_count, 2)
+                self.assertEqual(route.used, 2)
+                for i in range(2):
+                    self.assertEqual(tickets[i].sent, 11)
+                    outputs[i].assert_awaited_once()
+        finally:
+            for queue in packets:
+                await queue.put(None)
+            await asyncio.gather(*jobs)
+
     async def test_single_use_no_idle_audio(self):
         controller = turns.Turns("fixture", [{"participantIdentity": "mic"}])
         microphone = controller.mics["mic"]
