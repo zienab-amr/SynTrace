@@ -100,6 +100,14 @@ cp test/meeting_lab/{panel_test.dart,lab_data.dart} integration_test/
 sed -i "1i import 'package:integration_test/integration_test.dart';" integration_test/panel_test.dart
 sed -i 's@// BINDING@IntegrationTestWidgetsFlutterBinding.ensureInitialized();@' integration_test/panel_test.dart
 flutter pub get >"$RUNNER_TEMP/integration-pub"
-# Connect the integration runner directly to the local Dart VM. A failed
-# development-service proxy must not prevent the test app from starting.
-flutter test -d emulator-5554 --no-dds --no-pub -r expanded integration_test/panel_test.dart
+# The integration driver reports the binding's actual test result. This avoids
+# the flutter test golden-image proxy, which requires a separate DDS process
+# even when the integration suite has no image comparisons.
+mkdir -p test_driver
+cat >test_driver/meeting_panel.dart <<'DART'
+import 'package:integration_test/integration_test_driver.dart';
+
+Future<void> main() => integrationDriver();
+DART
+flutter drive -d emulator-5554 --no-dds --no-pub \
+  --driver=test_driver/meeting_panel.dart --target=integration_test/panel_test.dart
