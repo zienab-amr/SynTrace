@@ -1,5 +1,6 @@
 // Lab-only target. The generated data contains synthetic .NET responses only.
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/features/live_meetings/data/models/live_meeting_capabilities.dart';
@@ -37,14 +38,25 @@ void main() {
   // BINDING
   testWidgets('Live suggestions with RTL quotes, evidence and revoked access', (tester) async {
     final replay = Replay();
-    final states = jsonDecode(utf8.decode(base64Decode(payload))) as List;
+    const live = String.fromEnvironment('LAB_FRAMES');
+    final states = live.isEmpty ? jsonDecode(utf8.decode(base64Decode(payload))) as List : [];
+    if (live.isNotEmpty) File('$live/ready').writeAsStringSync('ready');
     final controller = MeetingIntelligenceController(
-        meetingId: states.first['meetingId'], repository: replay);
+        meetingId: 'demo', repository: replay);
     final seen = <String>{};
     await tester.pumpWidget(MaterialApp(
         theme: ThemeData(extensions: const [AppThemeExtension.light]),
         home: Scaffold(body: SafeArea(child: MeetingIntelligencePanel(controller: controller)))));
-    for (final state in states) {
+    for (var i = 0; i < (live.isEmpty ? states.length : 3); i++) {
+      final incoming = live.isEmpty ? states[i] : await tester.runAsync(() async {
+        final file = File('$live/frame-$i');
+        for (var attempt = 0; attempt < 3000; attempt++) {
+          if (file.existsSync()) return jsonDecode(file.readAsStringSync()) as Map;
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        throw StateError('Missing frame');
+      });
+      final state = incoming as Map;
       replay.state = state;
       await controller.refresh();
       await tester.pumpAndSettle();
@@ -62,6 +74,7 @@ void main() {
         expect(tester.takeException(), isNull);
         debugPrint('LAB Flutter card $kind ok');
       }
+      if (live.isNotEmpty) File('$live/ack-$i').writeAsStringSync('${seen.length}');
     }
     expect(seen, labels.keys.toSet());
     replay.permitted = false;
@@ -74,5 +87,5 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
     debugPrint('LAB Flutter six cards and revocation passed');
-  });
+  }, timeout: const Timeout(Duration(minutes: 16)));
 }

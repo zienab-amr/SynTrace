@@ -27,6 +27,19 @@ data=json.loads(base64.b64decode(payload, validate=True))
 assert isinstance(data,list) and data
 Path("test/meeting_lab/lab_data.dart").write_text("const payload = '"+payload+"';\n")
 PY
+if [[ "${1:-}" == live ]]; then
+  frames="$RUNNER_TEMP/meeting/ui"
+  mkdir -m 700 "$frames"
+  flutter test --no-pub -r expanded --dart-define="LAB_FRAMES=$frames" test/meeting_lab/panel_test.dart >"$frames/widget.log" 2>&1 &
+  pid=$!
+  for attempt in {1..125}; do
+    if [[ -s "$frames/ready" ]]; then echo "LAB Flutter listening"; exit 0; fi
+    if ! kill -0 "$pid"; then break; fi
+    sleep 1
+  done
+  grep -E 'Error:|Exception:|error:|failed' "$frames/widget.log" | head -10
+  exit 1
+fi
 echo "LAB Flutter widget"
 flutter test --no-pub -r expanded test/meeting_lab/panel_test.dart
 if [[ "${1:-}" != android ]]; then exit 0; fi
@@ -37,9 +50,22 @@ sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 image='system-images;android-35;google_apis;x86_64'
 sdkmanager --install "$image" "emulator" >/dev/null
 echo no | avdmanager create avd -f -n syntrace -k "$image" -d pixel_5
-emulator -avd syntrace -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator" 2>&1 &
+config="$(find "$HOME/.android" -path '*/syntrace.avd/config.ini' -print -quit)"
+if [[ -n "$config" ]]; then sed -i 's/^disk.dataPartition.size.*/disk.dataPartition.size=2048M/' "$config"; fi
+df -h "$HOME"
+emulator -version
+emulator -accel-check
+adb start-server
+emulator -avd syntrace -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -partition-size 2048 -memory 2048 -cores 2 >"$RUNNER_TEMP/emulator" 2>&1 &
 trap 'adb -s emulator-5554 emu kill >/dev/null || true' EXIT
-timeout 150 adb -s emulator-5554 wait-for-device
+pid=$!
+for i in {1..90}; do
+  if ! kill -0 "$pid"; then tail -50 "$RUNNER_TEMP/emulator"; exit 1; fi
+  if adb -s emulator-5554 get-state 2>/dev/null | grep -q '^device$'; then break; fi
+  sleep 2
+done
+adb devices
+tail -12 "$RUNNER_TEMP/emulator"
 timeout 210 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" = 1 ]]; do sleep 2; done'
 adb -s emulator-5554 shell input keyevent 82
 echo "LAB Android Flutter integration"
