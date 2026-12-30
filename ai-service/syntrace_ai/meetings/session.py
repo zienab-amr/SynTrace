@@ -150,14 +150,19 @@ def cited_text(line):
     return re.sub(r"^[^:!?،.\n]{1,60}: +", "", line, count=1).strip()
 
 
+def _ambiguity(statement):
+    alternatives = re.search(r"\b(?:or|versus|vs|او|ولا|ام)\b", statement)
+    unclear = re.search(r"\b(?:not sure|unsure|unclear|whether|decide between|do you mean|"
+                        r"مش متاكد|مش عارف|محتار|نختار|المقصود)\b", statement)
+    return bool(alternatives), bool(unclear)
+
+
 def clarification_kind(kind, quote, question):
     """Only disambiguate the two question labels. Never generate a question or evidence."""
     if kind not in ("ask_client", "missing"):
         return kind
     statement, detail = tx.normalize(quote), tx.normalize(question)
-    alternatives = re.search(r"\b(?:or|versus|vs|او|ولا|ام)\b", statement)
-    unclear = re.search(r"\b(?:not sure|unsure|unclear|whether|decide between|do you mean|"
-                        r"مش متاكد|مش عارف|محتار|نختار|المقصود)\b", statement)
+    alternatives, unclear = _ambiguity(statement)
     if alternatives and unclear:
         return "ask_client"
     definite = re.search(r"\b(?:must|should|need|needs|require|want|wants|لازم|نحتاج|عايزين|مطلوب)\b", statement)
@@ -428,11 +433,13 @@ class LiveSessions:
             if len(new) <= MAX_SUGGESTIONS and all(0 < len(x) <= 240 and not tx.blames_a_person(x) for x in new):
                 template = LOCAL_LINES_PROMPT
                 window = (new, first, before)
-        # Two fragments from independent microphones can arrive in the same
-        # persistence cycle. Keep the model from swapping their decisions. Bound
-        # inference to two calls and commit state only once both have succeeded.
+        # Keep an uncertain choice independent from a second speaker's request:
+        # a small model can swap the two questions. Other turns share one pass
+        # with a required, distinct decision and checked evidence per line.
         speakers = {line.partition(": ")[0] for line in new if ": " in line}
-        batches = [[line] for line in new] if window and len(new) == len(speakers) == 2 else [new]
+        split = (window and len(new) == len(speakers) == 2 and
+                 any(all(_ambiguity(tx.normalize(cited_text(line)))) for line in new))
+        batches = [[line] for line in new] if split else [new]
         prior, start, decisions = list(before), first, []
         for batch in batches:
             latest = numbered(batch, start)

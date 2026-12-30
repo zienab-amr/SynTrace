@@ -77,23 +77,39 @@ class LiveSessionTests(unittest.TestCase):
         self.assertEqual(label("risk", "We need to do it immediately.", "When?"), "risk")
 
     @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
-    def test_each_speaker_gets_a_separate_decision_even_in_reverse_order(self):
+    def test_uncertain_choice_is_isolated_from_another_speakers_request(self):
         from syntrace_ai.assistant.llm_client import live_format
         seen = []
         def reply(prompt):
             schema = live_format(prompt)
             seen.append(schema["required"])
             if len(seen) == 1:
-                self.assertNotIn("Thanks.", prompt)
+                self.assertNotIn("مش متأكد", prompt)
                 return json.dumps({"L7": dict(kind="missing", ref="", text="Who receives it?")})
             self.assertIn("تقرير", prompt.split("<<<BEFORE")[1].split("BEFORE>>>")[0])
             return json.dumps({"L8": dict(kind="none", ref="", text="")})
         svc = service(reply)
         svc.start(CTX, "multi", "SYNT")
-        result, = svc.assist(CTX, "multi", "Aya: نحتاج تقرير كل أسبوع.\nAli: Thanks.", offset=6)["suggestions"]
+        result, = svc.assist(CTX, "multi", "Aya: نحتاج تقرير كل أسبوع.\nAli: مش متأكد نعرض الاسم ولا الكود.", offset=6)["suggestions"]
         self.assertEqual((result["lines"], result["quote"]), ([7], "نحتاج تقرير كل أسبوع."))
         self.assertEqual(seen, [["L7"], ["L8"]])
         self.assertEqual(live_format("Ordinary prompt"), "json")
+
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
+    def test_two_speakers_share_one_pass_without_crossing_evidence(self):
+        from syntrace_ai.assistant.llm_client import live_format
+        calls = []
+        def reply(prompt):
+            calls.append(live_format(prompt)["required"])
+            return json.dumps({"L4": dict(kind="risk", ref="", text="Does launch allow time to test?"),
+                               "L3": dict(kind="missing", ref="", text="Who gets the report?")})
+        svc = service(reply)
+        svc.start(CTX, "overlap", "SYNT")
+        a, b = "نحتاج تقرير شهري.", "We ship in an hour without testing."
+        found = svc.assist(CTX, "overlap", f"Aya: {a}\nSam: {b}", offset=2)["suggestions"]
+        self.assertEqual(calls, [["L3", "L4"]])
+        self.assertEqual({item["kind"]: (item["quote"], item["lines"]) for item in found},
+                         {"missing": (a, [3]), "risk": (b, [4])})
 
     def test_line_protocol_cannot_acknowledge_missing_or_extraneous_decisions(self):
         row = dict(kind="none", ref="", text="")

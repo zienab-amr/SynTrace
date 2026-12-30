@@ -64,20 +64,23 @@ def create():
 
 def check(pairs):
     session = create()
-    lines, hits = [], []
+    lines, hits, durations = [], [], []
     for wave in pairs:
         segments = {}
         for i in wave:
             words = " ".join(SPEECH[i]) if len(wave) == 2 else CASES[i][0]
             lines.append(("Mona", "Nora", "Omar")[i % 3] + " Lab: " + words)
             segments[i] = {len(lines): words}
+        start = time.monotonic()
         fresh = session.assist(CTX, "s", "\n".join(lines))["suggestions"]
+        durations.append(round((time.monotonic() - start)*1000))
         for row in fresh:
             if row["ref"]:
                 row["ref"]["id"] = row["ref"]["uid"]
         matched = [i for i in wave if any(judge(row, CASES[i], segments[i]) for row in fresh)]
         hits.extend(matched)
         report(wave=wave, passed=matched, actual=[(r["kind"], r["lines"], indicators(r["text"])) for r in fresh])
+    report(firstWave=pairs[0], waveMs=durations, meanMs=round(sum(durations)/len(durations)))
     if len(pairs) == len(CASES):
         start = time.monotonic()
         result = session.wrap_up(CTX, "s", "\n".join(lines))["suggestions"]
