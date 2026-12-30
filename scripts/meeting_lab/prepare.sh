@@ -51,7 +51,9 @@ python3.12 -m venv "$lab/voice"
   echo "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f  $lab/lessac.onnx" | sha256sum -c -
   echo "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0  $lab/lessac.onnx.json" | sha256sum -c -
   ln -s "$(python -c 'import imageio_ffmpeg as f;print(f.get_ffmpeg_exe())')" "$lab/voice/bin/ffmpeg"
-  if [[ ${1:-} == copilot* ]]; then
+  if [[ ${1:-} == copilot-mixed ]]; then
+    python -I scripts/meeting_lab/mixed.py "$lab"
+  elif [[ ${1:-} == copilot* ]]; then
     python -I scripts/meeting_lab/copilot.py "$lab" voices
   else
     bash scripts/meeting_lab/voice.sh "$lab"

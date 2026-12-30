@@ -102,3 +102,30 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(mint.await_count, 1)
         await packets.put(None)
         await task
+
+
+class BilingualTests(unittest.TestCase):
+    def test_panel_replay_contains_only_display_fields(self):
+        state = dict(transcriptSequence=4, analyzedSequence=4, isBusy=False, meetingId="private",
+                     worker="private", suggestions=[dict(id="private", done=False, lines=[3],
+                     text="Which date?", kind="missing", quote="This week", ref=dict(id="private", text="date"))])
+        frame, = copilot.project_states([state])
+        self.assertEqual(frame["meetingId"], "demo")
+        self.assertEqual(frame["suggestions"][0]["quote"], "This week")
+        self.assertNotIn("private", json.dumps(frame))
+
+    def test_out_of_order_is_fine_but_wrong_mic_or_dropped_language_fails(self):
+        from mixed import ARABIC
+        content = "نحتاج إلى تقارير المبيعات The system should automatically email sales reports."
+        rows = [{"participantId": "b", "sequenceNumber": 1, "text": content},
+                {"participantId": "a", "sequenceNumber": 2, "text": "إغلاق الحساب or delete the account?"}]
+        parts = copilot.paired_evidence(rows, {"a": 0, "b": 1})
+        row = dict(kind="missing", lines=[1], text="Who should get these reports?", quote=content)
+        self.assertEqual(copilot.paired_score(1, parts[1], [row], ARABIC), (True, True, True))
+        self.assertFalse(copilot.paired_score(1, parts[0], [row], ARABIC)[2])
+        self.assertFalse(copilot.paired_score(1, parts[1], [dict(row, lines=[2])], ARABIC)[2])
+        self.assertFalse(copilot.paired_score(1, {1: "email sales reports"}, [row], ARABIC)[0])
+        with self.assertRaises(RuntimeError):
+            copilot.paired_evidence(rows[1:], {"a": 0, "b": 1})
+        with self.assertRaises(RuntimeError):
+            copilot.paired_evidence(rows, {"a": 0})

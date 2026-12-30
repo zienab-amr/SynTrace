@@ -6,10 +6,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: isolated-livekit-lab
-  cancel-in-progress: false
-
 jobs:
   bilingual-audio:
     if: >-
@@ -41,10 +37,14 @@ jobs:
       github.ref == 'refs/heads/feature/stt-provider-lab' &&
       github.run_attempt == 1 &&
       (github.event.head_commit.message == 'Check six live suggestions with local speech' ||
-       github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions')
+       github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions' ||
+       github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions')
     runs-on: ubuntu-24.04
     timeout-minutes: 36
     environment: stt-lab
+    concurrency:
+      group: isolated-livekit-lab
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -67,19 +67,37 @@ jobs:
           export LAB_INTERNAL="$(cat "$lab/internal")"
           "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab"
       - name: Prepare isolated room and six synthetic clips without credentials
-        if: github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions'
+        if: >-
+          github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions' ||
+          github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions'
         run: |
-          bash scripts/meeting_lab/prepare.sh copilot-live
+          mode=copilot-live
+          if [[ "${{ github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' }}" == true ]]; then
+            mode=copilot-mixed
+          fi
+          bash scripts/meeting_lab/prepare.sh "$mode"
           "$RUNNER_TEMP/meeting/client/bin/python" -I -m unittest discover -s scripts/meeting_lab -p test_copilot.py -v
+      - name: Start the Flutter panel before transmitting any audio
+        if: github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions'
+        env:
+          LAB_MODE: fixture
+        run: bash scripts/meeting_lab/flutter/replay.sh live
       - name: Stream six bounded turns and check the private copilot during the call
-        if: github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions'
+        if: >-
+          github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions' ||
+          github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions'
         timeout-minutes: 18
         env:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
         run: |
           lab="$RUNNER_TEMP/meeting"
           export LAB_INTERNAL="$(cat "$lab/internal")"
-          "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" live
+          mode=live
+          if [[ "${{ github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' }}" == true ]]; then
+            test -s "$lab/ui/ready"
+            mode=mixed
+          fi
+          "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" "$mode"
       - name: Pass synthetic updates to Flutter
         id: replay
         if: always() && !cancelled()
@@ -95,6 +113,12 @@ jobs:
             "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" final
           fi
 
+      - name: Check the real-time Flutter acknowledgments
+        if: always() && !cancelled() && github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions'
+        run: |
+          log="$RUNNER_TEMP/meeting/ui/widget.log"
+          grep -E '^LAB Flutter|^.*All tests passed!|^.*Error:|^.*Exception:' "$log" | tail -16
+          grep -q 'All tests passed!' "$log"
   replay:
     needs: copilot
     if: always() && !cancelled() && needs.copilot.outputs.replay != ''
@@ -104,11 +128,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Verify generated English cards on Flutter
+      - name: Verify generated cards on Flutter
         env:
           LAB_REPLAY: ${{ needs.copilot.outputs.replay }}
           LAB_MODE: replay
-        run: bash scripts/meeting_lab/flutter/replay.sh
+        run: |
+          if [[ "${{ github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' }}" == true ]]; then
+            bash scripts/meeting_lab/flutter/replay.sh android
+          else
+            bash scripts/meeting_lab/flutter/replay.sh
+          fi
 
   compatibility:
     # Test the combined working tree on a disposable runner. No environment or provider keys.
@@ -116,7 +145,8 @@ jobs:
       github.repository == 'zienab-amr/SynTrace' &&
       github.actor == github.repository_owner &&
       (github.event.head_commit.message == 'Verify meeting configuration against sprint-6 offline' ||
-       github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions')
+       github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions' ||
+       github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -156,6 +186,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 36
     environment: stt-lab
+    concurrency:
+      group: isolated-livekit-lab
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -11,9 +11,9 @@ flutter config --no-analytics >/dev/null
 flutter pub get --enforce-lockfile >"$RUNNER_TEMP/pub"
 mkdir -p test/meeting_lab integration_test
 cp "$base/panel_test.dart" test/meeting_lab/
-python3 - <<'PY'
+python3 - "${1:-}" <<'PY'
 from pathlib import Path
-import os, base64, json
+import os, base64, json, sys
 payload=os.environ.get("LAB_REPLAY")
 if not payload:
     assert os.environ["LAB_MODE"]=="fixture"
@@ -25,9 +25,18 @@ if not payload:
     payload=base64.b64encode(json.dumps(states).encode()).decode()
 data=json.loads(base64.b64decode(payload, validate=True))
 assert isinstance(data,list) and data
+if sys.argv[1] == "live":
+    trial = Path(os.environ["RUNNER_TEMP"]) / "meeting" / "trial"
+    trial.mkdir(mode=0o700)
+    for i, state in enumerate(data[1::2]):
+        (trial / f"frame-{i}").write_text(json.dumps(state))
+
 Path("test/meeting_lab/lab_data.dart").write_text("const payload = '"+payload+"';\n")
 PY
 if [[ "${1:-}" == live ]]; then
+  trial="$RUNNER_TEMP/meeting/trial"
+  timeout 150 flutter test --no-pub -r expanded --dart-define="LAB_FRAMES=$trial" test/meeting_lab/panel_test.dart
+  [[ "$(cat "$trial/ack-2")" == 6 ]]
   frames="$RUNNER_TEMP/meeting/ui"
   mkdir -m 700 "$frames"
   flutter test --no-pub -r expanded --dart-define="LAB_FRAMES=$frames" test/meeting_lab/panel_test.dart >"$frames/widget.log" 2>&1 &

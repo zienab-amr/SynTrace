@@ -101,7 +101,7 @@ def judge(row, case, segments):
                 norm(quote) in norm(" ".join(segments[n] for n in row["lines"])))
 
 
-def export_states(folder, snapshots):
+def project_states(snapshots):
     # This disposable run contains only synthetic speech. Only pass the UI fields
     # through the job output. No headers, participant identities or access tokens.
     projected = []
@@ -116,7 +116,30 @@ def export_states(folder, snapshots):
                 row["ref"]["id"] = "lab"
             frame["suggestions"].append(row)
         projected.append(frame)
-    raw = json.dumps(projected, separators=(",", ":"), ensure_ascii=False).encode()
+    return projected
+
+
+async def render_update(folder, state, index):
+    """Deliver the live .NET state to a running Flutter engine before the next wave."""
+    ui = folder / "ui"
+    path = ui / f"frame-{index}"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(project_states([state])[0]))
+    tmp.replace(path)
+    ack = ui / f"ack-{index}"
+    started = time.monotonic()
+    for _ in range(100):
+        if ack.exists() and ack.stat().st_size:
+            report(stage="rendered", wave=index+1, kinds=int(ack.read_text()),
+                   uiMs=round((time.monotonic()-started)*1000))
+            return True
+        await asyncio.sleep(.05)
+    report(stage="render-timeout", wave=index+1)
+    return False
+
+
+def export_states(folder, snapshots):
+    raw = json.dumps(project_states(snapshots), separators=(",", ":"), ensure_ascii=False).encode()
     if len(raw) > 60000:
         raise ValueError("Unexpected replay size")
     (folder / "states").write_text(base64.b64encode(raw).decode())
@@ -135,7 +158,54 @@ async def assist(c, mid, cursor):
             await asyncio.sleep(1)
 
 
-async def run(c, folder, live):
+def paired_evidence(delta, expected):
+    """Associate rows by speaker, never by finish order or expected position."""
+    split = {i: {} for i in expected.values()}
+    for row in delta:
+        mic = expected.get(row["participantId"])
+        if mic is None:
+            raise RuntimeError("Speaker mismatch")
+        split[mic][row["sequenceNumber"]] = row["text"]
+    if not all(split.values()):
+        raise RuntimeError("Missing speaker")
+    return split
+
+
+def paired_score(index, segments, fresh, arabic_terms):
+    case = CASES[index]
+    words = " ".join(segments.values())
+    arabic = bool(re.search(arabic_terms[index], words))
+    english = bool(re.search(case[2], words, re.I))
+    hits = [r for r in fresh if judge(r, case, segments)]
+    return arabic, english, bool(hits)
+
+
+async def speak_pair(group, people, route, tracks, media, play):
+    ready = asyncio.Barrier(len(group))
+
+    async def speak(i):
+        mic = i % 3
+        async with route.turn(people[mic]["participantIdentity"]):
+            async with asyncio.timeout(2.5):
+                await ready.wait()
+            await play(*tracks[mic][:2], bytes(25600))
+            start = time.monotonic()
+            await play(*tracks[mic][:2], media[i])
+            end = time.monotonic()
+            await play(*tracks[mic][:2], bytes(51200))
+            return start, end
+
+    async with asyncio.TaskGroup() as tg:
+        jobs = {i: tg.create_task(speak(i)) for i in group}
+    timings = {i: job.result() for i, job in jobs.items()}
+    overlap = min(end for _, end in timings.values()) - max(start for start, _ in timings.values())
+    if overlap < 1:
+        raise RuntimeError("No meaningful overlap")
+    report(stage="overlap", ms=round(overlap*1000), mics=[i % 3 for i in group])
+    return timings
+
+
+async def run(c, folder, live, mixed=False):
     import httpx
     from call import RTC, ObservedBackend, Capture, Router, rtc, publish, play
     from syntrace_ai.capture.local import LocalWhisper
@@ -148,7 +218,17 @@ async def run(c, folder, live):
     if not live:
         speech = LocalWhisper(folder / "whisper")
     seed((await c.get("/fixture/context")).raise_for_status().json())
-    api = ObservedBackend(c)
+    receipts = {}
+
+    class TimedBackend(ObservedBackend):
+        async def request(self, method, path, **kwargs):
+            response = await super().request(method, path, **kwargs)
+            if path.endswith("/transcript"):
+                for receipt in response["items"]:
+                    receipts[receipt["sequenceNumber"]] = time.monotonic()
+            return response
+
+    api = TimedBackend(c)
     mid = (await c.post("/fixture/start")).raise_for_status().json()["id"]
     people = [(await c.post(f"/fixture/join/{i}/{mid}")).raise_for_status().json() for i in range(4)]
     active = await api.active()
@@ -183,43 +263,66 @@ async def run(c, folder, live):
             raise RuntimeError("Unexpected subscription")
         report(stage="started", subscriptions=len(worker.slots), deniedSubscribed=False,
                speech="elevenlabs" if live else "whisper")
-        for i, case in enumerate(CASES):
-            mic = i % 3
-            report(stage="speak", case=case[1], mic=mic)
-            # Allow the audio track to settle before the first word on each turn.
-            voice = bytes(25600) + media[i]
-            async with route.turn(people[mic]["participantIdentity"]) if live else nullcontext():
-                await play(*tracks[mic][:2], voice)
-                ended = time.monotonic()
-                await play(*tracks[mic][:2], bytes(51200))
+        rendered = True
+        if mixed:
+            from mixed import ARABIC
+        waves = [(0, 1), (2, 3), (4, 5)] if mixed else [(i,) for i in range(len(CASES))]
+        for group in waves:
+            expected = {people[i % 3]["participantId"]: i for i in group}
+            if mixed:
+                times = await speak_pair(group, people, route, tracks, media, play)
+            else:
+                i, = group
+                mic = i % 3
+                report(stage="speak", case=CASES[i][1], mic=mic)
+                voice = bytes(25600) + media[i]
+                async with route.turn(people[mic]["participantIdentity"]) if live else nullcontext():
+                    await play(*tracks[mic][:2], voice)
+                    ended = time.monotonic()
+                    await play(*tracks[mic][:2], bytes(51200))
+                times = {i: (None, ended)}
             async with asyncio.timeout(32):
                 while True:
                     if task.done() or worker.incomplete:
                         raise RuntimeError("Capture interruption")
                     rows = (await c.get("/fixture/segments/" + mid)).raise_for_status().json()
-                    if len(rows) > cursor:
+                    if set(expected) <= {row["participantId"] for row in rows[cursor:]}:
                         break
                     await asyncio.sleep(.25)
             delta = rows[cursor:]
-            if any(s["participantId"] != people[mic]["participantId"] for s in delta):
-                raise RuntimeError("Speaker mismatch")
-            segments = {s["sequenceNumber"]: s["text"] for s in delta}
+            parts = paired_evidence(delta, expected)
+            if mixed:
+                overlap = max(min(a["endOffsetMs"], b["endOffsetMs"]) - max(a["startOffsetMs"], b["startOffsetMs"])
+                              for a in delta for b in delta if a["participantId"] != b["participantId"])
+                report(stage="persisted-overlap", ms=overlap)
+                if overlap < 1000:
+                    raise RuntimeError("No confirmed transcript overlap")
             cursor = len(rows)
-            transcribed = bool(re.search(case[2], " ".join(segments.values()), re.I))
             received = time.monotonic()
             state = await assist(c, mid, cursor)
             snapshots.append(state)
             fresh = [r for r in state["suggestions"] if r["id"] not in seen]
             seen.update(r["id"] for r in fresh)
-            hit = transcribed and any(judge(r, case, segments) for r in fresh)
-            if hit:
-                hits.append(case[1])
-            report(stage="live", expected=case[1], through=cursor, subject=transcribed, passed=hit,
-                   heard=indicators(" ".join(segments.values())),
-                   speechMs=round((received-ended)*1000), totalMs=round((time.monotonic()-ended)*1000),
-                   returned=[dict(kind=r["kind"], lines=r["lines"], ref=(r.get("ref") or {}).get("type"),
-                                  signals=details(r["text"]), terms=indicators(r["text"]),
-                                  meaning=bool(re.search(case[3], r["text"], re.I))) for r in fresh])
+            for i in group:
+                case = CASES[i]
+                segments = parts[i]
+                ended = times[i][1]
+                native, transcribed, matched = paired_score(i, segments, fresh, ARABIC if mixed else [""]*len(CASES))
+                hit = native and transcribed and matched
+                if hit:
+                    hits.append(case[1])
+                report(stage="live", expected=case[1], through=cursor, mic=i % 3, lines=list(segments),
+                       subject=transcribed, arabic=native if mixed else None, passed=hit,
+                       heard=indicators(" ".join(segments.values())),
+                       receiptMs=round((max(receipts[n] for n in segments)-ended)*1000),
+                       speechMs=round((received-ended)*1000), totalMs=round((time.monotonic()-ended)*1000),
+                       kinds=[r["kind"] for r in fresh],
+                       returned=[dict(kind=r["kind"], lines=r["lines"], ref=(r.get("ref") or {}).get("type"),
+                                      signals=details(r["text"]), terms=indicators(r["text"]),
+                                      meaning=bool(re.search(case[3], r["text"], re.I)))
+                                 for r in fresh if r["kind"] == case[1]])
+            if mixed:
+                rendered &= await render_update(folder, state, len(snapshots)-1)
         report(stage="six", hits=hits, count=len(hits), active=True)
         if live and len(hits) == len(CASES):
             export_states(folder, snapshots)
@@ -250,7 +353,7 @@ async def run(c, folder, live):
         if incomplete or flushed is not True or data != rows:
             raise RuntimeError("Session not sealed correctly")
         (folder / "copilot-id").write_text(mid)
-        return len(hits) == len(CASES) and answered and wrap_ok
+        return len(hits) == len(CASES) and answered and wrap_ok and rendered
     finally:
         if task:
             worker.stop()
@@ -285,7 +388,7 @@ async def main(folder, mode):
                                  headers={"X-Internal-Api-Key": os.environ.pop("LAB_INTERNAL")}) as c:
         if mode == "final":
             return await final(c, folder)
-        return await run(c, folder, mode == "live")
+        return await run(c, folder, mode in ("live", "mixed"), mixed=mode == "mixed")
 
 
 if __name__ == "__main__":

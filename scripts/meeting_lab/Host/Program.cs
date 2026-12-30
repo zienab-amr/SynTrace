@@ -144,7 +144,7 @@ app.MapPost("/fixture/end/{id:guid}", (Guid id, IMeetingRoomService rooms, Cance
     rooms.EndAsync(id, ct));
 app.MapGet("/fixture/segments/{id:guid}", (Guid id, SynTraceDbContext db) =>
     db.MeetingTranscriptSegments.AsNoTracking().Where(s => s.MeetingRoomId == id)
-        .OrderBy(s => s.SequenceNumber).Select(s => new { s.ParticipantId, s.Text, s.SequenceNumber }).ToListAsync());
+        .OrderBy(s => s.SequenceNumber).Select(s => new { s.SequenceNumber, s.ParticipantId, s.Text, s.StartOffsetMs, s.EndOffsetMs }).ToListAsync());
 app.MapPost("/fixture/process/{id:guid}", async (Guid id, LiveRoomFinalizationProcessor processor,
     SynTraceDbContext db, CancellationToken ct) =>
 {
