@@ -263,7 +263,7 @@ def _openrouter(model, prompt, temperature):
 
 def live_format(prompt):
     """Constrain the local citation protocol, leaving questions and other replies unchanged."""
-    if not prompt.startswith("Live line citations. "):
+    if not prompt.startswith("Live line citations."):
         return "json"
     import re
     span = re.search(r"New lines (\d+) to (\d+)\.", prompt.partition("<<<MEMORY")[0])

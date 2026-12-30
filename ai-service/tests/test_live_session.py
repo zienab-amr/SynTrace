@@ -67,6 +67,26 @@ def service(llm, submitted=None):
 
 class LiveSessionTests(unittest.TestCase):
     @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
+    def test_each_speaker_gets_a_separate_decision_even_in_reverse_order(self):
+        from syntrace_ai.assistant.llm_client import live_format
+        def reply(prompt):
+            schema = live_format(prompt)
+            self.assertEqual(schema["required"], ["L7", "L8"])
+            return json.dumps({"L8": dict(kind="none", ref="", text=""),
+                               "L7": dict(kind="missing", ref="", text="Who receives it?")})
+        svc = service(reply)
+        svc.start(CTX, "multi", "SYNT")
+        result, = svc.assist(CTX, "multi", "Aya: نحتاج تقرير كل أسبوع.\nAli: Thanks.", offset=6)["suggestions"]
+        self.assertEqual((result["lines"], result["quote"]), ([7], "نحتاج تقرير كل أسبوع."))
+        self.assertEqual(live_format("Ordinary prompt"), "json")
+
+    def test_line_protocol_cannot_acknowledge_missing_or_extraneous_decisions(self):
+        row = dict(kind="none", ref="", text="")
+        for data in ({"L10": row}, {"L10": row, "L11": row, "L12": row}, {"L10": row, "L11": False}):
+            with self.assertRaises(MeetingError):
+                live.parse(json.dumps(data), window=(["A", "B"], 10, []))
+
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
     def test_compact_reply_can_only_cite_current_lines_with_the_right_speaker(self):
         first = "Client: المطلوب تقرير يومي."
         second = "Sam: Which file format?"
