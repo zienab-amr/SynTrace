@@ -1,4 +1,4 @@
-name: Android panel lab
+name: Offline meeting checks
 on:
   push:
     branches: [feature/stt-provider-lab]
@@ -20,3 +20,34 @@ jobs:
         env:
           LAB_MODE: fixture
         run: bash scripts/meeting_lab/flutter/replay.sh android
+
+  local-model:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      github.event.head_commit.message == 'Check bilingual and English captions on the local meeting model'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run Qwen with synthetic reference captions and no provider credential
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/bench"
+          source "$RUNNER_TEMP/bench/bin/activate"
+          python -m pip install -q requests
+          lab="$RUNNER_TEMP/model"
+          mkdir "$lab"
+          (
+            curl -fsSL --max-time 280 -o "$lab/runtime.zst" https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst
+            cd "$lab"
+            echo "af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d  runtime.zst" | sha256sum -c -
+            tar --zstd -xf runtime.zst --exclude='*cuda*' --exclude='*rocm*' --exclude='*vulkan*'
+            export OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS="$lab/models" OLLAMA_NO_CLOUD=1 OLLAMA_NUM_PARALLEL=1
+            bin/ollama serve >ollama.log 2>&1 &
+            sleep 4
+            bin/ollama pull qwen3:4b-instruct >pull.log 2>&1
+            test -f models/blobs/sha256-85e4a5b7b8ef0e48af0e8658f5aaab9c2324c76c1641493f4d1e25fce54b18b9
+          )
+          PYTHONPATH=ai-service OLLAMA_URL=http://127.0.0.1:11434 OLLAMA_CHAT_MODEL=qwen3:4b-instruct python scripts/meeting_lab/warm.py
+          python -I scripts/meeting_lab/benchmark.py
