@@ -39,9 +39,10 @@ The six cases cover ambiguity, a missing parameter, a changed retention rule, an
 an unsupported delivery claim and a migration risk. Keep the reference words, category and
 meaning checks in the evaluator. Only audio and the two authorized kickoff records enter the
 meeting. The assistant must return the correct type with appropriate evidence before the next
-turn. A reminder can cite the stored open question directly. A separate team question must cite
-the migration estimate. Closing checks all stored segments, a summary, pending review and zero
-published drafts. These checks count accepted evidence and selected semantic indicators. They
+turn. Here the reminder must cite both the recorded open question and the speaker's return to
+that topic. Memory-only reminders in other scenarios remain valid. A separate team question
+must cite the migration estimate. Closing checks all stored segments, a summary, pending review
+and zero published drafts. These checks count accepted evidence and selected semantic indicators. They
 do not score every word of the final summary.
 
 For the bilingual scenario, two different tracks play simultaneously in each of three waves.
@@ -50,12 +51,17 @@ intervals, then group by participant ID even if the later speaker finishes first
 requires both the Arabic topic and English subject on that track. The runner sends only
 synthetic display fields to a Flutter widget test while the room is active. A separate Android
 emulator can replay the captured updates through the real controller and panel, with a fixture
-repository. Both tests exercise removal of the cards after access is withdrawn. Neither covers
-the production SignalR connection, physical microphones or login.
+repository. Each check locates the text, quote and line numbers in the corresponding card. It
+opens the relevant reference, checks the source and ID, closes it and checks that revoking
+access removes all the cards. The emulator uses the local Dart VM directly. Production SignalR,
+physical microphones and login are outside these tests.
 
 Compare the same voices, provider and turn schedule before drawing performance conclusions.
 `receiptMs` measures time from the end of a clip to the last backend receipt for that speaker.
-`totalMs` includes waiting for the other speaker in a pair and the live analysis.
+`speechMs` also includes waiting for the other speaker and confirming the segments in SQL.
+`assistMs` measures the shared call to the analysis processor once a wave is ready.
+`totalMs` measures each turn from the end of speech to the backend response. The six-turn
+mean and maximum are computed from these numbers. Paired turns share a completion time.
 `uiMs` measures the local test handoff and Flutter widget acknowledgement. The question,
 wrap-up and post-meeting processing run separately. The CPU runner primes static instructions
 before joining. The local model benchmark uses reference text and excludes audio and transport.
