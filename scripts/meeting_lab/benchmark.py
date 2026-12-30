@@ -36,9 +36,11 @@ class Session:
 
 def predict(prompt):
     start = time.monotonic()
-    data = requests.post("http://127.0.0.1:11434/api/chat", timeout=180, json=dict(
+    response = requests.post("http://127.0.0.1:11434/api/chat", timeout=180, json=dict(
         model="qwen3:4b-instruct", messages=[dict(role="user", content=prompt)], stream=False, format="json",
-        options={"temperature": 0, "num_ctx": 8192})).raise_for_status().json()
+        options={"temperature": 0, "num_ctx": 8192}))
+    response.raise_for_status()
+    data = response.json()
     report(prompt=data.get("prompt_eval_count"), output=data.get("eval_count"), ms=round((time.monotonic()-start)*1000))
     return data["message"]["content"]
 
@@ -70,6 +72,10 @@ def check(pairs):
         matched = [i for i in wave if any(judge(row, CASES[i], segments[i]) for row in fresh)]
         hits.extend(matched)
         report(wave=wave, passed=matched, actual=[(r["kind"], r["lines"], indicators(r["text"])) for r in fresh])
+    if len(pairs) == len(CASES):
+        start = time.monotonic()
+        result = session.wrap_up(CTX, "s", "\n".join(lines))["suggestions"]
+        report(wrapMs=round((time.monotonic()-start)*1000), returned=[r["kind"] for r in result])
     return len(hits) == len(CASES)
 
 
