@@ -43,7 +43,12 @@ def predict(prompt):
     response.raise_for_status()
     data = response.json()
     report(prompt=data.get("prompt_eval_count"), output=data.get("eval_count"), ms=round((time.monotonic()-start)*1000))
-    return data["message"]["content"]
+    value = data["message"]["content"]
+    output = json.loads(value)
+    if "suggestions" not in output:
+        report(decisions=[(k, v.get("kind"), indicators(v.get("text", ""))) for k, v in output.items()
+                          if k[1:].isdigit() and isinstance(v, dict)])
+    return value
 
 
 CTX = SimpleNamespace(tenant_id="lab", allowed_projects=["DEMO"])

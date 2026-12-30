@@ -409,9 +409,12 @@ class LiveSessions:
             if len(new) <= MAX_SUGGESTIONS and all(0 < len(x) <= 240 and not tx.blames_a_person(x) for x in new):
                 template = LOCAL_LINES_PROMPT
                 window = (new, first, before)
+        numbered_new = numbered(new, first)
+        if window:
+            numbered_new = "\n".join(f"L{first+n}: {line}" for n, line in enumerate(new))
         prompt = template.format(first=first, last=first + len(new) - 1, project=s["project_key"], memory=memory, spoken=SPOKEN_NOTE,
                                  before=numbered(before, first - len(before)) or "none",
-                                 new=numbered(new, first) or "none", question=question or "none",
+                                 new=numbered_new or "none", question=question or "none",
                                  limit=min(MAX_SUGGESTIONS, max(1, len(new))), max=MAX_SUGGESTIONS)
         data = parse(self.llm(prompt), window=window)
         answer = answer_text(data, transcript) if question else None
