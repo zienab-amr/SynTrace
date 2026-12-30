@@ -96,6 +96,6 @@ def wrap():
 
 if __name__ == "__main__":
     os.environ.update(MEETING_SESSION_PROVIDER="ollama", MEETING_EXTRACT_PROVIDER="ollama")
-    checks = [check([(0, 1), (2, 3), (4, 5)]), wrap(), check([(i,) for i in range(6)])]
+    checks = [check([(0, 1), (2, 3), (4, 5)]), check([(1, 0), (3, 2), (5, 4)]), wrap(), check([(i,) for i in range(6)])]
     report(checks=checks)
     sys.exit(0 if all(checks) else 1)

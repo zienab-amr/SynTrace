@@ -409,21 +409,32 @@ class LiveSessions:
             if len(new) <= MAX_SUGGESTIONS and all(0 < len(x) <= 240 and not tx.blames_a_person(x) for x in new):
                 template = LOCAL_LINES_PROMPT
                 window = (new, first, before)
-        numbered_new = numbered(new, first)
-        if window:
-            numbered_new = "\n".join(f"L{first+n}: {line}" for n, line in enumerate(new))
-        prompt = template.format(first=first, last=first + len(new) - 1, project=s["project_key"], memory=memory, spoken=SPOKEN_NOTE,
-                                 before=numbered(before, first - len(before)) or "none",
-                                 new=numbered_new or "none", question=question or "none",
-                                 limit=min(MAX_SUGGESTIONS, max(1, len(new))), max=MAX_SUGGESTIONS)
-        data = parse(self.llm(prompt), window=window)
+        # Two fragments from independent microphones can arrive in the same
+        # persistence cycle. Keep the model from swapping their decisions. Bound
+        # inference to two calls and commit state only once both have succeeded.
+        speakers = {line.partition(": ")[0] for line in new if ": " in line}
+        batches = [[line] for line in new] if window and len(new) == len(speakers) == 2 else [new]
+        prior, start, decisions = list(before), first, []
+        for batch in batches:
+            latest = numbered(batch, start)
+            if window:
+                latest = "\n".join(f"L{start+n}: {line}" for n, line in enumerate(batch))
+            prompt = template.format(first=start, last=start + len(batch) - 1, project=s["project_key"],
+                                     memory=memory, spoken=SPOKEN_NOTE,
+                                     before=numbered(prior, start - len(prior)) or "none",
+                                     new=latest or "none", question=question or "none",
+                                     limit=min(MAX_SUGGESTIONS, max(1, len(batch))), max=MAX_SUGGESTIONS)
+            data = parse(self.llm(prompt), window=(batch, start, prior) if window else None)
+            decisions.extend(data["suggestions"])
+            start += len(batch)
+            prior = [*prior, *batch][-CONTEXT_LINES:]
         answer = answer_text(data, transcript) if question else None
         if question and not answer:
             raise MeetingError("incomplete live analysis", 503)
         known = set(s.get("keys") or [])
         # Resolve evidence in the current window only. A different paraphrase
         # should not resurrect an earlier turn or resolve to its speaker.
-        candidates = data["suggestions"] if fresh else []
+        candidates = decisions if fresh else []
         if local:
             candidates = [r for r in candidates if r["kind"] != "reminder" or r.get("quote") or
                           (isinstance(r.get("ref"), str) and tx.content_words(new_text) &

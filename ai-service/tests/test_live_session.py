@@ -69,15 +69,20 @@ class LiveSessionTests(unittest.TestCase):
     @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
     def test_each_speaker_gets_a_separate_decision_even_in_reverse_order(self):
         from syntrace_ai.assistant.llm_client import live_format
+        seen = []
         def reply(prompt):
             schema = live_format(prompt)
-            self.assertEqual(schema["required"], ["L7", "L8"])
-            return json.dumps({"L8": dict(kind="none", ref="", text=""),
-                               "L7": dict(kind="missing", ref="", text="Who receives it?")})
+            seen.append(schema["required"])
+            if len(seen) == 1:
+                self.assertNotIn("Thanks.", prompt)
+                return json.dumps({"L7": dict(kind="missing", ref="", text="Who receives it?")})
+            self.assertIn("تقرير", prompt.split("<<<BEFORE")[1].split("BEFORE>>>")[0])
+            return json.dumps({"L8": dict(kind="none", ref="", text="")})
         svc = service(reply)
         svc.start(CTX, "multi", "SYNT")
         result, = svc.assist(CTX, "multi", "Aya: نحتاج تقرير كل أسبوع.\nAli: Thanks.", offset=6)["suggestions"]
         self.assertEqual((result["lines"], result["quote"]), ([7], "نحتاج تقرير كل أسبوع."))
+        self.assertEqual(seen, [["L7"], ["L8"]])
         self.assertEqual(live_format("Ordinary prompt"), "json")
 
     def test_line_protocol_cannot_acknowledge_missing_or_extraneous_decisions(self):
