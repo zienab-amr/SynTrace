@@ -66,6 +66,7 @@ class Turns:
         self.key = key
         self.mics = {person["participantIdentity"]: Microphone() for person in speakers}
         self.used = 0
+        self.issue_lock = asyncio.Lock()
 
     async def __call__(self, backend, room, grant, *args):
         return await Router({"elevenlabs": self.mics[grant.identity]})(backend, room, grant, *args)
@@ -78,8 +79,12 @@ class Turns:
         if not mic.connected.is_set() or not mic.allowed():
             raise RuntimeError("No grant")
         self.used += 1
-        ticket, reason = await issue(self.key, max_seconds=16)
+        # Mint tickets in order, as in the simultaneous three-track smoke test.
+        # Socket and audio processing still run concurrently and never retry.
+        async with self.issue_lock:
+            ticket, reason = await issue(self.key, max_seconds=16)
         if not ticket:
+            print("LAB ticket declined", reason, flush=True)
             raise RuntimeError("Speech ticket unavailable")
         async with mic.speaking(ticket):
             yield

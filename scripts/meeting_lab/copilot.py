@@ -404,6 +404,16 @@ if __name__ == "__main__":
         sys.exit(0 if asyncio.run(main(folder, mode)) else 1)
     except Exception as exc:
         import traceback
+        def causes(failure):
+            if isinstance(failure, BaseExceptionGroup):
+                for child in failure.exceptions:
+                    yield from causes(child)
+            else:
+                yield {"type": type(failure).__name__, "frames": [
+                    (Path(f.filename).name, f.lineno) for f in traceback.extract_tb(failure.__traceback__)
+                    if Path(f.filename).name in {"turns.py", "copilot.py", "token_replay.py", "cloud.py", "call.py"}
+                ][-5:]}
+        report(stage="reason", causes=list(causes(exc))[:3])
         report(failure=type(exc).__name__, line=[f.lineno for f in traceback.extract_tb(exc.__traceback__)
                                                if f.filename == __file__][-1:],
                status=exc.response.status_code if hasattr(exc, "response") else 0)
