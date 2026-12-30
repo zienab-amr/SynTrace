@@ -19,7 +19,7 @@ try {
   const page = await browser.newPage({ignoreHTTPSErrors:true, permissions:['microphone','camera']});
   page.setDefaultTimeout(22000);
   const failures=[];
-  let created=0, joined=false, finished=false, id='', fixture;
+  let created=0, joined=false, finished=false, id='', attempts=0;
   const button = name => page.getByRole('button',{name,exact:typeof name==='string'});
   const step = s => {stage=s; console.log('LAB web',s);};
   page.on('pageerror', e=>{failures.push(e.name);console.log('LAB web exception',e.name);});
@@ -32,15 +32,27 @@ try {
     if (url.origin!=='https://127.0.0.1:4173') return route.abort();
     try {
       if(p.startsWith('/api/meetings/')) {
-        const input=req.postData()?req.postDataJSON():null;
-        const result=fixture.handle(p,method,input);
         if (p.endsWith('/execute')) {
-          // Lose the response *after* a successful remote write. Only read back the ledger.
+          assert.equal(++attempts,1);
+          const result=await route.fetch();
+          assert.equal(result.status(),200);
+          const body=await result.json();
+          assert.equal(body.jiraKey,'LAB-101');
+          assert.equal(body.state,'completionPending');
+          // Read back the transaction after losing the response on its way to the browser.
           await new Promise(r=>setTimeout(r,1200));
           return await route.abort('connectionreset');
         }
-        if (p.endsWith('/prepare')) await new Promise(r=>setTimeout(r,700));
-        return await route.fulfill(result);
+        if (p.endsWith('/prepare')) {
+          const result=await route.fetch();
+          assert.equal(result.status(),200);
+          const prep=await result.json();
+          assert.equal(prep.projectKey,'LAB');
+          assert.equal(prep.readyForStaging,true);
+          await new Promise(r=>setTimeout(r,900));
+          return await route.fulfill({response:result});
+        }
+        return route.continue();
       }
       if(!p.startsWith('/api/meeting-rooms')) return route.continue();
       if(p==='/api/meeting-rooms' && method==='POST'){
@@ -73,17 +85,17 @@ try {
         assert.equal(result.status(),200);
         const state=await result.json();
         assert.equal(state.meetingId,id);
-        return await route.fulfill({json:{...state,processingStatus:'Completed',analysisSourceId:fixture.source}});
+        return await route.fulfill({json:{...state,processingStatus:'Completed',analysisSourceId:review.source}});
       }
       if(p.endsWith('/copilot') && joined && !finished){
         const result=await route.fetch();
         assert.equal(result.status(),200);
-        return await route.fulfill({json:{...await result.json(),suggestions:fixture.suggestions}});
+        return await route.fulfill({json:{...await result.json(),suggestions:review.suggestions}});
       }
       if(p.endsWith('/copilot/wrap-up')){
         // A real delay greater than the normal HTTP timeout catches regressions.
         await new Promise(r=>setTimeout(r,21000));
-        return await route.fulfill({json:{meetingId:id,suggestions:fixture.suggestions}});
+        return await route.fulfill({json:{meetingId:id,suggestions:review.suggestions}});
       }
       return route.continue();
     }catch(e){
@@ -96,7 +108,7 @@ try {
   await page.waitForFunction(()=>typeof window.startLab==='function');
   const login=JSON.parse(readFileSync(home+'device.json','utf8'));
   const pid=await page.evaluate(p=>window.startLab(p),login.LAB_HOST_PASS);
-  fixture=review(pid);
+  assert.ok(pid);
   step('login and hub connected');
   const create=button(/Create meeting/i);
   assert.ok(await create.isDisabled());
@@ -152,7 +164,7 @@ try {
   await stageButton.click();
   const send=button('Send this step to Jira');
   await send.waitFor();
-  assert.equal(fixture.attempts.length,0);
+  assert.equal(attempts,0);
   step('separate evidence, draft and plan approvals');
   await send.click();
   await button('Processing…').waitFor();
@@ -162,7 +174,7 @@ try {
   await button('Refresh publication status').click();
   assert.equal(await send.count(),0);
   assert.deepEqual(failures,[]);
-  console.log('LAB approved draft',JSON.stringify(fixture.exportApproved()));
+  assert.equal(attempts,1);
   step('one simulated Jira dispatch, lost response, completion and no replay');
 }catch(e){
   console.log('LAB web failure at',stage,e.name,e.stack?.split('\n').filter(l=>l.includes('browser.mjs')).map(l=>l.match(/mjs:(\d+)/)?.[1]));

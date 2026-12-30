@@ -79,6 +79,8 @@ services.Configure<AiServiceOptions>(o =>
 services.AddControllers().AddApplicationPart(typeof(InternalMeetingCaptureController).Assembly);
 var realtime = Environment.GetEnvironmentVariable("LAB_REALTIME") == "1";
 if (realtime) LabRealtime.Configure(builder);
+var publication = realtime && Environment.GetEnvironmentVariable("LAB_PUBLICATION") == "1";
+if (publication) new LabPublication(project).Configure(services);
 var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
@@ -86,7 +88,18 @@ using (var scope = app.Services.CreateScope())
     await db.Database.MigrateAsync();
     db.Add(new Company { CompanyId = company, CompanyName = "Lab" });
     db.Add(new Client { CompanyId = company, ClientId = customer, ClientName = "Fixture" });
-    db.Add(new Project { CompanyId = company, ClientId = customer, ProjectId = project, ProjectName = "Demo" });
+    var local = new Project { CompanyId = company, ClientId = customer, ProjectId = project, ProjectName = "Demo" };
+    if (publication)
+    {
+        LabPublication.Seed(scope.ServiceProvider, db, local, users[0]);
+        var reviewer = new Role { CompanyId = company, Name = "Reviewer", NormalizedName = "REVIEWER" };
+        db.Add(reviewer);
+        foreach (var permission in new[] { MeetingPermission.Approve, MeetingPermission.PublishJiraTasks })
+            db.Add(new IdentityRoleClaim<string> { RoleId = reviewer.Id, ClaimValue = permission,
+                ClaimType = PermissionCatalog.Find(permission)!.ClaimType });
+        db.Add(new IdentityUserRole<string> { RoleId = reviewer.Id, UserId = users[0] });
+    }
+    db.Add(local);
     var role = new Role { CompanyId = company, Name = "Tester", NormalizedName = "TESTER" };
     db.Add(role);
     foreach (var permission in new[] { PermissionKeys.Projects.Read, PermissionKeys.Projects.AccessAll,
@@ -112,10 +125,15 @@ app.Use(async (ctx, next) =>
 {
     var path = ctx.Request.Path;
     if (realtime && (path.StartsWithSegments("/lab") || path.StartsWithSegments("/hubs/project-status")
-        || path.StartsWithSegments("/api/meeting-rooms")))
+        || path.StartsWithSegments("/api/meeting-rooms")
+        || (publication && path.StartsWithSegments("/api/meetings"))))
     {
         try { await next(); }
-        catch (RequestFailureException e) { ctx.Response.StatusCode = e.StatusCode; }
+        catch (RequestFailureException e) {
+            if (publication) Console.WriteLine("LAB API " + e.StatusCode + " " +
+                new System.Diagnostics.StackTrace(e, true).GetFrame(0)?.GetFileLineNumber());
+            ctx.Response.StatusCode = e.StatusCode;
+        }
         catch (Exception e)
         {
             Console.WriteLine("Lab exception " + e.GetBaseException().GetType().Name);

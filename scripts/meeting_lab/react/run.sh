@@ -11,4 +11,7 @@ npm ci --no-audit --no-fund
 npm install --no-save --ignore-scripts --no-audit --no-fund --package-lock=false playwright-core@1.55.0
 cp "$base"/{app.jsx,browser.mjs,review.mjs} ./
 printf '%s\n' '<!doctype html><html><body><div id="lab"></div><script type="module" src="/app.jsx"></script></body></html>' >meeting-lab.html
+trap 'grep -E "^(LAB API [0-9 ]+$|Lab exception [A-Za-z]+$|LAB approved draft |LAB publication acknowledged once$)" "$lab/host" || true' EXIT
 node browser.mjs
+test "$(grep -c '^LAB approved draft ' "$lab/host")" -eq 1
+grep -q '^LAB publication acknowledged once$' "$lab/host"
