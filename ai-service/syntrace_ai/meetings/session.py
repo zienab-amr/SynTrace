@@ -32,11 +32,13 @@ Nothing here imports the graph or the web: the store (run_query) and the model (
 import hashlib
 import json
 import logging
+import os
 from datetime import datetime, timezone
 
 from syntrace_ai.meetings import text as tx
 from syntrace_ai.meetings.errors import MeetingError
-from syntrace_ai.meetings.prompts import SESSION_PROMPT, SPOKEN_NOTE, WRAP_UP_PROMPT
+from syntrace_ai.meetings.prompts import (LIVE_QUESTION_PROMPT, LOCAL_SESSION_PROMPT, SESSION_PROMPT,
+                                         SPOKEN_NOTE, WRAP_UP_PROMPT)
 
 log = logging.getLogger("syntrace.meetings.session")
 
@@ -290,11 +292,15 @@ class LiveSessions:
             lines = new = transcript.splitlines() if transcript else []
             first, before = offset + 1, context
         question = tx.clean_text(question, 400)
-        # the unfinished last line, read last time and not grown since: nothing new to read
+        # An unchanged tail is context once another segment arrives. A growing
+        # partial must still be analyzed, even when its line number is unchanged.
         last = transcript.split("\n")[-1]
         partial = last if last.strip() else None
-        unchanged = offset is None and partial and new == [partial] and partial == s.get("partial")
-        if not question and (unchanged or not any(line.strip() for line in new)):
+        if offset is None and new and first == (s.get("lines_seen") or 0) + 1 and new[0] == s.get("partial"):
+            before = [*before, new[0]][-CONTEXT_LINES:]
+            first, new = first + 1, new[1:]
+        fresh = any(line.strip() for line in new)
+        if not question and not fresh:
             return {"suggestions": [], "answer": None, "lines_seen": len(lines)}
         new_text = "\n".join(new)
         try:
@@ -306,17 +312,30 @@ class LiveSessions:
         refs, memory = memory_block(requirements, questions,
                                     self._facts(ctx, (question or "") + "\n" + new_text, s["project_key"]),
                                     scoped=bool(s.get("evidence_scope_id")))
-        prompt = SESSION_PROMPT.format(project=s["project_key"], memory=memory, spoken=SPOKEN_NOTE,
-                                       before=numbered(before, first - len(before)) or "none",
-                                       new=numbered(new, first) or "none",
-                                       question=question or "none", max=MAX_SUGGESTIONS)
+        local = os.getenv("MEETING_SESSION_PROVIDER", "").strip().lower() == "ollama"
+        template = SESSION_PROMPT
+        if question and not fresh:
+            template = LIVE_QUESTION_PROMPT
+        elif local and not question:
+            template = LOCAL_SESSION_PROMPT
+        prompt = template.format(project=s["project_key"], memory=memory, spoken=SPOKEN_NOTE,
+                                 before=numbered(before, first - len(before)) or "none",
+                                 new=numbered(new, first) or "none", question=question or "none",
+                                 limit=min(MAX_SUGGESTIONS, max(1, len(new))), max=MAX_SUGGESTIONS)
         data = parse(self.llm(prompt))
         answer = answer_text(data, transcript) if question else None
         if question and not answer:
             raise MeetingError("incomplete live analysis", 503)
         known = set(s.get("keys") or [])
-        found = check(data["suggestions"], transcript, refs, known, prior=before, new=new,
-                      first=first, offset=offset or 0)
+        # Resolve evidence in the current window only. A different paraphrase
+        # should not resurrect an earlier turn or resolve to its speaker.
+        candidates = data["suggestions"] if fresh else []
+        if local:
+            candidates = [r for r in candidates if r["kind"] != "reminder" or r.get("quote") or
+                          (isinstance(r.get("ref"), str) and tx.content_words(new_text) &
+                           tx.content_words(refs.get(r["ref"], {}).get("text", "")))]
+        found = check(candidates, new_text, refs, known, prior=before, new=new,
+                      first=first, offset=first - 1)
         if offset is not None and answer:
             answer["lines"] = [n + offset for n in answer["lines"]]
         given = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]

@@ -64,6 +64,32 @@ def service(llm, submitted=None):
 
 
 class LiveSessionTests(unittest.TestCase):
+    def test_unchanged_tail_is_context_not_fresh_evidence(self):
+        prompts = []
+        line = "The deadline is too short."
+        svc = service(model([dict(kind="risk", text="Check the deadline.", quote=line)], prompts=prompts))
+        svc.start(CTX, "scope", "SYNT")
+        svc.assist(CTX, "scope", line)
+        svc.llm = model([dict(kind="risk", text="Check that schedule.", quote=line)], prompts=prompts)
+        result = svc.assist(CTX, "scope", line + "\nA second point about shipping.")
+        self.assertFalse(result["suggestions"])
+        self.assertIn(line, prompts[1].split("<<<BEFORE")[1].split("BEFORE>>>")[0])
+        self.assertNotIn(line, prompts[1].split("<<<NEW")[1])
+
+    def test_ask_after_automatic_analysis_keeps_the_last_line_and_no_repeat(self):
+        prompts = []
+        transcript = "Dev: Team update.\nClient: We have until Monday."
+        svc = service(model([], prompts=prompts))
+        svc.start(CTX, "question", "SYNT")
+        svc.assist(CTX, "question", transcript)
+        svc.llm = model([dict(kind="risk", text="Extra.", quote="We have until Monday.")],
+                        "Monday.", "We have until Monday.", prompts)
+        result = svc.assist(CTX, "question", transcript, question="When is the deadline?")
+        self.assertIn("We have until Monday.", prompts[-1])
+        self.assertIn("When is the deadline?", prompts[-1])
+        self.assertEqual(result["answer"]["lines"], [2])
+        self.assertFalse(result["suggestions"])
+
     def test_conflict_requires_different_ordered_lines_and_no_fake_reference(self):
         old, new = "Use ten minutes.", "Use thirty minutes."
         row = dict(kind="conflict", text="Which limit applies?", earlier_quote=old, quote=new)

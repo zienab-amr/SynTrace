@@ -15,9 +15,13 @@ jobs:
     if: >-
       github.repository == 'zienab-amr/SynTrace' &&
       github.actor == github.repository_owner &&
-      github.event.head_commit.message == 'Check six live suggestions with local speech'
+      github.ref == 'refs/heads/feature/stt-provider-lab' &&
+      github.run_attempt == 1 &&
+      (github.event.head_commit.message == 'Check six live suggestions with local speech' ||
+       github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions')
     runs-on: ubuntu-24.04
     timeout-minutes: 36
+    environment: stt-lab
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -31,12 +35,28 @@ jobs:
           printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
           dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
       - name: Prepare LiveKit, local speech, SQL, Neo4j and Ollama
+        if: github.event.head_commit.message == 'Check six live suggestions with local speech'
         run: bash scripts/meeting_lab/prepare.sh copilot
       - name: Check suggestions on live tracks before ending the meeting
+        if: github.event.head_commit.message == 'Check six live suggestions with local speech'
         run: |
           lab="$RUNNER_TEMP/meeting"
           export LAB_INTERNAL="$(cat "$lab/internal")"
           "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab"
+      - name: Prepare isolated room and six synthetic clips without credentials
+        if: github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions'
+        run: |
+          bash scripts/meeting_lab/prepare.sh copilot-live
+          "$RUNNER_TEMP/meeting/client/bin/python" -I -m unittest discover -s scripts/meeting_lab -p test_copilot.py -v
+      - name: Stream six bounded turns and check the private copilot during the call
+        if: github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions'
+        timeout-minutes: 18
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          export LAB_INTERNAL="$(cat "$lab/internal")"
+          "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" live
       - name: Verify sealed meeting and unpublished analysis
         if: always() && !cancelled()
         run: |
@@ -50,7 +70,8 @@ jobs:
     if: >-
       github.repository == 'zienab-amr/SynTrace' &&
       github.actor == github.repository_owner &&
-      github.event.head_commit.message == 'Verify meeting configuration against sprint-6 offline'
+      (github.event.head_commit.message == 'Verify meeting configuration against sprint-6 offline' ||
+       github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:

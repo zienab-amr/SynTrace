@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -91,13 +92,18 @@ async def assist(c, mid, cursor):
             await asyncio.sleep(1)
 
 
-async def run(c, folder):
+async def run(c, folder, live):
+    import httpx
     from call import RTC, ObservedBackend, Capture, Router, rtc, publish, play
     from syntrace_ai.capture.local import LocalWhisper
-    if os.environ.get("ELEVENLABS_API_KEY"):
-        raise RuntimeError("No cloud credentials accepted")
+    key = os.environ.pop("ELEVENLABS_API_KEY", "").strip()
+    if bool(key) != live:
+        raise RuntimeError("Unexpected credential state")
     media = [(folder / f"{i}.pcm").read_bytes() for i in range(len(CASES))]
-    speech = LocalWhisper(folder / "whisper")
+    if any(not 32000 < len(audio) < 9 * 32000 for audio in media):
+        raise ValueError("Invalid media")
+    if not live:
+        speech = LocalWhisper(folder / "whisper")
     seed((await c.get("/fixture/context")).raise_for_status().json())
     api = ObservedBackend(c)
     mid = (await c.post("/fixture/start")).raise_for_status().json()["id"]
@@ -108,7 +114,12 @@ async def run(c, folder):
     if [p["transcriptionConsent"] for p in people] != [True, True, True, False] or set((await api.policy(room)).grants) != ids:
         raise RuntimeError("Invalid consent")
     clients = [rtc.Room() for _ in people]
-    worker = Capture(api, room, rtc, Router({"local": speech}))
+    if live:
+        from turns import Turns
+        route = Turns(key, people[:3])
+    else:
+        route = Router({"local": speech})
+    worker = Capture(api, room, rtc, route)
     task = None
     seen, hits, cursor = set(), [], 0
     try:
@@ -117,21 +128,25 @@ async def run(c, folder):
         task = asyncio.create_task(worker.run())
         tracks = [await publish(client, b"") for client in clients]
         async with asyncio.timeout(18):
-            while set(worker.slots) != ids or len(worker.media.remote_participants) != 4:
+            while (set(worker.slots) != ids or len(worker.media.remote_participants) != 4
+                   or not all(slot[3] for slot in worker.slots.values())
+                   or live and not all(m.connected.is_set() for m in route.mics.values())):
                 if task.done():
                     raise RuntimeError("Worker stopped")
                 await asyncio.sleep(.1)
         denied = worker.media.remote_participants[people[3]["participantIdentity"]]
         if not denied.track_publications or any(p.subscribed or p.track for p in denied.track_publications.values()):
             raise RuntimeError("Unexpected subscription")
-        report(stage="started", subscriptions=len(worker.slots), deniedSubscribed=False, speech="whisper")
+        report(stage="started", subscriptions=len(worker.slots), deniedSubscribed=False,
+               speech="elevenlabs" if live else "whisper")
         for i, case in enumerate(CASES):
             mic = i % 3
             report(stage="speak", case=case[1], mic=mic)
             voice = bytes(12800) + media[i]
-            await play(*tracks[mic][:2], voice)
-            ended = time.monotonic()
-            await play(*tracks[mic][:2], bytes(51200))
+            async with route.turn(people[mic]["participantIdentity"]) if live else nullcontext():
+                await play(*tracks[mic][:2], voice)
+                ended = time.monotonic()
+                await play(*tracks[mic][:2], bytes(51200))
             async with asyncio.timeout(32):
                 while True:
                     if task.done() or worker.incomplete:
@@ -158,14 +173,23 @@ async def run(c, folder):
                    returned=[dict(kind=r["kind"], lines=r["lines"], ref=(r.get("ref") or {}).get("type"),
                                   meaning=bool(re.search(case[3], r["text"], re.I))) for r in fresh])
         report(stage="six", hits=hits, count=len(hits), active=True)
-        answer = (await c.post("/fixture/ask/" + mid)).raise_for_status().json()["answer"] or {}
+        answer = {}
+        try:
+            answer = (await c.post("/fixture/ask/" + mid)).raise_for_status().json()["answer"] or {}
+        except httpx.HTTPStatusError as exc:
+            report(stage="ask-error", status=exc.response.status_code)
         answered = bool(re.search(r"(?:one|1|an) hour|60 minutes", answer.get("text", ""), re.I)
                         and answer.get("lines") and all(n in segments for n in answer["lines"])
                         and norm(answer.get("quote")) and norm(answer["quote"]) in norm(" ".join(segments.values())))
         report(stage="ask", grounded=answered)
-        wrap = (await c.post("/fixture/wrap/" + mid)).raise_for_status().json()
-        repeated = any(r["id"] in seen for r in wrap["suggestions"])
-        report(stage="wrap", extra=len(wrap["suggestions"]), repeated=repeated)
+        wrap_ok = False
+        try:
+            wrap = (await c.post("/fixture/wrap/" + mid)).raise_for_status().json()
+            repeated = any(r["id"] in seen for r in wrap["suggestions"])
+            wrap_ok = not repeated
+            report(stage="wrap", extra=len(wrap["suggestions"]), repeated=repeated)
+        except httpx.HTTPStatusError as exc:
+            report(stage="wrap-error", status=exc.response.status_code)
         (await c.post("/fixture/end/" + mid)).raise_for_status()
         flushed = await asyncio.wait_for(task, 52)
         incomplete = await api.complete(mid, room.worker, flushed is True)
@@ -174,7 +198,7 @@ async def run(c, folder):
         if incomplete or flushed is not True or data != rows:
             raise RuntimeError("Session not sealed correctly")
         (folder / "copilot-id").write_text(mid)
-        return len(hits) == len(CASES) and answered and not repeated
+        return len(hits) == len(CASES) and answered and wrap_ok
     finally:
         if task:
             worker.stop()
@@ -207,7 +231,9 @@ async def main(folder, mode):
     import httpx
     async with httpx.AsyncClient(base_url="http://127.0.0.1:18993", timeout=190, trust_env=False,
                                  headers={"X-Internal-Api-Key": os.environ.pop("LAB_INTERNAL")}) as c:
-        return await (final if mode == "final" else run)(c, folder)
+        if mode == "final":
+            return await final(c, folder)
+        return await run(c, folder, mode == "live")
 
 
 if __name__ == "__main__":

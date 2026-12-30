@@ -261,14 +261,16 @@ def _openrouter(model, prompt, temperature):
     raise RateLimited("openrouter daily limit used up", max(_USED_UP_KEYS.values(), default=now + 3600))
 
 
-def _ollama(model, prompt, temperature):
+def _ollama(model, prompt, temperature, *, live=False):
     """Ollama's own chat API: unlike its OpenAI-compatible one, it takes the context size."""
     import requests
+    payload = {"model": model, "stream": False, "messages": [{"role": "user", "content": prompt}],
+               "options": {"temperature": temperature, "num_ctx": OLLAMA_CONTEXT}}
+    if live:
+        payload["format"] = "json"
     try:
         response = requests.post(f"{OLLAMA_URL.rstrip('/')}/api/chat", timeout=OLLAMA_TIMEOUT,
-                                 json={"model": model, "stream": False,
-                                       "messages": [{"role": "user", "content": prompt}],
-                                       "options": {"temperature": temperature, "num_ctx": OLLAMA_CONTEXT}})
+                                 json=payload)
     except requests.ConnectionError:
         raise ProviderError("ollama is not reachable") from None
     if response.status_code == 503:
@@ -417,7 +419,8 @@ def _try(step, provider, models, prompt, temperature, attempts, wait):
                 ANSWERED_BY.append((step, provider, "cache"))
                 return cached
             try:
-                reply = call(model, prompt, temperature).translate(ag._TYPOGRAPHY)
+                kwargs = {"live": True} if step == "session" and call is _ollama else {}
+                reply = call(model, prompt, temperature, **kwargs).translate(ag._TYPOGRAPHY)
                 ANSWERED_BY.append((step, provider, model))
                 _spend(provider)
                 _BUSY.pop(provider, None)
