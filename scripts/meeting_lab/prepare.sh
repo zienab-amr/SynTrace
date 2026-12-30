@@ -51,7 +51,7 @@ python3.12 -m venv "$lab/voice"
   echo "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f  $lab/lessac.onnx" | sha256sum -c -
   echo "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0  $lab/lessac.onnx.json" | sha256sum -c -
   ln -s "$(python -c 'import imageio_ffmpeg as f;print(f.get_ffmpeg_exe())')" "$lab/voice/bin/ffmpeg"
-  if [[ ${1:-} == copilot-mixed ]]; then
+  if [[ ${1:-} == copilot-mixed* ]]; then
     python -I scripts/meeting_lab/mixed.py "$lab"
   elif [[ ${1:-} == copilot* ]]; then
     python -I scripts/meeting_lab/copilot.py "$lab" voices
@@ -64,9 +64,11 @@ python3.12 -m venv "$lab/client"
 "$lab/client/bin/python" -I -m pip install -q --only-binary=:all: -r ai-service/requirements-capture.txt httpx==0.28.1 websockets==15.0.1
 if [[ ${1:-} == copilot* ]]; then
   "$lab/client/bin/python" -I -m pip install -q --only-binary=:all: 'neo4j>=5.20,<6'
-  if [[ $1 == copilot ]]; then
+  if [[ $1 == copilot || $1 == copilot-mixed-local ]]; then
+    model=small.en
+    if [[ $1 == copilot-mixed-local ]]; then model=large-v3-turbo; fi
     "$lab/client/bin/python" -I -m pip install -q --only-binary=:all: -r ai-service/requirements-whisper.txt
-    HF_HUB_DISABLE_XET=1 "$lab/client/bin/python" -I -c 'import sys; from faster_whisper.utils import download_model; download_model("small.en", output_dir=sys.argv[1])' "$lab/whisper"
+    HF_HUB_DISABLE_XET=1 "$lab/client/bin/python" -I -c 'import sys; from faster_whisper.utils import download_model; download_model(sys.argv[2], output_dir=sys.argv[1])' "$lab/whisper" "$model"
   fi
 fi
 python3.12 -m venv "$lab/analysis"

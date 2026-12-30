@@ -185,7 +185,7 @@ async def speak_pair(group, people, route, tracks, media, play):
 
     async def speak(i):
         mic = i % 3
-        async with route.turn(people[mic]["participantIdentity"]):
+        async with route.turn(people[mic]["participantIdentity"]) if route else nullcontext():
             async with asyncio.timeout(2.5):
                 await ready.wait()
             await play(*tracks[mic][:2], bytes(25600))
@@ -270,7 +270,7 @@ async def run(c, folder, live, mixed=False):
         for group in waves:
             expected = {people[i % 3]["participantId"]: i for i in group}
             if mixed:
-                times = await speak_pair(group, people, route, tracks, media, play)
+                times = await speak_pair(group, people, route if live else None, tracks, media, play)
             else:
                 i, = group
                 mic = i % 3
@@ -324,7 +324,7 @@ async def run(c, folder, live, mixed=False):
             if mixed:
                 rendered &= await render_update(folder, state, len(snapshots)-1)
         report(stage="six", hits=hits, count=len(hits), active=True)
-        if live and len(hits) == len(CASES):
+        if (live or mixed) and len(hits) == len(CASES):
             export_states(folder, snapshots)
         question_start = time.monotonic()
         answer = {}
@@ -388,7 +388,7 @@ async def main(folder, mode):
                                  headers={"X-Internal-Api-Key": os.environ.pop("LAB_INTERNAL")}) as c:
         if mode == "final":
             return await final(c, folder)
-        return await run(c, folder, mode in ("live", "mixed"), mixed=mode == "mixed")
+        return await run(c, folder, mode in ("live", "mixed"), mixed=mode in ("mixed", "mixed-local"))
 
 
 if __name__ == "__main__":

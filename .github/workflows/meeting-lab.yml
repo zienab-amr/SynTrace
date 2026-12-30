@@ -38,7 +38,8 @@ jobs:
       github.run_attempt == 1 &&
       (github.event.head_commit.message == 'Check six live suggestions with local speech' ||
        github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions' ||
-       github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions')
+       github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' ||
+       github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech')
     runs-on: ubuntu-24.04
     timeout-minutes: 36
     environment: stt-lab
@@ -77,8 +78,13 @@ jobs:
           fi
           bash scripts/meeting_lab/prepare.sh "$mode"
           "$RUNNER_TEMP/meeting/client/bin/python" -I -m unittest discover -s scripts/meeting_lab -p test_copilot.py -v
+      - name: Prepare multilingual speech without external credentials
+        if: github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech'
+        run: |
+          bash scripts/meeting_lab/prepare.sh copilot-mixed-local
+          "$RUNNER_TEMP/meeting/client/bin/python" -I -m unittest discover -s scripts/meeting_lab -p test_copilot.py -v
       - name: Start the Flutter panel before transmitting any audio
-        if: github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions'
+        if: github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech'
         env:
           LAB_MODE: fixture
         run: bash scripts/meeting_lab/flutter/replay.sh live
@@ -98,6 +104,14 @@ jobs:
             mode=mixed
           fi
           "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" "$mode"
+      - name: Stream three overlapping pairs into the local decoder and Flutter
+        if: github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech'
+        timeout-minutes: 19
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          test -s "$lab/ui/ready"
+          export LAB_INTERNAL="$(cat "$lab/internal")"
+          "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" mixed-local
       - name: Pass synthetic updates to Flutter
         id: replay
         if: always() && !cancelled()
@@ -114,7 +128,7 @@ jobs:
           fi
 
       - name: Check the real-time Flutter acknowledgments
-        if: always() && !cancelled() && github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions'
+        if: always() && !cancelled() && (github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech')
         run: |
           log="$RUNNER_TEMP/meeting/ui/widget.log"
           grep -E '^LAB Flutter|^.*All tests passed!|^.*Error:|^.*Exception:' "$log" | tail -16
@@ -133,7 +147,7 @@ jobs:
           LAB_REPLAY: ${{ needs.copilot.outputs.replay }}
           LAB_MODE: replay
         run: |
-          if [[ "${{ github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' }}" == true ]]; then
+          if [[ "${{ github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech' }}" == true ]]; then
             bash scripts/meeting_lab/flutter/replay.sh android
           else
             bash scripts/meeting_lab/flutter/replay.sh
@@ -146,7 +160,8 @@ jobs:
       github.actor == github.repository_owner &&
       (github.event.head_commit.message == 'Verify meeting configuration against sprint-6 offline' ||
        github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions' ||
-       github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions')
+       github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' ||
+       github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
