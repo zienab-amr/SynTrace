@@ -89,6 +89,8 @@ done
 adb devices
 tail -12 "$RUNNER_TEMP/emulator"
 timeout 210 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" = 1 ]]; do sleep 2; done'
+adb -s emulator-5554 shell svc power stayon true
+adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
 adb -s emulator-5554 shell input keyevent 82
 echo "LAB Android Flutter integration"
 sed -i '/^dev_dependencies:/a\  integration_test:\n    sdk: flutter' pubspec.yaml
@@ -98,4 +100,6 @@ cp test/meeting_lab/{panel_test.dart,lab_data.dart} integration_test/
 sed -i "1i import 'package:integration_test/integration_test.dart';" integration_test/panel_test.dart
 sed -i 's@// BINDING@IntegrationTestWidgetsFlutterBinding.ensureInitialized();@' integration_test/panel_test.dart
 flutter pub get >"$RUNNER_TEMP/integration-pub"
-flutter test -d emulator-5554 --no-pub -r expanded integration_test/panel_test.dart
+# Connect the integration runner directly to the local Dart VM. A failed
+# development-service proxy must not prevent the test app from starting.
+flutter test -d emulator-5554 --no-dds --no-pub -r expanded integration_test/panel_test.dart
