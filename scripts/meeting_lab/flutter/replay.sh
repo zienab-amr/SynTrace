@@ -21,6 +21,11 @@ if not payload:
     states=[]
     for i,k in enumerate(["ask_client","missing","conflict","reminder","unverified","risk"],1):
         items.append(dict(id=str(i),kind=k,text="Clarify point "+str(i),quote=f"النقطة {i} في الـ project",done=False,lines=[i]))
+        items[-1]["text"] = f"Clarify point {i}. " + "Ask for the exact condition and delivery owner. " * 3
+        items[-1]["quote"] = f"التفاصيل عندي في النقطة {i} محتاجة نقاش مع الفريق. " + "Check the current agreement. " * 2
+        if k in ("conflict", "reminder"):
+            items[-1]["ref"] = dict(type="requirement" if k=="conflict" else "open_question",
+                                    id="lab", text="Earlier condition", where="Kickoff")
         states.append(dict(meetingId="demo",transcriptSequence=i,analyzedSequence=i,isBusy=False,suggestions=items.copy()))
     payload=base64.b64encode(json.dumps(states).encode()).decode()
 data=json.loads(base64.b64decode(payload, validate=True))

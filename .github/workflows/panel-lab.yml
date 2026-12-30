@@ -52,3 +52,34 @@ jobs:
           )
           PYTHONPATH=ai-service OLLAMA_URL=http://127.0.0.1:11434 OLLAMA_CHAT_MODEL=qwen3:4b-instruct python scripts/meeting_lab/warm.py
           python -I scripts/meeting_lab/benchmark.py
+
+  flutter-stream:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      github.event.head_commit.message == 'Verify asynchronous Flutter rendering with references'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exercise delayed incremental frames without credentials
+        env:
+          LAB_MODE: fixture
+        run: |
+          dir="$RUNNER_TEMP/meeting"
+          mkdir "$dir"
+          bash scripts/meeting_lab/flutter/replay.sh live
+          for i in 0 1 2; do
+            sleep 24
+            cp "$dir/trial/frame-$i" "$dir/ui/tmp"
+            mv "$dir/ui/tmp" "$dir/ui/frame-$i"
+            for j in {1..12}; do
+              if [[ -s "$dir/ui/ack-$i" ]]; then break; fi
+              sleep 1
+            done
+            if [[ ! -s "$dir/ui/ack-$i" ]]; then tail -65 "$dir/ui/widget.log"; exit 1; fi
+          done
+          sleep 3
+          tail -25 "$dir/ui/widget.log"
+          grep -q 'All tests passed!' "$dir/ui/widget.log"
