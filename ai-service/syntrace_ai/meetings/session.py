@@ -106,7 +106,7 @@ def relevant_questions(questions, new):
     """
     spoken = tx.normalize(" ".join(line.partition(": ")[2] or line for line in new))
     topics = tx.content_words(spoken) - _QUESTION_WORDS
-    if not spoken.isascii() or not topics or ("open question" in spoken and len(topics) <= 2):
+    if (not spoken.isascii() and len([t for t in topics if t.isascii()]) < 4) or not topics or ("open question" in spoken and len(topics) <= 2):
         return questions
     relevant = []
     for question in questions:
@@ -193,6 +193,13 @@ def parse(reply, *, window=None):
         data = json.loads(body)
     except ValueError:
         raise MeetingError("incomplete live analysis", 503) from None
+    if window and isinstance(data, dict) and "suggestions" not in data:
+        new, first, _ = window
+        expected = {f"L{n}" for n in range(first, first + len(new))}
+        if set(data) != expected or not all(isinstance(v, dict) for v in data.values()):
+            raise MeetingError("incomplete live analysis", 503)
+        data = {"suggestions": [dict(row, line=int(key[1:])) for key, row in data.items()
+                                if row.get("kind") != "none"]}
     rows = data.get("suggestions") if isinstance(data, dict) else None
     if window and isinstance(rows, list):
         rows = data["suggestions"] = line_rows(rows, *window)
@@ -399,10 +406,10 @@ class LiveSessions:
             template = LIVE_QUESTION_PROMPT
         elif local and not question:
             template = LOCAL_SESSION_PROMPT
-            if all(len(x) <= tx.MAX_EVIDENCE_CHARS and not tx.blames_a_person(x) for x in new):
+            if len(new) <= MAX_SUGGESTIONS and all(0 < len(x) <= 240 and not tx.blames_a_person(x) for x in new):
                 template = LOCAL_LINES_PROMPT
                 window = (new, first, before)
-        prompt = template.format(project=s["project_key"], memory=memory, spoken=SPOKEN_NOTE,
+        prompt = template.format(first=first, last=first + len(new) - 1, project=s["project_key"], memory=memory, spoken=SPOKEN_NOTE,
                                  before=numbered(before, first - len(before)) or "none",
                                  new=numbered(new, first) or "none", question=question or "none",
                                  limit=min(MAX_SUGGESTIONS, max(1, len(new))), max=MAX_SUGGESTIONS)

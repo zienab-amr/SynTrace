@@ -265,8 +265,17 @@ def live_format(prompt):
     """Constrain the local citation protocol, leaving questions and other replies unchanged."""
     if not prompt.startswith("Live line citations. "):
         return "json"
+    import re
+    span = re.search(r"New lines (\d+) to (\d+)\.", prompt.partition("<<<MEMORY")[0])
+    if span and 0 <= int(span[2]) - int(span[1]) < 5:
+        fields = {"kind": {"type": "string", "enum": ["ask_client", "missing", "conflict",
+                  "reminder", "risk", "unverified", "none"]},
+                  "ref": {"type": "string"}, "text": {"type": "string"}}
+        row = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+        keys = {f"L{n}": row for n in range(int(span[1]), int(span[2]) + 1)}
+        return {"type": "object", "properties": keys, "required": list(keys), "additionalProperties": False}
     fields = {"line": {"type": "integer"}, "kind": {"type": "string", "enum": [
-        "ask_client", "missing", "conflict", "reminder", "risk", "unverified"]},
+        "ask_client", "missing", "conflict", "reminder"]},
         "ref": {"type": "string"}, "text": {"type": "string"}}
     item = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
     return {"type": "object", "properties": {"suggestions": {"type": "array", "items": item, "maxItems": 8}},
