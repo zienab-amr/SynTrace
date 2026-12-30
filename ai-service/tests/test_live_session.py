@@ -1,7 +1,9 @@
 """The live meeting helper: new lines only, checked quotes and references, no repeated help, the end."""
 from organization_fixture import active_organization as setUpModule
 import json
+import os
 import unittest
+from unittest.mock import patch
 
 from syntrace_ai.meetings import session as live
 from syntrace_ai.meetings.errors import MeetingError
@@ -64,6 +66,27 @@ def service(llm, submitted=None):
 
 
 class LiveSessionTests(unittest.TestCase):
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
+    def test_open_questions_follow_the_current_topic_and_not_the_speaker_name(self):
+        prompts = []
+        svc = service(model([], answer="We have an open question.", prompts=prompts))
+        svc.start(CTX, "topics", "SYNT")
+        first = "Payment team: We need weekly inventory updates."
+        svc.assist(CTX, "topics", first)
+        self.assertNotIn(QUESTIONS[0]["text"], prompts[-1])
+        svc.assist(CTX, "topics", first, question="What did we leave open?")
+        self.assertIn(QUESTIONS[0]["text"], prompts[-1])
+        svc.assist(CTX, "topics", first + "\nSam: Can we decide on payment methods?")
+        self.assertIn(QUESTIONS[0]["text"], prompts[-1])
+        svc.wrap_up(CTX, "topics", first)
+        self.assertIn(QUESTIONS[0]["text"], prompts[-1])
+
+    def test_topic_filter_keeps_cross_language_and_short_callbacks(self):
+        for line in ("Client: نتكلم عن الدفع", "Sam: Our open question?", "Ola: الدفع بالفيزا only"):
+            self.assertEqual(live.relevant_questions(QUESTIONS, [line]), QUESTIONS)
+        old = [dict(text="الدفع بالكارت؟")]
+        self.assertEqual(live.relevant_questions(old, ["How do we pay?"]), old)
+
     def test_conflicting_values_come_from_the_granted_record_and_current_quote(self):
         prior = "Files can be at most 50 MB."
         spoken = "The upload limit is 15 MB."

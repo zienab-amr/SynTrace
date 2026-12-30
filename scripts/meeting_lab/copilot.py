@@ -31,7 +31,7 @@ CASES = [
 def voices(folder):
     for i, (words, *_) in enumerate(CASES):
         subprocess.run([sys.executable, "-m", "piper", "-m", "lessac.onnx", "--noise-scale", "0",
-                        "--noise-w-scale", "0", "-f", f"{i}.wav"], cwd=folder, input=words,
+                        "--noise-w-scale", "0", "--length-scale", "1.08", "-f", f"{i}.wav"], cwd=folder, input=words,
                        text=True, check=True)
         subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", f"{i}.wav",
                         "-ac", "1", "-ar", "16000", "-f", "s16le", f"{i}.pcm"], cwd=folder, check=True)
@@ -68,6 +68,16 @@ def details(text):
             "verification": r"verif|confirm|record|check|evidence", "delivery": r"app|deliver|stor",
             "constraint": r"hour|million|zero|downtime|test"}
     return [key for key, pattern in axes.items() if re.search(pattern, text, re.I)]
+
+
+def indicators(text):
+    """Only emit matches from a fixed vocabulary of the synthetic test, never free text."""
+    vocabulary = ("account", "suspend", "delete", "email", "sales", "report", "reports",
+                  "who", "when", "often", "receive", "audit", "logs", "90", "ninety", "7",
+                  "seven", "days", "payment", "methods", "mobile", "store", "delivered",
+                  "hour", "million", "migrate", "downtime", "testing")
+    words = set(re.findall(r"\w+", text.lower()))
+    return [token for token in vocabulary if token in words]
 
 
 def judge(row, case, segments):
@@ -152,7 +162,8 @@ async def run(c, folder, live):
         for i, case in enumerate(CASES):
             mic = i % 3
             report(stage="speak", case=case[1], mic=mic)
-            voice = bytes(12800) + media[i]
+            # Allow the audio track to settle before the first word on each turn.
+            voice = bytes(25600) + media[i]
             async with route.turn(people[mic]["participantIdentity"]) if live else nullcontext():
                 await play(*tracks[mic][:2], voice)
                 ended = time.monotonic()
@@ -179,9 +190,10 @@ async def run(c, folder, live):
             if hit:
                 hits.append(case[1])
             report(stage="live", expected=case[1], through=cursor, subject=transcribed, passed=hit,
+                   heard=indicators(" ".join(segments.values())),
                    speechMs=round((received-ended)*1000), totalMs=round((time.monotonic()-ended)*1000),
                    returned=[dict(kind=r["kind"], lines=r["lines"], ref=(r.get("ref") or {}).get("type"),
-                                  signals=details(r["text"]),
+                                  signals=details(r["text"]), terms=indicators(r["text"]),
                                   meaning=bool(re.search(case[3], r["text"], re.I))) for r in fresh])
         report(stage="six", hits=hits, count=len(hits), active=True)
         answer = {}

@@ -91,6 +91,30 @@ def numbered(lines, first):
     return "\n".join(f"{first + n}: {line}" for n, line in enumerate(lines))
 
 
+_QUESTION_WORDS = tx.content_words(
+    "who what which how when where why would could need want ask discuss previous question meeting "
+    "client team our that this please know now already about")
+
+
+def relevant_questions(questions, new):
+    """Keep unrelated English questions out of the small model's automatic prompts.
+
+    Speaker names are not topics. Leave cross-language matches and vague callbacks to
+    the model, and keep all permitted history for explicit questions and wrap-up.
+    """
+    spoken = tx.normalize(" ".join(line.partition(": ")[2] or line for line in new))
+    topics = tx.content_words(spoken) - _QUESTION_WORDS
+    if not spoken.isascii() or not topics or ("open question" in spoken and len(topics) <= 2):
+        return questions
+    relevant = []
+    for question in questions:
+        text = tx.normalize(question["text"])
+        terms = tx.content_words(text) - _QUESTION_WORDS
+        if not text.isascii() or not terms or terms & topics:
+            relevant.append(question)
+    return relevant
+
+
 def memory_block(requirements, questions, facts=(), *, scoped=False):
     """The project's memory as references the model may cite: R1.. requirements, Q1.. open questions,
     T1.. Jira tickets and pull requests about what was just said."""
@@ -318,10 +342,12 @@ class LiveSessions:
         except Exception as exc:   # no memory is no reason to stop helping
             log.warning("live memory unavailable: %s", type(exc).__name__)
             requirements, questions = [], []
+        local = os.getenv("MEETING_SESSION_PROVIDER", "").strip().lower() == "ollama"
+        if local and not question:
+            questions = relevant_questions(questions, new)
         refs, memory = memory_block(requirements, questions,
                                     self._facts(ctx, (question or "") + "\n" + new_text, s["project_key"]),
                                     scoped=bool(s.get("evidence_scope_id")))
-        local = os.getenv("MEETING_SESSION_PROVIDER", "").strip().lower() == "ollama"
         template = SESSION_PROMPT
         if question and not fresh:
             template = LIVE_QUESTION_PROMPT
