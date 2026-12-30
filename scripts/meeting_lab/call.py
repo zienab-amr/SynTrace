@@ -6,6 +6,7 @@ import logging
 import os
 import sys
 import wave
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from probe import score
 from samples import WAV_HASHES, verify
 from syntrace_ai.capture.backend import Backend
 from syntrace_ai.capture.cloud import ElevenLabs
+from syntrace_ai.capture.delivery import Rejected
 from syntrace_ai.capture.routing import Router
 from syntrace_ai.capture.worker import Capture
 from token_replay import issue
@@ -63,6 +65,8 @@ async def play(source, track, data):
 
 
 class ObservedBackend(Backend):
+    rehearsal_replies = ()
+
     async def request(self, method, path, **kwargs):
         try:
             result = await super().request(method, path, **kwargs)
@@ -75,15 +79,54 @@ class ObservedBackend(Backend):
         return result
 
     async def policy(self, room, *, drain=False):
+        if drain and self.rehearsal_replies:
+            # Only the reference run injects responses. Capture has frozen all
+            # tracks, and the backend has not returned the final consent list.
+            replies, self.rehearsal_replies = self.rehearsal_replies, ()
+            for reply in replies:
+                reply.inbox.put_nowait({"message_type": "partial_transcript", "text": "partial"})
+            async with asyncio.timeout(1):
+                await asyncio.gather(*(reply.paused.wait() for reply in replies))
+            report(stage="paused-replies", simulated=len(replies))
         result = await super().policy(room, drain=drain)
         if drain:
             report(drainGrants=len(result.grants), cutoff=result.cutoff is not None)
         return result
 
 
+class ReferenceSocket:
+    """In-memory Scribe transport for the two mics that finish at room close."""
+
+    def __init__(self, speech):
+        self.speech = speech
+        self.inbox = asyncio.Queue()
+        self.paused = asyncio.Event()
+        self.sent = False
+
+    @asynccontextmanager
+    async def socket(self, *args, **kwargs):
+        yield self
+
+    async def send(self, packet):
+        if not json.loads(packet)["commit"]:
+            return
+        text = ""
+        if not self.sent and self.speech.signal >= 75:
+            text = REFERENCE[self.speech.i]
+            self.sent = True
+        self.inbox.put_nowait({"message_type": "committed_transcript", "text": text})
+
+    async def recv(self):
+        response = await self.inbox.get()
+        if response["message_type"] == "partial_transcript":
+            self.paused.set()
+        return json.dumps(response)
+
+
 class Speech:
     def __init__(self, index, ticket):
         self.i, self.ticket, self.ms, self.signal = index, ticket, 0, 0
+        self.fixture = ReferenceSocket(self) if ticket is None and index in (0, 1) else None
 
     async def run(self, packets, emit, allowed):
         async def measure():
@@ -96,6 +139,11 @@ class Speech:
 
         if self.ticket is not None:
             return await ElevenLabs("single-use", socket=self.ticket.socket).run(measure(), emit, allowed)
+        if self.fixture is not None:
+            await ElevenLabs("fixture", socket=self.fixture.socket).run(measure(), emit, allowed)
+            if not self.fixture.sent or not self.fixture.paused.is_set():
+                raise RuntimeError("Missed the reference close boundary")
+            return
         # Rehearsal: require decoded non-silent media, inject known captions only.
         start = None
         async for pcm, end in measure():
@@ -105,13 +153,10 @@ class Speech:
             raise RuntimeError("No voice")
         # Reproduce the two mixed-language finals observed with the live provider.
         # Keep each caption within the audio window of this consenting participant.
-        if self.i == 2:
-            first, second = REFERENCE[self.i].split(". ", 1)
-            boundary = start + (end - start) // 2
-            await emit(start, boundary, first + ".", "mul")
-            await emit(boundary, end, second, "mul")
-            return
-        await emit(start, end, REFERENCE[self.i], ["ar", "en", "mul"][self.i])
+        first, second = REFERENCE[self.i].split(". ", 1)
+        boundary = start + (end - start) // 2
+        await emit(start, boundary, first + ".", "mul")
+        await emit(boundary, end, second, "mul")
 
 
 class Routes:
@@ -130,6 +175,12 @@ class Routes:
                 result = await Router({"elevenlabs" if speech.ticket else "fixture": speech})(backend, room, grant, *args)
             report(mic=i, delivered=result)
             return result
+        except Rejected as exc:
+            codes = {"Permission expired": "permission", "After cutoff": "cutoff", "revoked": "revoked",
+                     "Outside consent": "consent-window", "notAuthorized": "receipt-denied",
+                     "backend rejected batch": "backend", "retry budget exhausted": "retries"}
+            report(mic=i, stopped="Rejected", reason=codes.get(str(exc), "other"))
+            raise
         except (Exception, asyncio.CancelledError) as e:
             report(mic=i, stopped=type(e).__name__)
             raise
@@ -185,6 +236,8 @@ async def call(c, folder, live):
                 p.subscribed or p.track for p in denied.track_publications.values()):
             raise RuntimeError("Unexpected subscription")
         report(stage="media", participants=4, subscriptions=len(worker.slots), deniedSubscribed=False)
+        if not live:
+            api.rehearsal_replies = tuple(routes.used[i].fixture for i in (0, 1))
         duration = max(len(t[2]) for t in tracks)
         async def timed(track):
             await asyncio.sleep((duration - len(track[2])) / 32000)

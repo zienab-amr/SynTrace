@@ -580,3 +580,83 @@ def test_scribe_faint_tail_is_not_discarded():
         el.audio(pcm, clock)
     assert json.loads(el.end(clock))["commit"]
     assert list(el.pending) == [(2000, 2067)]
+
+
+@pytest.mark.parametrize("reply_kind", ["partial_transcript", "committed_transcript"])
+@pytest.mark.parametrize("decision", ["grant", "revoke", "late", "cancel"])
+def test_scribe_reply_during_room_close_waits_for_policy(reply_kind, decision):
+    """An in-flight websocket reply can arrive before the drain policy returns."""
+    from contextlib import asynccontextmanager
+
+    async def case():
+        closing = Drain()
+        closing.confirm(5000)
+        got_reply, exited = asyncio.Event(), asyncio.Event()
+        received, writes = [], []
+        valid = True
+        replies = asyncio.Queue()
+
+        class Wire:
+            async def send(self, data):
+                assert closing.ready.is_set() and valid
+                writes.append(json.loads(data))
+                if not writes[-1]["commit"]:
+                    return
+                closing.ready.clear()  # SFU detached the tracks, awaiting drain-policy
+                replies.put_nowait(reply_kind)
+                if reply_kind == "partial_transcript":
+                    replies.put_nowait("committed_transcript")
+
+            async def recv(self):
+                kind = await replies.get()
+                got_reply.set()
+                return json.dumps({"message_type": kind, "text": "Review the release"})
+
+        @asynccontextmanager
+        async def socket(*args, **kwargs):
+            try:
+                yield Wire()
+            finally:
+                exited.set()
+
+        async def frames():
+            # A speech frame followed by silence commits before the control plane settles.
+            yield Obj(frame=Obj(data=b"\x11\x22" * 16000))
+            yield Obj(frame=Obj(data=bytes(32000)))
+            await asyncio.Event().wait()
+
+        async def request(method, path, json):
+            assert valid and closing.is_set() and closing.ready.is_set()
+            row, = json["segments"]
+            assert row["endOffsetMs"] <= closing.cutoff
+            received.append(row["text"])
+            return {"items": [receipt(row, "accepted")]}
+
+        times = iter((4000, 5000))
+        job = asyncio.create_task(Router({"elevenlabs": ElevenLabs("fixture", socket=socket)})(
+            Obj(request=request), ROOM, GUEST, frames(), lambda: valid, lambda: next(times), closing))
+        await got_reply.wait()
+        # Let run_socket read the pending reply, but leave the policy unresolved.
+        for _ in range(16):
+            await asyncio.sleep(0)
+        assert not received and len(writes) == 2
+        assert not exited.is_set(), "in-flight response was rejected during a temporary freeze"
+        if decision == "cancel":
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+        else:
+            valid = decision != "revoke"
+            closing.cutoff = 4999 if decision == "late" else 5000
+            closing.set()
+            closing.confirm(closing.cutoff)
+            closing.ready.set()
+            if decision == "late":
+                with pytest.raises(Rejected):
+                    await job
+            else:
+                assert await job is valid
+        assert exited.is_set()
+        assert received == (["Review the release"] if decision == "grant" else [])
+
+    run(case())

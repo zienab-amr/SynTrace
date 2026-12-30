@@ -17,6 +17,23 @@ class Unavailable(Exception):
     """An upstream recognizer failed. No control-plane or delivery errors here."""
 
 
+class StreamAuthorization:
+    """Distinguish a paused policy check from a definitive denial."""
+
+    def __init__(self, closing: Drain, authorized: Callable[[], bool]):
+        self.closing = closing
+        self.authorized = authorized
+
+    def __call__(self):
+        return self.closing.ready.is_set() and self.authorized()
+
+    async def wait_ready(self):
+        # Capture cancels this speaker on removal or a failed policy lookup.
+        # Recheck the flag if another freeze occurred before this task resumed.
+        while not self.closing.ready.is_set():
+            await self.closing.ready.wait()
+
+
 class Provider(Protocol):
     async def run(
         self,
@@ -53,8 +70,7 @@ class Router:
         incomplete = False
         choices = iter(self.providers)
 
-        def allowed():
-            return closing.ready.is_set() and authorized()
+        allowed = StreamAuthorization(closing, authorized)
 
         async def packets(queue, name):
             while True:
@@ -64,7 +80,7 @@ class Router:
                 pcm, end = packet
                 if closing.confirmed is not None and not await closing.within_policy(end):
                     continue
-                await closing.ready.wait()
+                await allowed.wait_ready()
                 if not allowed():
                     raise Rejected("Permission expired")
                 if closing.is_set() and end > closing.cutoff:
@@ -75,7 +91,7 @@ class Router:
 
         async def consume(name, queue):
             async def emit(start, end, text, language):
-                await closing.ready.wait()
+                await allowed.wait_ready()
                 if not allowed() or start < consent or (closing.is_set() and end > closing.cutoff):
                     raise Rejected("Outside consent")
                 rows = list(segments(room, grant, start, end, text, language))
@@ -83,6 +99,9 @@ class Router:
                     # All mics allocate sequence numbers on the same SQL row.
                     # Queue writes per room, then recheck consent inside deliver.
                     async with closing.submission:
+                        await allowed.wait_ready()
+                        if closing.is_set() and end > closing.cutoff:
+                            raise Rejected("After cutoff")
                         await deliver(backend, room, rows, allowed)
                 if self.report:
                     self.report.final(name, text, end, max(0, offset() - end))

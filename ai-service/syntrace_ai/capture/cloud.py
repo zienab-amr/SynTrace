@@ -10,7 +10,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
 from .delivery import Rejected
-from .routing import Unavailable
+from .routing import StreamAuthorization, Unavailable
 from .speech import Finals, Timeline
 
 
@@ -233,6 +233,11 @@ async def run_socket(protocol, socket, headers, packets, emit, allowed):
             except (WebSocketException, OSError):
                 raise Unavailable() from None
             else:
+                # The socket can return a partial or final after LiveKit detaches
+                # the tracks but before the backend supplies the final grants.
+                # Hold this reply only. Do not parse, post or send more audio here.
+                if isinstance(allowed, StreamAuthorization):
+                    await allowed.wait_ready()
                 if not allowed():
                     raise Rejected("Permission expired")
                 try:
