@@ -75,6 +75,8 @@ services.Configure<AiServiceOptions>(o =>
     o.EnableMeetingContract = true;
 });
 services.AddControllers().AddApplicationPart(typeof(InternalMeetingCaptureController).Assembly);
+var realtime = Environment.GetEnvironmentVariable("LAB_REALTIME") == "1";
+if (realtime) LabRealtime.Configure(builder);
 var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
@@ -92,14 +94,32 @@ using (var scope = app.Services.CreateScope())
             ClaimType = PermissionCatalog.Find(permission)!.ClaimType });
     for (var i = 0; i < users.Length; i++)
     {
-        db.Add(new Employee { CompanyId = company, Id = users[i], FirstName = names[i], LastName = "Lab" });
+        var person = new Employee { CompanyId = company, Id = users[i], FirstName = names[i], LastName = "Lab" };
+        if (realtime && i < 2) LabRealtime.Seed(scope.ServiceProvider, person, i);
+        db.Add(person);
         db.Add(new IdentityUserRole<string> { RoleId = role.Id, UserId = users[i] });
     }
     await db.SaveChangesAsync();
 }
+if (realtime)
+{
+    app.UseRouting();
+    app.UseAuthentication();
+}
 app.Use(async (ctx, next) =>
 {
     var path = ctx.Request.Path;
+    if (realtime && (path.StartsWithSegments("/lab") || path.StartsWithSegments("/hubs/project-status")))
+    {
+        try { await next(); }
+        catch (RequestFailureException e) { ctx.Response.StatusCode = e.StatusCode; }
+        catch (Exception e)
+        {
+            Console.WriteLine("Lab exception " + e.GetBaseException().GetType().Name);
+            ctx.Response.StatusCode = 500;
+        }
+        return;
+    }
     if (ctx.Request.Headers["X-Internal-Api-Key"].ToString() != key ||
         !(path.StartsWithSegments("/api/internal/meetings") ||
           path.StartsWithSegments("/api/internal/organizations") || path.StartsWithSegments("/fixture")))
@@ -119,6 +139,11 @@ app.Use(async (ctx, next) =>
         ctx.Response.StatusCode = 500;
     }
 });
+if (realtime)
+{
+    app.UseAuthorization();
+    LabRealtime.Map(app, project);
+}
 app.MapControllers();
 app.MapGet("/fixture/ready", () => Results.Ok());
 app.MapGet("/fixture/context", () => new { company, project });
