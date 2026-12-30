@@ -37,7 +37,8 @@ from datetime import datetime, timezone
 
 from syntrace_ai.meetings import text as tx
 from syntrace_ai.meetings.errors import MeetingError
-from syntrace_ai.meetings.prompts import (LIVE_QUESTION_PROMPT, LOCAL_SESSION_PROMPT, SESSION_PROMPT,
+from syntrace_ai.meetings.prompts import (LIVE_QUESTION_PROMPT, LOCAL_SESSION_PROMPT, LOCAL_WRAP_UP_PROMPT,
+                                         SESSION_PROMPT,
                                          SPOKEN_NOTE, WRAP_UP_PROMPT)
 
 log = logging.getLogger("syntrace.meetings.session")
@@ -399,11 +400,22 @@ class LiveSessions:
         facts = self._facts(ctx, transcript[-4000:], s["project_key"]) if s.get("evidence_scope_id") else ()
         refs, memory = memory_block(requirements, questions, facts, scoped=bool(s.get("evidence_scope_id")))
         given = [json.loads(x) for x in s.get("suggestions") or []]
-        prompt = WRAP_UP_PROMPT.format(project=s["project_key"], memory=memory, max=MAX_WRAP_UP, spoken=SPOKEN_NOTE,
-                                       given="\n".join(f"- {g['text']}" for g in given) or "none",
-                                       transcript=numbered(lines, (offset or 0) + 1)[-WRAP_UP_CHARS:])
+        fields = dict(project=s["project_key"], memory=memory, max=MAX_WRAP_UP, spoken=SPOKEN_NOTE,
+                      given="\n".join(f"- {g['text']}" for g in given) or "none",
+                      transcript=numbered(lines, (offset or 0) + 1)[-WRAP_UP_CHARS:])
+        # Route only small local calls through the structured session path. A long
+        # call or different model keeps its configured extraction context and quota.
+        same_local = all(os.getenv(f"MEETING_{step}_PROVIDER", "").strip().lower() == "ollama"
+                         for step in ("SESSION", "EXTRACT")) and (
+            (os.getenv("MEETING_SESSION_MODEL") or os.getenv("OLLAMA_CHAT_MODEL")) ==
+            (os.getenv("MEETING_EXTRACT_MODEL") or os.getenv("OLLAMA_CHAT_MODEL")))
+        compact = LOCAL_WRAP_UP_PROMPT.format(**fields) if same_local else None
+        if compact and len(compact.encode()) <= 4800:
+            reply = self.llm(compact)
+        else:
+            reply = self.wrap_llm(WRAP_UP_PROMPT.format(**fields))
         known = set(s.get("keys") or [])
-        found = check(parse(self.wrap_llm(prompt))["suggestions"], transcript, refs, known,
+        found = check(parse(reply)["suggestions"], transcript, refs, known,
                       limit=MAX_WRAP_UP, first=(offset or 0) + 1, offset=offset or 0)
         kept = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.lines_seen = $seen, l.suggestions = $given, "

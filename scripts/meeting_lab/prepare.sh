@@ -99,4 +99,5 @@ echo "LAB prepare models"
 wait "$models"
 curl -fsS -o /dev/null --max-time 100 -d '{"model":"qwen3:4b-instruct","messages":[{"role":"user","content":"Say OK"}],"stream":false,"options":{"num_predict":4,"num_ctx":8192}}' http://127.0.0.1:11434/api/chat
 curl -fsS -o /dev/null --max-time 60 -d '{"model":"nomic-embed-text","input":["test"]}' http://127.0.0.1:11434/api/embed
+if [[ ${1:-} == copilot* ]]; then python scripts/meeting_lab/warm.py; fi
 echo "LAB ready"

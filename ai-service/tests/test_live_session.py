@@ -66,6 +66,26 @@ def service(llm, submitted=None):
 
 
 class LiveSessionTests(unittest.TestCase):
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama", "MEETING_EXTRACT_PROVIDER": "ollama",
+                             "MEETING_SESSION_MODEL": "local", "MEETING_EXTRACT_MODEL": "local"})
+    def test_short_wrap_uses_structured_output_but_keeps_new_evidence_and_long_context(self):
+        short, long = [], []
+        line = "We need automatic stock alerts."
+        svc = service(model([dict(kind="missing", text="Who should be notified?", quote=line),
+                             dict(kind="missing", text="What time?", quote="not in the transcript")],
+                            prompts=short))
+        svc.wrap_llm = model([], prompts=long)
+        svc.start(CTX, "wrap", "SYNT")
+        result = svc.wrap_up(CTX, "wrap", line)
+        self.assertEqual([r["text"] for r in result["suggestions"]], ["Who should be notified?"])
+        self.assertIn(line, short[0])
+        self.assertFalse(svc.wrap_up(CTX, "wrap", line)["suggestions"])
+        svc.wrap_up(CTX, "wrap", "عنوان طويل " * 480 + line)
+        with patch.dict(os.environ, {"MEETING_EXTRACT_MODEL": "separate"}):
+            svc.wrap_up(CTX, "wrap", line)
+        self.assertEqual((len(short), len(long)), (2, 2))
+        self.assertIn("عنوان طويل", long[0])
+
     @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
     def test_open_questions_follow_the_current_topic_and_not_the_speaker_name(self):
         prompts = []

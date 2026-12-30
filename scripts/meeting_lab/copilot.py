@@ -1,5 +1,7 @@
 """Exercise the real live room processor in a disposable lab, using synthetic speech only."""
 import asyncio
+import base64
+import json
 import logging
 import os
 import re
@@ -99,6 +101,27 @@ def judge(row, case, segments):
                 norm(quote) in norm(" ".join(segments[n] for n in row["lines"])))
 
 
+def export_states(folder, snapshots):
+    # This disposable run contains only synthetic speech. Only pass the UI fields
+    # through the job output. No headers, participant identities or access tokens.
+    projected = []
+    for state in snapshots:
+        frame = {key: state[key] for key in ("transcriptSequence", "analyzedSequence", "isBusy")}
+        frame.update(meetingId="demo", suggestions=[])
+        for item in state["suggestions"]:
+            row = {key: item.get(key) for key in ("kind", "text", "quote", "lines", "done")}
+            row["id"] = str(len(frame["suggestions"]))
+            if item.get("ref"):
+                row["ref"] = {key: item["ref"].get(key) for key in ("type", "text", "where")}
+                row["ref"]["id"] = "lab"
+            frame["suggestions"].append(row)
+        projected.append(frame)
+    raw = json.dumps(projected, separators=(",", ":"), ensure_ascii=False).encode()
+    if len(raw) > 60000:
+        raise ValueError("Unexpected replay size")
+    (folder / "states").write_text(base64.b64encode(raw).decode())
+
+
 async def assist(c, mid, cursor):
     async with asyncio.timeout(210):
         while True:
@@ -142,6 +165,7 @@ async def run(c, folder, live):
     worker = Capture(api, room, rtc, route)
     task = None
     seen, hits, cursor = set(), [], 0
+    snapshots = []
     try:
         for client, person in zip(clients, people):
             await client.connect(RTC, person["participantToken"], options=rtc.RoomOptions(auto_subscribe=False))
@@ -184,6 +208,7 @@ async def run(c, folder, live):
             transcribed = bool(re.search(case[2], " ".join(segments.values()), re.I))
             received = time.monotonic()
             state = await assist(c, mid, cursor)
+            snapshots.append(state)
             fresh = [r for r in state["suggestions"] if r["id"] not in seen]
             seen.update(r["id"] for r in fresh)
             hit = transcribed and any(judge(r, case, segments) for r in fresh)
@@ -196,6 +221,9 @@ async def run(c, folder, live):
                                   signals=details(r["text"]), terms=indicators(r["text"]),
                                   meaning=bool(re.search(case[3], r["text"], re.I))) for r in fresh])
         report(stage="six", hits=hits, count=len(hits), active=True)
+        if live and len(hits) == len(CASES):
+            export_states(folder, snapshots)
+        question_start = time.monotonic()
         answer = {}
         try:
             answer = (await c.post("/fixture/ask/" + mid)).raise_for_status().json()["answer"] or {}
@@ -204,13 +232,14 @@ async def run(c, folder, live):
         answered = bool(re.search(r"(?:one|1|an) hour|60 minutes", answer.get("text", ""), re.I)
                         and answer.get("lines") and all(n in segments for n in answer["lines"])
                         and norm(answer.get("quote")) and norm(answer["quote"]) in norm(" ".join(segments.values())))
-        report(stage="ask", grounded=answered)
+        report(stage="ask", grounded=answered, ms=round((time.monotonic()-question_start)*1000))
+        wrap_start = time.monotonic()
         wrap_ok = False
         try:
             wrap = (await c.post("/fixture/wrap/" + mid)).raise_for_status().json()
             repeated = any(r["id"] in seen for r in wrap["suggestions"])
             wrap_ok = not repeated
-            report(stage="wrap", extra=len(wrap["suggestions"]), repeated=repeated)
+            report(stage="wrap", ms=round((time.monotonic()-wrap_start)*1000), extra=len(wrap["suggestions"]), repeated=repeated)
         except httpx.HTTPStatusError as exc:
             report(stage="wrap-error", status=exc.response.status_code)
         (await c.post("/fixture/end/" + mid)).raise_for_status()
