@@ -10,6 +10,7 @@ using SynTrace.Application.Contracts.Meetings;
 using SynTrace.Application.Contracts.Repositories;
 using SynTrace.Application.Exceptions;
 using SynTrace.Domain.Entities;
+using SynTrace.Domain.Enums;
 using SynTrace.Infrastructure.ExternalServices;
 using SynTrace.Infrastructure.Integrations.GitHub;
 using SynTrace.Infrastructure.Options;
