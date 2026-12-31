@@ -33,6 +33,8 @@ void main() {
     var attempts = 0;
     var created = 0;
     var joined = false;
+    var privateReads = 0;
+    var projectLists = 0;
     var lost = false;
     var completed = false;
     String id = '';
@@ -43,6 +45,7 @@ void main() {
           return handler.reject(DioException(requestOptions: options));
         }
         if (uri.path.endsWith('/execute')) attempts++;
+        if (uri.path == '/api/projects') projectLists++;
         handler.next(options);
       },
       onResponse: (response, handler) {
@@ -59,6 +62,10 @@ void main() {
         }
         if (path == '/api/meeting-rooms/$id/join' && code == 200) {
           joined = response.data['transcriptionConsent'] == true;
+        }
+        if (path == '/api/meeting-rooms/$id/copilot' && code == 200 &&
+            response.data['meetingId'] == id && response.data['suggestions'] is List) {
+          privateReads++;
         }
         if (path == '/api/meeting-rooms/$id/finalization' && code == 200 &&
             response.data['meetingId'] == id &&
@@ -145,6 +152,13 @@ void main() {
     }
     expect(tester.widget<MeetingControlsBar>(bar).onEnd, isNotNull);
     mark('LiveKit connected with host controls');
+    await press('Jarvis');
+    final connected = find.text('Live updates connected');
+    await waitFor(connected, 'SignalR watch in the call', limit:300);
+    expect(privateReads, greaterThan(0));
+    mark('SignalR watch acknowledged and private copilot read verified');
+    Navigator.of(tester.element(connected.first)).pop();
+    await tester.pump(const Duration(milliseconds:550));
     await press('More',target:find.byTooltip('More'));
     await press('End for everyone');
     await press('End meeting');
@@ -171,6 +185,7 @@ void main() {
     await press('Confirm');
     await waitFor(find.text('Publication completed and synchronized'),'sync');
     expect(completed,isTrue);
+    expect(projectLists,0);
     expect(attempts,1);
     expect(find.text('Send this step to Jira'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
