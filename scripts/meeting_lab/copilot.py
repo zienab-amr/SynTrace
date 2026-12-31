@@ -294,6 +294,7 @@ async def _meeting(c, folder, live, mixed, engineering, resources):
                speech="elevenlabs" if live else "whisper")
         rendered = True
         times_ms = []
+        fidelity = []
         if engineering:
             ARABIC = technical.ARABIC
         elif mixed:
@@ -348,6 +349,10 @@ async def _meeting(c, folder, live, mixed, engineering, resources):
                 segments = parts[i]
                 ended = times[i][1]
                 native, transcribed, matched = paired_score(i, segments, fresh, ARABIC if mixed else [""]*len(cases), cases)
+                if engineering:
+                    score = technical.arabic_fidelity(i, " ".join(segments.values()))
+                    fidelity.append(score)
+                    report(stage="arabic-caption", expected=case[1], **score)
                 hit = native and transcribed and matched
                 if hit:
                     hits.append(case[1])
@@ -365,6 +370,10 @@ async def _meeting(c, folder, live, mixed, engineering, resources):
                                  for r in fresh if r["kind"] == case[1]])
             if mixed:
                 rendered &= await render_update(folder, state, len(snapshots)-1)
+        if engineering:
+            report(stage="arabic-fidelity", exact=sum(r["exact"] for r in fidelity),
+                   total=len(fidelity), wordErrors=sum(r["errors"] for r in fidelity),
+                   referenceWords=sum(r["words"] for r in fidelity))
         report(stage="six", hits=hits, count=len(hits), active=True,
                meanMs=round(sum(times_ms)/len(times_ms)), slowestMs=max(times_ms))
         if (live or mixed) and {case[1] for case in cases} <= {r["kind"] for r in snapshots[-1]["suggestions"]}:

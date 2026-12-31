@@ -13,6 +13,10 @@ flutter test test/features/live_meetings test/features/meetings
 
 The controller suite deliberately stalls transcript paging. A permitted card should appear before the pending page returns. A failed read must hide the other response. A burst of 25 refresh requests while busy should produce only one follow-up refresh.
 
+## Interpreting bilingual results
+
+The six assistant decisions check the speaker, topic, cited words and required references. A correct classification can still contain a transcription error. The engineering run reports `arabic-fidelity` separately for the Arabic introductions, including word errors and exact matches after ignoring vocalization and punctuation. The score does not cover the English text or measure reasoning quality. To check this evaluator without a provider, run `python3 -I -m unittest discover -s scripts/meeting_lab -p test_technical.py` at the repository root.
+
 ## Publication boundaries
 
 The default build does not make external Jira writes. The Android lab includes both ENABLE_MEETING_CONTRACT and ENABLE_MEETING_JIRA_EXECUTION. Both are Dart build flags. They do not grant user permissions or authorize a Jira project. The app requires the current session, the matching approved revision, read and publication permissions, a server-enabled plan and an explicit confirmation per step. A completed step is never offered again.

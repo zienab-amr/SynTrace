@@ -20,3 +20,27 @@ RUBRIC = [
     ("risk", r"migra|database", r"minute|backup|downtime|time|risk"),
 ]
 CASES = [(" ".join(voice), *rubric) for voice, rubric in zip(SPEECH, RUBRIC, strict=True)]
+
+
+def arabic_fidelity(index, caption):
+    """Score the spoken Arabic separately from concept recognition and the UI.
+    Strip vocalization, elongation and punctuation, preserving letters and order.
+    Return counts only. No real meeting content belongs in test logs.
+    """
+    import re
+    import unicodedata
+
+    def words(text):
+        normalized = unicodedata.normalize("NFC", text)
+        return re.findall(r"[ء-غف-ي]+", re.sub(r"[ـً-ٰٟ]", "", normalized))
+
+    expected = words(SPEECH[index][0])
+    observed = words(caption)
+    # Word-level Levenshtein distance also counts inserted and dropped words.
+    costs = list(range(len(observed) + 1))
+    for i, word in enumerate(expected, 1):
+        row = [i]
+        for j, actual in enumerate(observed, 1):
+            row.append(min(costs[j] + 1, row[-1] + 1, costs[j-1] + (word != actual)))
+        costs = row
+    return {"exact": expected == observed, "errors": costs[-1], "words": len(expected)}

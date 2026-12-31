@@ -187,6 +187,7 @@ jobs:
           python3.12 -m venv "$RUNNER_TEMP/check"
           source "$RUNNER_TEMP/check/bin/activate"
           python -m pip install -q -r ai-service/requirements.txt -r ai-service/requirements-capture.txt pytest==9.2.0 reportlab==4.4.10
+          python -I -m unittest discover -s scripts/meeting_lab -p test_technical.py -v
           python -m pytest -q scripts/meeting_lab/test_assess.py
           cd ai-service
           python -m pytest -q -rs tests --ignore=tests/test_offline.py
