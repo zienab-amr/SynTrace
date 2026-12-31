@@ -74,6 +74,33 @@ class _FakeMeetingRepo extends Fake implements LiveMeetingRepository {
   }
 }
 
+class _OfflineProgress extends _FakeMeetingRepo {
+  bool granted = false;
+  bool pending = true;
+  int reads = 0;
+
+  @override
+  Future<LiveMeetingCapabilities> capabilities(String meetingId) async =>
+      LiveMeetingCapabilities(
+        isHost: false,
+        canJoin: true,
+        canManageParticipants: false,
+        canManageInvitations: false,
+        canUseCopilot: granted,
+        canReadTranscript: false,
+      );
+
+  @override
+  Future<Map<String, dynamic>> copilot(String meetingId) async {
+    reads++;
+    return {
+      ..._frame(),
+      'analyzedSequence': pending ? 0 : 1,
+      if (pending) 'suggestions': const [],
+    };
+  }
+}
+
 class _SlowReads extends _FakeMeetingRepo {
   final page = Completer<Map<String, dynamic>>();
   final cards = Completer<Map<String, dynamic>>();
@@ -105,6 +132,39 @@ Map<String, dynamic> _frame() => {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('pending analysis falls back to reads until the result arrives', (
+    tester,
+  ) async {
+    final repo = _OfflineProgress();
+    final controller = MeetingIntelligenceController(meetingId: 'room', repository: repo);
+    try {
+      // Start without any readable streams so this test never opens a socket.
+      await controller.initialize();
+      repo.granted = true;
+      await controller.refresh();
+      expect(controller.awaitingAnalysis, isTrue);
+      expect(repo.reads, 1);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: MeetingIntelligencePanel(controller: controller)),
+      ));
+      expect(find.text('No pending suggestions.'), findsNothing);
+      expect(find.text('Jarvis is analyzing the conversation...'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      expect(repo.reads, 1);
+      repo.pending = false;
+      await tester.pump(const Duration(seconds: 1));
+      expect(repo.reads, 2);
+      expect(controller.awaitingAnalysis, isFalse);
+      expect(controller.suggestions.single['id'], 'risk-1');
+      await tester.pump(const Duration(seconds: 8));
+      expect(repo.reads, 2);
+      expect(repo.askCalls, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    } finally {
+      controller.dispose();
+    }
+  });
+
   test('cards arrive while a long transcript is still loading', () async {
     final repo = _SlowReads();
     final controller = MeetingIntelligenceController(meetingId: 'room', repository: repo);

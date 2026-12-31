@@ -87,6 +87,8 @@ class MeetingIntelligenceController extends ChangeNotifier {
   bool get acting => _acting || _refreshing;
   int transcriptSequence = 0;
   int analyzedSequence = 0;
+  bool get awaitingAnalysis =>
+      canUseCopilot && (isBusy || analyzedSequence < transcriptSequence);
 
   List<Map<String, dynamic>> get transcript {
     if (!canReadTranscript) return [];
@@ -180,11 +182,16 @@ class MeetingIntelligenceController extends ChangeNotifier {
   }
 
   Future<void> initialize() async {
-    _accessTimer ??= Timer.periodic(const Duration(seconds: 20), (_) {
-      if (isCurrent) {
-        unawaited(_refreshAndWatch());
-      } else {
+    // Preserve the ordinary 20-second access check and reconnect cadence.
+    // Only reread the HTTP state sooner when a known result is outstanding
+    // and SignalR cannot deliver it. Never repeat a POST or queue busy reads.
+    _accessTimer ??= Timer.periodic(const Duration(seconds: 4), (timer) {
+      if (!isCurrent) {
         _checkAccess();
+      } else if (timer.tick % 5 == 0) {
+        unawaited(_refreshAndWatch());
+      } else if (!connected && awaitingAnalysis && !acting && error == null) {
+        unawaited(refresh());
       }
     });
     await _refreshAndWatch();
