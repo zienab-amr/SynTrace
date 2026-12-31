@@ -1,0 +1,91 @@
+name: Extended mobile meeting
+on:
+  push:
+    branches: [feature/stt-provider-lab]
+permissions:
+  contents: read
+jobs:
+  long-android:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      github.ref == 'refs/heads/feature/stt-provider-lab' && github.run_attempt == 1 &&
+      github.event.head_commit.message == 'Measure one extended Android call with 42 bounded Scribe turns'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 82
+    environment: stt-lab
+    concurrency:
+      group: isolated-livekit-lab
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.405
+      - name: Compile the loopback host
+        run: |
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
+      - name: Prepare the services and Android account
+        run: |
+          set -euo pipefail
+          umask 077
+          lab="$RUNNER_TEMP/meeting"
+          export LAB_OBSERVE="$lab"
+          bash scripts/meeting_lab/prepare.sh copilot-mixed-engineering
+          echo "::add-mask::$(cat "$lab/host-pass")"
+          python3 - "$lab" <<'PY'
+          import json,sys,pathlib
+          path=pathlib.Path(sys.argv[1])
+          (path/'device.json').write_text(json.dumps(dict(LAB_HOST_PASS=(path/'host-pass').read_text())))
+          PY
+      - name: Generate the bilingual review while building the Android app
+        env:
+          LAB_MODE: fixture
+          LAB_MOBILE_FLOW: '1'
+          LAB_LONG: '1'
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/meeting"
+          (set +e; bash scripts/meeting_lab/flutter/replay.sh realtime >"$lab/android-log" 2>&1; echo "$?" >"$lab/android-code") </dev/null >/dev/null 2>&1 &
+          source "$lab/voice/bin/activate"
+          python -I scripts/meeting_lab/extended_voice.py "$lab"
+      - name: Wait for Create meeting, consent, LiveKit and SignalR on the emulator
+        timeout-minutes: 22
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          for i in {1..610}; do
+            if test -s "$lab/timing"; then echo 'LAB Android online'; exit 0; fi
+            if test -s "$lab/android-code"; then break; fi
+            sleep 2
+          done
+          exit 1
+      - name: Stream 42 turns at natural speed while analysis runs independently
+        timeout-minutes: 24
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          "$lab/client/bin/python" -I -u scripts/meeting_lab/extended.py "$lab" speak
+      - name: Measure end through sealed review and Flutter readback
+        timeout-minutes: 36
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          "$lab/client/bin/python" -I -u scripts/meeting_lab/extended.py "$lab" review
+          for i in {1..90}; do
+            if test -s "$lab/android-code"; then break; fi
+            sleep 1
+          done
+          test "$(cat "$lab/android-code")" = 0
+      - name: Report filtered diagnostics only
+        if: always()
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          for file in android-log flow.log host ai; do
+            if test -s "$lab/$file"; then
+              grep -E 'LAB mobile |LAB Android|[.]dart:[0-9]+:[0-9]+: Error:|^FAILURE:|^Error: Gradle|^Lab exception' "$lab/$file" | cut -c1-175 | tail -35 || true
+              grep -Eo '[a-zA-Z]+(Exception|Error)|HTTP [45][0-9][0-9]|Connection refused|No space left on device|name lookup failed' "$lab/$file" | sort | uniq -c | head -12 || true
+            fi
+          done

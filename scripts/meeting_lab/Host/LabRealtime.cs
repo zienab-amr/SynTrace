@@ -22,7 +22,7 @@ internal static class LabRealtime
         configuration["jwt:key"] = signing;
         configuration["jwt:issuer"] = "meeting-loopback";
         configuration["jwt:audience"] = "lab-app";
-        configuration["jwt:DurationInDays"] = "0.02";
+        configuration["jwt:DurationInDays"] = Environment.GetEnvironmentVariable("LAB_OBSERVE") is null ? "0.02" : "0.05";
         services.AddIdentity<Employee, Role>().AddEntityFrameworkStores<SynTraceDbContext>();
         services.AddScoped<ITokenService, TokenService>();
         services.AddScoped<LoginService>();
@@ -73,6 +73,16 @@ internal static class LabRealtime
         app.MapHub<ProjectStatusHub>(ProjectStatusHub.Path);
         app.MapPost("/lab/login", (LoginRequestDTO request, LoginService login) => login.GetEmployeeByEmail(request));
         var lab = app.MapGroup("/lab").RequireAuthorization();
+        if (Environment.GetEnvironmentVariable("LAB_OBSERVE") is { } directory)
+        {
+            // Android reports progress only. This endpoint never supplies any meeting data.
+            lab.MapPost("/timing/{id:guid}", (Guid id, Reading reading) =>
+            {
+                var stamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                File.AppendAllText(Path.Combine(directory, "timing"), $"{id} {stamp} {reading.Through} {reading.Cards}\n");
+                return new { finish = File.Exists(Path.Combine(directory, "finish")) };
+            });
+        }
         lab.MapGet("/project", () => new { projectId = project, projectName = "Engineering sandbox" });
         lab.MapPost("/start", async (IMeetingRoomService rooms, CancellationToken ct) =>
         {
@@ -89,5 +99,6 @@ internal static class LabRealtime
         });
     }
 
+    public sealed record Reading(int Through, int Cards);
     public sealed record LabLogout(string RefreshToken);
 }

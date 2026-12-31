@@ -40,10 +40,14 @@ if [[ "${LAB_MOBILE_FLOW:-0}" == 1 ]]; then
   drive_mobile_flow() {
     flutter drive -d "$serial" --no-dds --no-pub --driver=test_driver/meeting_realtime.dart \
       --dart-define=API_BASE_URL=http://127.0.0.1:18993/api --dart-define-from-file="$settings" \
-      --dart-define=ENABLE_MEETING_CONTRACT=true --dart-define=ENABLE_MEETING_JIRA_EXECUTION=true \
+      --dart-define=ENABLE_MEETING_CONTRACT=true --dart-define=ENABLE_MEETING_JIRA_EXECUTION="${jira_enabled}" \
+      --dart-define=OBSERVE_LONG="${observe_long}" \
       --dart-define="LAB_CERT=$(base64 -w0 "$lab/rtc.crt")" --target=integration_test/flow_test.dart
   }
   # Keep raw Android and SDK traces on the disposable runner only.
+  observe_long=false
+  jira_enabled=true
+  if [[ "${LAB_LONG:-0}" == 1 ]]; then observe_long=true; jira_enabled=false; fi
   result=0
   drive_mobile_flow >"$lab/flow.log" 2>&1 || result=$?
   grep -E 'LAB Android|LAB mobile|^All tests passed|\.dart:[0-9]+:[0-9]+: Error:|^FAILURE:|^Error: Gradle|^.*RenderFlex overflowed' "$lab/flow.log" | cut -c1-200 | tail -45 || true

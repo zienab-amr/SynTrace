@@ -22,7 +22,7 @@ class Microphone:
                 self.inbox.put_nowait(packet)
 
     @asynccontextmanager
-    async def speaking(self, ticket):
+    async def speaking(self, ticket, *, extended=False):
         if not self.connected.is_set() or not self.allowed():
             raise RuntimeError("Microphone not authorized")
         ready = asyncio.Event()
@@ -36,7 +36,7 @@ class Microphone:
                 if packet is None:
                     return
                 duration += len(packet[0])
-                if duration > 12 * 32000:
+                if duration > (23 if extended else 12) * 32000:
                     raise RuntimeError("Speech budget reached")
                 yield packet
 
@@ -44,7 +44,7 @@ class Microphone:
         stream = asyncio.create_task(cloud.run(read(), self.emit, self.allowed))
         opened = asyncio.create_task(ready.wait())
         try:
-            async with asyncio.timeout(16):
+            async with asyncio.timeout(28 if extended else 16):
                 await asyncio.wait([stream, opened], return_when=asyncio.FIRST_COMPLETED)
                 if stream.done():
                     await stream
@@ -62,7 +62,8 @@ class Microphone:
 
 
 class Turns:
-    def __init__(self, key, speakers):
+    def __init__(self, key, speakers, *, extended=False):
+        self.extended = extended
         self.key = key
         self.mics = {person["participantIdentity"]: Microphone() for person in speakers}
         self.used = 0
@@ -73,7 +74,7 @@ class Turns:
 
     @asynccontextmanager
     async def turn(self, identity):
-        if self.used >= 6:
+        if self.used >= (48 if self.extended else 6):
             raise RuntimeError("No more speech sessions permitted")
         mic = self.mics[identity]
         if not mic.connected.is_set() or not mic.allowed():
@@ -82,9 +83,9 @@ class Turns:
         # Mint tickets in order, as in the simultaneous three-track smoke test.
         # Socket and audio processing still run concurrently and never retry.
         async with self.issue_lock:
-            ticket, reason = await issue(self.key, max_seconds=16)
+            ticket, reason = await issue(self.key, max_seconds=28 if self.extended else 16)
         if not ticket:
             print("LAB ticket declined", reason, flush=True)
             raise RuntimeError("Speech ticket unavailable")
-        async with mic.speaking(ticket):
+        async with mic.speaking(ticket, extended=self.extended):
             yield

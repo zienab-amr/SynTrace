@@ -27,6 +27,8 @@ var company = Guid.NewGuid().ToString("N");
 var project = Guid.NewGuid().ToString();
 var customer = Guid.NewGuid().ToString();
 string[] names = ["Mona", "Nora", "Omar", "Sam"];
+var longCall = Environment.GetEnvironmentVariable("LAB_OBSERVE") is not null;
+if (longCall) names = [.. names, "Laila"];
 var users = names.Select(_ => Guid.NewGuid().ToString()).ToArray();
 var builder = WebApplication.CreateBuilder();
 builder.Logging.ClearProviders();
@@ -85,6 +87,7 @@ services.AddControllers().AddApplicationPart(typeof(InternalMeetingCaptureContro
 var realtime = Environment.GetEnvironmentVariable("LAB_REALTIME") == "1";
 if (realtime) LabRealtime.Configure(builder);
 var publication = realtime && Environment.GetEnvironmentVariable("LAB_PUBLICATION") == "1";
+if (longCall && publication) throw new InvalidOperationException("Observation cannot use simulated publication");
 var boundary = publication ? new LabPublication(project, company) : null;
 boundary?.Configure(services);
 var app = builder.Build();
@@ -190,8 +193,11 @@ app.MapPost("/fixture/start", async (IMeetingRoomService rooms, CancellationToke
     var room = await rooms.CreateAsync(new(project, "Billing review"), ct);
     return await rooms.StartAsync(room.Id, ct);
 });
-app.MapPost("/fixture/join/{i:int:range(0,3)}/{id:guid}", (int i, Guid id, IMeetingRoomService rooms, CancellationToken ct) =>
-    rooms.JoinAsync(id, new(i < 3), ct));
+app.MapPost("/fixture/join/{i:int:range(0,4)}/{id:guid}", (int i, Guid id, IMeetingRoomService rooms, CancellationToken ct) =>
+{
+    if (i >= users.Length) throw new InvalidOperationException();
+    return rooms.JoinAsync(id, new(i != 3), ct);
+});
 app.MapPost("/fixture/end/{id:guid}", (Guid id, IMeetingRoomService rooms, CancellationToken ct) =>
     rooms.EndAsync(id, ct));
 app.MapGet("/fixture/segments/{id:guid}", (Guid id, SynTraceDbContext db) =>

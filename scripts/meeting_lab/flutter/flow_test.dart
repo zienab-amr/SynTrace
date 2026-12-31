@@ -15,11 +15,13 @@ import 'package:syntrace/features/live_meetings/presentation/screens/live_meetin
 import 'package:syntrace/features/live_meetings/presentation/screens/project_live_meetings_screen.dart';
 import 'package:syntrace/features/meetings/data/repositories/meeting_publication_repository.dart';
 import 'package:syntrace/features/live_meetings/presentation/widgets/call/meeting_controls_bar.dart';
+import 'package:syntrace/features/live_meetings/presentation/widgets/copilot/meeting_intelligence_panel.dart';
 import 'realtime_test.dart' as sessions;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets('Create meeting, consent, review and verify publication', (tester) async {
+    const observing = bool.fromEnvironment('OBSERVE_LONG');
     String stage = 'initialization';
     void mark(String text) {
       stage = text;
@@ -76,7 +78,7 @@ void main() {
             response.data['meetingId'] == id &&
             '${response.data["meetingStatus"]}'.toLowerCase() == 'ended') {
           sawSource |= response.data['processingStatus'] == 'Completed' &&
-              response.data['transcriptSequence'] == 1 &&
+              (observing ? response.data['transcriptSequence'] > 1 : response.data['transcriptSequence'] == 1) &&
               response.data['captureIncomplete'] == false &&
               response.data['analysisSourceId'].toString().startsWith('live-room-');
         }
@@ -107,7 +109,7 @@ void main() {
     for (var n=0; n<100 && permissions.cubit.state.snapshot==null; n++) {
       await tester.pump(const Duration(milliseconds:100));
     }
-    expect(MeetingPublicationRepository.canAccess(permissions.cubit.allows), isTrue);
+    if (!observing) expect(MeetingPublicationRepository.canAccess(permissions.cubit.allows), isTrue);
     mark('authenticated and loaded real permissions');
 
     Future<void> waitFor(Finder f, String name, {int limit=150}) async {
@@ -141,7 +143,7 @@ void main() {
       home:ProjectLiveMeetingsScreen(projectId:project['projectId'] as String),
     ));
     await press('New meeting');
-    await tester.enterText(find.byType(TextFormField).first,'Inventory automation');
+    await tester.enterText(find.byType(TextFormField).first,observing ? 'Checkout reliability and recovery' : 'Inventory automation');
     await press('Create meeting');
     await press('Allow transcription');
     expect(created,1);
@@ -161,17 +163,55 @@ void main() {
     await press('Jarvis');
     final connected = find.text('Live updates connected');
     await waitFor(connected, 'SignalR watch in the call', limit:300);
-    for (var i=0;i<420 && !sawQuestion;i++) {
-      await tester.pump(const Duration(milliseconds:100));
+    Future<Map> progress(int through, int cards) =>
+        sessions.call('timing/$id', bearer:host.accessToken, body:{'through':through, 'cards':cards});
+    if (observing) {
+      final panel = find.byType(MeetingIntelligencePanel);
+      var last = -1;
+      var idle = 0;
+      final elapsed = Stopwatch()..start();
+      while (elapsed.elapsed < const Duration(minutes:28)) {
+        await tester.pump(const Duration(milliseconds:160));
+        final controller = tester.widget<MeetingIntelligencePanel>(panel).controller;
+        final through = controller.analyzedSequence;
+        final label = find.text('Analyzed $through / ${controller.transcriptSequence} transcript segments');
+        if (label.evaluate().isEmpty || !controller.canUseCopilot || controller.error != null) continue;
+        if (through == last && ++idle < 8) continue;
+        idle = 0;
+        last = through;
+        if ((await progress(through, controller.suggestions.length))['finish']==true) break;
+      }
+      expect(last, greaterThan(0));
+      expect(privateReads, greaterThan(1));
+      mark('long live analysis reached $last');
+    } else {
+      for (var i=0;i<420 && !sawQuestion;i++) {
+        await tester.pump(const Duration(milliseconds:100));
+      }
+      expect(sawQuestion,isTrue);
+      expect(privateReads, greaterThan(0));
+      mark('SignalR watch acknowledged and private copilot read verified');
     }
-    expect(sawQuestion,isTrue);
-    expect(privateReads, greaterThan(0));
-    mark('SignalR watch acknowledged and private copilot read verified');
     Navigator.of(tester.element(connected.first)).pop();
     await tester.pump(const Duration(milliseconds:550));
     await press('More',target:find.byTooltip('More'));
     await press('End for everyone');
+    if (observing) await progress(-1, 0);
     await press('End meeting');
+    if (observing) {
+      final clock = Stopwatch()..start();
+      while (clock.elapsed < const Duration(minutes:35) && find.text('Open meeting review').evaluate().isEmpty) {
+        await tester.pump(const Duration(milliseconds:350));
+      }
+      expect(find.text('Open meeting review'), findsWidgets);
+      expect(sawSource, isTrue);
+      expect(attempts, 0);
+      await progress(-2, 0);
+      mark('flow completed through live review availability');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds:1));
+      return;
+    }
     await waitFor(find.text('Open meeting review'),'server review',limit:720);
     expect(sawSource,isTrue);
     mark('verified the created room and real sealed source');
@@ -204,5 +244,5 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds:1));
     mark('flow completed');
-  }, timeout: const Timeout(Duration(minutes:5)));
+  }, timeout: const Timeout(Duration(minutes:65)));
 }
