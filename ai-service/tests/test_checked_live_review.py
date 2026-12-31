@@ -99,3 +99,57 @@ class ReuseTests(TestCase):
         self.assertTrue(item["needs_review"])
         self.assertEqual(item["clarify_question"], self.card["text"])
         self.assertIsNone(live_review.open_items(self.source, query, lambda *_: (None, "bad evidence")))
+
+
+class ArabicCueTests(TestCase):
+    def test_egyptian_arabic_pair_order_and_citations(self):
+        examples = [
+            ("مش عارف نختار الدفع كاش ولا بالبطاقة؟", "ask_client", None),
+            ("محتاجين نبعت تلقائيا تقارير المبيعات.", "missing", None),
+            ("لازم ينتهي رابط الدعوة بعد ٦٠ دقيقة.", "conflict", "invite"),
+            ("نرجع للسؤال المفتوح عن طرق الدفع.", "reminder", "methods"),
+            ("هننقل بيانات العملاء من غير باك اب.", "risk", None),
+            ("نزلنا الإصدار على الإنتاج الأسبوع اللي فات.", "unverified", None),
+        ]
+        history = [dict(uid="invite", text="لازم ينتهي رابط الدعوة بعد ١٥ دقيقة.", status="active")]
+        questions = [dict(uid="methods", text="إيه طرق الدفع المتاحة؟")]
+        with patch.dict(os.environ, MEETING_SESSION_PROVIDER="ollama", MEETING_LOCAL_CUES="1"):
+            for i in range(0, len(examples), 2):
+                for order in (1, -1):
+                    pair = examples[i:i+2][::order]
+                    svc = session.LiveSessions(Mock(), Mock(side_effect=AssertionError("Unexpected decode")),
+                                               lambda *_: history, lambda *_: questions)
+                    svc._load = lambda *_: dict(status="live", uid="live", project_key="P")
+                    text = "\n".join(f"Speaker {n}: {case[0]}" for n, case in enumerate(pair))
+                    rows = svc.assist(None, "s", text, offset=i)["suggestions"]
+                    self.assertEqual(len(rows), 2)
+                    for n, (row, (quote, kind, uid)) in enumerate(zip(rows, pair, strict=True), i + 1):
+                        self.assertEqual((row["quote"], row["kind"], row["lines"]), (quote, kind, [n]))
+                        self.assertEqual((row.get("ref") or {}).get("uid"), uid)
+
+    def test_ambiguous_reminders_and_qualified_claims_need_context(self):
+        refs = {"Q1": dict(type="open_question", text="إيه طرق الدفع للعميل؟"),
+                "Q2": dict(type="open_question", text="إيه طرق الدفع للشركة؟")}
+        for spoken in ["نرجع للسؤال المفتوح عن طرق الدفع.", "نرجع للسؤال المفتوح عن تاريخ الإصدار.",
+                       "محتاجين نبعت تلقائيا تقارير المبيعات للمدير كل يوم.",
+                       "لو نزلنا الإصدار امبارح.", "مش هننقل بيانات العملاء من غير باك اب."]:
+            self.assertIsNone(cues.suggest(spoken, refs), spoken)
+        self.assertIsNone(cues.duration_answer("How long do we have for the rollout?",
+                                              ["We have three days for the rollout or two weeks with approval."]))
+
+
+class CandidateTests(TestCase):
+    def test_empty_project_does_not_embed_but_resolves_explicit_tickets(self):
+        from syntrace_ai.meetings import meeting_agent as agent
+        rows = [dict(text="Keep the export working", links=[{"key": "DEMO-1"}]), dict(text="Which team?")]
+        with (patch("syntrace_ai.graph.semantic_search._load_vectors", return_value=[]),
+              patch.object(agent, "earlier_items", return_value=[]),
+              patch.object(agent, "ticket_details", return_value={"DEMO-1": {}}) as tickets):
+            context = object()
+            embed = Mock(side_effect=AssertionError("No semantic candidates"))
+            result = agent.find_candidates(rows, context, "DEMO", "source", embed=embed)
+            self.assertIn("DEMO-1", result)
+            tickets.assert_called_once_with({"DEMO-1"}, context)
+            self.assertEqual([i["candidate_keys"] for i in rows], [["DEMO-1"], []])
+            self.assertTrue(all(not i["candidate_earlier"] for i in rows))
+            embed.assert_not_called()
