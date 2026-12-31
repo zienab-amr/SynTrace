@@ -1,0 +1,180 @@
+// Android only. Exercise the application screens against an isolated SQL-backed host.
+// The disposable host has no outbound Jira transport or customer credentials.
+import 'dart:convert';
+import 'dart:io';
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:syntrace/core/cache/cache_session.dart';
+import 'package:syntrace/core/network/api_client.dart';
+import 'package:syntrace/core/permissions/permission_runtime.dart';
+import 'package:syntrace/core/services/current_user_service.dart';
+import 'package:syntrace/core/theme/app_theme_extension.dart';
+import 'package:syntrace/features/live_meetings/presentation/screens/live_meeting_call_screen.dart';
+import 'package:syntrace/features/live_meetings/presentation/screens/project_live_meetings_screen.dart';
+import 'package:syntrace/features/meetings/data/repositories/meeting_publication_repository.dart';
+import 'package:syntrace/features/live_meetings/presentation/widgets/call/meeting_controls_bar.dart';
+import 'realtime_test.dart' as sessions;
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('Create meeting, consent, review and verify publication', (tester) async {
+    String stage = 'initialization';
+    void mark(String text) {
+      stage = text;
+      print('LAB mobile $stage');
+    }
+    final api = ApiClient.instance..init();
+    expect(api.dio.options.baseUrl, startsWith('${sessions.origin}/api'));
+    SecurityContext.defaultContext.setTrustedCertificatesBytes(
+      base64Decode(const String.fromEnvironment('LAB_CERT')),
+    );
+    var attempts = 0;
+    var created = 0;
+    var joined = false;
+    var lost = false;
+    var completed = false;
+    String id = '';
+    api.dio.interceptors.add(InterceptorsWrapper(
+      onRequest: (options, handler) {
+        final uri = options.uri;
+        if (uri.origin != sessions.origin) {
+          return handler.reject(DioException(requestOptions: options));
+        }
+        if (uri.path.endsWith('/execute')) attempts++;
+        handler.next(options);
+      },
+      onResponse: (response, handler) {
+        final req = response.requestOptions;
+        final path = req.uri.path;
+        final code = response.statusCode;
+        final tag = path.split('/').last;
+        if (code != 200 || req.method == 'POST') {
+          print('LAB mobile HTTP ${req.method} ${tag.length > 20 ? "resource" : tag} $code');
+        }
+        if (path == '/api/meeting-rooms' && code == 201) {
+          id = response.data['id'] as String;
+          created++;
+        }
+        if (path == '/api/meeting-rooms/$id/join' && code == 200) {
+          joined = response.data['transcriptionConsent'] == true;
+        }
+        if (path == '/api/meeting-rooms/$id/finalization' && code == 200 &&
+            response.data['meetingId'] == id &&
+            '${response.data["meetingStatus"]}'.toLowerCase() == 'ended') {
+          // Stand in only for the separate extraction job, after the real /end.
+          response.data = {...(response.data as Map), 'processingStatus':'Completed',
+              'analysisSourceId':'fixture-review', 'isBusy':false};
+        }
+        if (path.endsWith('/execute') && code == 200 && !lost &&
+            response.data['jiraKey'] == 'LAB-101' &&
+            response.data['state'] == 'completionPending') {
+          lost = true;
+          return handler.reject(DioException(
+            requestOptions: req, type: DioExceptionType.connectionError,
+          ));
+        }
+        if (path.endsWith('/complete') && code == 200) {
+          completed = response.data['aiCompletionSynced'] == true;
+        }
+        handler.next(response);
+      },
+      onError: (e, handler) {
+        print('LAB mobile transport ${e.type.name} ${e.response?.statusCode}');
+        handler.next(e);
+      },
+    ));
+    final host = await sessions.signIn('host', const String.fromEnvironment('LAB_HOST_PASS'));
+    final user = host.extractUser(fallbackEmail: 'host@meeting.invalid', fallbackName: 'Host')!;
+    await CurrentUserService.instance.establishSession(user, host,
+        expectedGeneration: CacheSession.instance.generation);
+    final project = await sessions.call('project', get:true, bearer:host.accessToken);
+    final permissions = PermissionRuntime.instance..initialize();
+    for (var n=0; n<100 && permissions.cubit.state.snapshot==null; n++) {
+      await tester.pump(const Duration(milliseconds:100));
+    }
+    expect(MeetingPublicationRepository.canAccess(permissions.cubit.allows), isTrue);
+    mark('authenticated and loaded real permissions');
+
+    Future<void> waitFor(Finder f, String name, {int limit=150}) async {
+      for (var i=0; i<limit; i++) {
+        await tester.pump(const Duration(milliseconds:100));
+        if (f.evaluate().isNotEmpty) {
+          await tester.pump(const Duration(milliseconds:400));
+          if (f.evaluate().isNotEmpty) return;
+        }
+        if (i==28 && find.byType(Scrollable).evaluate().isNotEmpty) {
+          await tester.drag(find.byType(Scrollable).first, const Offset(0,-260));
+        }
+      }
+      print('LAB mobile missing $name after $stage');
+      fail('Missing $name');
+    }
+
+    Future<void> press(String name, {Finder? target}) async {
+      final f = target ?? find.text(name);
+      await waitFor(f,name);
+      await tester.ensureVisible(f.first);
+      await tester.pump(const Duration(milliseconds:350));
+      await tester.tap(f.first);
+      await tester.pump(const Duration(milliseconds:400));
+      mark('tapped $name');
+    }
+
+    await tester.pumpWidget(MaterialApp(
+      theme:ThemeData(extensions:const [AppThemeExtension.light]),
+      builder: (context, child) => MeetingSessionHost(child:child!),
+      home:ProjectLiveMeetingsScreen(projectId:project['projectId'] as String),
+    ));
+    await press('New meeting');
+    await tester.enterText(find.byType(TextFormField).first,'Inventory automation');
+    await press('Create meeting');
+    await press('Allow transcription');
+    expect(created,1);
+    expect(joined,isFalse);
+    await press('Start and join meeting');
+    await waitFor(find.text('Jarvis'),'call controls', limit:320);
+    expect(joined,isTrue);
+    await waitFor(find.byTooltip('More'),'More',limit:250);
+    // The end action is installed only when LiveKit and host capabilities are ready.
+    final bar = find.byType(MeetingControlsBar);
+    for (var i=0;i<320;i++) {
+      if (bar.evaluate().isNotEmpty && tester.widget<MeetingControlsBar>(bar).onEnd != null) break;
+      await tester.pump(const Duration(milliseconds:100));
+    }
+    expect(tester.widget<MeetingControlsBar>(bar).onEnd, isNotNull);
+    mark('LiveKit connected with host controls');
+    await press('More',target:find.byTooltip('More'));
+    await press('End for everyone');
+    await press('End meeting');
+    await press('Open meeting review');
+    await press('Review items (1)');
+    await press('Approve');
+    await press('Jira drafts (1)');
+    await press('approve inventory draft',target:find.textContaining('Approve draft: Email inventory reports'));
+    await press('Submit review');
+    await press('Review publication');
+    await press('Prepare publication');
+    await press('Stage reviewed plan');
+    await press('Confirm');
+    await press('Send this step to Jira');
+    await press('Cancel');
+    expect(attempts,0);
+    await press('Send this step to Jira');
+    await press('Confirm');
+    await waitFor(find.text('Synchronize completion'),'pending completion');
+    expect(lost,isTrue);
+    expect(attempts,1);
+    expect(find.text('Send this step to Jira'),findsNothing);
+    await press('Synchronize completion');
+    await press('Confirm');
+    await waitFor(find.text('Publication completed and synchronized'),'sync');
+    expect(completed,isTrue);
+    expect(attempts,1);
+    expect(find.text('Send this step to Jira'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds:1));
+    mark('flow completed');
+  }, timeout: const Timeout(Duration(minutes:5)));
+}
