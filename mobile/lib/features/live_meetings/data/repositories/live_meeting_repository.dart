@@ -46,6 +46,7 @@ class LiveMeetingRepository {
     Map<String, dynamic>? body,
     Map<String, dynamic>? query,
     int expectedStatus = 200,
+    Duration timeout = const Duration(seconds: 120),
   }) async {
     _ensureCurrent();
 
@@ -60,7 +61,7 @@ class LiveMeetingRepository {
         cancelToken: token,
         options: Options(
           method: method,
-          receiveTimeout: const Duration(seconds: 120),
+          receiveTimeout: timeout,
           extra: {
             'allow_retry': false,
             'auth_generation': _guard.generation,
@@ -255,6 +256,7 @@ class LiveMeetingRepository {
       await _request(
         'POST',
         '${_roomPath(id)}/copilot/ask',
+        timeout: const Duration(seconds: 190),
         body: {'question': text},
       ),
     );
@@ -269,7 +271,13 @@ class LiveMeetingRepository {
   );
 
   Future<Map> wrapUp(String id) async =>
-      _object(await _request('POST', '${_roomPath(id)}/copilot/wrap-up'));
+      _object(
+        await _request(
+          'POST',
+          '${_roomPath(id)}/copilot/wrap-up',
+          timeout: const Duration(seconds: 190),
+        ),
+      );
 
   Future<Map> updateConsent(String id, bool consent) async => _object(
     await _request(

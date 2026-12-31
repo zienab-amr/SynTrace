@@ -74,8 +74,87 @@ class _FakeMeetingRepo extends Fake implements LiveMeetingRepository {
   }
 }
 
+class _SlowReads extends _FakeMeetingRepo {
+  final page = Completer<Map<String, dynamic>>();
+  final cards = Completer<Map<String, dynamic>>();
+  int pages = 0;
+  int assistantReads = 0;
+
+  @override
+  Future<Map<String, dynamic>> transcript(
+    String meetingId, {int after = 0, int take = 100}
+  ) {
+    pages++;
+    return page.future;
+  }
+
+  @override
+  Future<Map<String, dynamic>> copilot(String meetingId) {
+    assistantReads++;
+    return cards.future;
+  }
+}
+
+Map<String, dynamic> _frame() => {
+  'meetingId': 'room', 'isBusy': false, 'transcriptSequence': 1,
+  'analyzedSequence': 1, 'evidenceScopeId': 'latest',
+  'suggestions': [
+    {'id': 'risk-1', 'kind': 'risk', 'done': false, 'text': 'No backup before migration.'},
+  ],
+};
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('cards arrive while a long transcript is still loading', () async {
+    final repo = _SlowReads();
+    final controller = MeetingIntelligenceController(meetingId: 'room', repository: repo);
+    addTearDown(controller.dispose);
+    final pending = controller.refresh();
+    await Future<void>.delayed(Duration.zero);
+    expect(repo.pages, 1);
+    expect(repo.assistantReads, 1);
+    repo.cards.complete(_frame());
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.suggestions.single['id'], 'risk-1');
+    expect(controller.transcript, isEmpty);
+    repo.page.complete({'items': [], 'nextAfter': 0, 'hasMore': false});
+    await pending;
+    expect(controller.error, isNull);
+  });
+
+  test('permission failure closes the view before the other response arrives', () async {
+    final repo = _SlowReads();
+    final controller = MeetingIntelligenceController(meetingId: 'room', repository: repo);
+    addTearDown(controller.dispose);
+    final pending = controller.refresh();
+    await Future<void>.delayed(Duration.zero);
+    repo.page.completeError(const LiveMeetingException('Access changed', status: 403));
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.canUseCopilot, isFalse);
+    repo.cards.complete(_frame());
+    await pending;
+    expect(controller.suggestions, isEmpty);
+    expect(controller.error, 'Access changed');
+  });
+
+  test('a SignalR burst coalesces into one follow-up pair of reads', () async {
+    final repo = _SlowReads();
+    final controller = MeetingIntelligenceController(meetingId: 'room', repository: repo);
+    addTearDown(controller.dispose);
+    final pending = controller.refresh();
+    await Future<void>.delayed(Duration.zero);
+    for (var n = 0; n < 25; n++) {
+      await controller.refresh();
+    }
+    expect(repo.assistantReads, 1);
+    repo.cards.complete(_frame());
+    repo.page.complete({'items': [], 'nextAfter': 0, 'hasMore': false});
+    await pending;
+    expect(repo.assistantReads, 2);
+    expect(repo.pages, 2);
+    expect(controller.suggestions, hasLength(1));
+  });
+
   Future<void> pumpPanel(
     WidgetTester tester,
     MeetingIntelligenceController controller,

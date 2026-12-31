@@ -183,7 +183,8 @@ jobs:
   mobile-regression:
     if: >-
       github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
-      github.event.head_commit.message == 'Exercise Flutter meeting approval and guarded Jira execution on Android'
+      (github.event.head_commit.message == 'Exercise Flutter meeting approval and guarded Jira execution on Android' ||
+       github.event.head_commit.message == 'Verify Flutter parallel reads and late permission responses')
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:

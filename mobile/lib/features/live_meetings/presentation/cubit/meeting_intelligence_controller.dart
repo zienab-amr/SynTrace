@@ -314,13 +314,27 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
         _emit();
 
-        if (access.canReadTranscript) {
-          await _loadTranscript();
+        if (!_isCurrentRepository(activeRepository)) continue;
+        // Both endpoints have their own authorization. A large transcript must
+        // not delay the first card or a live update. If either read fails,
+        // revoke the view immediately, then drain its sibling before reloading.
+        Future<void> read(Future<void> Function() load) async {
+          try {
+            await load();
+          } catch (_) {
+            if (_isCurrentRepository(activeRepository)) {
+              capabilities = null;
+              _clearProtectedData();
+              _emit();
+            }
+            rethrow;
+          }
         }
 
-        if (access.canUseCopilot && _isCurrentRepository(activeRepository)) {
-          await _loadCopilot();
-        }
+        await Future.wait<void>([
+          if (access.canReadTranscript) read(_loadTranscript),
+          if (access.canUseCopilot) read(_loadCopilot),
+        ]);
       }
     } catch (failure) {
       if (_isCurrentRepository(activeRepository)) {
@@ -457,6 +471,7 @@ class MeetingIntelligenceController extends ChangeNotifier {
     analyzedSequence = analyzed;
     _checkEvidenceScope(data);
     suggestions = _parseSuggestions(data['suggestions']);
+    isBusy = data['isBusy'] as bool;
 
     final operationId = data['recoveredAnswerOperationId'];
 
@@ -472,6 +487,8 @@ class MeetingIntelligenceController extends ChangeNotifier {
 
       final key = operationId.toLowerCase();
       if (!_recoveredOperations.contains(key)) {
+        _emit();
+        if (!_isCurrentRepository(repository) || !canUseCopilot) return;
         final recovered = await repository.recoveredAnswer(
           meetingId,
           operationId,
@@ -487,8 +504,6 @@ class MeetingIntelligenceController extends ChangeNotifier {
         }
       }
     }
-    isBusy = data['isBusy'] as bool;
-
     // During rolling deploys old servers send these three notes as errors.
     final legacy = switch (data['error']) {
       'Previous question completed; refresh copilot.' => 'question_completed',
@@ -583,6 +598,8 @@ class MeetingIntelligenceController extends ChangeNotifier {
             ? 'Answer received.'
             : 'Server returned no immediate answer. Refresh to check for updates.';
       }
+      // Show a verified answer before starting the follow-up reads.
+      _emit();
     } catch (failure) {
       if (question != null &&
           _isCurrentRepository(repository) &&
