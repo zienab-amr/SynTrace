@@ -1,4 +1,6 @@
 """Six original Arabic-English utterances. Kept separate from the English baseline."""
+import array
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +18,19 @@ ARABIC = ["حساب", "مبيعات", "سجلات", "دفع", "أسبوع|اسب
 VOICE = "ar_JO-kareem-medium"
 
 
-def voices(folder, speech=SPEECH):
+def normalize_voice(data):
+    """Match active speech levels across the two synthesized voices. Preserve pauses."""
+    samples = array.array("h")
+    samples.frombytes(data)
+    active = [value for value in samples if abs(value) > 328]
+    if not active:
+        raise ValueError("Silent voice")
+    rms = math.sqrt(sum(x*x for x in active) / len(active))
+    gain = min(30000 / max(map(abs, active)), 5200 / rms, 4.0)
+    return array.array("h", (round(x * gain) for x in samples)).tobytes()
+
+
+def voices(folder, speech=SPEECH, *, balance=False):
     subprocess.run([sys.executable, "-m", "piper.download_voices", VOICE], check=True, cwd=folder)
     for i, phrases in enumerate(speech):
         chunks = []
@@ -30,8 +44,8 @@ def voices(folder, speech=SPEECH):
             # Trim long trailing pauses before joining the languages.
             while len(data) > 1600 and max(map(abs, memoryview(data[-640:]).cast("h"))) < 90:
                 data = data[:-640]
-            chunks.append(data)
-        audio = bytes(3200).join(chunks)
+            chunks.append(normalize_voice(data) if balance else data)
+        audio = bytes(6400 if balance else 3200).join(chunks)
         print("LAB voice", i, len(audio) // 32, "ms")
         if not 32000 < len(audio) < 9 * 32000:
             raise ValueError("Clip outside the speech budget")
@@ -42,4 +56,4 @@ if __name__ == "__main__":
     if sys.argv[2:] == ["engineering"]:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from technical import SPEECH
-    voices(Path(sys.argv[1]).resolve(), SPEECH)
+    voices(Path(sys.argv[1]).resolve(), SPEECH, balance=sys.argv[2:] == ["engineering"])
