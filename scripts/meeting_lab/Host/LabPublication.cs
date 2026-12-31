@@ -92,7 +92,12 @@ internal sealed class LabPublication(string project, string company)
                 case root + "/document" when method == HttpMethod.Get:
                     return Ok(new { correlationId, status = reviewed ? "approved" : "pending_review", text = Evidence, projectKey = project, sourceId = Source });
                 case root + "/review" when method == HttpMethod.Post && !reviewed &&
-                    data["approve"]?.ToJsonString() == JsonSerializer.Serialize(new[] { ItemId }) && data["delete"]?.ToJsonString() == "[]":
+                    data["delete"]?.ToJsonString() == "[]":
+                    // Flutter can approve the parent and its child in the same submission.
+                    var selected = data["approve"]!.AsArray().Select(x => x!.ToString()).ToArray();
+                    if (!selected.Contains(ItemId) || selected.Any(id => id != ItemId && id != DraftId))
+                        return new(HttpStatusCode.BadRequest);
+                    approved = selected.Contains(DraftId);
                     reviewed = true;
                     return Ok(Meeting(correlationId));
                 case draft + "/review" when method == HttpMethod.Post && reviewed && !approved &&
@@ -135,7 +140,7 @@ internal sealed class LabPublication(string project, string company)
         return uri.AbsolutePath switch {
             path + "myself" => Ok(new { accountId = "fixture" }),
             path + "project/123" => Ok(new { id = "123", key = "LAB" }),
-            path + "mypermissions" => Ok(new { permissions = new { CREATE_ISSUES = granted, BROWSE_PROJECTS = granted } }),
+            path + "mypermissions" => Ok(new { permissions = new Dictionary<string, object> { ["CREATE_ISSUES"] = granted, ["BROWSE_PROJECTS"] = granted } }),
             path + "issue/createmeta/123/issuetypes" => Ok(new { startAt = 0, total = 1,
                 issueTypes = new[] { new { id = "7", name = "Task", subtask = false, hierarchyLevel = 0 } } }),
             path + "issue/createmeta/123/issuetypes/7" => Ok(new { startAt = 0, total = 3,
