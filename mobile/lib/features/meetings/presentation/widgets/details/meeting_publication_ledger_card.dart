@@ -8,11 +8,13 @@ class MeetingPublicationLedgerCard extends StatelessWidget {
     required this.busy,
     required this.onRecover,
     required this.onComplete,
+    this.onExecute,
   });
   final MeetingPublicationStatus ledger;
   final bool busy;
   final void Function(int index, bool rearm) onRecover;
   final VoidCallback onComplete;
+  final ValueChanged<int>? onExecute;
 
   String get _status => switch (ledger.state) {
     'staged' => 'Plan saved — not executed',
@@ -80,13 +82,20 @@ class MeetingPublicationLedgerCard extends StatelessWidget {
                         SelectableText(step.resultIssueKey!),
                       if (step.attemptStartedAt != null)
                         Text('Attempt: ${step.attemptStartedAt!.toLocal()}'),
-                      if (step.recoveryEligible)
+                      if (step.recoveryEligible &&
+                          {'claimed', 'sending'}.contains(step.state))
                         const Text(
                           'Recovery eligible after the server grace period.',
                         ),
                       if (step.state == 'notSent')
                         const Text(
                           'This operation was not sent. No automatic retry.',
+                        ),
+                      if (onExecute != null && ledger.canExecute(step.index))
+                        FilledButton.icon(
+                          onPressed: busy ? null : () => onExecute!(step.index),
+                          icon: const Icon(Icons.send_outlined),
+                          label: const Text('Send this step to Jira'),
                         ),
                       if (ledger.canRecover(step.index))
                         TextButton.icon(
@@ -117,7 +126,8 @@ class MeetingPublicationLedgerCard extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 12),
-            const Text('External Jira execution remains disabled.'),
+            if (!ledger.published && (!ledger.enabled || onExecute == null))
+              const Text('External Jira execution remains disabled.'),
           ],
         ),
       ),

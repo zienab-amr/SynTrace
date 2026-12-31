@@ -11,8 +11,10 @@ class MeetingPublicationRepository {
     : _api = api ?? ApiClient.instance;
   final ApiClient _api;
 
-  // Jira creation is deliberately not exposed to the client before sign-off.
-  static const executionReleaseApproved = false;
+  // Opt in per build. SQL permissions and the server's project gate still apply.
+  static const executionReleaseApproved = bool.fromEnvironment(
+    'ENABLE_MEETING_JIRA_EXECUTION',
+  );
 
   static bool canAccess(bool Function(String) allows) =>
       allows('Meetings.ReadApproved') && allows('Meetings.PublishJiraTasks');
@@ -152,6 +154,40 @@ class MeetingPublicationRepository {
       );
     }
     return result;
+  }
+
+  Future<MeetingPublicationStatus> execute(
+    MeetingPublicationStatus ledger,
+    int index,
+    CancelToken token, {
+    required bool explicitlyConfirmed,
+  }) async {
+    if (!executionReleaseApproved ||
+        !explicitlyConfirmed ||
+        !ledger.canExecute(index)) {
+      throw StateError('This publication step cannot be sent.');
+    }
+    final result = (await _request(
+      '${_path(ledger.meetingId, ledger.draftId)}/publication/steps/$index/execute',
+      token,
+      body: ledger.identityJson(),
+    ))!;
+    final updated = MeetingPublicationStatus.fromJson(
+      result,
+      meetingId: ledger.meetingId,
+      draftId: ledger.draftId,
+    );
+    if (!ledger.samePlan(updated) ||
+        ledger.steps.length != updated.steps.length ||
+        updated.steps[index].state == 'pending' ||
+        ledger.steps.take(index).any(
+          (step) =>
+              updated.steps[step.index].state != 'succeeded' ||
+              updated.steps[step.index].resultIssueKey != step.resultIssueKey,
+        )) {
+      throw const FormatException('Unconfirmed publication result.');
+    }
+    return updated;
   }
 
   Future<({String observation, MeetingPublicationStatus publication})> recover(

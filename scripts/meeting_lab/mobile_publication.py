@@ -22,7 +22,8 @@ async def run():
         grants = (await client.get("/api/permissions/me", headers=host)).raise_for_status().json()
         assert "Meetings.PublishJiraTasks" in grants["permissions"]
         root = "/api/meetings/fixture-review"
-        draft = root + "/drafts/inventory-draft"
+        item, = (await client.get(root, headers=host)).raise_for_status().json()["items"]
+        draft = root + "/drafts/" + item["drafts"][0]["id"]
 
         async def post(path, data, expected=200, headers=host):
             response = await client.post(path, json=data, headers=headers)
@@ -30,7 +31,7 @@ async def run():
             assert response.status_code == expected
             return response.json() if expected == 200 else None
 
-        review = {"approve": ["inventory"], "delete": [], "links": {}}
+        review = {"approve": [item["id"]], "delete": [], "links": {}}
         await post(root+"/review", review, 403, member)
         assert (await post(root+"/review", review))["status"] == "approved"
         await post(draft+"/review", {"expectedRevision": 1, "action": "approve"})

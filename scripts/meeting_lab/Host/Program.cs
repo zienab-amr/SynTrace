@@ -80,7 +80,7 @@ services.AddControllers().AddApplicationPart(typeof(InternalMeetingCaptureContro
 var realtime = Environment.GetEnvironmentVariable("LAB_REALTIME") == "1";
 if (realtime) LabRealtime.Configure(builder);
 var publication = realtime && Environment.GetEnvironmentVariable("LAB_PUBLICATION") == "1";
-if (publication) new LabPublication(project).Configure(services);
+if (publication) new LabPublication(project, company).Configure(services);
 var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {

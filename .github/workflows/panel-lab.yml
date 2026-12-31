@@ -179,3 +179,22 @@ jobs:
           grep -E '^(LAB API [0-9 ]+$|Lab exception [A-Za-z]+$|LAB approved draft |LAB publication acknowledged once$)' "$log" || true
           test "$(grep -c '^LAB approved draft ' "$log")" -eq 1
           grep -q '^LAB publication acknowledged once$' "$log"
+
+  mobile-regression:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      (github.event.head_commit.message == 'Verify Flutter meeting publication boundaries and mobile permissions' ||
+       github.event.head_commit.message == 'Exercise Flutter meeting approval and guarded Jira execution on Android')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check live meetings, review and publication with release defaults
+        env:
+          LAB_MODE: fixture
+        run: |
+          bash scripts/meeting_lab/flutter/replay.sh
+          cd mobile
+          "$RUNNER_TEMP/flutter/bin/flutter" test --no-pub -r expanded test/features/live_meetings test/features/meetings

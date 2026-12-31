@@ -16,12 +16,14 @@ using SynTrace.Infrastructure.Services.Meetings;
 
 // Only the two external HTTP services are fixtures. The API, permissions,
 // payload generation, EF ledger, retries, and mapping run in the real application.
-internal sealed class LabPublication(string project)
+internal sealed class LabPublication(string project, string company)
 {
     private bool reviewed, approved, completed;
     private int writes;
     private readonly object sync = new();
-    private const string Source = "fixture-review", DraftId = "inventory-draft";
+    private const string Source = "fixture-review";
+    private string ItemId => company + ":source:" + Source + ":item:inventory";
+    private string DraftId => ItemId + ":draft";
     private const string Title = "Email inventory reports automatically";
     private const string Evidence = "The backend must automatically email inventory reports.";
     private const string Description = "The backend must send inventory reports by email. Confirm recipients and schedule with the client before implementation.";
@@ -56,14 +58,19 @@ internal sealed class LabPublication(string project)
         });
     }
 
-    private object Meeting() => new {
+    private object Meeting(string correlationId) => new {
+        correlationId, meetingDate = "2026-12-30", unresolvedReferences = Array.Empty<string>(),
+        rejectedItems = 0, runInfo = new { }, scope = new { agreed = new[] { ItemId },
+            outOfScope = Array.Empty<string>(), open = Array.Empty<string>() },
         sourceId = Source, projectKey = project, title = "Inventory automation review",
         status = reviewed ? "approved" : "pending_review", sourceType = "online",
         summary = "Review payment retries, report delivery, access policies and deployment risks.",
-        items = new[] { new { id = "inventory", type = "requirement", text = Evidence, evidence = Evidence,
+        items = new[] { new { id = ItemId, jiraLinks = Array.Empty<string>(),
+            suggestedLinks = Array.Empty<string>(), relatedKeys = Array.Empty<string>(),
+            acceptanceSaid = Array.Empty<string>(), acceptanceSuggested = Array.Empty<string>(), type = "requirement", text = Evidence, evidence = Evidence,
             evidenceLines = new[]{2}, status = reviewed ? "approved" : "pending", needsReview = false,
             drafts = new[] { new { id = DraftId, title = Title, description = Description, acceptance = new[] {Acceptance},
-                subtasks = Array.Empty<object>(), status = approved ? "approved" : "pending", stale = false,
+                subtasks = Array.Empty<object>(), status = completed ? "published" : approved ? "approved" : "pending", stale = false,
                 revision = approved ? 2 : 1, jiraLabel = "inventory-demo", jiraKey = completed ? "LAB-101" : null } }
         } }
     };
@@ -71,26 +78,27 @@ internal sealed class LabPublication(string project)
     private static HttpResponseMessage Ok(object value, HttpStatusCode code = HttpStatusCode.OK) =>
         new(code) { Content = JsonContent.Create(value) };
 
-    private HttpResponseMessage Handle(HttpMethod method, Uri uri, JsonObject data)
+    private HttpResponseMessage Handle(HttpMethod method, Uri uri, JsonObject data, string correlationId)
     {
         if (uri.Host == "127.0.0.1" && uri.Port == 18000)
         {
             const string root = "/meetings/" + Source;
-            const string draft = root + "/drafts/" + DraftId;
-            switch (uri.AbsolutePath)
+            const string draft = root + "/drafts/current";
+            var route = Uri.UnescapeDataString(uri.AbsolutePath).Replace(root + "/drafts/" + DraftId, draft);
+            switch (route)
             {
                 case root when method == HttpMethod.Get:
-                    return Ok(Meeting());
+                    return Ok(Meeting(correlationId));
                 case root + "/document" when method == HttpMethod.Get:
-                    return Ok(new { text = Evidence, projectKey = project, sourceId = Source });
+                    return Ok(new { correlationId, status = reviewed ? "approved" : "pending_review", text = Evidence, projectKey = project, sourceId = Source });
                 case root + "/review" when method == HttpMethod.Post && !reviewed &&
-                    data["approve"]?.ToJsonString() == "[\"inventory\"]" && data["delete"]?.ToJsonString() == "[]":
+                    data["approve"]?.ToJsonString() == JsonSerializer.Serialize(new[] { ItemId }) && data["delete"]?.ToJsonString() == "[]":
                     reviewed = true;
-                    return Ok(Meeting());
+                    return Ok(Meeting(correlationId));
                 case draft + "/review" when method == HttpMethod.Post && reviewed && !approved &&
                     data["action"]?.ToString() == "approve" && data["expectedRevision"]?.ToString() == "1":
                     approved = true;
-                    return Ok(Meeting());
+                    return Ok(Meeting(correlationId));
                 case draft + "/publication-reservation" when method == HttpMethod.Put && approved &&
                     (data["expectedDraft"]?["title"]?.ToString() == Title):
                     data["state"] = "reserved";
@@ -144,7 +152,8 @@ internal sealed class LabPublication(string project)
         {
             var data = request.Content is null ? new JsonObject() :
                 JsonNode.Parse(await request.Content.ReadAsStringAsync(ct))!.AsObject();
-            lock (lab.sync) return lab.Handle(request.Method, request.RequestUri!, data);
+            var correlation = request.Headers.TryGetValues("X-Correlation-Id", out var values) ? values.Single() : "";
+            lock (lab.sync) return lab.Handle(request.Method, request.RequestUri!, data, correlation);
         }
     }
 }

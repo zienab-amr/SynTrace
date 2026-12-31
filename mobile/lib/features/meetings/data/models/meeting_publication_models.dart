@@ -456,7 +456,8 @@ class MeetingPublicationStep {
             ? parent != null || operation != 'create'
             : parent != 0 || operation != 'createSubtask') ||
         (eligible &&
-            (!{'claimed', 'sending'}.contains(state) || started == null)) ||
+            (!{'claimed', 'sending', 'unknown', 'notSent'}.contains(state) ||
+                started == null)) ||
         (state == 'pending' &&
             (started != null ||
                 completed != null ||
@@ -586,6 +587,16 @@ class MeetingPublicationStatus {
       revision == other.revision &&
       requestId == other.requestId &&
       fingerprint == other.fingerprint;
+  // Only the first pending step can run. A gap, ambiguous attempt,
+  // rejection or previously dispatched child must be reconciled first.
+  bool canExecute(int index) =>
+      enabled &&
+      !published &&
+      index >= 0 &&
+      index < steps.length &&
+      steps.take(index).every((step) => step.state == 'succeeded') &&
+      steps.skip(index).every((step) => step.state == 'pending');
+
   bool canRecover(int index, {bool rearm = false}) {
     if (index < 0 || index >= steps.length || published) return false;
     if (index > 0 && steps.first.state != 'succeeded') return false;
@@ -594,7 +605,8 @@ class MeetingPublicationStatus {
         ? step.state == 'notSent' &&
               steps.take(index).every((s) => s.state == 'succeeded') &&
               steps.skip(index + 1).every((s) => s.state == 'pending')
-        : step.recoveryEligible || step.state == 'unknown';
+        : step.state == 'unknown' ||
+              (step.state != 'notSent' && step.recoveryEligible);
   }
 }
 
