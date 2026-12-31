@@ -489,7 +489,18 @@ class LiveSessions:
         speakers = {line.partition(": ")[0] for line in new if ": " in line}
         split = (window and len(new) == len(speakers) == 2 and
                  any(all(_ambiguity(tx.normalize(cited_text(line)))) for line in new))
-        batches = [[line] for line in new] if split else [new]
+        # A mixed window is handled by the model as a whole. This avoids losing
+        # cross-speaker context or emitting a second classification for a line.
+        direct = []
+        if window and os.getenv("MEETING_LOCAL_CUES") == "1":
+            from syntrace_ai.meetings.live_cues import suggest
+            for n, line in enumerate(new):
+                cue = suggest(cited_text(line), refs, [*before, *new[:n]])
+                if not cue:
+                    direct = []
+                    break
+                direct.append(dict(cue, line=first+n))
+        batches = [[line] for line in new] if split and not direct else [new]
         prior, start, decisions = list(before), first, []
         for batch in batches:
             latest = numbered(batch, start)
@@ -504,7 +515,9 @@ class LiveSessions:
                 guidance = _guidance(batch, memory)
                 if guidance:
                     prompt = prompt.replace("<<<MEMORY", guidance + "<<<MEMORY", 1)
-            if window and all(housekeeping(line) for line in batch):
+            if direct:
+                data = {"suggestions": line_rows(direct, batch, start, prior)}
+            elif window and all(housekeeping(line) for line in batch):
                 data = {"suggestions": []}
             else:
                 data = parse(self.llm(prompt), window=(batch, start, prior) if window else None)

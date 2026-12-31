@@ -57,7 +57,7 @@ jobs:
             test -f models/blobs/sha256-85e4a5b7b8ef0e48af0e8658f5aaab9c2324c76c1641493f4d1e25fce54b18b9
           )
           PYTHONPATH=ai-service OLLAMA_URL=http://127.0.0.1:11434 OLLAMA_CHAT_MODEL=qwen3:4b-instruct python scripts/meeting_lab/warm.py
-          python -I scripts/meeting_lab/${{ matrix.suite }}.py
+          MEETING_LOCAL_CUES=1 python -I scripts/meeting_lab/${{ matrix.suite }}.py
 
   flutter-stream:
     if: >-
