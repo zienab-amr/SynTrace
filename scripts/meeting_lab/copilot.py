@@ -451,12 +451,16 @@ def review_for_android(result, folder):
                 or item["id"] not in result["scope"]["open"]):
             raise ValueError("The open request became an implementation commitment")
     # Preserve the actual evidence. No connection info, user ids or tokens cross jobs.
-    entry = dict(evidence=item["evidence"], line=card["lines"][0], question=question,
+    entry = clarification(item["evidence"], card["lines"][0], question)
+    (folder / "review").write_text(base64.b64encode(json.dumps(entry).encode()).decode())
+    report(stage="handoff", matched=True, line=entry["line"], intent="clarification")
+
+
+def clarification(evidence, line, question):
+    return dict(evidence=evidence, line=line, question=question,
                  title="Confirm recipients and schedule for automated inventory reports",
                  description="The backend should email inventory reports automatically. " + question,
                  acceptance="The client confirms the recipient list and delivery schedule before implementation.")
-    (folder / "review").write_text(base64.b64encode(json.dumps(entry).encode()).decode())
-    report(stage="handoff", matched=True, line=entry["line"], intent="clarification")
 
 
 async def final(c, folder):

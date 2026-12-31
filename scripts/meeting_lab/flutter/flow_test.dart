@@ -34,6 +34,8 @@ void main() {
     var created = 0;
     var joined = false;
     var privateReads = 0;
+    var sawQuestion = false;
+    var sawSource = false;
     var projectLists = 0;
     var lost = false;
     var completed = false;
@@ -66,13 +68,17 @@ void main() {
         if (path == '/api/meeting-rooms/$id/copilot' && code == 200 &&
             response.data['meetingId'] == id && response.data['suggestions'] is List) {
           privateReads++;
+          sawQuestion |= (response.data['suggestions'] as List).any((row) =>
+              row['kind'] == 'missing' && row['lines'].toString() == '[1]' &&
+              row['text'].toString().contains('inventory reports'));
         }
         if (path == '/api/meeting-rooms/$id/finalization' && code == 200 &&
             response.data['meetingId'] == id &&
             '${response.data["meetingStatus"]}'.toLowerCase() == 'ended') {
-          // Stand in only for the separate extraction job, after the real /end.
-          response.data = {...(response.data as Map), 'processingStatus':'Completed',
-              'analysisSourceId':'fixture-review', 'isBusy':false};
+          sawSource |= response.data['processingStatus'] == 'Completed' &&
+              response.data['transcriptSequence'] == 1 &&
+              response.data['captureIncomplete'] == false &&
+              response.data['analysisSourceId'].toString().startsWith('live-room-');
         }
         if (path.endsWith('/execute') && code == 200 && !lost &&
             response.data['jiraKey'] == 'LAB-101' &&
@@ -155,6 +161,10 @@ void main() {
     await press('Jarvis');
     final connected = find.text('Live updates connected');
     await waitFor(connected, 'SignalR watch in the call', limit:300);
+    for (var i=0;i<420 && !sawQuestion;i++) {
+      await tester.pump(const Duration(milliseconds:100));
+    }
+    expect(sawQuestion,isTrue);
     expect(privateReads, greaterThan(0));
     mark('SignalR watch acknowledged and private copilot read verified');
     Navigator.of(tester.element(connected.first)).pop();
@@ -162,6 +172,9 @@ void main() {
     await press('More',target:find.byTooltip('More'));
     await press('End for everyone');
     await press('End meeting');
+    await waitFor(find.text('Open meeting review'),'server review',limit:720);
+    expect(sawSource,isTrue);
+    mark('verified the created room and real sealed source');
     await press('Open meeting review');
     await press('Review items (1)');
     await press('Approve');

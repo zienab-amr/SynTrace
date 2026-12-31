@@ -178,6 +178,7 @@ jobs:
       - name: Launch isolated SQL, LiveKit and mobile authentication
         env:
           LAB_REVIEW: ${{ needs.copilot.outputs.review }}
+          LAB_CAPTURE_REPLAY: '1'
         run: DOTNET_ENVIRONMENT=Staging LAB_PUBLICATION=1 bash scripts/meeting_lab/realtime.sh
       - name: Exercise mobile controls on Android with the selected clarification
         env:
@@ -189,6 +190,10 @@ jobs:
         run: |
           log="$RUNNER_TEMP/meeting/host"
           test -f "$log"
+          if [[ -e "$RUNNER_TEMP/meeting/replay-capture" ]]; then
+            grep -E '^LAB (consented replay|real private|real capture|same room|replay failure)' "$RUNNER_TEMP/meeting/replay-capture" || true
+            grep -q '^LAB same room sealed review verified$' "$RUNNER_TEMP/meeting/replay-capture"
+          fi
           grep -E '^LAB selected clarification from sealed meeting line [1-9][0-9]*$' "$log"
           grep -E '^(LAB API [0-9 ]+$|Lab exception [A-Za-z]+$|LAB approved draft |LAB publication acknowledged once$)' "$log" || true
           test "$(grep -c '^LAB approved draft ' "$log")" -eq 1

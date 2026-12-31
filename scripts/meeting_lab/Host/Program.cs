@@ -84,7 +84,8 @@ services.AddControllers().AddApplicationPart(typeof(InternalMeetingCaptureContro
 var realtime = Environment.GetEnvironmentVariable("LAB_REALTIME") == "1";
 if (realtime) LabRealtime.Configure(builder);
 var publication = realtime && Environment.GetEnvironmentVariable("LAB_PUBLICATION") == "1";
-if (publication) new LabPublication(project, company).Configure(services);
+var boundary = publication ? new LabPublication(project, company) : null;
+boundary?.Configure(services);
 var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
@@ -200,6 +201,9 @@ app.MapPost("/fixture/process/{id:guid}", async (Guid id, LiveRoomFinalizationPr
 {
     await processor.ProcessAsync(id, ct);
     var room = await db.MeetingRooms.AsNoTracking().SingleAsync(r => r.Id == id, ct);
+    if (room.ProcessingStatus == MeetingProcessingStatus.Completed && !room.CaptureIncomplete &&
+        room.NextTranscriptSequence == 2 && room.AnalysisSourceId == "live-" + room.AiSessionId)
+        boundary?.BindSource(room.AnalysisSourceId!);
     return new { company, project, room.AnalysisSourceId, room.CaptureIncomplete,
         status = room.ProcessingStatus.ToString(), error = room.AiAnalysisError != null };
 });

@@ -161,6 +161,8 @@ jobs:
           printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
           dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
       - name: Launch isolated SQL, LiveKit and mobile authentication
+        env:
+          LAB_CAPTURE_REPLAY: ${{ github.event.head_commit.message == 'Exercise Flutter meeting approval and guarded Jira execution on Android' && '1' || '0' }}
         run: DOTNET_ENVIRONMENT=Staging LAB_PUBLICATION=1 bash scripts/meeting_lab/realtime.sh
       - name: Exercise mobile approval contract, replay and permission checks
         if: github.event.head_commit.message == 'Verify Flutter meeting publication boundaries and mobile permissions'
@@ -176,6 +178,10 @@ jobs:
         run: |
           log="$RUNNER_TEMP/meeting/host"
           test -f "$log"
+          if [[ -e "$RUNNER_TEMP/meeting/replay-capture" ]]; then
+            grep -E '^LAB (consented replay|real private|real capture|same room|replay failure)' "$RUNNER_TEMP/meeting/replay-capture" || true
+            grep -q '^LAB same room sealed review verified$' "$RUNNER_TEMP/meeting/replay-capture"
+          fi
           grep -E '^(LAB API [0-9 ]+$|Lab exception [A-Za-z]+$|LAB approved draft |LAB publication acknowledged once$)' "$log" || true
           test "$(grep -c '^LAB approved draft ' "$log")" -eq 1
           grep -q '^LAB publication acknowledged once$' "$log"

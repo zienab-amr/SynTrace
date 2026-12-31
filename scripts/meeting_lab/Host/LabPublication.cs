@@ -21,7 +21,20 @@ internal sealed class LabPublication(string project, string company)
     private bool reviewed, approved, completed;
     private int writes;
     private readonly object sync = new();
-    private const string Source = "fixture-review";
+    private string Source = "fixture-review";
+
+    // In the Android run the review boundary is usable only for the source
+    // produced by the real finalizer for the single captured segment.
+    public void BindSource(string source)
+    {
+        lock (sync)
+        {
+            if (!source.StartsWith("live-room-", StringComparison.Ordinal) ||
+                (Source != "fixture-review" && Source != source))
+                throw new InvalidOperationException("Unexpected analysis source");
+            Source = source;
+        }
+    }
     private string ItemId => company + ":source:" + Source + ":item:inventory";
     private string DraftId => ItemId + ":draft";
     private sealed record Review(string Title, string Evidence, int Line, string Description,
@@ -88,7 +101,7 @@ internal sealed class LabPublication(string project, string company)
         items = new[] { new { id = ItemId, jiraLinks = Array.Empty<string>(),
             suggestedLinks = Array.Empty<string>(), relatedKeys = Array.Empty<string>(),
             acceptanceSaid = Array.Empty<string>(), acceptanceSuggested = Array.Empty<string>(), type = "requirement", text = review.Question.Length == 0 ? Evidence : Title, evidence = Evidence,
-            evidenceLines = new[]{review.Line}, status = reviewed ? "approved" : "pending", needsReview = false,
+            evidenceLines = new[]{Source == "fixture-review" ? review.Line : 1}, status = reviewed ? "approved" : "pending", needsReview = false,
             drafts = new[] { new { id = DraftId, title = Title, description = Description, acceptance = new[] {Acceptance},
                 subtasks = Array.Empty<object>(), status = completed ? "published" : approved ? "approved" : "pending", stale = false,
                 revision = approved ? 2 : 1, jiraLabel = "inventory-demo", jiraKey = completed ? "LAB-101" : null } }
@@ -102,9 +115,13 @@ internal sealed class LabPublication(string project, string company)
     {
         if (uri.Host == "127.0.0.1" && uri.Port == 18000)
         {
-            const string root = "/meetings/" + Source;
+            const string root = "/meetings/selected";
+            var prefix = "/meetings/" + Source;
+            var resource = Uri.UnescapeDataString(uri.AbsolutePath);
+            if (resource != prefix && !resource.StartsWith(prefix + "/", StringComparison.Ordinal))
+                return new(HttpStatusCode.NotFound);
             const string draft = root + "/drafts/current";
-            var route = Uri.UnescapeDataString(uri.AbsolutePath).Replace(root + "/drafts/" + DraftId, draft);
+            var route = (root + resource[prefix.Length..]).Replace(root + "/drafts/" + DraftId, draft);
             switch (route)
             {
                 case root when method == HttpMethod.Get:

@@ -123,6 +123,15 @@ def find_candidates(items, ctx, project, source_uid, embed=None):
     embed = embed or embed_texts
     vectors = semantic_search._load_vectors(ctx)
     earlier = earlier_items(ctx, project, source_uid)
+    if not vectors and not earlier:
+        # A new project has no semantic candidates. Keep all explicit links
+        # without waiting for (or requiring) an embedding model.
+        for item in items:
+            keys = [row["key"] for field in ("links", "suggested") for row in item.get(field) or []]
+            item.update(candidate_keys=list(dict.fromkeys(keys))[:CANDIDATE_TICKETS + len(item.get("links") or [])],
+                        candidate_earlier=[])
+        keys = {k for i in items for k in i["candidate_keys"]}
+        return ticket_details(keys, ctx) if keys else {}
     texts = [i["text"] for i in items]
     queries = embed(texts + [e["text"] for e in earlier]) if texts else []
     item_vectors, earlier_vectors = queries[:len(items)], queries[len(items):]
