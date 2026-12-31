@@ -125,7 +125,7 @@ app.Use(async (ctx, next) =>
 {
     var path = ctx.Request.Path;
     if (realtime && (path.StartsWithSegments("/lab") || path.StartsWithSegments("/hubs/project-status")
-        || path.StartsWithSegments("/api/meeting-rooms")
+        || path.StartsWithSegments("/api/meeting-rooms") || path == "/api/permissions/me"
         || (publication && path.StartsWithSegments("/api/meetings"))))
     {
         try { await next(); }

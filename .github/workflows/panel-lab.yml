@@ -140,3 +140,42 @@ jobs:
         if: always()
         working-directory: frontend/web
         run: npm run check
+
+  mobile-publication:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      (github.event.head_commit.message == 'Verify Flutter meeting publication boundaries and mobile permissions' ||
+       github.event.head_commit.message == 'Exercise Flutter meeting approval and guarded Jira execution on Android')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.405
+      - name: Build the isolated meeting service
+        run: |
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
+      - name: Launch isolated SQL, LiveKit and mobile authentication
+        run: DOTNET_ENVIRONMENT=Staging LAB_PUBLICATION=1 bash scripts/meeting_lab/realtime.sh
+      - name: Exercise mobile approval contract, replay and permission checks
+        if: github.event.head_commit.message == 'Verify Flutter meeting publication boundaries and mobile permissions'
+        run: '"$RUNNER_TEMP/meeting/client/bin/python" -I scripts/meeting_lab/mobile_publication.py "$RUNNER_TEMP/meeting/device.json"'
+      - name: Exercise mobile controls on Android
+        if: github.event.head_commit.message == 'Exercise Flutter meeting approval and guarded Jira execution on Android'
+        env:
+          LAB_MODE: fixture
+          LAB_MOBILE_FLOW: '1'
+        run: bash scripts/meeting_lab/flutter/replay.sh realtime
+      - name: Verify exactly one accepted request at the isolated Jira boundary
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/meeting/host"
+          test -f "$log"
+          grep -E '^(LAB API [0-9 ]+$|Lab exception [A-Za-z]+$|LAB approved draft |LAB publication acknowledged once$)' "$log" || true
+          test "$(grep -c '^LAB approved draft ' "$log")" -eq 1
+          grep -q '^LAB publication acknowledged once$' "$log"

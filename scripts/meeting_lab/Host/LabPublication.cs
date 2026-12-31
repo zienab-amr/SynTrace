@@ -92,11 +92,11 @@ internal sealed class LabPublication(string project)
                     approved = true;
                     return Ok(Meeting());
                 case draft + "/publication-reservation" when method == HttpMethod.Put && approved &&
-                    data["expectedDraft"]?["title"]?.ToString() == Title:
+                    (data["expectedDraft"]?["title"]?.ToString() == Title):
                     data["state"] = "reserved";
                     break;
                 case draft + "/publication-completion" when method == HttpMethod.Put && writes == 1 &&
-                    data["issues"]?[0]?["issueKey"]?.ToString() == "LAB-101":
+                    (data["issues"]?[0]?["issueKey"]?.ToString() == "LAB-101"):
                     completed = true;
                     data["state"] = "completed";
                     Console.WriteLine("LAB publication acknowledged once");
