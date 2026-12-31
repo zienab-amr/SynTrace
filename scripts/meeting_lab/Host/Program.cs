@@ -60,6 +60,7 @@ services.AddScoped<AssistantAccessContextProvider>();
 services.AddScoped<AssistantTraceabilityGrant>();
 services.AddScoped<LiveRoomCopilotAccess>();
 services.AddScoped<LiveRoomAnalysisProcessor>();
+services.AddScoped<MeetingAnalysisTranscriptReader>();
 services.AddScoped<IMeetingCopilotService, LiveRoomCopilotService>();
 services.AddScoped<LiveRoomFinalizationProcessor>();
 services.Configure<LiveKitOptions>(o =>
@@ -75,6 +76,9 @@ services.Configure<AiServiceOptions>(o =>
     o.BaseUrl = "http://127.0.0.1:18000";
     o.TimeoutSeconds = 160;
     o.EnableMeetingContract = true;
+    // Exercise the same immutable, permission-checked range on assist, ask, wrap and finalization.
+    o.EnableMeetingOperationRecovery = true;
+    o.EnableIncrementalMeetingTranscript = true;
 });
 services.AddControllers().AddApplicationPart(typeof(InternalMeetingCaptureController).Assembly);
 var realtime = Environment.GetEnvironmentVariable("LAB_REALTIME") == "1";

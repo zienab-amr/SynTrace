@@ -432,9 +432,15 @@ def review_for_android(result, folder):
     frames = json.loads(base64.b64decode((folder / "states").read_text(), validate=True))
     card, = [x for x in frames[-1]["suggestions"] if x["kind"] == "missing" and
              re.search(r"inventory reports?", x["quote"], re.I)]
+    report(stage="link", expectedLine=card["lines"], candidates=[
+        dict(kind=i["type"], status=i["status"], relation=i.get("relation"), assigned=bool(i.get("owner")),
+             lines=i.get("evidenceLines"), sourceMatch=norm(i["evidence"]) in norm(card["quote"]),
+             anchored=bool(i.get("evidenceSegments"))) for i in result["items"]
+        if re.search("inventory", i["evidence"], re.I) or i["evidenceLines"] == card["lines"]])
     item, = [i for i in result["items"] if i["type"] == "requirement" and i["status"] == "pending"
              and not i.get("owner") and re.search(r"inventory reports?", i["evidence"], re.I)
-             and i["evidenceLines"] == card["lines"] and norm(i["evidence"]) in norm(card["quote"])]
+             and i["evidenceLines"] == card["lines"] and norm(i["evidence"]) in norm(card["quote"])
+             and [row["sequenceNumber"] for row in i.get("evidenceSegments", [])] == card["lines"]]
     question = card["text"].strip()
     if not (re.search("who|recipients", question, re.I) and re.search("when|schedul|often", question, re.I)
             and "inventory" in question.lower() and re.fullmatch(r"[A-Za-z ,?'.-]{12,160}", question)

@@ -4,6 +4,8 @@ services:
     environment:
       AiService__TimeoutSeconds: "160"
       AiService__EnableMeetingContract: "true"
+      AiService__EnableMeetingOperationRecovery: "true"
+      AiService__EnableIncrementalMeetingTranscript: "true"
       MeetingPublication__EnableJiraDispatch: "false"
       JiraWriteDispatch__EnableDispatch: "false"
 
