@@ -166,7 +166,7 @@ void main() {
     await press('Review items (1)');
     await press('Approve');
     await press('Jira drafts (1)');
-    await press('approve inventory draft',target:find.textContaining('Approve draft: Email inventory reports'));
+    await press('approve inventory draft',target:find.textContaining('Approve draft: '));
     await press('Submit review');
     await press('Review publication');
     await press('Prepare publication');

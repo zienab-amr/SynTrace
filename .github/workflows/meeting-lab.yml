@@ -31,6 +31,7 @@ jobs:
   copilot:
     outputs:
       replay: ${{ steps.replay.outputs.states }}
+      review: ${{ steps.sealed.outputs.review }}
     if: >-
       github.repository == 'zienab-amr/SynTrace' &&
       github.actor == github.repository_owner &&
@@ -121,12 +122,14 @@ jobs:
           file="$RUNNER_TEMP/meeting/states"
           if [[ -s "$file" ]]; then printf 'states=%s\n' "$(cat "$file")" >>"$GITHUB_OUTPUT"; fi
       - name: Verify sealed meeting and unpublished analysis
+        id: sealed
         if: always() && !cancelled()
         run: |
           lab="$RUNNER_TEMP/meeting"
           if [[ -f "$lab/copilot-id" ]]; then
             export LAB_INTERNAL="$(cat "$lab/internal")"
             "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" final
+            if [[ -s "$lab/review" ]]; then printf 'review=%s\n' "$(cat "$lab/review")" >>"$GITHUB_OUTPUT"; fi
           fi
 
       - name: Check the real-time Flutter acknowledgments
@@ -154,6 +157,42 @@ jobs:
           else
             bash scripts/meeting_lab/flutter/replay.sh
           fi
+
+  reviewed-android:
+    needs: copilot
+    if: needs.copilot.outputs.review != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.405
+      - name: Build the isolated meeting service
+        run: |
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
+      - name: Launch isolated SQL, LiveKit and mobile authentication
+        env:
+          LAB_REVIEW: ${{ needs.copilot.outputs.review }}
+        run: DOTNET_ENVIRONMENT=Staging LAB_PUBLICATION=1 bash scripts/meeting_lab/realtime.sh
+      - name: Exercise mobile controls on Android with the selected clarification
+        env:
+          LAB_MODE: fixture
+          LAB_MOBILE_FLOW: '1'
+        run: bash scripts/meeting_lab/flutter/replay.sh realtime
+      - name: Verify exactly one accepted request at the isolated Jira boundary
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/meeting/host"
+          test -f "$log"
+          grep -E '^LAB selected clarification from sealed meeting line [1-9][0-9]*$' "$log"
+          grep -E '^(LAB API [0-9 ]+$|Lab exception [A-Za-z]+$|LAB approved draft |LAB publication acknowledged once$)' "$log" || true
+          test "$(grep -c '^LAB approved draft ' "$log")" -eq 1
+          grep -q '^LAB publication acknowledged once$' "$log"
 
   compatibility:
     # Test the combined working tree on a disposable runner. No environment or provider keys.

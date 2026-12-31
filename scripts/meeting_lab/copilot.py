@@ -295,6 +295,7 @@ async def _meeting(c, folder, live, mixed, engineering, resources):
         rendered = True
         times_ms = []
         fidelity = []
+        visible = []
         if engineering:
             ARABIC = technical.ARABIC
         elif mixed:
@@ -370,6 +371,10 @@ async def _meeting(c, folder, live, mixed, engineering, resources):
                                  for r in fresh if r["kind"] == case[1]])
             if mixed:
                 rendered &= await render_update(folder, state, len(snapshots)-1)
+                shown = time.monotonic()
+                visible.extend(round((shown-times[i][1])*1000) for i in group)
+        if visible and rendered:
+            report(stage="visible", meanMs=round(sum(visible)/len(visible)), maxMs=max(visible))
         if engineering:
             report(stage="arabic-fidelity", exact=sum(r["exact"] for r in fidelity),
                    total=len(fidelity), wordErrors=sum(r["errors"] for r in fidelity),
@@ -398,6 +403,7 @@ async def _meeting(c, folder, live, mixed, engineering, resources):
         except httpx.HTTPStatusError as exc:
             report(stage="wrap-error", status=exc.response.status_code)
         if engineering:
+            (folder / "end-click").write_text(str(time.monotonic()))
             (await host_http.post("/lab/end/" + mid, headers=headers)).raise_for_status()
             await event("Ended", cursor)
             (await host_http.post("/lab/logout", headers=headers, json={"refreshToken": refresh})).raise_for_status()
@@ -419,9 +425,39 @@ async def _meeting(c, folder, live, mixed, engineering, resources):
         await asyncio.gather(*(client.disconnect() for client in clients))
 
 
+def review_for_android(result, folder):
+    """One reviewer-authored clarification task, sourced from this synthetic call only.
+    A missing schedule isn't an instruction to start implementation.
+    """
+    frames = json.loads(base64.b64decode((folder / "states").read_text(), validate=True))
+    card, = [x for x in frames[-1]["suggestions"] if x["kind"] == "missing" and
+             re.search(r"inventory reports?", x["quote"], re.I)]
+    item, = [i for i in result["items"] if i["type"] == "requirement" and i["status"] == "pending"
+             and not i.get("owner") and re.search(r"inventory reports?", i["evidence"], re.I)
+             and i["evidenceLines"] == card["lines"] and norm(i["evidence"]) in norm(card["quote"])]
+    question = card["text"].strip()
+    if not (re.search("who|recipients", question, re.I) and re.search("when|schedul|often", question, re.I)
+            and "inventory" in question.lower() and re.fullmatch(r"[A-Za-z ,?'.-]{12,160}", question)
+            and item.get("relation") not in ("conflict", "dropped", "existing")):
+        raise ValueError("No actionable clarification in review")
+    if result["runInfo"].get("extract_route") == "checked-live-open":
+        if (item["clarifyingQuestion"] != question or not item["needsReview"] or item["drafts"]
+                or item["id"] not in result["scope"]["open"]):
+            raise ValueError("The open request became an implementation commitment")
+    # Preserve the actual evidence. No connection info, user ids or tokens cross jobs.
+    entry = dict(evidence=item["evidence"], line=card["lines"][0], question=question,
+                 title="Confirm recipients and schedule for automated inventory reports",
+                 description="The backend should email inventory reports automatically. " + question,
+                 acceptance="The client confirms the recipient list and delivery schedule before implementation.")
+    (folder / "review").write_text(base64.b64encode(json.dumps(entry).encode()).decode())
+    report(stage="handoff", matched=True, line=entry["line"], intent="clarification")
+
+
 async def final(c, folder):
     mid = (folder / "copilot-id").read_text()
-    for turn in range(120):
+    started = time.monotonic()
+    end = folder / "end-click"
+    for turn in range(240):
         state = (await c.post("/fixture/process/" + mid)).raise_for_status().json()
         if turn % 6 == 0:
             report(stage="finalizer", elapsedPolls=turn, error=state["error"], source=bool(state["analysisSourceId"]))
@@ -434,9 +470,16 @@ async def final(c, folder):
             published = sum(bool(d.get("jiraKey")) for i in items for d in i["drafts"])
             ok = bool(result["status"] == "pending_review" and result.get("summary") and items
                       and not result.get("analysisError") and not published)
-            report(stage="review", passed=ok, summary=bool(result.get("summary")), items=len(items), published=published)
+            clock = time.monotonic()
+            info = result.get("runInfo") or {}
+            report(stage="review", passed=ok, summary=bool(result.get("summary")), items=len(items), published=published,
+                   ms=round((clock-started)*1000), fromEndMs=round((clock-float(end.read_text()))*1000) if end.exists() else None,
+                   route=info.get("extract_route"), seconds=info.get("seconds"), open=len(result["scope"]["open"]),
+                   drafts=sum(len(i["drafts"]) for i in items))
+            if ok and end.exists():
+                review_for_android(result, folder)
             return ok
-        await asyncio.sleep(8)
+        await asyncio.sleep(1 if turn < 120 else 8)
     return False
 
 

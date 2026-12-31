@@ -469,6 +469,14 @@ class LiveSessions:
             log.warning("live memory unavailable: %s", type(exc).__name__)
             requirements, questions = [], []
         local = os.getenv("MEETING_SESSION_PROVIDER", "").strip().lower() == "ollama"
+        if local and question and (not fresh or offset is not None) and os.getenv("MEETING_LOCAL_CUES") == "1":
+            from syntrace_ai.meetings.live_cues import duration_answer
+            direct_answer = duration_answer(question, [cited_text(line) for line in lines])
+            if direct_answer:
+                answer = answer_text(direct_answer, transcript)
+                if answer and answer["quote"] and len(answer["lines"]) == 1:
+                    answer["lines"] = [n + (offset or 0) for n in answer["lines"]]
+                    return {"suggestions": [], "answer": answer, "lines_seen": len(lines)}
         if local and not question:
             questions = relevant_questions(questions, new)
         refs, memory = memory_block(requirements, questions,
@@ -565,6 +573,13 @@ class LiveSessions:
         facts = self._facts(ctx, transcript[-4000:], s["project_key"]) if s.get("evidence_scope_id") else ()
         refs, memory = memory_block(requirements, questions, facts, scoped=bool(s.get("evidence_scope_id")))
         given = [json.loads(x) for x in s.get("suggestions") or []]
+        if (offset == 0 and os.getenv("MEETING_LOCAL_CUES") == "1"
+                and os.getenv("MEETING_SESSION_PROVIDER", "").lower() == "ollama"):
+            from syntrace_ai.meetings.live_review import covered
+            covered_rows = covered(transcript, given, s.get("dismissed"))
+            mentioned = {(g.get("ref") or {}).get("uid") for g in covered_rows or ()}
+            if covered_rows and all(r["uid"] in mentioned for r in refs.values()):
+                return {"suggestions": []}
         fields = dict(project=s["project_key"], memory=memory, max=MAX_WRAP_UP, spoken=SPOKEN_NOTE,
                       given="\n".join(f"- {g['text']}" for g in given) or "none",
                       transcript=numbered(lines, (offset or 0) + 1)[-WRAP_UP_CHARS:])

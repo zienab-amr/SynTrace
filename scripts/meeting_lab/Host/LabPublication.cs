@@ -24,10 +24,30 @@ internal sealed class LabPublication(string project, string company)
     private const string Source = "fixture-review";
     private string ItemId => company + ":source:" + Source + ":item:inventory";
     private string DraftId => ItemId + ":draft";
-    private const string Title = "Email inventory reports automatically";
-    private const string Evidence = "The backend must automatically email inventory reports.";
-    private const string Description = "The backend must send inventory reports by email. Confirm recipients and schedule with the client before implementation.";
-    private const string Acceptance = "An inventory report can be delivered to confirmed recipients on the agreed schedule.";
+    private sealed record Review(string Title, string Evidence, int Line, string Description,
+        string Acceptance, string Question);
+
+    private static Review ReadReview()
+    {
+        var input = Environment.GetEnvironmentVariable("LAB_REVIEW");
+        if (input is null) return new("Email inventory reports automatically",
+            "The backend must automatically email inventory reports.", 2,
+            "The backend must send inventory reports by email. Confirm recipients and schedule with the client before implementation.",
+            "An inventory report can be delivered to confirmed recipients on the agreed schedule.", "");
+        var item = JsonSerializer.Deserialize<Review>(Convert.FromBase64String(input), JsonSerializerOptions.Web)
+            ?? throw new InvalidOperationException("Missing selected review");
+        if (item.Line < 1 || !item.Evidence.Contains("inventory report", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(item.Question) || !item.Description.EndsWith(item.Question, StringComparison.Ordinal))
+            throw new InvalidOperationException("Invalid selected review");
+        Console.WriteLine("LAB selected clarification from sealed meeting line " + item.Line);
+        return item;
+    }
+
+    private readonly Review review = ReadReview();
+    private string Title => review.Title;
+    private string Description => review.Description;
+    private string Acceptance => review.Acceptance;
+    private string Evidence => review.Evidence;
 
     public void Configure(IServiceCollection services)
     {
@@ -59,7 +79,7 @@ internal sealed class LabPublication(string project, string company)
     }
 
     private object Meeting(string correlationId) => new {
-        correlationId, meetingDate = "2026-12-30", unresolvedReferences = Array.Empty<string>(),
+        correlationId, meetingDate = DateTime.UtcNow.ToString("yyyy-MM-dd"), unresolvedReferences = Array.Empty<string>(),
         rejectedItems = 0, runInfo = new { }, scope = new { agreed = new[] { ItemId },
             outOfScope = Array.Empty<string>(), open = Array.Empty<string>() },
         sourceId = Source, projectKey = project, title = "Inventory automation review",
@@ -67,8 +87,8 @@ internal sealed class LabPublication(string project, string company)
         summary = "Review payment retries, report delivery, access policies and deployment risks.",
         items = new[] { new { id = ItemId, jiraLinks = Array.Empty<string>(),
             suggestedLinks = Array.Empty<string>(), relatedKeys = Array.Empty<string>(),
-            acceptanceSaid = Array.Empty<string>(), acceptanceSuggested = Array.Empty<string>(), type = "requirement", text = Evidence, evidence = Evidence,
-            evidenceLines = new[]{2}, status = reviewed ? "approved" : "pending", needsReview = false,
+            acceptanceSaid = Array.Empty<string>(), acceptanceSuggested = Array.Empty<string>(), type = "requirement", text = review.Question.Length == 0 ? Evidence : Title, evidence = Evidence,
+            evidenceLines = new[]{review.Line}, status = reviewed ? "approved" : "pending", needsReview = false,
             drafts = new[] { new { id = DraftId, title = Title, description = Description, acceptance = new[] {Acceptance},
                 subtasks = Array.Empty<object>(), status = completed ? "published" : approved ? "approved" : "pending", stale = false,
                 revision = approved ? 2 : 1, jiraLabel = "inventory-demo", jiraKey = completed ? "LAB-101" : null } }
@@ -128,7 +148,7 @@ internal sealed class LabPublication(string project, string company)
             var body = fields["description"]!.ToJsonString();
             if (++writes != 1 || !approved || fields["project"]?["id"]?.ToString() != "123" ||
                 fields["issuetype"]?["id"]?.ToString() != "7" || fields["summary"]?.ToString() != Title ||
-                !body.Contains(Description) || !body.Contains(Acceptance) || fields["assignee"] != null)
+                !body.Contains(JsonSerializer.Serialize(Description)[1..^1]) || !body.Contains(JsonSerializer.Serialize(Acceptance)[1..^1]) || fields["assignee"] != null)
                 throw new InvalidOperationException("Unexpected publication");
             Console.WriteLine("LAB approved draft " + JsonSerializer.Serialize(new {
                 issueType = "Task", summary = Title, description = Description, acceptance = new[] { Acceptance }

@@ -938,7 +938,7 @@ def process_job(uid, job, llm=None):
     rows = run_query(
         "MATCH (s:Source {uid: $uid, job_id: $job, status: $processing}) "
         "RETURN s {.tenant_id, .project_key, .source_type, .title, .meeting_date, .text, .scope_projects, .glossary, "
-        ".live_session, .segment_ids, .transcript_through, .pdf_kind, .page_starts} AS s",
+        ".live_session, .source_id, .capture_incomplete, .segment_ids, .transcript_through, .pdf_kind, .page_starts} AS s",
         uid=uid, job=job, processing=PROCESSING)
     if not rows:
         return
@@ -956,7 +956,17 @@ def process_job(uid, job, llm=None):
         glossary = project_glossary(ctx, s["project_key"], s.get("glossary") or [])
         meta = {"live_session": True} if s.get("live_session") else {}
         kind = "online" if s.get("pdf_kind") == "transcript" else s["source_type"]
+        reuse = None
+        if (llm is None and os.getenv("MEETING_LOCAL_REVIEW") == "1" and not s.get("pdf_kind")
+                and all(os.getenv(f"MEETING_{step}_PROVIDER", "").strip().lower() == "ollama"
+                        for step in ("SESSION", "EXTRACT", "WRITE", "COMPARE", "PLAN"))):
+            from syntrace_ai.meetings.live_review import open_items
+            reuse = open_items(s, run_query, check_item)
+
         def read(text, info):
+            if reuse and text == s["text"]:
+                info.update(route="checked-live-open", span_version="live-open-v1")
+                return reuse, 0
             return extract_items(text, s["project_key"], kind, s["title"],
                                  s["meeting_date"], llm=llm, glossary=glossary, meta=info)
 
@@ -974,7 +984,8 @@ def process_job(uid, job, llm=None):
             item["id"] = item_uid(uid, item)
         # the second step: user story, category, clarity, priority, acceptance criteria
         write_llm = llm.get("write") if isinstance(llm, dict) else llm
-        write_error = requirement_writer.write(items, s["text"], s["project_key"], write_llm)
+        reused = meta.get("route") == "checked-live-open"
+        write_error = None if reused else requirement_writer.write(items, s["text"], s["project_key"], write_llm)
         lap("write")
         unresolved = resolve_references(items, ctx)
         suggest_links(items, ctx)
@@ -990,7 +1001,12 @@ def process_job(uid, job, llm=None):
                                                       extract_route=meta.get("route")))
         if meta.get("span_version"):
             analysis["run_info"]["prompts"]["live_extract"] = meta["span_version"]
+            if reused:
+                for step in ("extract", "write", "plan"):
+                    analysis["run_info"]["models"][step] = "checked-live-open"
             verified = final_transcript.checked_summary(items, analysis.get("scope") or {})
+            if reused and not verified:
+                verified = f"{len(items)} unresolved points for review. " + " ".join(i["text"] for i in items)[:720]
             if verified:
                 meta["summary"] = verified
         if meta.get("summary"):   # written from the whole transcript, not only from the items

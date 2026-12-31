@@ -458,6 +458,23 @@ def analyze(items, text, ctx, project, source_uid, llm, embed=None):
         llm = llm or step_models()
         compare_llm, plan_llm = (llm["compare"], llm["plan"]) if isinstance(llm, dict) else (llm, llm)
         details = find_candidates(items, ctx, project, source_uid, embed=embed)
+        unresolved = items and all(i.get("live_kind") and i.get("needs_review") and
+                                   not draftable_item(i) for i in items)
+        if unresolved:
+            # Keep semantic lookup. Compare only items that actually have candidates.
+            others = []
+            for item in items:
+                old = item.get("live_conflict")
+                item.update(relation="new", related_keys=[], related_earlier=[], relation_note=None)
+                if old:
+                    item.update(relation="conflict", relation_note="Confirm the proposed limit against the approved requirement.",
+                                related_earlier=[e["uid"] for e in item["candidate_earlier"] if e["text"] == old])
+                elif item["candidate_earlier"] or any(k in details for k in item["candidate_keys"]):
+                    others.append(item)
+            if others:
+                compare(others, details, project, compare_llm)
+            return {"summary": None, "drafts": [], "scope": {"agreed": [], "out_of_scope": [],
+                    "open": [i["id"] for i in items]}}, None
         compare(items, details, project, compare_llm)
         from syntrace_ai.meetings.final_transcript import flag_conflicts
         flag_conflicts(items)

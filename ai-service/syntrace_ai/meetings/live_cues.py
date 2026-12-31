@@ -22,7 +22,7 @@ _RISK = re.compile(r"\b(?:no|without|من غير|بدون) (?:any |a |load |auto
 
 def _duration(value):
     matches = list(_QUANTITY.finditer(value))
-    if len(matches) != 1:
+    if len(matches) != 1 or len(matches[0][1]) > 12:
         return None
     match, = matches
     name = re.sub(r"\b(?:now|currently|the|الان|دلوقتي)\b", "", value[:match.start()])
@@ -88,3 +88,28 @@ def suggest(quote, refs, previous=()):
             return None
         return row("missing", f"Who should receive the {delivery[1]}, and when should they be sent?")
     return None
+
+
+def duration_answer(question, quotes):
+    """Quote a unique, explicit time budget for one named activity. Defer revisions to the model."""
+    request = re.fullmatch(r"(?:how much time do we have|how long do we have|what is the time budget)"
+                           r" (?:for|to) (?:the )?([a-z]{5,})", tx.normalize(question))
+    if not request:
+        return None
+    root = re.sub(r"(?:ation|ing|e)$", "", request[1])
+    if len(root) < 4:
+        return None
+    activity = re.compile(r"\b" + re.escape(root) + r"(?:ation|ate|ating|ing|e)?\b", re.I)
+    hits = [q for q in quotes if activity.search(q)]
+    if len(hits) != 1:
+        return None
+    quote, = hits
+    if (len(quote) > 240 or tx.mask_sensitive(quote) != quote or tx.blames_a_person(quote)
+            or _RESERVED.search(tx.normalize(quote)) or re.search(r"[?؟]|\b(?:but|not|if|مش)\b", quote, re.I)):
+        return None
+    budgets = re.findall(r"\bwe (?:only )?have ((?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|"
+                         r"fifteen|twenty|thirty|sixty|an?) (?:minutes?|hours?|days?|weeks?|months?)) "
+                         r"(?:to|for) (?:the )?(\w+)\b", quote, re.I)
+    if len(budgets) != 1 or not activity.fullmatch(budgets[0][1]):
+        return None
+    return {"answer": f"The stated time budget is {budgets[0][0]}.", "answer_quote": quote}
