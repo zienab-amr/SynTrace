@@ -69,6 +69,27 @@ class _PublishedRepository extends _Repository {
 }
 
 void main() {
+  testWidgets('opening a meeting by source never lists unrelated projects', (
+    tester,
+  ) async {
+    var requests = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MeetingContractScreen(
+          initialMeetingId: 'abc',
+          repository: _Repository(),
+          loadProjects: () async {
+            requests++;
+            return [];
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Review items (0)'), findsOneWidget);
+    expect(requests, 0);
+  });
+
   testWidgets('parent webhook preserves the status entry point', (tester) async {
     await tester.pumpWidget(
       MaterialApp(

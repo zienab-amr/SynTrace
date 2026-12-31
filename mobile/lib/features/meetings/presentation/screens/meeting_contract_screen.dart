@@ -173,7 +173,9 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
       'Meetings.ManageLiveSessions',
     }.any(permissions.contains);
     var projects = <ProjectApiModel>[];
-    if (needsProjects) {
+    // A direct review already has a scoped source. Loading every project
+    // delays the review and can fail for otherwise authorized reviewers.
+    if (needsProjects && _page != _MeetingPage.detail) {
       try {
         projects =
             await (widget.loadProjects ??
