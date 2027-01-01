@@ -105,7 +105,9 @@ limits before any live use. The configuration check never starts the worker.
 
 | Worker variable | Meaning |
 | --- | --- |
-| STT_MODE | normal (default), fallback or compare |
+| STT_MODE | normal (default), fallback, compare or [elevenlabs-trial](CAPTURE.md#one-livekit-meeting-with-elevenlabs) |
+| STT_TRIAL_MEETING_ID | Single approved live room UUID for elevenlabs-trial |
+| STT_TRIAL_FREE_CONFIRMED | Operator confirmation after checking free allowances and disabling paid overages. Does not enforce a spending cap |
 | STT_PROVIDER | normal or fallback primary. soniox by default. local, deepgram and elevenlabs are also supported |
 | STT_FALLBACK | Ordered comma-separated alternatives in fallback mode only |
 | STT_CLOUD_ALLOWLIST | Explicit comma-separated external names. Empty by default. Required even for fallbacks |

@@ -27,7 +27,20 @@ class Plan:
         fallbacks = env.get("STT_FALLBACK", "")
         compare = env.get("STT_COMPARE_PROVIDERS", "")
         meeting = ""
-        if mode == "compare":
+        trial = env.get("STT_TRIAL_MEETING_ID", "")
+        if trial and mode != "elevenlabs-trial":
+            raise ValueError("Trial meeting requires the elevenlabs-trial mode")
+        if mode == "elevenlabs-trial":
+            if (replay or primary != "elevenlabs" or compare or fallbacks
+                    or env.get("STT_CLOUD_ALLOWLIST") != "elevenlabs"
+                    or env.get("STT_TRIAL_FREE_CONFIRMED") != "1"
+                    or env.get("STT_COMPARE_MEETING_ID") or env.get("STT_COMPARE_APPROVED", "0") != "0"):
+                raise ValueError("Trial requires one approved ElevenLabs room and verified free usage")
+            meeting = str(UUID(trial))
+            if not UUID(meeting).int:
+                raise ValueError("A single trial meeting is required")
+            providers = ("elevenlabs",)
+        elif mode == "compare":
             providers = names(compare)
             if len(providers) < 2 or fallbacks:
                 raise ValueError("Comparison requires different providers and no fallback")
