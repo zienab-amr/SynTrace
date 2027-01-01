@@ -24,6 +24,22 @@ public static class MeetingPermission
 // Shared operation requirements. Meeting feature grants never replace project scope.
 public static class MeetingOperationPolicy
 {
+    // AI uppercases meeting project IDs. SQL can return the same local GUID in
+    // lowercase. Preserve the original wire identity and require exact Jira keys.
+    public static bool IsPublicationProjectInScope(
+        IReadOnlyCollection<string> meetingProjects, IReadOnlyCollection<string> jiraKeys,
+        string project, string jiraKey)
+    {
+        if (string.IsNullOrWhiteSpace(project) || string.IsNullOrWhiteSpace(jiraKey) ||
+            !jiraKeys.Contains(jiraKey, StringComparer.Ordinal))
+            return false;
+        if (meetingProjects.Contains(project, StringComparer.Ordinal))
+            return true;
+        return project.Length == 36 && Guid.TryParseExact(project, "D", out var id) &&
+            id != Guid.Empty && string.Equals(project, id.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+            meetingProjects.Contains(project, StringComparer.OrdinalIgnoreCase);
+    }
+
     public static bool CanCreate(IReadOnlySet<string> grants) =>
         grants.Contains(MeetingPermission.Create) && grants.Contains(MeetingPermission.ReadPending);
 
