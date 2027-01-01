@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/features/meetings/data/models/meeting_publication_models.dart';
 import 'package:syntrace/features/meetings/data/repositories/meeting_publication_repository.dart';
+import 'package:syntrace/features/meetings/data/repositories/meeting_web_trial.dart';
 import 'package:syntrace/features/meetings/presentation/widgets/details/meeting_publication_ledger_card.dart';
 
 void main() {
@@ -226,6 +227,53 @@ void main() {
         meetingId: 'meeting',
         draftId: 'draft',
       );
+  test('web trial restricts staging to one scoped SYNTECH task', () {
+    final trial = MeetingWebTrial(requestId);
+    final data = preparation()
+      ..['projectKey'] = 'SYNTECH'
+      ..['publicationEnabled'] = true
+      ..['subtasks'] = []
+      ..['subtaskAssignees'] = [];
+    final plan = parsePrep(data, request());
+    expect(trial.permits(plan, requestId), isTrue);
+    expect(MeetingWebTrial('').permits(plan, requestId), isFalse);
+    expect(trial.permits(plan, publicationId), isFalse);
+    expect(MeetingWebTrial(publicationId).permits(plan, publicationId), isFalse);
+    for (final change in [
+      {'projectKey': 'OTHER'},
+      {'publicationEnabled': false},
+      {'parentIssueTypeId': '500'},
+      {'subtasks': preparation()['subtasks']},
+    ]) {
+      final other = parsePrep({...data, ...change}, request());
+      expect(trial.permits(other, requestId), isFalse);
+    }
+  });
+
+  test('web trial requires the exact staged plan and consumes the attempt', () {
+    final trial = MeetingWebTrial(requestId);
+    final plan = parsePrep(
+      preparation()
+        ..['projectKey'] = 'SYNTECH'
+        ..['publicationEnabled'] = true
+        ..['subtasks'] = []
+        ..['subtaskAssignees'] = [],
+      request(),
+    );
+    final data = status(['pending'])..['publicationEnabled'] = true;
+    final staged = parseStatus(data);
+    final other = parseStatus({...data, 'payloadFingerprint': 'B' * 64});
+    expect(trial.canSend(staged, requestId), isFalse);
+    expect(() => trial.remember(plan, requestId, other), throwsStateError);
+    trial.remember(plan, requestId, staged);
+    expect(trial.canSend(staged, requestId), isTrue);
+    expect(trial.canSend(staged, publicationId), isFalse);
+    expect(trial.canSend(other, requestId), isFalse);
+    trial.consume();
+    expect(trial.canSend(staged, requestId), isFalse);
+    expect(() => trial.remember(plan, requestId, staged), throwsStateError);
+  });
+
   test('published parents retain ledger access without enabling preparation', () {
     expect(canInspectPublication({'status': 'published', 'jiraKey': 'SYNT-1'}), isTrue);
     expect(canInspectPublication({'status': 'approved'}), isTrue);

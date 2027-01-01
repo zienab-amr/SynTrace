@@ -13,6 +13,7 @@ import httpx
 from .backend import Backend
 from .comparison import ComparisonBackend, ComparisonCapture
 from .factory import build
+from .trial import TrialBackend
 from .recovery import Journal
 from .routing import Router
 from .settings import Plan
@@ -91,13 +92,18 @@ async def run_capture(plan):
             def factory(room):
                 return ComparisonCapture(backend, room, rtc, providers)
         else:
-            backend = Backend(client)
+            if plan.mode == "elevenlabs-trial":
+                backend = TrialBackend(client, plan.meeting)
+            else:
+                backend = Backend(client)
             speech = Router(providers)
 
             def factory(room):
                 return Capture(backend, room, rtc, speech)
 
         try:
+            if plan.mode == "elevenlabs-trial":
+                backend.check_journal(journal)
             await supervise(
                 backend,
                 factory,

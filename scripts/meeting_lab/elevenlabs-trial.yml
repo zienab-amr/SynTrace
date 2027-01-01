@@ -1,0 +1,19 @@
+# Use only with a matching trial image and one approved Flutter room.
+services:
+  ai-capture:
+    image: syntrace-capture:meeting-elevenlabs-trial
+    restart: "no"
+    environment:
+      CAPTURE_ENABLED: "${MEETING_TRIAL_CAPTURE_ENABLED:-0}"
+      STT_MODE: elevenlabs-trial
+      STT_PROVIDER: elevenlabs
+      STT_TRIAL_MEETING_ID: "${STT_TRIAL_MEETING_ID:?Set the single approved test meeting ID}"
+      STT_TRIAL_FREE_CONFIRMED: "${STT_TRIAL_FREE_CONFIRMED:-0}"
+      STT_CLOUD_ALLOWLIST: "${STT_CLOUD_ALLOWLIST:-}"
+      STT_FALLBACK: ""
+      STT_COMPARE_PROVIDERS: ""
+      STT_COMPARE_MEETING_ID: ""
+      STT_COMPARE_APPROVED: "0"
+      SONIOX_API_KEY: ""
+      DEEPGRAM_API_KEY: ""
+      CAPTURE_MAX_ROOMS: "1"

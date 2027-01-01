@@ -22,6 +22,17 @@ RUBRIC = [
 CASES = [(" ".join(voice), *rubric) for voice, rubric in zip(SPEECH, RUBRIC, strict=True)]
 
 
+def paired_overlaps_ms(intervals, turn_count):
+    """Match scheduled speakers (0, 1), (2, 3), ... regardless of finish order."""
+    if turn_count % 2 or set(intervals) != set(range(turn_count)):
+        raise ValueError("Expected a complete set of paired speaking turns")
+    overlaps = []
+    for i in range(0, turn_count, 2):
+        left, right = intervals[i], intervals[i + 1]
+        overlaps.append(max(0, min(left[1], right[1]) - max(left[0], right[0])))
+    return overlaps
+
+
 def arabic_fidelity(index, caption):
     """Score the spoken Arabic separately from concept recognition and the UI.
     Strip vocalization, elongation and punctuation, preserving letters and order.

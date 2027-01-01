@@ -11,7 +11,7 @@ from capture_config import enabled
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def resolve(*, production=False, local=False, meeting_lab=False, **flags):
+def resolve(*, production=False, local=False, meeting_lab=False, trial=False, **flags):
     env = {
         "PATH": os.environ["PATH"],
         "RELEASE_TAG": "test",
@@ -34,6 +34,8 @@ def resolve(*, production=False, local=False, meeting_lab=False, **flags):
         command.extend(["-f", "docker-compose.whisper.yml"])
     if meeting_lab:
         command.extend(["-f", "docker-compose.meeting-lab.yml"])
+    if trial:
+        command.extend(["-f", "scripts/meeting_lab/elevenlabs-trial.yml"])
     result = subprocess.check_output([*command, "config", "--format", "json"], cwd=ROOT, env=env)
     return json.loads(result)["services"]
 
@@ -102,6 +104,29 @@ class AiFeatureTests(unittest.TestCase):
         self.assertTrue(mount["read_only"])
         self.assertEqual(mount["source"], "/tmp/whisper-test")
         self.assertEqual(capture["environment"]["CAPTURE_ENABLED"], "0")
+
+    def test_elevenlabs_trial_requires_its_own_opt_in_and_only_one_provider(self):
+        meeting = "414dcd4e-f511-4a3f-be39-0970121ac7eb"
+        flags = dict(trial=True, CAPTURE_ENABLED="1", STT_TRIAL_MEETING_ID=meeting,
+                     LIVEKIT_ENABLED="true", SYNTRACE_ENABLE_MEETING_CONTRACT="true",
+                     CAPTURE_RABBITMQ_USER="fixture", CAPTURE_RABBITMQ_PASSWORD="fixture",
+                     SONIOX_API_KEY="fixture", DEEPGRAM_API_KEY="fixture", ELEVENLABS_API_KEY="fixture",
+                     STT_MODE="fallback", STT_PROVIDER="soniox", STT_FALLBACK="deepgram")
+        self.assertFalse(enabled(resolve(**flags)))
+        flags["MEETING_TRIAL_CAPTURE_ENABLED"] = "1"
+        with self.assertRaises(ValueError):
+            enabled(resolve(STT_CLOUD_ALLOWLIST="elevenlabs", **flags))
+        flags["STT_TRIAL_FREE_CONFIRMED"] = "1"
+        with self.assertRaises(ValueError):
+            enabled(resolve(**flags))
+        services = resolve(STT_CLOUD_ALLOWLIST="elevenlabs", **flags)
+        self.assertTrue(enabled(services))
+        env = services["ai-capture"]["environment"]
+        self.assertEqual((env["STT_MODE"], env["STT_TRIAL_MEETING_ID"]), ("elevenlabs-trial", meeting))
+        self.assertEqual((env["STT_PROVIDER"], env["CAPTURE_MAX_ROOMS"]), ("elevenlabs", "1"))
+        self.assertEqual(env["ELEVENLABS_API_KEY"], "fixture")
+        for key in ("STT_FALLBACK", "SONIOX_API_KEY", "DEEPGRAM_API_KEY"):
+            self.assertFalse(env[key])
 
     def test_paired_api_and_web_defaults(self):
         for production in (False, True):
