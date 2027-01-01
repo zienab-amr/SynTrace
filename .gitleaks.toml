@@ -34,3 +34,11 @@ condition = "AND"
 paths = ['''(?:^|/)scripts/meeting_lab/turns\.py$''']
 regexTarget = "line"
 regexes = ['''^\s*ticket, reason = await issue\(self\.key, max_seconds=28 if self\.extended else 16\)\s*$''']
+
+[[allowlists]]
+description = "Historical React fixture assigns the synthetic issue identifier LAB-101"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(?:^|/)scripts/meeting_lab/react/review\.mjs$''']
+regexTarget = "line"
+regexes = ['''^\s*plan\.steps\[0\]\.state='succeeded'; plan\.steps\[0\]\.resultIssueKey=plan\.jiraKey='LAB-101';\s*$''']
