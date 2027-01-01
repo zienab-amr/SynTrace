@@ -18,7 +18,7 @@ import re
 import signal
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
@@ -537,8 +537,11 @@ class Consumer:
                     job = self._executor.submit(self.processor.process, body, getattr(properties, "correlation_id", None))
                 else:
                     job = self._executor.submit(self.processor.process, body)
-                while not job.done():
-                    connection.process_data_events(time_limit=1)
+                # A worker finishing does not wake Pika's I/O loop. Wait on the
+                # future itself and pump heartbeats on the connection thread
+                # only while a slow graph write is still outstanding.
+                while wait((job,), timeout=0.25).not_done:
+                    connection.process_data_events(time_limit=0)
                 try:
                     decision = job.result()
                 except Exception as exc:   # a bug here must park the message, not lose it
