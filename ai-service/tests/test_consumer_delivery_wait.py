@@ -13,7 +13,7 @@ class ConsumerDeliveryTests(TestCase):
         self.channel = self.connection.channel.return_value
         self.events = []
         self.channel.basic_ack.side_effect = lambda tag: self.events.append(("ack", tag))
-        self.channel.basic_publish.side_effect = lambda **kw: self.events.append(("park", kw["body"]))
+        self.channel.basic_publish.side_effect = lambda exchange, key, body, **kw: self.events.append(("park", body))
         self.processor = Mock(historical=True)
         self.consumer = ai.Consumer(self.processor, ai.Settings())
         self.addCleanup(self.consumer._executor.shutdown)
@@ -64,6 +64,10 @@ class ConsumerDeliveryTests(TestCase):
         self.consume()
         self.assertEqual(self.events, [("park", b"1"), ("ack", 1)])
         self.channel.confirm_delivery.assert_called_once()
+        sent = self.channel.basic_publish.call_args
+        self.assertTrue(sent.kwargs["mandatory"])
+        self.assertEqual(sent.kwargs["properties"].delivery_mode, 2)
+        self.assertEqual(sent.kwargs["properties"].correlation_id, "run-1")
 
     def test_publish_failure_leaves_original_unacknowledged(self):
         self.processor.process.return_value = ai.Decision("retry", "transient")
