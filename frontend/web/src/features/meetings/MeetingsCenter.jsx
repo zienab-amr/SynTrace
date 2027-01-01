@@ -1,3 +1,4 @@
+import { checkedConsent, checkedJoin } from './meetingIdentity.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   cancelMeetingRoom, createMeetingInvitation, createMeetingRoom, endMeetingRoom,
@@ -60,23 +61,35 @@ export default function MeetingsCenter({ projects = [] }) {
   const refreshSequence = useRef(0);
   const [reviewSource, setReviewSource] = useState('');
   const [checkingReview, setCheckingReview] = useState(false);
+  const privateEpoch = useRef(0);
+  const inviteEpoch = useRef(0);
+  const clearCopilot = useCallback(() => {
+    privateEpoch.current += 1;
+    evidenceScope.current = ''; recoveredOperation.current = '';
+    setCopilot(null); setCopilotAnswer(''); setCopilotQuestion(''); setCopilotStatus('');
+  }, []);
   const readRoom = useCallback(async (id) => {
     const sequence = roomSequence.current;
     const update = ++refreshSequence.current;
+    const epoch = privateEpoch.current;
     const [room, access, finalState] = await Promise.allSettled([
       getMeetingRoom(id), getMeetingCapabilities(id), getMeetingFinalization(id),
     ]);
     const current = () => sequence === roomSequence.current && update === refreshSequence.current;
     if (!current()) return;
-    if (room.status === 'fulfilled') {
+    if (room.status === 'fulfilled' && room.value.id === id) {
       setActiveRoom(room.value);
       if (/ended|cancelled|canceled/i.test(room.value.status)) setJoinDetails(null);
     }
-    const rights = access.status === 'fulfilled' ? access.value : null;
+    const rights = access.status === 'fulfilled' && room.value?.id === id ? access.value : null;
+    if (access.status === 'rejected') setRoomError(errorText(access.reason));
+    if (epoch !== privateEpoch.current) return;
     setCapabilities(rights);
-    setFinalization(finalState.status === 'fulfilled' && finalState.value.meetingId === id ? finalState.value : null);
+    if (!rights?.isHost) { setParticipants([]); setReviewSource(''); }
+    if (!rights?.canManageInvitations) { inviteEpoch.current += 1; setInvitations([]); setInviteUrl(''); }
+    setFinalization(rights?.isHost && finalState.status === 'fulfilled' && finalState.value.meetingId === id ? finalState.value : null);
     if (!rights?.canReadTranscript) setTranscript([]);
-    if (!rights?.canUseCopilot) { setCopilot(null); setCopilotAnswer(''); }
+    if (!rights?.canUseCopilot) clearCopilot();
     const [people, lines, assistant] = await Promise.allSettled([
       rights?.isHost ? listMeetingParticipants(id) : null,
       rights?.canReadTranscript ? getMeetingTranscript(id) : null,
@@ -85,9 +98,12 @@ export default function MeetingsCenter({ projects = [] }) {
     if (!current()) return;
     setParticipants(people.value?.items || []);
     setTranscript(lines.value?.items || []);
-    if (assistant.value) applyCopilot(assistant.value);
-    else { setCopilot(null); setCopilotAnswer(''); }
-  }, [applyCopilot]);
+    if (epoch === privateEpoch.current) {
+      if (assistant.value) applyCopilot(assistant.value);
+      else clearCopilot();
+    }
+    return rights;
+  }, [applyCopilot, clearCopilot]);
   const [consentBusy, setConsentBusy] = useState(false);
   useEffect(() => () => { roomSequence.current += 1; }, []);
 
@@ -110,37 +126,46 @@ export default function MeetingsCenter({ projects = [] }) {
   useProjectStatusEvent(PROJECT_HUB_EVENTS.meetingRoomChanged, handleMeetingChanged);
   useEffect(() => {
     if (!activeRoom?.id) return undefined;
-    watchMeeting(activeRoom.id);
-    return () => { unwatchMeeting(activeRoom.id); };
-  }, [activeRoom?.id]);
+    const id = activeRoom.id, sequence = roomSequence.current;
+    watchMeeting(id);
+    const revalidate = () => { if (roomSequence.current === sequence) void readRoom(id); };
+    const timer = window.setInterval(revalidate, 20000);
+    window.addEventListener('focus', revalidate);
+    window.addEventListener('online', revalidate);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', revalidate);
+      window.removeEventListener('online', revalidate);
+      unwatchMeeting(id);
+    };
+  }, [activeRoom?.id, readRoom]);
 
   const openRoom = async (room) => {
     const sequence = ++roomSequence.current;
+    setBusyId(''); setCopilotBusy(false); setInviteBusy(false); setConsentBusy(false);
     setReviewSource(''); setCheckingReview(false); setActiveRoom(room); setJoinDetails(null); setRoomError(''); setConsent(''); setCapabilities(null); setParticipants([]); setInvitations([]); setInviteUrl(''); setCopilotQuestion('');
     setTranscript([]); setCopilot(null); setCopilotAnswer(''); setCopilotStatus(''); evidenceScope.current = ''; recoveredOperation.current = ''; setFinalization(null);
-    const opened = ++refreshSequence.current;
-    const results = await Promise.allSettled([
-      getMeetingCapabilities(room.id), listMeetingParticipants(room.id), listMeetingInvitations(room.id),
-      getMeetingTranscript(room.id), getMeetingCopilot(room.id), getMeetingFinalization(room.id),
-    ]);
-    if (sequence !== roomSequence.current || opened !== refreshSequence.current) return;
-    if (results[0].status === 'fulfilled') setCapabilities(results[0].value); else setRoomError(errorText(results[0].reason));
-    if (results[1].status === 'fulfilled') setParticipants(results[1].value.items);
-    if (results[2].status === 'fulfilled') setInvitations(results[2].value.items);
-    if (results[3].status === 'fulfilled') setTranscript(results[3].value.items);
-    if (results[4].status === 'fulfilled' && results[0].value?.canUseCopilot) applyCopilot(results[4].value);
-    if (results[5].status === 'fulfilled') setFinalization(results[5].value);
+    const rights = await readRoom(room.id);
+    if (sequence !== roomSequence.current || !rights?.canManageInvitations) return;
+    const version = refreshSequence.current;
+    try {
+      const invites = await listMeetingInvitations(room.id);
+      if (sequence === roomSequence.current && version === refreshSequence.current) setInvitations(invites.items);
+    } catch (err) {
+      if (sequence === roomSequence.current && version === refreshSequence.current) setRoomError(errorText(err));
+    }
   };
   const closeRoom = async () => { if (activeRoom?.id) { try { if (joinDetails) await leaveMeetingRoom(activeRoom.id); } catch (err) { setRoomError(errorText(err)); return; } } roomSequence.current += 1; setActiveRoom(null); setJoinDetails(null); setCapabilities(null); setParticipants([]); setInvitations([]); setRoomError(''); setInviteUrl(''); refresh(); };
 
   const createRoom = async (event) => {
     event.preventDefault();
     if (!selectedProject || !title.trim() || creating) return;
+    const sequence = roomSequence.current;
     setCreating(true); setError('');
     try {
       const requestId = secureId();
       const room = await createMeetingRoom(selectedProject, title.trim(), requestId);
-      setTitle(''); await refresh(); await openRoom(room);
+      setTitle(''); await refresh(); if (sequence === roomSequence.current) await openRoom(room);
     } catch (err) { setError(errorText(err)); }
     finally { setCreating(false); }
   };
@@ -157,32 +182,37 @@ export default function MeetingsCenter({ projects = [] }) {
       if (sequence === roomSequence.current && activeRoom?.id === id) setRoomError(errorText(err));
       else setError(errorText(err));
     }
-    finally { setBusyId(''); }
+    finally { if (sequence === roomSequence.current) setBusyId(''); }
   };
   const join = async () => {
     if (!activeRoom || consent === '') { setRoomError('Choose whether you consent to meeting transcription before joining.'); return; }
     setBusyId(activeRoom.id); setRoomError('');
-    try { setJoinDetails(await joinMeetingRoom(activeRoom.id, consent === 'yes')); }
-    catch (err) { setRoomError(errorText(err)); }
-    finally { setBusyId(''); }
+    const sequence = roomSequence.current, id = activeRoom.id;
+    try {
+      const joined = await joinMeetingRoom(id, consent === 'yes');
+      if (sequence === roomSequence.current) setJoinDetails(checkedJoin(id, joined));
+    } catch (err) { if (sequence === roomSequence.current) setRoomError(errorText(err)); }
+    finally { if (sequence === roomSequence.current) setBusyId(''); }
   };
   const leaveEmployeeMeeting = async () => {
     if (!activeRoom) return;
-    try { await leaveMeetingRoom(activeRoom.id); setJoinDetails(null); }
-    catch (err) { setRoomError(errorText(err)); }
+    const sequence = roomSequence.current;
+    try { await leaveMeetingRoom(activeRoom.id); if (sequence === roomSequence.current) setJoinDetails(null); }
+    catch (err) { if (sequence === roomSequence.current) setRoomError(errorText(err)); }
   };
   const renewMedia = async () => {
     if (!activeRoom || !joinDetails) return;
     const id = activeRoom.id, sequence = roomSequence.current;
     const next = await rejoinMeetingRoom(id);
-    if (sequence === roomSequence.current) { setJoinDetails(next); setMediaVersion(v => v+1); }
+    if (sequence === roomSequence.current) { setJoinDetails(checkedJoin(id, next)); setMediaVersion(v => v+1); }
   };
   const changeConsent = async () => {
     if (!activeRoom || !joinDetails || consentBusy || consent === '') return;
     const sequence = roomSequence.current;
     setConsentBusy(true); setRoomError('');
     try {
-      await updateOwnMeetingConsent(activeRoom.id, consent === 'yes');
+      const receipt = await updateOwnMeetingConsent(activeRoom.id, consent === 'yes');
+      checkedConsent(receipt, joinDetails.participantId, consent === 'yes');
       if (sequence === roomSequence.current) setJoinDetails(current => current ? { ...current, transcriptionConsent: consent === 'yes' } : current);
     } catch (err) { if (sequence === roomSequence.current) setRoomError(errorText(err)); }
     finally { if (sequence === roomSequence.current) setConsentBusy(false); }
@@ -197,21 +227,23 @@ export default function MeetingsCenter({ projects = [] }) {
   const runCopilot = async (action, question = '') => {
     if (!activeRoom || copilotBusy || copilot?.isBusy || !capabilities?.canUseCopilot) return;
     const id = activeRoom.id, sequence = roomSequence.current;
+    const epoch = privateEpoch.current, scope = evidenceScope.current;
+    const valid = () => sequence === roomSequence.current && epoch === privateEpoch.current;
     setCopilotBusy(true); setRoomError(''); if (question) setCopilotStatus('Sending question…');
     try {
       const access = await getMeetingCapabilities(id);
-      if (sequence !== roomSequence.current) return;
-      setCapabilities(access);
-      if (!access.canUseCopilot) { setCopilot(null); setCopilotAnswer(''); return; }
+      if (!valid() || scope !== evidenceScope.current) return;
+      if (!access.canUseCopilot) setCapabilities(access);
+      if (!access.canUseCopilot) { clearCopilot(); return; }
       const result = await action(id);
-      if (sequence !== roomSequence.current) return;
+      if (!valid() || scope !== evidenceScope.current) return;
       if (result.evidenceScopeId !== evidenceScope.current) { evidenceScope.current = result.evidenceScopeId; setCopilotAnswer(''); recoveredOperation.current = ''; }
       setCopilot(current => ({ ...current, suggestions: result.suggestions, evidenceScopeId: result.evidenceScopeId }));
       if (result.answer) setCopilotAnswer(result.answer);
       if (question) { setCopilotQuestion(''); setCopilotStatus(result.answer ? 'Answer received.' : 'No immediate answer. Waiting for the meeting service.'); }
       const updated = await getMeetingCopilot(id);
-      if (sequence === roomSequence.current) applyCopilot(updated);
-    } catch (err) { if (sequence === roomSequence.current) { setRoomError(errorText(err)); if (question) setCopilotStatus('Request could not be confirmed. No automatic resend.'); if (err?.status === 403) { setCopilot(null); setCopilotAnswer(''); } } }
+      if (valid() && updated.evidenceScopeId === evidenceScope.current) applyCopilot(updated);
+    } catch (err) { if (sequence === roomSequence.current) { setRoomError(errorText(err)); if (question) setCopilotStatus('Request could not be confirmed. No automatic resend.'); if (err?.status === 403) { clearCopilot(); setCapabilities(null); } } }
     finally { if (sequence === roomSequence.current) setCopilotBusy(false); }
   };
   const askCopilot = event => { event.preventDefault(); const question = copilotQuestion.trim(); if (question) runCopilot(id => askMeetingCopilot(id, question), question); };
@@ -219,24 +251,28 @@ export default function MeetingsCenter({ projects = [] }) {
   const wrapUpCopilot = () => runCopilot(wrapUpMeetingCopilot);
   const createInvite = async () => {
     if (!activeRoom) return;
+    const sequence = roomSequence.current, version = inviteEpoch.current;
     setInviteBusy(true); setRoomError('');
     try {
       const invite = await createMeetingInvitation(activeRoom.id, { expiresInMinutes: Number(inviteExpiry), maxUses: Number(inviteUses) });
+      if (sequence !== roomSequence.current || version !== inviteEpoch.current) return;
       if (!invite.invitationToken) throw new Error('The backend did not return an invitation token.');
       const url = buildPublicGuestJoinUrl(invite.invitationToken);
       setInviteUrl(url);
       setInvitations((current) => [invite, ...current]);
-    } catch (err) { setRoomError(errorText(err)); }
-    finally { setInviteBusy(false); }
+    } catch (err) { if (sequence === roomSequence.current) setRoomError(errorText(err)); }
+    finally { if (sequence === roomSequence.current) setInviteBusy(false); }
   };
   const revokeInvite = async (invite) => {
+    const sequence = roomSequence.current;
     setRoomError('');
-    try { await revokeMeetingInvitation(activeRoom.id, invite.id); setInvitations((current) => current.filter((item) => item.id !== invite.id)); }
-    catch (err) { setRoomError(errorText(err)); }
+    try { await revokeMeetingInvitation(activeRoom.id, invite.id); if (sequence === roomSequence.current) setInvitations((current) => current.filter((item) => item.id !== invite.id)); }
+    catch (err) { if (sequence === roomSequence.current) setRoomError(errorText(err)); }
   };
   const removeParticipant = async (participant) => {
-    try { await removeMeetingParticipant(activeRoom.id, participant.id); setParticipants((current) => current.filter((item) => item.id !== participant.id)); }
-    catch (err) { setRoomError(errorText(err)); }
+    const sequence = roomSequence.current;
+    try { await removeMeetingParticipant(activeRoom.id, participant.id); if (sequence === roomSequence.current) setParticipants((current) => current.filter((item) => item.id !== participant.id)); }
+    catch (err) { if (sequence === roomSequence.current) setRoomError(errorText(err)); }
   };
 
   const ended = activeRoom?.status?.toLowerCase() === 'ended';
