@@ -223,3 +223,143 @@ def test_active_completions_do_not_starve_ended_room(tmp_path):
         api.complete.assert_awaited_once_with("16", "worker", False)
     finally:
         journal.db.close()
+
+
+@pytest.mark.parametrize("first", ["unsubscribe", "departure", "eof", "disconnect"])
+@pytest.mark.parametrize("ending", [True, False])
+def test_sfu_teardown_cannot_lose_a_permitted_final_or_flush_an_active_departure(first, ending):
+    from dataclasses import replace
+    from syntrace_ai.capture.routing import Router
+
+    async def check():
+        rtc, people, policy, room = room_fixture()
+        ready, eof, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        callbacks, finals = {}, []
+
+        async def audio():
+            ready.set()
+            yield Obj(frame=Obj(data=bytes(320)))
+            await eof.wait()
+
+        async def fetch(_, drain=False):
+            if drain:
+                await release.wait()
+                return replace(policy, cutoff=11000)
+            if ready.is_set() and ending:
+                httpx.Response(409, request=httpx.Request("GET", "http://backend")).raise_for_status()
+            return policy
+
+        async def recognize(packets, emit, allowed):
+            async for _ in packets:
+                ready.set()
+            if allowed():
+                finals.append("accepted")
+
+        rtc.AudioStream = lambda *a, **kw: audio()
+        cap = Capture(Obj(policy=fetch), room, rtc, Router({"test": Obj(run=recognize)}))
+        cap.media.on = lambda event, cb: callbacks.update({event: cb})
+        job = asyncio.create_task(cap.run())
+        try:
+            await asyncio.wait_for(ready.wait(), 1)
+            grant, publication, track, reader = cap.slots["guest"]
+            if first == "disconnect":
+                callbacks["disconnected"](rtc.DisconnectReason.ROOM_DELETED)
+            elif first == "eof":
+                eof.set()
+                await asyncio.sleep(0)
+            elif first == "departure":
+                callbacks["participant_disconnected"](people["guest"])
+            else:
+                callbacks["track_unsubscribed"](track, publication, people["guest"])
+            if ending:
+                callbacks["disconnected"](rtc.DisconnectReason.ROOM_DELETED)
+                publication.track = None
+                callbacks["track_unsubscribed"](track, publication, people["guest"])
+                callbacks["participant_disconnected"](people["guest"])
+                eof.set()
+                await asyncio.sleep(.01)
+                assert not cap.closing.ready.is_set() and not finals
+                release.set()
+                assert await asyncio.wait_for(job, 1) is True
+                assert finals == ["accepted"]
+            else:
+                await asyncio.sleep(.04)
+                assert not finals and reader.done()
+        finally:
+            cap.stop()
+            release.set()
+            await asyncio.wait_for(job, 1)
+
+    asyncio.run(check())
+
+
+def test_release_only_pcm_confirmed_inside_backend_cutoff():
+    from syntrace_ai.capture.worker import Drain
+
+    async def exercise():
+        drain = Drain()
+        drain.confirm(1000)
+        assert await drain.within_policy(1000)
+        before = asyncio.create_task(drain.within_policy(1010))
+        late = asyncio.create_task(drain.within_policy(1030))
+        await asyncio.sleep(0)
+        assert not before.done() and not late.done()
+        drain.confirm(1010)
+        assert await asyncio.wait_for(before, 1)
+        assert not late.done()
+        drain.cutoff = 1020
+        drain.set()
+        drain.confirm(drain.cutoff)
+        assert not await asyncio.wait_for(late, 1)
+        assert await drain.within_policy(1020)
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_concurrent_drain_serializes_sql_writes_and_rechecks_waiting_speaker(revoke):
+    from syntrace_ai.capture.routing import Router
+    from syntrace_ai.capture.worker import Drain
+    from test_capture_speech import ROOM, GUEST, receipt
+
+    async def exercise():
+        first, second, release = (asyncio.Event() for _ in range(3))
+        saved = []
+        closing = Drain()
+        closing.cutoff = 6000
+        closing.set()
+        valid = [True, True]
+
+        async def request(method, path, json):
+            row, = json["segments"]
+            saved.append(row["text"])
+            first.set()
+            await release.wait()
+            return {"items": [receipt(row, "accepted")]}
+
+        async def silent():
+            if False:
+                yield None
+
+        async def mic(i):
+            async def recognize(packets, emit, allowed):
+                async for _ in packets:
+                    raise AssertionError("Expected only a final result")
+                if i:
+                    second.set()
+                await emit(2000, 4000, str(i), "en")
+            return await Router({"test": Obj(run=recognize)})(
+                Obj(request=request), ROOM, Grant(str(i), str(i), GUEST.consent), silent(),
+                lambda: valid[i], lambda: 5000, closing)
+
+        a = asyncio.create_task(mic(0))
+        await first.wait()
+        b = asyncio.create_task(mic(1))
+        await second.wait()
+        assert saved == ["0"]
+        valid[1] = not revoke
+        release.set()
+        assert await a
+        assert await b is (not revoke)
+        assert saved == (["0"] if revoke else ["0", "1"])
+
+    asyncio.run(asyncio.wait_for(exercise(), 2))

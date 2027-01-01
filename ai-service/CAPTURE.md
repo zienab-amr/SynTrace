@@ -2,18 +2,22 @@
 
 Run one standalone supervisor in an isolated test environment. This is opt-in. It does not run inside Uvicorn, start another analysis pipeline or write to Neo4j. The backend owns authorization, sequencing, persistence, analysis and publication.
 
+## Speech provider selection
+
+Start with the [speech lab](STT_LAB.md) for offline replay, consented comparison and fallback. External providers now require explicit STT_CLOUD_ALLOWLIST membership even for an existing Soniox account. Leave the allowlist empty during local-only tests.
+
 ## Setup
 
 Use Python 3.12+ in a dedicated virtual environment from ai-service.
 
 ```sh
 python -m pip install -r requirements-capture.txt pytest
-python -m pytest tests/test_capture_worker.py tests/test_capture_speech.py tests/test_capture_completion.py tests/test_capture_metrics.py tests/test_capture_disconnect.py
+python -m pytest tests/test_capture_worker.py tests/test_capture_speech.py tests/test_capture_completion.py tests/test_capture_metrics.py tests/test_capture_disconnect.py tests/test_capture_providers.py
 ```
 
 The tests use synthetic PCM, a loopback WebSocket, fake room events and simulated responses. They require no API keys or participant recordings.
 
-After approval for external speech processing, inject AI_API_KEY and SONIOX_API_KEY via the environment. Set CAPTURE_ENABLED=1 and run `python -m syntrace_ai.capture`. Set CAPTURE_BACKEND_URL to the trusted backend origin (default http://backend:8080 within the private network). Use secure transport outside private development networks. Keep credentials out of Flutter, source control and logs. The LiveKit URL and subscribe-only token come from the backend. No LiveKit API secret is required.
+Inject AI_API_KEY and the selected provider credentials via the environment. For approved Soniox use, provide SONIOX_API_KEY and set STT_CLOUD_ALLOWLIST=soniox. Set CAPTURE_ENABLED=1 and run `python -m syntrace_ai.capture`. Set CAPTURE_BACKEND_URL to the trusted backend origin (default http://backend:8080 within the private network). Use secure transport outside private development networks. Keep credentials out of Flutter, source control and logs. The LiveKit URL and subscribe-only token come from the backend. No LiveKit API secret is required.
 
 SONIOX_MODEL defaults to stt-rt-v6. Optional CAPTURE_TERMS is a comma-separated list of approved terms sent to the provider on each stream. Avoid tenant-specific terms in a shared worker. Soniox is provisional pending a consented comparison of Egyptian Arabic, English and mixed speech, accuracy, delay, cost and service limits. See [provider protocol](https://docs.soniox.com/api-reference/stt/websocket-api).
 
@@ -24,12 +28,12 @@ SONIOX_MODEL defaults to stt-rt-v6. Optional CAPTURE_TERMS is a comma-separated 
 - Worker removal and duplicate identity cancel the current streams and suppress rejoin while the meeting remains listed. A pending incomplete completion in the existing journal also blocks reconnect on restart with the same volume. A lost volume or cleared entry removes this local protection. The backend remains authoritative for durable removal. Other unexpected disconnects cancel pending output immediately. An ordinary room close freezes queued audio until the backend confirms the drain and cutoff. Bytes already sent cannot be recalled.
 - Media uses bounded 16 kHz mono PCM queues. Each speaker gets an independent stream. Timing is estimated at frame reception from the backend clock. Provider timestamps map to the corresponding frames. Network delay and dropped frames affect timing.
 - Only final tokens are assembled. Mixed language is tagged mul. Stable segment IDs and original consent timestamps survive HTTP retries. At most three attempts per batch. Permanent rejections stop that stream. Reconnection starts with live audio only. There is no durable audio backlog or guarantee against missing audio during an outage.
-- A policy 409 freezes input. The worker rechecks the existing consent epochs via the internal capture/drain-policy route. The backend supplies the cutoff and revalidates each submitted segment. The worker sends an empty text frame to end the speech stream and waits for final tokens and delivery receipts. A failed drain, cancellation, uncertain recovery or rejected batch marks capture incomplete. Only the backend calls the live session end operation.
+- A policy 409 freezes input. The worker rechecks the existing consent epochs via the internal capture/drain-policy route. The backend supplies the cutoff and revalidates each submitted segment. The worker requests provider-specific finalization and waits for final text and delivery receipts in normal and fallback modes. A failed drain, cancellation, uncertain recovery or rejected batch marks capture incomplete. Only the backend calls the live session end operation.
 - For staging verify overlapping speakers, consent withdrawal and re-grant, forced removal, mute, track replacement, reconnect, delayed receipts and access loss in Flutter. Measure latency and transcription quality using authorized recordings before selecting a provider.
 
 ## Running the opt-in service
 
-After the paired backend and AI upgrades, use the capture profile alongside ai. Enable CAPTURE_ENABLED=1 and provide both API keys plus CAPTURE_RABBITMQ_USER and CAPTURE_RABBITMQ_PASSWORD through the deployment secret store. Provision a dedicated account on the shared / vhost with configure permission matching only ^syntrace\.capture\.leader$ and no read or write permissions. Compose passes these credentials to the worker as RABBITMQ_USER and RABBITMQ_PASSWORD. Missing values prevent startup. Keep one replica. The production override expects the matching syntrace-capture release image. The existing VM release scripts enumerate services explicitly. Coordinate start, stop and rollback with the operator before enabling this optional profile there.
+After the paired backend and AI upgrades, use the capture profile alongside ai. Enable CAPTURE_ENABLED=1 and provide the internal API key, selected provider settings and CAPTURE_RABBITMQ_USER and CAPTURE_RABBITMQ_PASSWORD through the deployment secret store. Provision a dedicated account on the shared / vhost with configure permission matching only ^syntrace\.capture\.leader$ and no read or write permissions. Compose passes these credentials to the worker as RABBITMQ_USER and RABBITMQ_PASSWORD. Missing values prevent startup. Keep one replica. The production override expects the matching syntrace-capture release image. The existing VM release scripts enumerate services explicitly. Coordinate start, stop and rollback with the operator before enabling this optional profile there.
 
 ```sh
 docker compose --profile ai --profile capture config --quiet

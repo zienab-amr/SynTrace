@@ -32,11 +32,15 @@ Nothing here imports the graph or the web: the store (run_query) and the model (
 import hashlib
 import json
 import logging
+import os
+import re
 from datetime import datetime, timezone
 
 from syntrace_ai.meetings import text as tx
 from syntrace_ai.meetings.errors import MeetingError
-from syntrace_ai.meetings.prompts import SESSION_PROMPT, SPOKEN_NOTE, WRAP_UP_PROMPT
+from syntrace_ai.meetings.prompts import (LOCAL_LINES_PROMPT, LIVE_QUESTION_PROMPT, LOCAL_SESSION_PROMPT, LOCAL_WRAP_UP_PROMPT,
+                                         SESSION_PROMPT,
+                                         SPOKEN_NOTE, WRAP_UP_PROMPT)
 
 log = logging.getLogger("syntrace.meetings.session")
 
@@ -89,6 +93,30 @@ def numbered(lines, first):
     return "\n".join(f"{first + n}: {line}" for n, line in enumerate(lines))
 
 
+_QUESTION_WORDS = tx.content_words(
+    "who what which how when where why would could need want ask discuss previous question meeting "
+    "client team our that this please know now already about")
+
+
+def relevant_questions(questions, new):
+    """Keep unrelated English questions out of the small model's automatic prompts.
+
+    Speaker names are not topics. Leave cross-language matches and vague callbacks to
+    the model, and keep all permitted history for explicit questions and wrap-up.
+    """
+    spoken = tx.normalize(" ".join(line.partition(": ")[2] or line for line in new))
+    topics = tx.content_words(spoken) - _QUESTION_WORDS
+    if (not spoken.isascii() and len([t for t in topics if t.isascii()]) < 4) or not topics or ("open question" in spoken and len(topics) <= 2):
+        return questions
+    relevant = []
+    for question in questions:
+        text = tx.normalize(question["text"])
+        terms = tx.content_words(text) - _QUESTION_WORDS
+        if not text.isascii() or not terms or terms & topics:
+            relevant.append(question)
+    return relevant
+
+
 def memory_block(requirements, questions, facts=(), *, scoped=False):
     """The project's memory as references the model may cite: R1.. requirements, Q1.. open questions,
     T1.. Jira tickets and pull requests about what was just said."""
@@ -117,7 +145,118 @@ def memory_block(requirements, questions, facts=(), *, scoped=False):
     return refs, "\n".join(lines) or "none"
 
 
-def parse(reply):
+def cited_text(line):
+    # Only strip a short display name, never a URL or a full sentence.
+    return re.sub(r"^[^:!?،.\n]{1,60}: +", "", line, count=1).strip()
+
+
+# Only discard whole social utterances. A greeting followed by a requirement,
+# risk, decision or project question is still a substantive turn.
+_HOUSEKEEPING = re.compile(
+    r"(?:(?:hi|hello|thanks|thank you|good morning|goodbye)(?: all| everyone| team)?|"
+    r"(?:تمام )?(?:شكرا|متشكرين|صباح الخير|السلام عليكم)(?: يا جماعه| لكم)?|"
+    r"(?:(?:ناخد|نخد) (?:بريك|استراحه) )?(?:let s |lets |can we )?(?:pause for (?:coffee|lunch)|"
+    r"take a (?:short |coffee )?break)|(?:ناخد|نخد) (?:بريك|استراحه)|"
+    r"(?:next (?:on the agenda|up) is|moving on to) (?:the )?(?:demo|presentation|break|next slide|next topic))")
+
+
+def housekeeping(line):
+    parts = [tx.normalize(part) for part in re.split(r"[.!؟?]+", cited_text(line)) if part.strip()]
+    return bool(parts) and all(_HOUSEKEEPING.fullmatch(part) for part in parts)
+
+
+def _fixed_ui_text(quote):
+    """A short, explicit UI string is already specified. Preserve questions,
+    alternatives, uncertain wording and contradictions with prior records."""
+    if any(c in quote for c in "?؟,،;:"):
+        return False
+    value = tx.normalize(quote)
+    if any(_ambiguity(value)) or re.search(
+            r"\b(?:maybe|unknown|uncertain|pending|tbd|unset|missing|empty|blank|not|if|but|and|unless|"
+            r"change|depends|possibly|probably|ممكن|لو|بس|لسه|مش|غير|حسب)\b", value):
+        return False
+    return bool(re.fullmatch(
+        r"(?:(?:the )?(?:(?:button|page|screen|menu|tab|field|dialog|form|link) )?"
+        r"(?:label|title|caption|placeholder|tooltip|heading) (?:is|reads) |"
+        r"(?:عنوان|نص|اسم) (?:الصفحه|الزر|الشاشه|القائمه|الحقل) (?:هو )?)[\w-]+(?: [\w-]+){0,3}", value))
+
+
+def _guidance(batch, memory):
+    """Clarify the available evidence for small local models. Never supply an
+    inferred fact, speaker name, label per line or proposed answer."""
+    if any(housekeeping(line) for line in batch):
+        return "Ignore meeting logistics. A complete, unambiguous statement with no missing requirement needs no action.\n"
+    if memory == "none" and any(re.search(
+            r"\b(?:already|previously|last week|prior agreement|as agreed|اتفقنا|قبل كده|الاسبوع الماضي)\b",
+            tx.normalize(cited_text(line))) for line in batch):
+        return ("No earlier project records are available. Check every NEW line separately. "
+                "A claim of prior approval, delivery or deployment without evidence is unverified. "
+                "A delivery constraint can independently be a risk.\n")
+    return ""
+
+
+def _ambiguity(statement):
+    alternatives = re.search(r"\b(?:or|versus|vs|او|ولا|ام)\b", statement)
+    unclear = re.search(r"\b(?:not sure|unsure|unclear|whether|decide between|do you mean|"
+                        r"مش متاكد|مش عارف|محتار|نختار|المقصود)\b", statement)
+    return bool(alternatives), bool(unclear)
+
+
+def clarification_kind(kind, quote, question):
+    """Only disambiguate the two question labels. Never generate a question or evidence."""
+    if kind not in ("ask_client", "missing"):
+        return kind
+    statement, detail = tx.normalize(quote), tx.normalize(question)
+    alternatives, unclear = _ambiguity(statement)
+    if alternatives and unclear:
+        return "ask_client"
+    definite = re.search(r"\b(?:must|should|need|needs|require|want|wants|لازم|نحتاج|محتاجين|عايزين|مطلوب)\b", statement)
+    parameter = re.search(r"\b(?:who|when|where|how often|how many|how much|how long|"
+                          r"recipients?|frequency|format|schedule|deadline|thresholds?|channels?|triggers?|conditions?|"
+                          r"what time|which users|مين|امتي|كام|كم مره|الحد الاقصي|كل قد ايه)\b", detail)
+    if definite and not (unclear or alternatives) and (parameter or re.search(
+            r"\b(?:what|which) (?:specific |additional )?(?:details?|types?|parameters?|criteria|rules?|events?|"
+            r"failures?|information|data|fields?|methods?|users?|teams?|groups?|errors?|alerts?)\b", detail)):
+        return "missing"
+    return kind
+
+
+def line_rows(rows, new, first, before):
+    """Resolve short-form citations only within the supplied window. A reference
+    cannot select another turn, and earlier evidence must precede the claim."""
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise MeetingError("incomplete live analysis", 503)
+        if "line" not in row:
+            out.append(row)  # regular verbatim response from a fallback
+            continue
+        line, kind, text, ref = (row.get(k) for k in ("line", "kind", "text", "ref"))
+        if type(line) is not int or not isinstance(kind, str) or not isinstance(text, str):
+            raise MeetingError("incomplete live analysis", 503)
+        if line == 0 and kind == "reminder" and isinstance(ref, str) and ref.startswith("Q"):
+            out.append(dict(kind=kind, text=text, ref=ref))
+            continue
+        if not first <= line < first + len(new):
+            continue
+        quote = cited_text(new[line - first])
+        if not quote or len(quote) > tx.MAX_EVIDENCE_CHARS or housekeeping(new[line - first]):
+            continue
+        if kind in ("ask_client", "missing") and _fixed_ui_text(quote):
+            continue
+        kind = clarification_kind(kind, quote, text)
+        item = dict(kind=kind, text=text, quote=quote, ref=ref, _line=line)
+        if kind == "conflict" and isinstance(ref, str) and re.fullmatch(r"L[0-9]{1,8}", ref):
+            earlier = int(ref[1:])
+            if not first - len(before) <= earlier < line:
+                continue
+            old = [*before, *new][earlier - first + len(before)]
+            item.update(earlier_quote=cited_text(old), ref=None)
+        out.append(item)
+    return out
+
+
+def parse(reply, *, window=None):
     """Only an explicit suggestions array acknowledges a completed analysis."""
     body = reply.rsplit("</think>", 1)[-1].strip() if isinstance(reply, str) else ""
     if body.startswith("```") and body.endswith("```"):
@@ -128,7 +267,16 @@ def parse(reply):
         data = json.loads(body)
     except ValueError:
         raise MeetingError("incomplete live analysis", 503) from None
+    if window and isinstance(data, dict) and "suggestions" not in data:
+        new, first, _ = window
+        expected = {f"L{n}" for n in range(first, first + len(new))}
+        if set(data) != expected or not all(isinstance(v, dict) for v in data.values()):
+            raise MeetingError("incomplete live analysis", 503)
+        data = {"suggestions": [dict(row, line=int(key[1:])) for key, row in data.items()
+                                if row.get("kind") != "none"]}
     rows = data.get("suggestions") if isinstance(data, dict) else None
+    if window and isinstance(rows, list):
+        rows = data["suggestions"] = line_rows(rows, *window)
     if not isinstance(rows, list) or any(
             not isinstance(row, dict) or not tx.clean_text(row.get("kind"), 50)
             or not tx.clean_text(row.get("text"), 300) for row in rows):
@@ -185,10 +333,23 @@ def check(rows, transcript, refs, known, limit=MAX_SUGGESTIONS, *, prior=(), new
                     continue
             elif not ref or refs[ref]["type"] not in ("requirement",) + ROOM_FACT_TYPES:
                 continue
+            elif refs[ref]["type"] == "requirement" and refs[ref].get("status") == "active":
+                # A model may say just "the limits conflict" or misquote a number.
+                # Keep both short, verified statements intact for the host to resolve.
+                recorded = refs[ref].get("text") or ""
+                old, current = tx.numbers_in(recorded), tx.numbers_in(quote)
+                if old and current and old != current and not tx.blames_a_person(recorded):
+                    detail = f'Approved requirement “{recorded}” This meeting “{quote}” Which applies?'
+                    if len(detail) <= 300 and tx.mask_sensitive(recorded) == recorded:
+                        text = detail
         if kind == "unverified" and ref and refs[ref]["type"] != "open_question":
             ref = None   # "not on record" points at nothing on record
         if kind == "reminder" and (not ref or refs[ref]["type"] != "open_question"):
             continue
+        if type(row.get("_line")) is int and quote:
+            # Never relabel an ambiguous or coincidentally matching earlier utterance.
+            if [i + offset for i in tx.evidence_lines(quote, transcript)] != [row["_line"]]:
+                continue
         key = _key(kind, text)
         if key in known:
             continue
@@ -290,11 +451,15 @@ class LiveSessions:
             lines = new = transcript.splitlines() if transcript else []
             first, before = offset + 1, context
         question = tx.clean_text(question, 400)
-        # the unfinished last line, read last time and not grown since: nothing new to read
+        # An unchanged tail is context once another segment arrives. A growing
+        # partial must still be analyzed, even when its line number is unchanged.
         last = transcript.split("\n")[-1]
         partial = last if last.strip() else None
-        unchanged = offset is None and partial and new == [partial] and partial == s.get("partial")
-        if not question and (unchanged or not any(line.strip() for line in new)):
+        if offset is None and new and first == (s.get("lines_seen") or 0) + 1 and new[0] == s.get("partial"):
+            before = [*before, new[0]][-CONTEXT_LINES:]
+            first, new = first + 1, new[1:]
+        fresh = any(line.strip() for line in new)
+        if not question and not fresh:
             return {"suggestions": [], "answer": None, "lines_seen": len(lines)}
         new_text = "\n".join(new)
         try:
@@ -303,20 +468,83 @@ class LiveSessions:
         except Exception as exc:   # no memory is no reason to stop helping
             log.warning("live memory unavailable: %s", type(exc).__name__)
             requirements, questions = [], []
+        local = os.getenv("MEETING_SESSION_PROVIDER", "").strip().lower() == "ollama"
+        if local and question and (not fresh or offset is not None) and os.getenv("MEETING_LOCAL_CUES") == "1":
+            from syntrace_ai.meetings.live_cues import duration_answer
+            direct_answer = duration_answer(question, [cited_text(line) for line in lines])
+            if direct_answer:
+                answer = answer_text(direct_answer, transcript)
+                if answer and answer["quote"] and len(answer["lines"]) == 1:
+                    answer["lines"] = [n + (offset or 0) for n in answer["lines"]]
+                    return {"suggestions": [], "answer": answer, "lines_seen": len(lines)}
+        if local and not question:
+            questions = relevant_questions(questions, new)
         refs, memory = memory_block(requirements, questions,
                                     self._facts(ctx, (question or "") + "\n" + new_text, s["project_key"]),
                                     scoped=bool(s.get("evidence_scope_id")))
-        prompt = SESSION_PROMPT.format(project=s["project_key"], memory=memory, spoken=SPOKEN_NOTE,
-                                       before=numbered(before, first - len(before)) or "none",
-                                       new=numbered(new, first) or "none",
-                                       question=question or "none", max=MAX_SUGGESTIONS)
-        data = parse(self.llm(prompt))
+        template = SESSION_PROMPT
+        window = None
+        if question and not fresh:
+            template = LIVE_QUESTION_PROMPT
+        elif local and not question:
+            template = LOCAL_SESSION_PROMPT
+            if len(new) <= MAX_SUGGESTIONS and all(0 < len(x) <= 240 and not tx.blames_a_person(x) for x in new):
+                template = LOCAL_LINES_PROMPT
+                window = (new, first, before)
+        # Keep an uncertain choice independent from a second speaker's request:
+        # a small model can swap the two questions. Other turns share one pass
+        # with a required, distinct decision and checked evidence per line.
+        speakers = {line.partition(": ")[0] for line in new if ": " in line}
+        split = (window and len(new) == len(speakers) == 2 and
+                 any(all(_ambiguity(tx.normalize(cited_text(line)))) for line in new))
+        # A mixed window is handled by the model as a whole. This avoids losing
+        # cross-speaker context or emitting a second classification for a line.
+        direct = []
+        if window and os.getenv("MEETING_LOCAL_CUES") == "1":
+            from syntrace_ai.meetings.live_cues import suggest
+            for n, line in enumerate(new):
+                cue = suggest(cited_text(line), refs, [*before, *new[:n]])
+                if not cue:
+                    direct = []
+                    break
+                direct.append(dict(cue, line=first+n))
+        batches = [[line] for line in new] if split and not direct else [new]
+        prior, start, decisions = list(before), first, []
+        for batch in batches:
+            latest = numbered(batch, start)
+            if window:
+                latest = "\n".join(f"L{start+n}: {line}" for n, line in enumerate(batch))
+            prompt = template.format(first=start, last=start + len(batch) - 1, project=s["project_key"],
+                                     memory=memory, spoken=SPOKEN_NOTE,
+                                     before=numbered(prior, start - len(prior)) or "none",
+                                     new=latest or "none", question=question or "none",
+                                     limit=min(MAX_SUGGESTIONS, max(1, len(batch))), max=MAX_SUGGESTIONS)
+            if window:
+                guidance = _guidance(batch, memory)
+                if guidance:
+                    prompt = prompt.replace("<<<MEMORY", guidance + "<<<MEMORY", 1)
+            if direct:
+                data = {"suggestions": line_rows(direct, batch, start, prior)}
+            elif window and all(housekeeping(line) for line in batch):
+                data = {"suggestions": []}
+            else:
+                data = parse(self.llm(prompt), window=(batch, start, prior) if window else None)
+            decisions.extend(data["suggestions"])
+            start += len(batch)
+            prior = [*prior, *batch][-CONTEXT_LINES:]
         answer = answer_text(data, transcript) if question else None
         if question and not answer:
             raise MeetingError("incomplete live analysis", 503)
         known = set(s.get("keys") or [])
-        found = check(data["suggestions"], transcript, refs, known, prior=before, new=new,
-                      first=first, offset=offset or 0)
+        # Resolve evidence in the current window only. A different paraphrase
+        # should not resurrect an earlier turn or resolve to its speaker.
+        candidates = decisions if fresh else []
+        if local:
+            candidates = [r for r in candidates if r["kind"] != "reminder" or r.get("quote") or
+                          (isinstance(r.get("ref"), str) and tx.content_words(new_text) &
+                           tx.content_words(refs.get(r["ref"], {}).get("text", "")))]
+        found = check(candidates, new_text, refs, known, prior=before, new=new,
+                      first=first, offset=first - 1)
         if offset is not None and answer:
             answer["lines"] = [n + offset for n in answer["lines"]]
         given = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
@@ -345,11 +573,31 @@ class LiveSessions:
         facts = self._facts(ctx, transcript[-4000:], s["project_key"]) if s.get("evidence_scope_id") else ()
         refs, memory = memory_block(requirements, questions, facts, scoped=bool(s.get("evidence_scope_id")))
         given = [json.loads(x) for x in s.get("suggestions") or []]
-        prompt = WRAP_UP_PROMPT.format(project=s["project_key"], memory=memory, max=MAX_WRAP_UP, spoken=SPOKEN_NOTE,
-                                       given="\n".join(f"- {g['text']}" for g in given) or "none",
-                                       transcript=numbered(lines, (offset or 0) + 1)[-WRAP_UP_CHARS:])
+        if (offset == 0 and os.getenv("MEETING_LOCAL_CUES") == "1"
+                and os.getenv("MEETING_SESSION_PROVIDER", "").lower() == "ollama"):
+            from syntrace_ai.meetings.live_review import covered
+            covered_rows = covered(transcript, given, s.get("dismissed"))
+            mentioned = {(g.get("ref") or {}).get("uid") for g in covered_rows or ()}
+            if covered_rows and all(r["uid"] in mentioned for r in refs.values()):
+                return {"suggestions": []}
+        fields = dict(project=s["project_key"], memory=memory, max=MAX_WRAP_UP, spoken=SPOKEN_NOTE,
+                      given="\n".join(f"- {g['text']}" for g in given) or "none",
+                      transcript=numbered(lines, (offset or 0) + 1)[-WRAP_UP_CHARS:])
+        # Route only small local calls through the structured session path. A long
+        # call or different model keeps its configured extraction context and quota.
+        same_local = all(os.getenv(f"MEETING_{step}_PROVIDER", "").strip().lower() == "ollama"
+                         for step in ("SESSION", "EXTRACT")) and (
+            (os.getenv("MEETING_SESSION_MODEL") or os.getenv("OLLAMA_CHAT_MODEL")) ==
+            (os.getenv("MEETING_EXTRACT_MODEL") or os.getenv("OLLAMA_CHAT_MODEL")))
+        compact = LOCAL_WRAP_UP_PROMPT.format(**fields) if same_local else None
+        window = None
+        if compact and len(compact.encode()) <= 4800 and all(len(x) <= tx.MAX_EVIDENCE_CHARS for x in lines):
+            window = (lines, (offset or 0) + 1, [])
+            reply = self.llm(compact)
+        else:
+            reply = self.wrap_llm(WRAP_UP_PROMPT.format(**fields))
         known = set(s.get("keys") or [])
-        found = check(parse(self.wrap_llm(prompt))["suggestions"], transcript, refs, known,
+        found = check(parse(reply, window=window)["suggestions"], transcript, refs, known,
                       limit=MAX_WRAP_UP, first=(offset or 0) + 1, offset=offset or 0)
         kept = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.lines_seen = $seen, l.suggestions = $given, "
@@ -376,7 +624,7 @@ class LiveSessions:
             metadata = {} if segment_ids is None else dict(segment_ids=segment_ids,
                                                             capture_incomplete=capture_incomplete)
             self.submit(ctx, source_id, s["project_key"], "online", s.get("title"), meeting_date, transcript,
-                        created_by=created_by, **metadata)
+                        created_by=created_by, live_session=True, **metadata)
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.status = $ended, l.ended_at = $at, "
                        "l.source_id = $source", uid=s["uid"], ended=ENDED, at=_now(), source=source_id)
         return {"session_id": s["session_id"], "status": ENDED, "source_id": source_id,

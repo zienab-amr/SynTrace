@@ -74,8 +74,147 @@ class _FakeMeetingRepo extends Fake implements LiveMeetingRepository {
   }
 }
 
+class _OfflineProgress extends _FakeMeetingRepo {
+  bool granted = false;
+  bool pending = true;
+  int reads = 0;
+
+  @override
+  Future<LiveMeetingCapabilities> capabilities(String meetingId) async =>
+      LiveMeetingCapabilities(
+        isHost: false,
+        canJoin: true,
+        canManageParticipants: false,
+        canManageInvitations: false,
+        canUseCopilot: granted,
+        canReadTranscript: false,
+      );
+
+  @override
+  Future<Map<String, dynamic>> copilot(String meetingId) async {
+    reads++;
+    return {
+      ..._frame(),
+      'analyzedSequence': pending ? 0 : 1,
+      if (pending) 'suggestions': const [],
+    };
+  }
+}
+
+class _SlowReads extends _FakeMeetingRepo {
+  final page = Completer<Map<String, dynamic>>();
+  final cards = Completer<Map<String, dynamic>>();
+  int pages = 0;
+  int assistantReads = 0;
+
+  @override
+  Future<Map<String, dynamic>> transcript(
+    String meetingId, {int after = 0, int take = 100}
+  ) {
+    pages++;
+    return page.future;
+  }
+
+  @override
+  Future<Map<String, dynamic>> copilot(String meetingId) {
+    assistantReads++;
+    return cards.future;
+  }
+}
+
+Map<String, dynamic> _frame() => {
+  'meetingId': 'room', 'isBusy': false, 'transcriptSequence': 1,
+  'analyzedSequence': 1, 'evidenceScopeId': 'latest',
+  'suggestions': [
+    {'id': 'risk-1', 'kind': 'risk', 'done': false, 'text': 'No backup before migration.'},
+  ],
+};
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('pending analysis falls back to reads until the result arrives', (
+    tester,
+  ) async {
+    final repo = _OfflineProgress();
+    final controller = MeetingIntelligenceController(meetingId: 'room', repository: repo);
+    try {
+      // Start without any readable streams so this test never opens a socket.
+      await controller.initialize();
+      repo.granted = true;
+      await controller.refresh();
+      expect(controller.awaitingAnalysis, isTrue);
+      expect(repo.reads, 1);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: MeetingIntelligencePanel(controller: controller)),
+      ));
+      expect(find.text('No pending suggestions.'), findsNothing);
+      expect(find.text('Jarvis is analyzing the conversation...'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      expect(repo.reads, 1);
+      repo.pending = false;
+      await tester.pump(const Duration(seconds: 1));
+      expect(repo.reads, 2);
+      expect(controller.awaitingAnalysis, isFalse);
+      expect(controller.suggestions.single['id'], 'risk-1');
+      await tester.pump(const Duration(seconds: 8));
+      expect(repo.reads, 2);
+      expect(repo.askCalls, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  test('cards arrive while a long transcript is still loading', () async {
+    final repo = _SlowReads();
+    final controller = MeetingIntelligenceController(meetingId: 'room', repository: repo);
+    addTearDown(controller.dispose);
+    final pending = controller.refresh();
+    await Future<void>.delayed(Duration.zero);
+    expect(repo.pages, 1);
+    expect(repo.assistantReads, 1);
+    repo.cards.complete(_frame());
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.suggestions.single['id'], 'risk-1');
+    expect(controller.transcript, isEmpty);
+    repo.page.complete({'items': [], 'nextAfter': 0, 'hasMore': false});
+    await pending;
+    expect(controller.error, isNull);
+  });
+
+  test('permission failure closes the view before the other response arrives', () async {
+    final repo = _SlowReads();
+    final controller = MeetingIntelligenceController(meetingId: 'room', repository: repo);
+    addTearDown(controller.dispose);
+    final pending = controller.refresh();
+    await Future<void>.delayed(Duration.zero);
+    repo.page.completeError(const LiveMeetingException('Access changed', status: 403));
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.canUseCopilot, isFalse);
+    repo.cards.complete(_frame());
+    await pending;
+    expect(controller.suggestions, isEmpty);
+    expect(controller.error, 'Access changed');
+  });
+
+  test('a SignalR burst coalesces into one follow-up pair of reads', () async {
+    final repo = _SlowReads();
+    final controller = MeetingIntelligenceController(meetingId: 'room', repository: repo);
+    addTearDown(controller.dispose);
+    final pending = controller.refresh();
+    await Future<void>.delayed(Duration.zero);
+    for (var n = 0; n < 25; n++) {
+      await controller.refresh();
+    }
+    expect(repo.assistantReads, 1);
+    repo.cards.complete(_frame());
+    repo.page.complete({'items': [], 'nextAfter': 0, 'hasMore': false});
+    await pending;
+    expect(repo.assistantReads, 2);
+    expect(repo.pages, 2);
+    expect(controller.suggestions, hasLength(1));
+  });
+
   Future<void> pumpPanel(
     WidgetTester tester,
     MeetingIntelligenceController controller,

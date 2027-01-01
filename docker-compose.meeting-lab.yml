@@ -1,0 +1,62 @@
+# Optional overlay for a fresh, isolated meeting lab. No release settings change.
+services:
+  backend:
+    environment:
+      AiService__TimeoutSeconds: "160"
+      AiService__EnableMeetingContract: "true"
+      AiService__EnableMeetingOperationRecovery: "true"
+      AiService__EnableIncrementalMeetingTranscript: "true"
+      MeetingPublication__EnableJiraDispatch: "false"
+      JiraWriteDispatch__EnableDispatch: "false"
+
+  ai-capture:
+    environment:
+      # A normal deployment's CAPTURE_ENABLED=1 must never opt the lab into speech.
+      CAPTURE_ENABLED: "${MEETING_LAB_CAPTURE_ENABLED:-0}"
+      CAPTURE_MAX_ROOMS: "1"
+      STT_MODE: normal
+      STT_PROVIDER: elevenlabs
+      STT_COMPARE_PROVIDERS: ""
+      STT_COMPARE_MEETING_ID: ""
+      STT_COMPARE_APPROVED: "0"
+      STT_FALLBACK: ""
+      SONIOX_API_KEY: ""
+      DEEPGRAM_API_KEY: ""
+
+  ollama-pull-chat:
+    image: ollama/ollama:latest
+    profiles: [ai]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    command: ["pull", "qwen3:4b-instruct"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
+  ai-service:
+    depends_on:
+      ollama-pull-chat:
+        condition: service_completed_successfully
+    environment:
+      OLLAMA_CHAT_MODEL: qwen3:4b-instruct
+      GROQ_API_KEY: ""
+      GROQ_FALLBACK_API_KEY: ""
+      OPENROUTER_API_KEY: ""
+      OPENROUTER_FALLBACK_API_KEY: ""
+      MEETING_READS: "1"
+      MEETING_LOCAL_CUES: "1"
+      MEETING_LOCAL_REVIEW: "1"
+      MEETING_CLASSIFY: "off"
+      MEETING_SHORT_CHARS: "0"
+      MEETING_GROQ_PARTS: "0"
+      MEETING_LLM_ATTEMPTS: "1"
+      MEETING_LONG_CONTEXT_CHAIN: ollama
+      MEETING_SWITCH_ATTEMPTS: "1"
+      MEETING_EXTRACT_PROVIDER: ollama
+      MEETING_WRITE_PROVIDER: ollama
+      MEETING_COMPARE_PROVIDER: ollama
+      MEETING_PLAN_PROVIDER: ollama
+      MEETING_SESSION_PROVIDER: ollama
+      MEETING_SELECT_PROVIDER: ollama
+      MEETING_CLASSIFY_PROVIDER: ollama

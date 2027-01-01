@@ -15,6 +15,21 @@ class Drain(asyncio.Event):
         super().__init__()
         self.ready = asyncio.Event()
         self.ready.set()
+        self.submission = asyncio.Lock()
+        self.confirmed = None
+        self.updated = asyncio.Event()
+
+    def confirm(self, through):
+        self.confirmed = through
+        self.updated.set()
+        self.updated = asyncio.Event()
+
+    async def within_policy(self, end):
+        # A mic can deliver more PCM while End is closing the SFU. Only
+        # release frames through a server-confirmed time, never guess a cutoff.
+        while not self.is_set() and self.confirmed is not None and end > self.confirmed:
+            await self.updated.wait()
+        return not self.is_set() or self.cutoff is None or end <= self.cutoff
 
 
 class Capture:
@@ -22,10 +37,12 @@ class Capture:
         self.backend, self.room, self.rtc = backend, room, rtc
         self.media = rtc.Room()
         self.transcribe = transcribe
+        self.drain_budget = min(45, getattr(transcribe, "drain_timeout", 12) + 3)
         self.max_speakers = max_speakers
         self.policy = None
         self.slots = {}
         self.pending = set()
+        self.detached = set()
         self.closed = asyncio.Event()
         self.changed = asyncio.Event()
         self.reconnecting = False
@@ -76,9 +93,10 @@ class Capture:
                 self.drop(identity)
                 self.incomplete = True
         self.closing.set()
+        self.closing.confirm(self.closing.cutoff)
         self.closing.ready.set()
         try:
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(self.drain_budget):
                 while self.pending:
                     _, pending = await asyncio.wait(self.pending.copy(), timeout=0.5)
                     if pending:
@@ -94,6 +112,7 @@ class Capture:
             return False
 
     def drop(self, identity):
+        self.detached.discard(identity)
         entry = self.slots.pop(identity, None)
         if entry:
             _, pub, _, task = entry
@@ -122,11 +141,23 @@ class Capture:
         identity = args[-1].identity
         slot = self.slots.get(identity)
         if slot and (len(args) == 1 or args[-2] is slot[1]):
-            self.drop(identity)
+            self.freeze_track(identity)
         self.wake()
 
+    def freeze_track(self, identity):
+        # LiveKit may detach every track before reporting ROOM_DELETED.
+        # Pause delivery synchronously. Only a backend-authorized drain can
+        # finish this track. An active room discards it at the next policy.
+        if not self.closing.is_set():
+            self.detached.add(identity)
+            self.closing.ready.clear()
+            self.wake()
+
     def muted(self, participant, publication):
-        self.removed(publication, participant)
+        slot = self.slots.get(participant.identity)
+        if slot and slot[1] is publication:
+            self.drop(participant.identity)
+        self.wake()
 
     def pause(self, *_):
         self.reconnecting = True
@@ -141,7 +172,7 @@ class Capture:
         return (self.policy is not None and time.monotonic() < self.policy.expires
                 and self.policy.grants.get(grant.identity) == grant and not self.closed.is_set()
                 and entry is not None and entry[0] is grant and entry[1] is pub and entry[2] is track
-                and (self.closing.is_set() or (not pub.muted and pub.track is track)))
+                and (self.closing.is_set() or (grant.identity not in self.detached and not pub.muted and pub.track is track)))
 
     async def consume(self, grant, pub, track):
         owner = asyncio.current_task()
@@ -152,8 +183,19 @@ class Capture:
         if not authorized():
             return
         stream = self.rtc.AudioStream(track, sample_rate=16000, num_channels=1, capacity=50)
+
+        async def frames():
+            async for event in stream:
+                if grant.identity in self.detached or self.closing.is_set():
+                    break
+                yield event
+            # EOF may precede both the unsubscribe and room-close callbacks.
+            # Keep the provider alive without accepting another audio frame.
+            self.freeze_track(grant.identity)
+            await self.closing.wait()
+
         try:
-            return await self.transcribe(self.backend, self.room, grant, stream, authorized,
+            return await self.transcribe(self.backend, self.room, grant, frames(), authorized,
                                          lambda: self.policy.offset(), self.closing)
         finally:
             await stream.aclose()
@@ -191,10 +233,12 @@ class Capture:
                         desired[identity] = pub
                     break
         for identity, (grant, pub, track, _) in list(self.slots.items()):
-            if (desired.get(identity) is not pub or grant != policy.grants.get(identity)
+            if (identity in self.detached or desired.get(identity) is not pub or grant != policy.grants.get(identity)
                     or (track is not None and pub.track is not track)):
                 self.drop(identity)
                 desired.pop(identity, None)  # never reuse a track across consent epochs
+        self.closing.confirm(int(policy.checked * 1000))
+        self.closing.ready.set()
         for identity, pub in desired.items():
             if self.retry_at.get(identity, 0) > time.monotonic():
                 continue
@@ -323,7 +367,8 @@ async def supervise(backend, factory, limit=4, interval=2, *, journal=None, stop
         if stop.is_set() and jobs and not asyncio.current_task().cancelling():
             for capture in list(rooms.values()):
                 capture.shutdown()
-            await asyncio.wait(jobs.values(), timeout=20)
+            budget = max((getattr(c, "drain_budget", 15) for c in rooms.values()), default=15)
+            await asyncio.wait(jobs.values(), timeout=budget+5)
         for task in jobs.values():
             task.cancel()
         await asyncio.gather(*jobs.values(), return_exceptions=True)

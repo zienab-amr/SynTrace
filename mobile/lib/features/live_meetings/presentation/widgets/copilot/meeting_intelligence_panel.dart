@@ -131,7 +131,7 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
                     ),
                     const SizedBox(height: 8),
                   ],
-                  if (controller.isBusy) ...[
+                  if (controller.awaitingAnalysis) ...[
                     const _PanelNotice(
                       icon: Icons.auto_awesome_outlined,
                       message: 'Jarvis is analyzing the conversation...',
@@ -164,9 +164,9 @@ class _MeetingIntelligencePanelState extends State<MeetingIntelligencePanel> {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    if (controller.suggestions
-                        .where((s) => s['done'] != true)
-                        .isEmpty)
+                    if (!controller.awaitingAnalysis &&
+                        controller.error == null &&
+                        controller.suggestions.every((s) => s['done'] == true))
                       const _PanelNotice(
                         icon: Icons.check_circle_outline,
                         message: 'No pending suggestions.',

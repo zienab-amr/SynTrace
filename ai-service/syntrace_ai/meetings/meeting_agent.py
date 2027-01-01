@@ -61,7 +61,12 @@ def attach_speakers(items, text):
     for item in items:
         first = next((mn.normalize(p) for p in re.split(r"\.\.\.|…", item.get("evidence") or "") if mn.normalize(p)), "")
         head = first[:40]
-        item["speaker"] = next((name for name, body in lines if head and head in body), None)
+        # Repeated phrases can belong to different people. For sealed transcripts use
+        # only the checked segment lines, never a look-alike elsewhere in the room.
+        candidates = lines
+        if item.get("lines"):
+            candidates = [lines[n - 1] for n in item.get("lines", ()) if 1 <= n <= len(lines)]
+        item["speaker"] = next((name for name, body in candidates if head and head in body), None)
     return items
 
 
@@ -118,6 +123,15 @@ def find_candidates(items, ctx, project, source_uid, embed=None):
     embed = embed or embed_texts
     vectors = semantic_search._load_vectors(ctx)
     earlier = earlier_items(ctx, project, source_uid)
+    if not vectors and not earlier:
+        # A new project has no semantic candidates. Keep all explicit links
+        # without waiting for (or requiring) an embedding model.
+        for item in items:
+            keys = [row["key"] for field in ("links", "suggested") for row in item.get(field) or []]
+            item.update(candidate_keys=list(dict.fromkeys(keys))[:CANDIDATE_TICKETS + len(item.get("links") or [])],
+                        candidate_earlier=[])
+        keys = {k for i in items for k in i["candidate_keys"]}
+        return ticket_details(keys, ctx) if keys else {}
     texts = [i["text"] for i in items]
     queries = embed(texts + [e["text"] for e in earlier]) if texts else []
     item_vectors, earlier_vectors = queries[:len(items)], queries[len(items):]
@@ -339,6 +353,8 @@ def _clean(value, limit):
 def _written(item):
     """What the requirement writer made of the item, so the draft agrees with it."""
     parts = []
+    if item.get("explicit_agreement"):
+        parts.append("Explicitly agreed in the transcript. Include in scope.agreed.")
     if item.get("user_story"):
         parts.append(f"story: {item['user_story']}")
     said = [a["criterion"] for a in item.get("acceptance_said") or []]
@@ -399,6 +415,22 @@ def plan(items, ctx, project, details, llm):
             if label in ids and label not in placed:
                 placed.add(label)
                 scope[part].append(ids[label]["id"])
+    # An agreement retained by the extractor may be missing from the paraphrased
+    # text. A planning omission cannot erase it. Never override an exclusion.
+    confirmed = []
+    for label in draftable:
+        item = ids[label]
+        uid = item["id"]
+        if (not item.get("explicit_agreement") or item.get("needs_review") or item.get("conflict_line")
+                or item.get("relation") not in ("new", "change") or item.get("clarity") != "clear"
+                or uid in scope["out_of_scope"] or uid in scope["open"]):
+            continue
+        if uid not in scope["agreed"]:
+            scope["agreed"].append(uid)
+        confirmed.append(label)
+    # A planner can contradict its own scope, including on the retry for missing drafts.
+    withheld = set(scope["out_of_scope"] + scope["open"])
+    draftable = [label for label in draftable if ids[label]["id"] not in withheld]
     owners = tag_owners(ctx, project, tags)
     drafts = []
     _take_drafts(data.get("drafts"), ids, draftable, tags, owners, details, drafts)
@@ -407,6 +439,15 @@ def plan(items, ctx, project, details, llm):
         again = parse_json(llm(PLAN_PROMPT.format(project=project, items="\n".join(lines),
                                                   tags=", ".join(tags) or "none", draftable=", ".join(missing)))) or {}
         _take_drafts(again.get("drafts"), ids, missing, tags, owners, details, drafts)
+        # Both replies can omit a draft. Reuse the checked requirement for a
+        # pending review draft only. Don't invent acceptance tests or assignments.
+        for label in confirmed:
+            item = ids[label]
+            if any(d["item_id"] == item["id"] for d in drafts):
+                continue
+            draft = {"for": label, "title": item["text"], "description": item.get("user_story") or item["text"],
+                     "acceptance": [a["criterion"] for a in item.get("acceptance_said") or []]}
+            _take_drafts([draft], ids, confirmed, tags, owners, details, drafts)
     return {"summary": _clean(data.get("summary"), 800), "scope": scope, "drafts": drafts}
 
 
@@ -426,6 +467,23 @@ def analyze(items, text, ctx, project, source_uid, llm, embed=None):
         llm = llm or step_models()
         compare_llm, plan_llm = (llm["compare"], llm["plan"]) if isinstance(llm, dict) else (llm, llm)
         details = find_candidates(items, ctx, project, source_uid, embed=embed)
+        unresolved = items and all(i.get("live_kind") and i.get("needs_review") and
+                                   not draftable_item(i) for i in items)
+        if unresolved:
+            # Keep semantic lookup. Compare only items that actually have candidates.
+            others = []
+            for item in items:
+                old = item.get("live_conflict")
+                item.update(relation="new", related_keys=[], related_earlier=[], relation_note=None)
+                if old:
+                    item.update(relation="conflict", relation_note="Confirm the proposed limit against the approved requirement.",
+                                related_earlier=[e["uid"] for e in item["candidate_earlier"] if e["text"] == old])
+                elif item["candidate_earlier"] or any(k in details for k in item["candidate_keys"]):
+                    others.append(item)
+            if others:
+                compare(others, details, project, compare_llm)
+            return {"summary": None, "drafts": [], "scope": {"agreed": [], "out_of_scope": [],
+                    "open": [i["id"] for i in items]}}, None
         compare(items, details, project, compare_llm)
         from syntrace_ai.meetings.final_transcript import flag_conflicts
         flag_conflicts(items)

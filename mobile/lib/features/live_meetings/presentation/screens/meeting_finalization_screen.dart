@@ -12,6 +12,7 @@ import 'package:syntrace/features/meetings/presentation/screens/meeting_contract
 import 'package:syntrace/features/meetings/data/repositories/meeting_contract_repository.dart';
 
 import '../../data/models/meeting_finalization_state.dart';
+import '../controllers/meeting_finalization_poll.dart';
 import '../../data/repositories/live_meeting_repository.dart';
 
 class MeetingFinalizationScreen extends StatefulWidget {
@@ -32,14 +33,14 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
   StreamSubscription<dynamic>? _permissions;
   StreamSubscription<dynamic>? _connection;
   SignalRClient? _client;
-  Timer? _poll;
+  late final _poll = MeetingFinalizationPoll(_load);
   MeetingFinalizationState? _state;
   String? _error;
   bool _busy = false;
   bool _pending = false;
   bool _revoked = false;
   bool _watching = false;
-  bool _subscribing = false;
+  Object? _subscriptionAttempt;
   bool _opening = false;
   bool _disposed = false;
 
@@ -74,7 +75,7 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
 
   void _revoke() {
     if (_disposed || _revoked || !mounted) return;
-    _poll?.cancel();
+    _poll.cancel();
     _repository.dispose();
     setState(() {
       _revoked = true;
@@ -107,7 +108,16 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
       if (state == SignalRConnectionState.connected) {
         unawaited(_subscribe(client));
       } else {
-        setState(() => _watching = false);
+        _subscriptionAttempt = null;
+        final wasWatching = _watching;
+        if (wasWatching) setState(() => _watching = false);
+        if (state == SignalRConnectionState.failed ||
+            state == SignalRConnectionState.disconnected) {
+          unawaited(_stopRealtime());
+        }
+        if (wasWatching && !_busy && _state?.shouldPoll == true) {
+          _poll.schedule(watching: false);
+        }
       }
     });
     try {
@@ -121,31 +131,36 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
   Future<void> _subscribe(SignalRClient client) async {
     if (!_current ||
         !identical(client, _client) ||
-        _subscribing ||
+        _subscriptionAttempt != null ||
         _watching ||
         !client.isConnected) {
       return;
     }
-    _subscribing = true;
+    final attempt = Object();
+    _subscriptionAttempt = attempt;
     try {
       await client.invoke('WatchMeeting', arguments: [widget.meetingId]);
-      if (!_current || !identical(client, _client) || !client.isConnected) {
+      if (!_current ||
+          !identical(attempt, _subscriptionAttempt) ||
+          !identical(client, _client) ||
+          !client.isConnected) {
         return;
       }
       setState(() => _watching = true);
       unawaited(_load());
     } catch (_) {
-      if (_current && identical(client, _client)) {
-        setState(() => _watching = false);
+      if (_current && identical(attempt, _subscriptionAttempt)) {
+        await _stopRealtime();
       }
     } finally {
-      _subscribing = false;
+      if (identical(attempt, _subscriptionAttempt)) _subscriptionAttempt = null;
     }
   }
 
   Future<void> _stopRealtime() async {
     final client = _client;
     final connection = _connection;
+    _subscriptionAttempt = null;
     _client = null;
     _connection = null;
     _watching = false;
@@ -168,7 +183,7 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
       _pending = true;
       return;
     }
-    _poll?.cancel();
+    _poll.cancel();
     setState(() {
       _busy = true;
       _error = null;
@@ -208,7 +223,7 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
           _pending = false;
           unawaited(_load());
         } else if (_state == null || _state!.shouldPoll) {
-          _poll = Timer(Duration(seconds: _watching ? 20 : 5), _load);
+          _poll.schedule(watching: _watching, failedRead: _state == null);
         }
       }
     }
@@ -223,6 +238,11 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
       if (!_current) return;
       final verified = MeetingFinalizationState.fromJson(raw, widget.meetingId);
       setState(() => _state = verified);
+      if (verified.shouldPoll) {
+        _poll.schedule(watching: _watching);
+        unawaited(_startRealtime());
+        return;
+      }
       if (!_canReview || verified.analysisSourceId == null) return;
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -242,6 +262,7 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
           _state = null;
           _error = 'Review access could not be verified.';
         });
+        _poll.schedule(watching: false, failedRead: true);
       }
     } finally {
       if (mounted && !_disposed) setState(() => _opening = false);
@@ -251,7 +272,7 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
   @override
   void dispose() {
     _disposed = true;
-    _poll?.cancel();
+    _poll.cancel();
     CurrentUserService.instance.userNotifier.removeListener(_checkAccess);
     _permissions?.cancel();
     _repository.dispose();

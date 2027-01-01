@@ -1,0 +1,327 @@
+name: Meeting lab
+on:
+  push:
+    branches: [feature/stt-provider-lab]
+
+permissions:
+  contents: read
+
+jobs:
+  bilingual-audio:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check Arabic and English speech preparation without API credentials
+        run: |
+          dir="$RUNNER_TEMP/audio"
+          mkdir "$dir"
+          python3.12 -m venv "$dir/tools"
+          source "$dir/tools/bin/activate"
+          pip install -q piper-tts==1.3.0 imageio-ffmpeg==0.6.0
+          ln -s "$(python -c 'import imageio_ffmpeg as f;print(f.get_ffmpeg_exe())')" "$dir/tools/bin/ffmpeg"
+          (cd "$dir" && python -m piper.download_voices en_US-lessac-medium && for ext in onnx onnx.json; do mv en_US-lessac-medium.$ext lessac.$ext; done)
+          python scripts/meeting_lab/mixed.py "$dir"
+
+  copilot:
+    outputs:
+      replay: ${{ steps.replay.outputs.states }}
+      review: ${{ steps.sealed.outputs.review }}
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' &&
+      github.actor == github.repository_owner &&
+      github.ref == 'refs/heads/feature/stt-provider-lab' &&
+      github.run_attempt == 1 &&
+      (github.event.head_commit.message == 'Check six live suggestions with local speech' ||
+       github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions' ||
+       (github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Exercise engineering speech and private hub with six single-use Scribe sessions') ||
+       github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    environment: stt-lab
+    concurrency:
+      group: isolated-livekit-lab
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.405
+      - name: Compile the isolated .NET host
+        run: |
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
+      - name: Prepare LiveKit, local speech, SQL, Neo4j and Ollama
+        if: github.event.head_commit.message == 'Check six live suggestions with local speech'
+        run: bash scripts/meeting_lab/prepare.sh copilot
+      - name: Check suggestions on live tracks before ending the meeting
+        if: github.event.head_commit.message == 'Check six live suggestions with local speech'
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          export LAB_INTERNAL="$(cat "$lab/internal")"
+          "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab"
+      - name: Prepare isolated room and six synthetic clips without credentials
+        if: >-
+          github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions' ||
+          (github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Exercise engineering speech and private hub with six single-use Scribe sessions')
+        run: |
+          mode=copilot-live
+          if [[ "${{ (github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Exercise engineering speech and private hub with six single-use Scribe sessions') }}" == true ]]; then
+            mode=copilot-mixed
+            if [[ "${{ github.event.head_commit.message == 'Exercise engineering speech and private hub with six single-use Scribe sessions' }}" == true ]]; then mode=copilot-mixed-engineering; fi
+          fi
+          bash scripts/meeting_lab/prepare.sh "$mode"
+          "$RUNNER_TEMP/meeting/client/bin/python" -I -m unittest discover -s scripts/meeting_lab -p test_copilot.py -v
+      - name: Prepare multilingual speech without external credentials
+        if: github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech'
+        run: |
+          bash scripts/meeting_lab/prepare.sh copilot-mixed-local
+          "$RUNNER_TEMP/meeting/client/bin/python" -I -m unittest discover -s scripts/meeting_lab -p test_copilot.py -v
+      - name: Start the Flutter panel before transmitting any audio
+        if: (github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Exercise engineering speech and private hub with six single-use Scribe sessions') || github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech'
+        env:
+          LAB_MODE: fixture
+        run: bash scripts/meeting_lab/flutter/replay.sh live
+      - name: Stream six bounded turns and check the private copilot during the call
+        if: >-
+          github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions' ||
+          (github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Exercise engineering speech and private hub with six single-use Scribe sessions')
+        timeout-minutes: 18
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          export LAB_INTERNAL="$(cat "$lab/internal")"
+          mode=live
+          if [[ "${{ (github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Exercise engineering speech and private hub with six single-use Scribe sessions') }}" == true ]]; then
+            test -s "$lab/ui/ready"
+            mode=mixed
+            if [[ "${{ github.event.head_commit.message == 'Exercise engineering speech and private hub with six single-use Scribe sessions' }}" == true ]]; then mode=engineering; fi
+          fi
+          "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" "$mode"
+      - name: Stream three overlapping pairs into the local decoder and Flutter
+        if: github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech'
+        timeout-minutes: 19
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          test -s "$lab/ui/ready"
+          export LAB_INTERNAL="$(cat "$lab/internal")"
+          "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" mixed-local
+      - name: Pass synthetic updates to Flutter
+        id: replay
+        if: always() && !cancelled()
+        run: |
+          file="$RUNNER_TEMP/meeting/states"
+          if [[ -s "$file" ]]; then printf 'states=%s\n' "$(cat "$file")" >>"$GITHUB_OUTPUT"; fi
+      - name: Verify sealed meeting and unpublished analysis
+        id: sealed
+        if: always() && !cancelled()
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          if [[ -f "$lab/copilot-id" ]]; then
+            export LAB_INTERNAL="$(cat "$lab/internal")"
+            "$lab/client/bin/python" -I scripts/meeting_lab/copilot.py "$lab" final
+            if [[ -s "$lab/review" ]]; then printf 'review=%s\n' "$(cat "$lab/review")" >>"$GITHUB_OUTPUT"; fi
+          fi
+
+      - name: Check the real-time Flutter acknowledgments
+        if: always() && !cancelled() && ((github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Exercise engineering speech and private hub with six single-use Scribe sessions') || github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech')
+        run: |
+          log="$RUNNER_TEMP/meeting/ui/widget.log"
+          grep -E '^LAB Flutter|^.*All tests passed!|^.*Error:|^.*Exception:' "$log" | tail -16
+          grep -q 'All tests passed!' "$log"
+  replay:
+    needs: copilot
+    if: always() && !cancelled() && needs.copilot.outputs.replay != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify generated cards on Flutter
+        env:
+          LAB_REPLAY: ${{ needs.copilot.outputs.replay }}
+          LAB_MODE: replay
+        run: |
+          if [[ "${{ (github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Exercise engineering speech and private hub with six single-use Scribe sessions') || github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech' }}" == true ]]; then
+            bash scripts/meeting_lab/flutter/replay.sh android
+          else
+            bash scripts/meeting_lab/flutter/replay.sh
+          fi
+
+  reviewed-android:
+    needs: copilot
+    if: needs.copilot.outputs.review != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.405
+      - name: Build the isolated meeting service
+        run: |
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
+      - name: Launch isolated SQL, LiveKit and mobile authentication
+        env:
+          LAB_REVIEW: ${{ needs.copilot.outputs.review }}
+          LAB_CAPTURE_REPLAY: '1'
+        run: DOTNET_ENVIRONMENT=Staging LAB_PUBLICATION=1 bash scripts/meeting_lab/realtime.sh
+      - name: Exercise mobile controls on Android with the selected clarification
+        env:
+          LAB_MODE: fixture
+          LAB_MOBILE_FLOW: '1'
+        run: bash scripts/meeting_lab/flutter/replay.sh realtime
+      - name: Verify exactly one accepted request at the isolated Jira boundary
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/meeting/host"
+          test -f "$log"
+          if [[ -e "$RUNNER_TEMP/meeting/replay-capture" ]]; then
+            grep -E '^LAB (consented replay|real private|real capture|same room|replay failure)' "$RUNNER_TEMP/meeting/replay-capture" || true
+            grep -q '^LAB same room sealed review verified$' "$RUNNER_TEMP/meeting/replay-capture"
+          fi
+          grep -E '^LAB selected clarification from sealed meeting line [1-9][0-9]*$' "$log"
+          grep -E '^(LAB API [0-9 ]+$|Lab exception [A-Za-z]+$|LAB approved draft |LAB publication acknowledged once$)' "$log" || true
+          test "$(grep -c '^LAB approved draft ' "$log")" -eq 1
+          grep -q '^LAB publication acknowledged once$' "$log"
+
+  compatibility:
+    # Test the combined working tree on a disposable runner. No environment or provider keys.
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' &&
+      github.actor == github.repository_owner &&
+      (github.event.head_commit.message == 'Verify meeting configuration against sprint-6 offline' ||
+       github.event.head_commit.message == 'Test six live suggestions with six single-use Scribe sessions' ||
+       (github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions' || github.event.head_commit.message == 'Exercise engineering speech and private hub with six single-use Scribe sessions') ||
+       github.event.head_commit.message == 'Run overlapping Arabic and English on local multilingual speech')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check integration with the sprint tip without committing
+        run: |
+          git rev-parse HEAD refs/remotes/origin/sprint-6
+          git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff refs/remotes/origin/sprint-6
+      - name: Check Compose overlays and deployment guards with fixtures
+        run: python3.12 -m unittest discover -s scripts/deployment -p 'test_*.py' -v
+      - name: Exercise meeting checks and the offline AI suite
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-dejavu-core tesseract-ocr-ara tesseract-ocr-eng
+          python3.12 -m venv "$RUNNER_TEMP/check"
+          source "$RUNNER_TEMP/check/bin/activate"
+          python -m pip install -q -r ai-service/requirements.txt -r ai-service/requirements-capture.txt pytest==9.2.0 reportlab==4.4.10
+          python -I -m unittest discover -s scripts/meeting_lab -p test_technical.py -v
+          python -m pytest -q scripts/meeting_lab/test_assess.py
+          cd ai-service
+          python -m pytest -q -rs tests --ignore=tests/test_offline.py
+          PYTHONPATH=. python tests/test_offline.py
+
+  meeting:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' &&
+      github.actor == github.repository_owner &&
+      github.ref == 'refs/heads/feature/stt-provider-lab' &&
+      github.run_attempt == 1 &&
+      (github.event.head_commit.message == 'Rehearse isolated LiveKit and meeting analysis' ||
+       github.event.head_commit.message == 'Run one free LiveKit meeting with three single-use Scribe tokens')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    environment: stt-lab
+    concurrency:
+      group: isolated-livekit-lab
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.405
+      - name: Compile the isolated host before generating any test credentials
+        run: |
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          test "$(dotnet --version)" = 10.0.405
+          dotnet restore scripts/meeting_lab/Host/Host.csproj --disable-parallel
+          dotnet build scripts/meeting_lab/Host/Host.csproj --no-restore -clp:ErrorsOnly
+      - name: Prepare a fresh SFU, SQL Server, Neo4j, SynTrace and CPU models
+        run: bash scripts/meeting_lab/prepare.sh
+      - name: Rehearse with reference captions and real media
+        if: github.event.head_commit.message == 'Rehearse isolated LiveKit and meeting analysis'
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          export LAB_INTERNAL="$(cat "$lab/internal")"
+          "$lab/client/bin/python" -I scripts/meeting_lab/call.py "$lab" rehearsal
+      - name: Test three consenting tracks with one ticket each
+        if: github.event.head_commit.message == 'Run one free LiveKit meeting with three single-use Scribe tokens'
+        timeout-minutes: 2
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          export LAB_INTERNAL="$(cat "$lab/internal")"
+          "$lab/client/bin/python" -I scripts/meeting_lab/call.py "$lab" live
+      - name: Finalize, inspect evidence and count unpublished drafts
+        if: always() && !cancelled()
+        run: |
+          lab="$RUNNER_TEMP/meeting"
+          if [[ -f "$lab/id" ]]; then
+            "$lab/client/bin/python" -I scripts/meeting_lab/assess.py "$lab"
+          fi
+
+  meeting-graph:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      github.event.head_commit.message == 'Check meeting recovery and reservation on a disposable graph'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+      NEO4J_INTEGRATION: "1"
+      NEO4J_URI: bolt://127.0.0.1:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: lab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify meeting operations, stored evidence and concurrent publication
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$NEO4J_URI" == "bolt://127.0.0.1:7687" ]]
+          docker run -d --name meeting-disposable -p 127.0.0.1:7687:7687 -e NEO4J_AUTH=none \
+            -e NEO4J_server_memory_heap_max__size=512m -e NEO4J_server_memory_heap_initial__size=256m \
+            -e NEO4J_server_memory_pagecache_size=128m neo4j:5-community >/dev/null
+          trap 'docker rm -f -v meeting-disposable >/dev/null' EXIT
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-dejavu-core tesseract-ocr-ara tesseract-ocr-eng
+          python3.12 -m venv "$RUNNER_TEMP/graph-check"
+          source "$RUNNER_TEMP/graph-check/bin/activate"
+          cd ai-service
+          python -m pip install -q -r requirements.txt -r requirements-capture.txt pytest==9.2.0 reportlab==4.4.10
+          python -m syntrace_ai.workers.setup_constraints
+          python -m pytest -q -rs --tb=short tests/test_live_operations.py tests/test_publication_reservation.py \
+            tests/test_final_transcript.py tests/test_meeting_implementation.py tests/test_meeting_neo4j.py \
+            tests/test_memory_neo4j.py tests/test_meeting_pdf_input.py tests/test_checked_live_review.py

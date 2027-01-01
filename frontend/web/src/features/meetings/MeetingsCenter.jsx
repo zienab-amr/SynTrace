@@ -9,6 +9,7 @@ import { buildPublicGuestJoinUrl } from './guestLink.js';
 import { useProjectStatusEvent } from '../../realtime/RealtimeProvider.jsx';
 import { PROJECT_HUB_EVENTS } from '../../realtime/hubContract.js';
 import { unwatchMeeting, watchMeeting } from '../../realtime/projectStatusRealtimeClient.js';
+import MeetingAI from '../../components/Workspace/MeetingAI.jsx';
 import MeetingRoomPanel from './MeetingRoomPanel.jsx';
 import './live-meetings.css';
 import './meeting-reference.css';
@@ -56,6 +57,37 @@ export default function MeetingsCenter({ projects = [] }) {
   const recoveredOperation = useRef('');
   const applyCopilot = useCallback((value) => { if (value.evidenceScopeId !== evidenceScope.current) { evidenceScope.current = value.evidenceScopeId; setCopilotAnswer(''); recoveredOperation.current = ''; } setCopilot(value); }, []);
   const roomSequence = useRef(0);
+  const refreshSequence = useRef(0);
+  const [reviewSource, setReviewSource] = useState('');
+  const [checkingReview, setCheckingReview] = useState(false);
+  const readRoom = useCallback(async (id) => {
+    const sequence = roomSequence.current;
+    const update = ++refreshSequence.current;
+    const [room, access, finalState] = await Promise.allSettled([
+      getMeetingRoom(id), getMeetingCapabilities(id), getMeetingFinalization(id),
+    ]);
+    const current = () => sequence === roomSequence.current && update === refreshSequence.current;
+    if (!current()) return;
+    if (room.status === 'fulfilled') {
+      setActiveRoom(room.value);
+      if (/ended|cancelled|canceled/i.test(room.value.status)) setJoinDetails(null);
+    }
+    const rights = access.status === 'fulfilled' ? access.value : null;
+    setCapabilities(rights);
+    setFinalization(finalState.status === 'fulfilled' && finalState.value.meetingId === id ? finalState.value : null);
+    if (!rights?.canReadTranscript) setTranscript([]);
+    if (!rights?.canUseCopilot) { setCopilot(null); setCopilotAnswer(''); }
+    const [people, lines, assistant] = await Promise.allSettled([
+      rights?.isHost ? listMeetingParticipants(id) : null,
+      rights?.canReadTranscript ? getMeetingTranscript(id) : null,
+      rights?.canUseCopilot ? getMeetingCopilot(id) : null,
+    ]);
+    if (!current()) return;
+    setParticipants(people.value?.items || []);
+    setTranscript(lines.value?.items || []);
+    if (assistant.value) applyCopilot(assistant.value);
+    else { setCopilot(null); setCopilotAnswer(''); }
+  }, [applyCopilot]);
   const [consentBusy, setConsentBusy] = useState(false);
   useEffect(() => () => { roomSequence.current += 1; }, []);
 
@@ -72,19 +104,9 @@ export default function MeetingsCenter({ projects = [] }) {
 
   const handleMeetingChanged = useCallback((payload) => {
     const id = String(read(payload, 'meetingId', 'MeetingId') ?? read(payload, 'id', 'Id') ?? '');
-    refresh();
-    const sequence = roomSequence.current;
-    if (id && activeRoom?.id === id) {
-      Promise.allSettled([getMeetingRoom(id), listMeetingParticipants(id), getMeetingTranscript(id), getMeetingCopilot(id), getMeetingFinalization(id)]).then(([room, people, lines, assistant, finalState]) => {
-        if (sequence !== roomSequence.current) return;
-        if (room.status === 'fulfilled') { setActiveRoom(room.value); if (/ended|cancelled|canceled/i.test(room.value.status)) setJoinDetails(null); }
-        if (people.status === 'fulfilled') setParticipants(people.value.items);
-        if (lines.status === 'fulfilled') setTranscript(lines.value.items);
-        if (assistant.status === 'fulfilled') applyCopilot(assistant.value); else { setCopilot(null); setCopilotAnswer(''); }
-        if (finalState.status === 'fulfilled') setFinalization(finalState.value);
-      });
-    }
-  }, [activeRoom?.id, refresh, applyCopilot]);
+    if (!id || activeRoom?.id !== id) return;
+    void readRoom(id);
+  }, [activeRoom?.id, readRoom]);
   useProjectStatusEvent(PROJECT_HUB_EVENTS.meetingRoomChanged, handleMeetingChanged);
   useEffect(() => {
     if (!activeRoom?.id) return undefined;
@@ -94,13 +116,14 @@ export default function MeetingsCenter({ projects = [] }) {
 
   const openRoom = async (room) => {
     const sequence = ++roomSequence.current;
-    setActiveRoom(room); setJoinDetails(null); setRoomError(''); setConsent(''); setCapabilities(null); setParticipants([]); setInvitations([]); setInviteUrl(''); setCopilotQuestion('');
+    setReviewSource(''); setCheckingReview(false); setActiveRoom(room); setJoinDetails(null); setRoomError(''); setConsent(''); setCapabilities(null); setParticipants([]); setInvitations([]); setInviteUrl(''); setCopilotQuestion('');
     setTranscript([]); setCopilot(null); setCopilotAnswer(''); setCopilotStatus(''); evidenceScope.current = ''; recoveredOperation.current = ''; setFinalization(null);
+    const opened = ++refreshSequence.current;
     const results = await Promise.allSettled([
       getMeetingCapabilities(room.id), listMeetingParticipants(room.id), listMeetingInvitations(room.id),
       getMeetingTranscript(room.id), getMeetingCopilot(room.id), getMeetingFinalization(room.id),
     ]);
-    if (sequence !== roomSequence.current) return;
+    if (sequence !== roomSequence.current || opened !== refreshSequence.current) return;
     if (results[0].status === 'fulfilled') setCapabilities(results[0].value); else setRoomError(errorText(results[0].reason));
     if (results[1].status === 'fulfilled') setParticipants(results[1].value.items);
     if (results[2].status === 'fulfilled') setInvitations(results[2].value.items);
@@ -122,18 +145,18 @@ export default function MeetingsCenter({ projects = [] }) {
     finally { setCreating(false); }
   };
   const runRoomAction = async (id, action) => {
+    const sequence = roomSequence.current;
     setBusyId(id); setError('');
     try {
       if (action === 'start') await startMeetingRoom(id);
       if (action === 'cancel') await cancelMeetingRoom(id);
       if (action === 'end') await endMeetingRoom(id);
       await refresh();
-      if (activeRoom?.id === id) {
-        const updated = await (await import('./meetingRoomService.js')).getMeetingRoom(id);
-        setActiveRoom(updated);
-        if (/ended|cancelled|canceled/i.test(updated.status)) setJoinDetails(null);
-      }
-    } catch (err) { setError(errorText(err)); }
+      if (sequence === roomSequence.current && activeRoom?.id === id) await readRoom(id);
+    } catch (err) {
+      if (sequence === roomSequence.current && activeRoom?.id === id) setRoomError(errorText(err));
+      else setError(errorText(err));
+    }
     finally { setBusyId(''); }
   };
   const join = async () => {
@@ -216,20 +239,63 @@ export default function MeetingsCenter({ projects = [] }) {
     catch (err) { setRoomError(errorText(err)); }
   };
 
+  const ended = activeRoom?.status?.toLowerCase() === 'ended';
+  const live = activeRoom?.status?.toLowerCase() === 'active';
+  const created = activeRoom?.status?.toLowerCase() === 'created';
+  const canReview = (value) => ended && capabilities?.isHost && value?.meetingId === activeRoom.id &&
+    value.meetingStatus?.toLowerCase() === 'ended' && value.processingStatus?.toLowerCase() === 'completed' &&
+    !value.isBusy && !value.error && Boolean(value.analysisSourceId);
+
+  const checkReview = async () => {
+    const sequence = roomSequence.current;
+    const id = activeRoom.id;
+    setCheckingReview(true); setRoomError('');
+    try {
+      const result = await getMeetingFinalization(id);
+      if (sequence !== roomSequence.current || result.meetingId !== id) return;
+      setFinalization(result);
+      if (canReview(result)) setReviewSource(result.analysisSourceId);
+    } catch (err) {
+      if (sequence === roomSequence.current) { setFinalization(null); setRoomError(errorText(err)); }
+    } finally {
+      if (sequence === roomSequence.current) setCheckingReview(false);
+    }
+  };
+  if (reviewSource && canReview(finalization) && finalization.analysisSourceId === reviewSource) {
+    const matching = availableProjects.filter((project) => projectId(project) === activeRoom.projectId);
+    if (matching.length === 1) return <MeetingAI key={reviewSource} projects={matching}
+      initialSourceId={reviewSource} onBack={() => setReviewSource('')}/>;
+  }
+
   if (activeRoom) return <section className="lm-page lm-reference lm-reference--room">
     <button className="lm-back" onClick={closeRoom} type="button">← Back to meetings</button>
     <div className="lm-heading"><div><span className="lm-eyebrow">LIVE SESSION</span><h1>{activeRoom.title || 'Meeting room'}</h1><p>Manage access, participants and the live session lifecycle.</p></div><span className={`lm-status lm-status--${statusTone(activeRoom.status)}`}>{activeRoom.status || 'Created'}</span></div>
     {roomError && <div className="lm-alert" role="alert">{roomError}</div>}
+    {ended && capabilities?.isHost && <article className="lm-card lm-card--wide">
+      <h2>Meeting review</h2>
+      <p role="status">{finalization?.processingStatus || 'Waiting for the meeting summary'}</p>
+      {finalization?.captureIncomplete && <p role="alert">Part of the recording is missing. Check the transcript before approval.</p>}
+      {finalization?.error && <p role="alert">{finalization.error}</p>}
+      <button className="lm-primary" type="button" disabled={checkingReview} onClick={checkReview}>
+        {checkingReview ? 'Checking…' : canReview(finalization) ? 'Open meeting review' : 'Check analysis status'}
+      </button>
+    </article>}
     {joinDetails && <MeetingRoomPanel key={`${joinDetails.meetingId}:${mediaVersion}`} joinDetails={joinDetails} onLeave={leaveEmployeeMeeting} onRenew={renewMedia} onError={setRoomError}/>}
     <div className="lm-grid lm-reference-grid">
       <article className="lm-card lm-card--wide lm-card--controls"><div className="lm-card-head"><div><h2>{joinDetails ? 'Meeting controls' : 'Join this meeting'}</h2><p>Transcription consent is required as an explicit choice.</p></div><span className="lm-icon">◉</span></div>
         <div className="lm-consent"><label><input type="radio" name="meeting-consent" value="yes" checked={consent === 'yes'} onChange={() => setConsent('yes')}/> I consent to transcription</label><label><input type="radio" name="meeting-consent" value="no" checked={consent === 'no'} onChange={() => setConsent('no')}/> I do not consent to transcription</label></div>
         <button className="lm-primary" type="button" disabled={joinDetails ? consentBusy || consent === '' : !capabilities?.canJoin || consent === '' || !!busyId} onClick={joinDetails ? changeConsent : join}>{joinDetails ? (consentBusy ? 'Saving…' : 'Update consent') : busyId ? 'Connecting…' : 'Join meeting'}</button>
-        <div className="lm-actions"><button type="button" onClick={() => runRoomAction(activeRoom.id, 'start')} disabled={!capabilities?.isHost || !!busyId}>Start meeting</button><button type="button" className="lm-danger" onClick={() => runRoomAction(activeRoom.id, 'end')} disabled={!capabilities?.isHost || !!busyId}>End meeting</button><button type="button" className="lm-danger" onClick={() => runRoomAction(activeRoom.id, 'cancel')} disabled={!capabilities?.isHost || !!busyId}>Cancel</button></div>
+        <div className="lm-actions"><button type="button" onClick={() => runRoomAction(activeRoom.id, 'start')} disabled={!capabilities?.isHost || !!busyId || !created}>Start meeting</button><button type="button" className="lm-danger" onClick={() => runRoomAction(activeRoom.id, 'end')} disabled={!capabilities?.isHost || !!busyId || !live}>End meeting</button><button type="button" className="lm-danger" onClick={() => runRoomAction(activeRoom.id, 'cancel')} disabled={!capabilities?.isHost || !!busyId || !created}>Cancel</button></div>
       </article>
       <article className="lm-card lm-card--participants"><div className="lm-card-head"><div><h2>Participants</h2><p>{participants.length} records</p></div><span className="lm-count">{participants.length}</span></div>{participants.length ? <ul className="lm-list">{participants.map((person) => <li key={person.id}><span className="lm-avatar">{(person.displayName || '?').slice(0, 1).toUpperCase()}</span><span className="lm-person"><b>{person.displayName || person.participantIdentity}</b><small>{person.kind || 'Participant'}{person.isHost ? ' · Host' : ''}</small></span>{capabilities?.canManageParticipants && !person.isHost && !person.removedAtUtc && <button type="button" className="lm-text-danger" onClick={() => removeParticipant(person)}>Remove</button>}</li>)}</ul> : <p className="lm-empty">No participant records yet.</p>}</article>
       {capabilities?.canReadTranscript && <article className="lm-card lm-card--transcript"><div className="lm-card-head"><div><h2>Live transcript</h2><p>Transcript segments returned by the meeting service.</p></div><span className="lm-count">{transcript.length}</span></div>{transcript.length ? <ul className="lm-transcript">{transcript.slice(-12).map((line) => <li key={line.id || line.sequenceNumber}><b>{line.displayName || 'Participant'}</b><p>{line.text}</p><small>{line.language || 'Language unavailable'}</small></li>)}</ul> : <p className="lm-empty">No transcript segments are available yet.</p>}</article>}
-      {capabilities?.canUseCopilot && <article className="lm-card lm-card--copilot"><div className="lm-card-head"><div><h2>Meeting Copilot</h2><p>Private assistance based on the meeting context.</p></div><span className="lm-icon lm-jarvis-icon"><img src={jarvisArt} alt="Jarvis"/></span></div><form className="lm-copilot-form" onSubmit={askCopilot}><input value={copilotQuestion} onChange={(e) => setCopilotQuestion(e.target.value)} placeholder="Ask about this meeting…"/><button className="lm-secondary" type="submit" disabled={copilotBusy || copilot?.isBusy || !copilotQuestion.trim()}>{copilotBusy || copilot?.isBusy ? 'Thinking…' : 'Ask'}</button></form><button type="button" className="lm-text-danger" onClick={wrapUpCopilot} disabled={copilotBusy || copilot?.isBusy}>Wrap up meeting Copilot</button>{copilotStatus && <p className="lm-empty" role="status">{copilotStatus}</p>}{copilotAnswer && <div className="lm-suggestion"><span>Jarvis answer</span><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{copilotAnswer}</p></div>}{copilot?.error && <p className="lm-empty">{copilot.error}</p>}{(copilot?.suggestions || []).map((suggestion) => <div className="lm-suggestion" key={suggestion.id}><span>{suggestion.kind || 'Suggestion'}</span><p>{suggestion.text}</p>{suggestion.quote && <small>“{suggestion.quote}”</small>}<button type="button" onClick={() => dismissSuggestion(suggestion.id)}>Dismiss</button></div>)}{finalization && <p className="lm-finalization">Finalization: {finalization.processingStatus || 'Pending'}{finalization.captureIncomplete ? ' · Capture incomplete' : ''}</p>}</article>}
+      {capabilities?.canUseCopilot && <article className="lm-card lm-card--copilot"><div className="lm-card-head"><div><h2>Meeting Copilot</h2><p>Private assistance based on the meeting context.</p></div><span className="lm-icon lm-jarvis-icon"><img src={jarvisArt} alt="Jarvis"/></span></div><form className="lm-copilot-form" onSubmit={askCopilot}><input value={copilotQuestion} onChange={(e) => setCopilotQuestion(e.target.value)} placeholder="Ask about this meeting…"/><button className="lm-secondary" type="submit" disabled={copilotBusy || copilot?.isBusy || !copilotQuestion.trim()}>{copilotBusy || copilot?.isBusy ? 'Thinking…' : 'Ask'}</button></form><button type="button" className="lm-text-danger" onClick={wrapUpCopilot} disabled={copilotBusy || copilot?.isBusy}>Wrap up meeting Copilot</button>{copilotStatus && <p className="lm-empty" role="status">{copilotStatus}</p>}{copilotAnswer && <div className="lm-suggestion"><span>Jarvis answer</span><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{copilotAnswer}</p></div>}{copilot?.error && <p className="lm-empty">{copilot.error}</p>}{(copilot?.suggestions || []).filter((item) => !item.done).map((suggestion) => <div className="lm-suggestion" key={suggestion.id}><span>{{ask_client: 'Ask Client', missing: 'Missing', conflict: 'Conflict', reminder: 'Reminder', risk: 'Risk', unverified: 'Unverified'}[suggestion.kind] || 'Suggestion'}</span><p>{suggestion.text}</p>{suggestion.quote && <small dir="auto">“{suggestion.quote}”</small>}
+        {suggestion.lines?.length > 0 && <small>Evidence lines: {suggestion.lines.join(', ')}</small>}
+        {typeof suggestion.ref?.text === 'string' && suggestion.ref.text && <details>
+          <summary>View source evidence</summary>
+          <p dir="auto">{suggestion.ref.text}</p>
+          {typeof suggestion.ref.where === 'string' && <small>{suggestion.ref.where}</small>}
+        </details>}<button type="button" onClick={() => dismissSuggestion(suggestion.id)}>Dismiss</button></div>)}{finalization && <p className="lm-finalization">Finalization: {finalization.processingStatus || 'Pending'}{finalization.captureIncomplete ? ' · Capture incomplete' : ''}</p>}</article>}
       {capabilities?.canManageInvitations && <article className="lm-card lm-card--invitations"><div className="lm-card-head"><div><h2>Guest invitations</h2><p>Create a time-limited public guest link.</p></div><span className="lm-icon">↗</span></div><div className="lm-form-row"><label>Expires in<select value={inviteExpiry} onChange={(e) => setInviteExpiry(e.target.value)}><option value="15">15 minutes</option><option value="60">1 hour</option><option value="240">4 hours</option><option value="1440">24 hours</option></select></label><label>Maximum uses<select value={inviteUses} onChange={(e) => setInviteUses(e.target.value)}><option value="1">1</option><option value="5">5</option><option value="10">10</option><option value="25">25</option></select></label></div><button type="button" className="lm-secondary" disabled={!capabilities?.canManageInvitations || inviteBusy} onClick={createInvite}>{inviteBusy ? 'Creating…' : 'Generate guest link'}</button>{inviteUrl && <div className="lm-copy-row"><input readOnly value={inviteUrl} aria-label="Guest invitation link"/><button type="button" onClick={() => navigator.clipboard?.writeText(inviteUrl)}>Copy</button></div>}{invitations.map((invite) => <div className="lm-invite" key={invite.id}><span>Invitation · {invite.useCount}/{invite.maxUses} uses</span><button type="button" onClick={() => revokeInvite(invite)} disabled={!!invite.revokedAtUtc}>Revoke</button></div>)}</article>}
     </div></section>;
 

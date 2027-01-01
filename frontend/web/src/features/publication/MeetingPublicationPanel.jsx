@@ -91,6 +91,7 @@ export default function MeetingPublicationPanel({ meetingId, draft, onClose, onC
   });
 
   const prepare = async (patch = {}) => {
+    if (busy) return;
     if (!revisionValid) {
       setState((current) => ({ ...current, error: 'The approved draft revision is missing. Reload Meeting AI before preparing publication.' }));
       return;
@@ -120,13 +121,14 @@ export default function MeetingPublicationPanel({ meetingId, draft, onClose, onC
       }));
     } catch (error) {
       if (!(await handleConflict(error, 'The draft changed while it was being prepared. Reloaded the latest state; review it before starting a new publication attempt.'))) {
+        setState((current) => ({ ...current, preparation: null }));
         fail(error, 'The publication could not be prepared.');
       }
     } finally { if (alive.current) setBusy(''); }
   };
 
   const prep = state.preparation;
-  const canStage = Boolean(prep && prep.readyForStaging && prep.blockers.length === 0 &&
+  const canStage = Boolean(!busy && prep && prep.readyForStaging && prep.blockers.length === 0 &&
     form.parentIssueTypeId && (!prep.subtasks.length || form.subtaskIssueTypeId) &&
     prep.payloadFingerprint && requestId && form.confirmed);
 
@@ -217,7 +219,7 @@ export default function MeetingPublicationPanel({ meetingId, draft, onClose, onC
         {state.status === 'ready' && !publication && !prep && (
           <div className="st-wf-section"><h3>1 · Prepare</h3><p>Read the approved draft and current Jira metadata. The request ID is generated once and reused for this preparation and stage attempt.</p>
             {!revisionValid && <div className="st-wf-banner st-wf-banner--error" role="alert">The draft revision is missing. Refresh the meeting before continuing.</div>}
-            <div className="st-wf-row"><button type="button" className="st-wf-button st-wf-button--primary" onClick={() => prepare()} disabled={!revisionValid || busy === 'prepare'}>{busy === 'prepare' ? 'Preparing…' : 'Prepare publication'}</button></div>
+            <div className="st-wf-row"><button type="button" className="st-wf-button st-wf-button--primary" onClick={() => prepare()} disabled={!revisionValid || Boolean(busy)}>{busy === 'prepare' ? 'Preparing…' : 'Prepare publication'}</button></div>
           </div>
         )}
 
@@ -230,24 +232,24 @@ export default function MeetingPublicationPanel({ meetingId, draft, onClose, onC
             </div>
             {prep.blockers.length > 0 && <div className="st-wf-section"><h3>Validation blockers</h3><ul className="st-wf-blockers">{prep.blockers.map((blocker, index) => <li key={`${blocker.code}-${index}`} dir="auto"><strong>{blocker.code}</strong>{blocker.field ? ` · ${blocker.field}` : ''}{blocker.detail ? ` · ${blocker.detail}` : ''}</li>)}</ul></div>}
             <div className="st-wf-section"><h3>2 · Jira issue types and assignees</h3>
-              <label className="st-wf-field">Parent issue type<select value={form.parentIssueTypeId} onChange={(event) => prepare({ parentIssueTypeId: event.target.value })}><option value="">Select a parent issue type…</option>{prep.parentIssueTypes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-              {prep.subtasks.length > 0 && <label className="st-wf-field">Subtask issue type<select value={form.subtaskIssueTypeId} onChange={(event) => prepare({ subtaskIssueTypeId: event.target.value })}><option value="">Select a subtask issue type…</option>{prep.subtaskIssueTypes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+              <label className="st-wf-field">Parent issue type<select disabled={Boolean(busy)} value={form.parentIssueTypeId} onChange={(event) => prepare({ parentIssueTypeId: event.target.value })}><option value="">Select a parent issue type…</option>{prep.parentIssueTypes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+              {prep.subtasks.length > 0 && <label className="st-wf-field">Subtask issue type<select disabled={Boolean(busy)} value={form.subtaskIssueTypeId} onChange={(event) => prepare({ subtaskIssueTypeId: event.target.value })}><option value="">Select a subtask issue type…</option>{prep.subtaskIssueTypes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
               {prep.subtaskAssignees.map((subtask) => {
                 const selected = form.assigneeChoices[subtask.ordinal] || {};
                 const search = form.assigneeSearch[subtask.ordinal] ?? subtask.suggestedName;
                 return <div className="st-wf-section" key={subtask.ordinal}>
                   <strong dir="auto">Subtask {subtask.ordinal + 1}: {subtask.suggestedName || prep.subtasks.find((item) => item.ordinal === subtask.ordinal)?.title}</strong>
                   <label className="st-wf-field">Search assignable Jira users<input type="search" value={search || ''} onChange={(event) => setForm((current) => ({ ...current, assigneeSearch: { ...current.assigneeSearch, [subtask.ordinal]: event.target.value } }))} placeholder="Search by display name"/></label>
-                  <button type="button" className="st-wf-button" onClick={() => prepare({ assigneeChoices: { [subtask.ordinal]: { search: search || '', startAt: 0 } } })} disabled={!search?.trim() || busy === 'prepare'}>Search users</button>
-                  {subtask.options.length > 0 && <label className="st-wf-field">Choose Jira account ID<select value={selected.accountId || subtask.selectedAccountId || ''} onChange={(event) => prepare({ assigneeChoices: { [subtask.ordinal]: { accountId: event.target.value } } })}><option value="">Select a user explicitly…</option>{subtask.options.map((option) => <option key={option.accountId} value={option.accountId}>{option.displayName}</option>)}</select></label>}
-                  {subtask.nextStartAt != null && <button type="button" className="st-wf-button" onClick={() => prepare({ assigneeChoices: { [subtask.ordinal]: { search: search || '', startAt: subtask.nextStartAt } } })} disabled={busy === 'prepare'}>Load more users</button>}
+                  <button type="button" className="st-wf-button" onClick={() => prepare({ assigneeChoices: { [subtask.ordinal]: { search: search || '', startAt: 0 } } })} disabled={!search?.trim() || Boolean(busy)}>Search users</button>
+                  {subtask.options.length > 0 && <label className="st-wf-field">Choose Jira account ID<select disabled={Boolean(busy)} value={selected.accountId || subtask.selectedAccountId || ''} onChange={(event) => prepare({ assigneeChoices: { [subtask.ordinal]: { accountId: event.target.value } } })}><option value="">Select a user explicitly…</option>{subtask.options.map((option) => <option key={option.accountId} value={option.accountId}>{option.displayName}</option>)}</select></label>}
+                  {subtask.nextStartAt != null && <button type="button" className="st-wf-button" onClick={() => prepare({ assigneeChoices: { [subtask.ordinal]: { search: search || '', startAt: subtask.nextStartAt } } })} disabled={Boolean(busy)}>Load more users</button>}
                   {subtask.searchLimited && <small>Jira user search is paginated. No user is selected automatically.</small>}
                 </div>;
               })}
-              <div className="st-wf-row"><button type="button" className="st-wf-button" onClick={() => prepare()} disabled={busy === 'prepare'}>{busy === 'prepare' ? 'Validating…' : 'Re-validate selections'}</button></div>
+              <div className="st-wf-row"><button type="button" className="st-wf-button" onClick={() => prepare()} disabled={Boolean(busy)}>{busy === 'prepare' ? 'Validating…' : 'Re-validate selections'}</button></div>
             </div>
-            <label className="st-wf-confirm"><input type="checkbox" checked={form.confirmed} onChange={(event) => setForm((current) => ({ ...current, confirmed: event.target.checked }))}/><span>I reviewed this exact approved draft, the selected Jira issue types and explicit assignee account IDs. Save a durable plan only; this does not create Jira issues.</span></label>
-            <div className="st-wf-row"><button type="button" className="st-wf-button st-wf-button--primary" onClick={stage} disabled={!canStage || busy === 'stage'}>{busy === 'stage' ? 'Staging…' : 'Stage publication plan'}</button><button type="button" className="st-wf-button" onClick={() => setState((current) => ({ ...current, preparation: null }))}>Back</button></div>
+            <label className="st-wf-confirm"><input type="checkbox" disabled={Boolean(busy)} checked={form.confirmed} onChange={(event) => setForm((current) => ({ ...current, confirmed: event.target.checked }))}/><span>I reviewed this exact approved draft, the selected Jira issue types and explicit assignee account IDs. Save a durable plan only; this does not create Jira issues.</span></label>
+            <div className="st-wf-row"><button type="button" className="st-wf-button st-wf-button--primary" onClick={stage} disabled={!canStage || busy === 'stage'}>{busy === 'stage' ? 'Staging…' : 'Stage publication plan'}</button><button type="button" className="st-wf-button" disabled={Boolean(busy)} onClick={() => setState((current) => ({ ...current, preparation: null }))}>Back</button></div>
           </>
         )}
 
@@ -266,7 +268,7 @@ export default function MeetingPublicationPanel({ meetingId, draft, onClose, onC
               onExecute={(step, rearm) => runStep(step, rearm ? 'rearm' : 'execute')}
               onRecover={(step) => runStep(step, 'recover')}/>
             {publication.published && publication.aiCompletionSynced === false && <div className="st-wf-row"><button type="button" className="st-wf-button st-wf-button--primary" onClick={complete} disabled={busy === 'complete'}>{busy === 'complete' ? 'Synchronizing…' : 'Acknowledge AI completion'}</button></div>}
-            <div className="st-wf-row"><button type="button" className="st-wf-button" onClick={() => reload()} disabled={Boolean(busyStep) || Boolean(busy)}>Refresh publication status</button></div>
+            <div className="st-wf-row"><button type="button" className="st-wf-button" onClick={() => reload()} disabled={busyStep !== null || Boolean(busy)}>Refresh publication status</button></div>
           </>
         )}
       </section>

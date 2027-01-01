@@ -55,22 +55,25 @@ class MeetingEvidenceReference extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(type, style: theme.textTheme.labelSmall),
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            title: const Text('View source evidence'),
-            children: [
-              SelectableText(text),
-              const SizedBox(height: 8),
-              if (where is String && where.trim().isNotEmpty)
+          Material(
+            type: MaterialType.transparency,
+            child: ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('View source evidence'),
+              children: [
+                SelectableText(text),
+                const SizedBox(height: 8),
+                if (where is String && where.trim().isNotEmpty)
+                  SelectableText(
+                    'Location: $where',
+                    style: theme.textTheme.bodySmall,
+                  ),
                 SelectableText(
-                  'Location: $where',
-                  style: theme.textTheme.bodySmall,
+                  'Reference ID: $id',
+                  style: theme.textTheme.labelSmall,
                 ),
-              SelectableText(
-                'Reference ID: $id',
-                style: theme.textTheme.labelSmall,
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),

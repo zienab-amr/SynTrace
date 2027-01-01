@@ -1,0 +1,19 @@
+# Test-only overlay. No model download and no replacement of release images.
+services:
+  ai-capture:
+    stop_grace_period: 60s
+    image: syntrace-capture:local-whisper
+    build:
+      args:
+        WITH_WHISPER: "1"
+    environment:
+      STT_PROVIDER: "${STT_PROVIDER:-local}"
+      STT_LOCAL_MODEL: /models/whisper
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - type: bind
+        source: ${STT_LOCAL_MODEL:?Set the absolute host path of a local Whisper model}
+        target: /models/whisper
+        read_only: true
+        bind:
+          create_host_path: false

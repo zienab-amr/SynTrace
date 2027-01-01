@@ -1,0 +1,206 @@
+name: Offline meeting checks
+on:
+  push:
+    branches: [feature/stt-provider-lab]
+permissions:
+  contents: read
+jobs:
+  android:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' &&
+      github.actor == github.repository_owner &&
+      (github.event.head_commit.message == 'Exercise the private copilot panel on an Android emulator' ||
+       github.event.head_commit.message == 'Verify asynchronous Flutter rendering with references')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Render six fixture updates and revoke permission
+        env:
+          LAB_MODE: fixture
+        run: bash scripts/meeting_lab/flutter/replay.sh android
+
+  local-model:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      (github.event.head_commit.message == 'Check new engineering discussions with overlapping speakers' ||
+       github.event.head_commit.message == 'Check bilingual and English captions on the local meeting model' ||
+       github.event.head_commit.message == 'Check bilingual overlapping microphones with six single-use Scribe sessions')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 21
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(github.event.head_commit.message == 'Check new engineering discussions with overlapping speakers' && '["engineering","benchmark"]' || '["benchmark"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run Qwen with synthetic reference captions and no provider credential
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/bench"
+          source "$RUNNER_TEMP/bench/bin/activate"
+          python -m pip install -q requests
+          lab="$RUNNER_TEMP/model"
+          mkdir "$lab"
+          (
+            curl -fsSL --max-time 280 -o "$lab/runtime.zst" https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst
+            cd "$lab"
+            echo "af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d  runtime.zst" | sha256sum -c -
+            tar --zstd -xf runtime.zst --exclude='*cuda*' --exclude='*rocm*' --exclude='*vulkan*'
+            export OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS="$lab/models" OLLAMA_NO_CLOUD=1 OLLAMA_NUM_PARALLEL=1
+            bin/ollama serve >ollama.log 2>&1 &
+            sleep 4
+            bin/ollama pull qwen3:4b-instruct >pull.log 2>&1
+            test -f models/blobs/sha256-85e4a5b7b8ef0e48af0e8658f5aaab9c2324c76c1641493f4d1e25fce54b18b9
+          )
+          PYTHONPATH=ai-service OLLAMA_URL=http://127.0.0.1:11434 OLLAMA_CHAT_MODEL=qwen3:4b-instruct python scripts/meeting_lab/warm.py
+          MEETING_LOCAL_CUES=1 python -I scripts/meeting_lab/${{ matrix.suite }}.py
+
+  flutter-stream:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      github.event.head_commit.message == 'Verify asynchronous Flutter rendering with references'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exercise delayed incremental frames without credentials
+        env:
+          LAB_MODE: fixture
+        run: |
+          dir="$RUNNER_TEMP/meeting"
+          mkdir "$dir"
+          bash scripts/meeting_lab/flutter/replay.sh live
+          for i in 0 1 2; do
+            sleep 24
+            cp "$dir/trial/frame-$i" "$dir/ui/tmp"
+            mv "$dir/ui/tmp" "$dir/ui/frame-$i"
+            for j in {1..12}; do
+              if [[ -s "$dir/ui/ack-$i" ]]; then break; fi
+              sleep 1
+            done
+            if [[ ! -s "$dir/ui/ack-$i" ]]; then tail -65 "$dir/ui/widget.log"; exit 1; fi
+          done
+          sleep 3
+          tail -25 "$dir/ui/widget.log"
+          grep -q 'All tests passed!' "$dir/ui/widget.log"
+
+  realtime:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      github.event.head_commit.message == 'Verify real meeting hub and temporary employee accounts'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.405
+      - name: Build the isolated meeting service
+        run: |
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
+      - name: Verify private meeting events, reconnect and logout
+        run: bash scripts/meeting_lab/realtime.sh
+      - name: Test the Flutter SignalR client on Android
+        env:
+          LAB_MODE: fixture
+        run: bash scripts/meeting_lab/flutter/replay.sh realtime
+
+  react:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      github.event.head_commit.message == 'Verify React meeting creation through isolated publication'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.405
+      - name: Start authenticated meeting services and LiveKit
+        run: |
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
+          DOTNET_ENVIRONMENT=Staging LAB_PUBLICATION=1 bash scripts/meeting_lab/realtime.sh
+      - name: Exercise the React meeting controls and approval gates in Chrome
+        run: bash scripts/meeting_lab/react/run.sh
+      - name: Run existing web checks
+        if: always()
+        working-directory: frontend/web
+        run: npm run check
+
+  mobile-publication:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      (github.event.head_commit.message == 'Verify Flutter meeting publication boundaries and mobile permissions' ||
+       github.event.head_commit.message == 'Exercise Flutter meeting approval and guarded Jira execution on Android')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.405
+      - name: Build the isolated meeting service
+        run: |
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > global.json
+          dotnet build scripts/meeting_lab/Host/Host.csproj -clp:ErrorsOnly
+      - name: Launch isolated SQL, LiveKit and mobile authentication
+        env:
+          LAB_CAPTURE_REPLAY: ${{ github.event.head_commit.message == 'Exercise Flutter meeting approval and guarded Jira execution on Android' && '1' || '0' }}
+        run: DOTNET_ENVIRONMENT=Staging LAB_PUBLICATION=1 bash scripts/meeting_lab/realtime.sh
+      - name: Exercise mobile approval contract, replay and permission checks
+        if: github.event.head_commit.message == 'Verify Flutter meeting publication boundaries and mobile permissions'
+        run: '"$RUNNER_TEMP/meeting/client/bin/python" -I scripts/meeting_lab/mobile_publication.py "$RUNNER_TEMP/meeting/device.json"'
+      - name: Exercise mobile controls on Android
+        if: github.event.head_commit.message == 'Exercise Flutter meeting approval and guarded Jira execution on Android'
+        env:
+          LAB_MODE: fixture
+          LAB_MOBILE_FLOW: '1'
+        run: bash scripts/meeting_lab/flutter/replay.sh realtime
+      - name: Verify exactly one accepted request at the isolated Jira boundary
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/meeting/host"
+          test -f "$log"
+          if [[ -e "$RUNNER_TEMP/meeting/replay-capture" ]]; then
+            grep -E '^LAB (consented replay|real private|real capture|same room|replay failure)' "$RUNNER_TEMP/meeting/replay-capture" || true
+            grep -q '^LAB same room sealed review verified$' "$RUNNER_TEMP/meeting/replay-capture"
+          fi
+          grep -E '^(LAB API [0-9 ]+$|Lab exception [A-Za-z]+$|LAB approved draft |LAB publication acknowledged once$)' "$log" || true
+          test "$(grep -c '^LAB approved draft ' "$log")" -eq 1
+          grep -q '^LAB publication acknowledged once$' "$log"
+
+  mobile-regression:
+    if: >-
+      github.repository == 'zienab-amr/SynTrace' && github.actor == github.repository_owner &&
+      (github.event.head_commit.message == 'Exercise Flutter meeting approval and guarded Jira execution on Android' ||
+       github.event.head_commit.message == 'Verify Flutter parallel reads and late permission responses')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check live meetings, review and publication with release defaults
+        env:
+          LAB_MODE: fixture
+        run: |
+          bash scripts/meeting_lab/flutter/replay.sh
+          cd mobile
+          "$RUNNER_TEMP/flutter/bin/flutter" test --no-pub -r expanded test/features/live_meetings test/features/meetings

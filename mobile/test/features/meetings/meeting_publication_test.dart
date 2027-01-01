@@ -233,6 +233,34 @@ void main() {
     expect(canInspectPublication({}), isFalse);
   });
 
+  test('only one sequential enabled Jira step can be sent', () {
+    MeetingPublicationStatus plan(List<String> states) =>
+        parseStatus({...status(states), 'publicationEnabled': true});
+
+    expect(parseStatus(status(['pending'])).canExecute(0), isFalse);
+    final staged = plan(['pending', 'pending']);
+    expect(staged.canExecute(-1), isFalse);
+    expect(staged.canExecute(0), isTrue);
+    expect(staged.canExecute(1), isFalse);
+    expect(staged.canExecute(2), isFalse);
+    final partial = plan(['succeeded', 'pending']);
+    expect(partial.canExecute(0), isFalse);
+    expect(partial.canExecute(1), isTrue);
+    for (final value in ['claimed', 'sending', 'unknown', 'notSent', 'rejected', 'succeeded']) {
+      expect(plan([value]).canExecute(0), isFalse);
+      expect(plan(['pending', value]).canExecute(0), isFalse);
+    }
+  });
+  test('server recovery flags allow readback or rearm without execution', () {
+    for (final state in ['unknown', 'notSent']) {
+      final data = status([state]);
+      data['steps'][0]['recoveryEligible'] = true;
+      final ledger = parseStatus(data);
+      expect(ledger.canRecover(0), state == 'unknown');
+      expect(ledger.canRecover(0, rearm: true), state == 'notSent');
+      expect(ledger.canExecute(0), isFalse);
+    }
+  });
   test('staged is not published', () {
     final value = parseStatus(status(['pending', 'pending']));
     expect(value.published, isFalse);

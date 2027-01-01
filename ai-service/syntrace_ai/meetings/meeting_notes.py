@@ -189,7 +189,7 @@ def check_item(raw, index):
     kind = raw.get("type")
     text = _clean(raw.get("text"), 400)
     evidence = _clean(raw.get("evidence"), MAX_EVIDENCE_CHARS)
-    if kind not in ITEM_TYPES:
+    if not isinstance(kind, str) or kind not in ITEM_TYPES:
         return None, "unknown type"
     if not text:
         return None, "no text"
@@ -409,6 +409,13 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
         # and deduplication on every pass, including retries after a restart.
         size = min(size, max(EXTRACT_OVERLAP * 2 + 1, MAX_SOURCE_CHARS))
     whole = len(text.strip()) <= size
+    spans = {}
+    if (whole and source_type == "online" and meta and (meta.get("paged") or meta.get("live_session"))
+            and len(text) <= EXTRACT_CHARS and not second
+            and os.getenv("MEETING_EXTRACT_PROVIDER", "").strip().lower() == "ollama"):
+        from syntrace_ai.meetings.final_transcript import check_commitment, sentence_spans, resolve_span
+        from syntrace_ai.meetings.prompts import LIVE_EXTRACT, LIVE_EXTRACT_VERSION
+        spans = sentence_spans(text)
     index = evidence_index(text)
     items, seen, rejected = [], set(), 0
     note = GLOSSARY_NOTE.strip().format(terms="; ".join(glossary)) + "\n\n" if glossary else ""
@@ -424,7 +431,11 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
                                        else (CONTEXT_RULE if _earlier_mode() != "items" else ""),
                                        text=part.replace("SOURCE>>>", "SOURCE >>>"))
         prompt = with_rules(prompt)
-        if isinstance(second, list):   # review: only what the first reading missed
+        if spans:
+            sentences = {key: sentence for key, (_, sentence) in spans.items()}
+            prompt = LIVE_EXTRACT.format(spans=json.dumps(sentences, ensure_ascii=False))
+            meta["span_version"] = LIVE_EXTRACT_VERSION
+        elif isinstance(second, list):   # review: only what the first reading missed
             prompt = REVIEW_READING.format(found=_found_list(second)) + prompt
         elif second:   # a prompt of its own: never the first reading's cached reply
             prompt = SECOND_READING + prompt
@@ -443,7 +454,10 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
             meta["summary"] = _reply_summary(reply)
             meta["notes"] = _reply_summary(reply, "notes", MAX_NOTES_CHARS, keep_lines=True)
         for raw in raws:
-            if isinstance(raw.get("evidence"), str) and not evidence_found(raw["evidence"], index):
+            if spans:
+                line, quote = resolve_span(raw, spans)
+                raw = {**raw, "evidence": quote}
+            elif isinstance(raw.get("evidence"), str) and not evidence_found(raw["evidence"], index):
                 fixed = repair_evidence(raw["evidence"], text)
                 if not (fixed and evidence_found(fixed, index)):
                     fixed = split_evidence(raw["evidence"], text)   # two places joined without " ... "
@@ -452,6 +466,8 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
                     if meta is not None:
                         meta["repaired"] = meta.get("repaired", 0) + 1
             item, reason = check_item(raw, index)
+            if spans and item and not check_commitment(item):
+                item, reason = None, "unsupported commitment"
             if not item:
                 rejected += 1
                 if meta is not None:   # why the code refused it, for the eval and the logs
@@ -460,14 +476,14 @@ def _extract_items(text, project, source_type, title, meeting_date, llm=None, gl
                          "evidence": _clean(raw.get("evidence"), 300)})
                 continue
             key = (item["type"], normalize(item["text"]))
-            if meta and meta.get("paged"):
+            if spans or (meta and meta.get("paged")):
                 key += (normalize(item["owner"]), normalize(item["due"]))
             if key in seen:
                 continue
             seen.add(key)
-            item["lines"] = evidence_lines(item["evidence"], text)
+            item["lines"] = [line] if spans else evidence_lines(item["evidence"], text)
             if any(o["type"] == item["type"] and set(o["lines"]) & set(item["lines"])
-                   and (not (meta and meta.get("paged")) or
+                   and (not (spans or (meta and meta.get("paged"))) or
                         (o["owner"], o["due"]) == (item["owner"], item["due"]))
                    and near_duplicate(o["text"], item["text"]) for o in items):
                 continue   # the same thing from the overlap between two parts, in other words
@@ -649,7 +665,8 @@ def _write_submitted(tx, uid, props, ctx):
 
 def submit_source(ctx, source_id, project, source_type, title, meeting_date=None, text=None,
                   pdf_base64=None, created_by=None, linked_source_id=None, llm=None, inline=False, glossary=(),
-                  *, pdf_kind=None, live_tx=None, live_jobs=None, segment_ids=None, capture_incomplete=False):
+                  *, pdf_kind=None, live_tx=None, live_jobs=None, segment_ids=None, capture_incomplete=False,
+                  live_session=False):
     """Check, mask and store a source as `processing`; the extraction runs in the background so the
     caller does not wait for the model. Sending the same sourceId again restarts it, until it is approved.
     `inline` runs the extraction now (tests and scripts). -> the review view of the source."""
@@ -696,6 +713,8 @@ def submit_source(ctx, source_id, project, source_type, title, meeting_date=None
              "linked_source_id": linked_source_id, "unresolved_keys": [], "rejected_items": 0,
              "removed_evidence": [],
              "glossary": [g for g in (_clean(t, 60) for t in (glossary or [])[:MAX_GLOSSARY] if isinstance(t, str)) if g]}
+    if live_session:
+        props["live_session"] = True
     if live_tx is not None:
         if paged:
             # The sealed range starts at 1 and was checked for gaps and duplicate IDs.
@@ -893,13 +912,33 @@ def run_info(seconds, injected=False):
             "models": models}
 
 
+def _rejection_counts(meta, rejected):
+    """Expose bounded reason codes only. Extra readings may supply just a count."""
+    codes = {"unknown type": "type", "no text": "empty",
+             "unsupported commitment": "commitment",
+             "contact details are not project items": "contact",
+             "evidence not found in the source": "evidence",
+             "blame or judgement about a person": "judgement"}
+    totals = {}
+    for reason, count in meta.get("window_rejections", {}).items():
+        code = codes.get(reason, "other")
+        totals[code] = totals.get(code, 0) + count
+    for row in (meta.get("rejected") or [])[:rejected]:
+        code = codes.get(row.get("reason"), "other")
+        totals[code] = totals.get(code, 0) + 1
+    missing = rejected - sum(totals.values())
+    if missing:
+        totals["other"] = totals.get("other", 0) + missing
+    return totals
+
+
 def process_job(uid, job, llm=None):
     """Extract, check and store the items of one submitted source. A failure is stored on the source,
     so the backend and the app can show it; the source can then be sent again."""
     rows = run_query(
         "MATCH (s:Source {uid: $uid, job_id: $job, status: $processing}) "
         "RETURN s {.tenant_id, .project_key, .source_type, .title, .meeting_date, .text, .scope_projects, .glossary, "
-        ".segment_ids, .transcript_through, .pdf_kind, .page_starts} AS s",
+        ".live_session, .source_id, .capture_incomplete, .segment_ids, .transcript_through, .pdf_kind, .page_starts} AS s",
         uid=uid, job=job, processing=PROCESSING)
     if not rows:
         return
@@ -915,37 +954,61 @@ def process_job(uid, job, llm=None):
 
     try:
         glossary = project_glossary(ctx, s["project_key"], s.get("glossary") or [])
-        meta = {}
+        meta = {"live_session": True} if s.get("live_session") else {}
         kind = "online" if s.get("pdf_kind") == "transcript" else s["source_type"]
+        reuse = None
+        if (llm is None and os.getenv("MEETING_LOCAL_REVIEW") == "1" and not s.get("pdf_kind")
+                and all(os.getenv(f"MEETING_{step}_PROVIDER", "").strip().lower() == "ollama"
+                        for step in ("SESSION", "EXTRACT", "WRITE", "COMPARE", "PLAN"))):
+            from syntrace_ai.meetings.live_review import open_items
+            reuse = open_items(s, run_query, check_item)
+
         def read(text, info):
+            if reuse and text == s["text"]:
+                info.update(route="checked-live-open", span_version="live-open-v1")
+                return reuse, 0
             return extract_items(text, s["project_key"], kind, s["title"],
                                  s["meeting_date"], llm=llm, glossary=glossary, meta=info)
 
+        from syntrace_ai.meetings import final_transcript
         if s.get("segment_ids") is not None:
-            from syntrace_ai.meetings import final_transcript
             items, rejected = final_transcript.extract(s, min(part_chars(), MAX_SOURCE_CHARS), read, meta)
         else:
             items, rejected = read(s["text"], meta)
         lap("extract")
         for item in items:
+            if meta.get("span_version"):
+                item["explicit_agreement"] = final_transcript.explicit_agreement(item, s["text"])
             if s.get("page_starts"):
                 item["pages"] = evidence_pages(s["page_starts"], item.get("lines") or [])
             item["id"] = item_uid(uid, item)
         # the second step: user story, category, clarity, priority, acceptance criteria
         write_llm = llm.get("write") if isinstance(llm, dict) else llm
-        write_error = requirement_writer.write(items, s["text"], s["project_key"], write_llm)
+        reused = meta.get("route") == "checked-live-open"
+        write_error = None if reused else requirement_writer.write(items, s["text"], s["project_key"], write_llm)
         lap("write")
         unresolved = resolve_references(items, ctx)
         suggest_links(items, ctx)
         from syntrace_ai.meetings import meeting_agent   # speakers, comparison with the project, scope and draft tasks
         analysis, analysis_error = meeting_agent.analyze(items, s["text"], ctx, s["project_key"], uid, llm)
-        if s.get("segment_ids") is not None:
+        if s.get("segment_ids") is not None or meta.get("span_version"):
             analysis = analysis or {}
             final_transcript.review_scope(items, analysis)
         lap("analyze")
         analysis = dict(analysis or {}, run_info=dict(run_info(seconds, injected=llm is not None),
+                                                      rejection_counts=_rejection_counts(meta, rejected),
                                                       extract_fallback=meta.get("fallback"),
                                                       extract_route=meta.get("route")))
+        if meta.get("span_version"):
+            analysis["run_info"]["prompts"]["live_extract"] = meta["span_version"]
+            if reused:
+                for step in ("extract", "write", "plan"):
+                    analysis["run_info"]["models"][step] = "checked-live-open"
+            verified = final_transcript.checked_summary(items, analysis.get("scope") or {})
+            if reused and not verified:
+                verified = f"{len(items)} unresolved points for review. " + " ".join(i["text"] for i in items)[:720]
+            if verified:
+                meta["summary"] = verified
         if meta.get("summary"):   # written from the whole transcript, not only from the items
             analysis = dict(analysis or {}, summary=meta["summary"])
         # the notes list every checked item; the model adds the summary and the topics

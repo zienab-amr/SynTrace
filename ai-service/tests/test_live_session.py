@@ -1,7 +1,9 @@
 """The live meeting helper: new lines only, checked quotes and references, no repeated help, the end."""
 from organization_fixture import active_organization as setUpModule
 import json
+import os
 import unittest
+from unittest.mock import patch
 
 from syntrace_ai.meetings import session as live
 from syntrace_ai.meetings.errors import MeetingError
@@ -64,6 +66,187 @@ def service(llm, submitted=None):
 
 
 class LiveSessionTests(unittest.TestCase):
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
+    def test_break_only_skips_model_and_keeps_cursor_and_real_requests(self):
+        prompts = []
+        svc = service(model([], prompts=prompts))
+        svc.start(CTX, "social", "SYNT")
+        first = "Ali: Thank you everyone.\nSam: ناخد استراحة."
+        self.assertEqual(svc.assist(CTX, "social", first, offset=0)["lines_seen"], 2)
+        self.assertEqual(prompts, [])
+        svc.assist(CTX, "social", "Sam: Thanks, we still need API alerts.", offset=2)
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("L3: Sam:", prompts[0])
+        for line in ("Let's pause for coffee and review the outage.", "Next up is the demo deadline.",
+                     "شكرا بس محتاجين تعديل", "Take a break if deployment fails."):
+            self.assertFalse(live.housekeeping(line))
+
+    def test_resolved_ui_copy_still_allows_real_conflicts_and_unanswered_questions(self):
+        def rows(text, kind="missing"):
+            return live.line_rows([dict(line=1, kind=kind, text="Which wording?", ref="R1")],
+                                  ["Ali: " + text], 1, [])
+        for text in ("The screen title is My Orders.", "نص الزر هو حفظ"):
+            self.assertFalse(rows(text))
+            self.assertEqual(rows(text, "conflict")[0]["kind"], "conflict")
+        for text in ("The title is unknown.", "The label is Save or Confirm.",
+                     "The placeholder is blank.", "The title is Settings?", "The label is Save if logged in.",
+                     "نص الزر مش محدد", "We need a new title."):
+            self.assertTrue(rows(text), text)
+
+    def test_clarification_labels_distinguish_explicit_options_from_unspecified_parameters(self):
+        label = live.clarification_kind
+        self.assertEqual(label("missing", "مش عارف نعرض الاسم ولا الكود", "Which identifier?"), "ask_client")
+        self.assertEqual(label("missing", "Unsure whether to archive or restore.", "Which?"), "ask_client")
+        self.assertEqual(label("ask_client", "We need stock alerts.", "How often?"), "missing")
+        self.assertEqual(label("ask_client", "لازم نبعت تنبيهات", "مين هيستلم؟"), "missing")
+        self.assertEqual(label("ask_client", "Do we need day or night shifts?", "When?"), "ask_client")
+        self.assertEqual(label("ask_client", "There is an issue.", "Where?"), "ask_client")
+        self.assertEqual(label("ask_client", "محتاجين مراقبة الأعطال", "Which threshold triggers an alert?"), "missing")
+        self.assertEqual(label("ask_client", "Should SMS or email be used?", "Which channel?"), "ask_client")
+        self.assertEqual(label("risk", "We need to do it immediately.", "When?"), "risk")
+
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
+    def test_uncertain_choice_is_isolated_from_another_speakers_request(self):
+        from syntrace_ai.assistant.llm_client import live_format
+        seen = []
+        def reply(prompt):
+            schema = live_format(prompt)
+            seen.append(schema["required"])
+            if len(seen) == 1:
+                self.assertNotIn("مش متأكد", prompt)
+                return json.dumps({"L7": dict(kind="missing", ref="", text="Who receives it?")})
+            self.assertIn("تقرير", prompt.split("<<<BEFORE")[1].split("BEFORE>>>")[0])
+            return json.dumps({"L8": dict(kind="none", ref="", text="")})
+        svc = service(reply)
+        svc.start(CTX, "multi", "SYNT")
+        result, = svc.assist(CTX, "multi", "Aya: نحتاج تقرير كل أسبوع.\nAli: مش متأكد نعرض الاسم ولا الكود.", offset=6)["suggestions"]
+        self.assertEqual((result["lines"], result["quote"]), ([7], "نحتاج تقرير كل أسبوع."))
+        self.assertEqual(seen, [["L7"], ["L8"]])
+        self.assertEqual(live_format("Ordinary prompt"), "json")
+
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
+    def test_two_speakers_share_one_pass_without_crossing_evidence(self):
+        from syntrace_ai.assistant.llm_client import live_format
+        calls = []
+        def reply(prompt):
+            calls.append(live_format(prompt)["required"])
+            return json.dumps({"L4": dict(kind="risk", ref="", text="Does launch allow time to test?"),
+                               "L3": dict(kind="missing", ref="", text="Who gets the report?")})
+        svc = service(reply)
+        svc.start(CTX, "overlap", "SYNT")
+        a, b = "نحتاج تقرير شهري.", "We ship in an hour without testing."
+        found = svc.assist(CTX, "overlap", f"Aya: {a}\nSam: {b}", offset=2)["suggestions"]
+        self.assertEqual(calls, [["L3", "L4"]])
+        self.assertEqual({item["kind"]: (item["quote"], item["lines"]) for item in found},
+                         {"missing": (a, [3]), "risk": (b, [4])})
+
+    def test_line_protocol_cannot_acknowledge_missing_or_extraneous_decisions(self):
+        row = dict(kind="none", ref="", text="")
+        for data in ({"L10": row}, {"L10": row, "L11": row, "L12": row}, {"L10": row, "L11": False}):
+            with self.assertRaises(MeetingError):
+                live.parse(json.dumps(data), window=(["A", "B"], 10, []))
+
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
+    def test_compact_reply_can_only_cite_current_lines_with_the_right_speaker(self):
+        first = "Client: المطلوب تقرير يومي."
+        second = "Sam: Which file format?"
+        svc = service(model([dict(line=51, kind="missing", text="Who receives the report?", ref=""),
+                             dict(line=50, kind="risk", text="An earlier line.", ref=""),
+                             dict(line=53, kind="risk", text="An invented line.", ref=""),
+                             dict(line=52, kind="conflict", text="Check a record.", ref="R52")]))
+        svc.start(CTX, "paired", "SYNT")
+        row, = svc.assist(CTX, "paired", first + "\n" + second, offset=50)["suggestions"]
+        self.assertEqual((row["quote"], row["lines"]), ("المطلوب تقرير يومي.", [51]))
+
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
+    def test_compact_conflict_requires_ordered_lines_and_no_made_up_memory(self):
+        svc = service(model([dict(line=13, kind="conflict", text="Which limit applies?", ref="L12"),
+                             dict(line=13, kind="conflict", text="Backwards.", ref="L14"),
+                             dict(line=13, kind="reminder", text="Ask this now.", ref="Q4")]))
+        svc.start(CTX, "order", "SYNT")
+        result, = svc.assist(CTX, "order", "Host: Use 10 days.", offset=12,
+                             context=["Client: Use 8 days."])["suggestions"]
+        self.assertEqual(result["ref"]["uid"], "L12")
+        self.assertEqual(result["lines"], [13])
+
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama", "MEETING_EXTRACT_PROVIDER": "ollama",
+                             "MEETING_SESSION_MODEL": "local", "MEETING_EXTRACT_MODEL": "local"})
+    def test_short_wrap_uses_structured_output_but_keeps_new_evidence_and_long_context(self):
+        short, long = [], []
+        line = "We need automatic stock alerts."
+        svc = service(model([dict(kind="missing", text="Who should be notified?", quote=line),
+                             dict(kind="missing", text="What time?", quote="not in the transcript")],
+                            prompts=short))
+        svc.wrap_llm = model([], prompts=long)
+        svc.start(CTX, "wrap", "SYNT")
+        result = svc.wrap_up(CTX, "wrap", line)
+        self.assertEqual([r["text"] for r in result["suggestions"]], ["Who should be notified?"])
+        self.assertIn(line, short[0])
+        self.assertFalse(svc.wrap_up(CTX, "wrap", line)["suggestions"])
+        svc.wrap_up(CTX, "wrap", "عنوان طويل " * 480 + line)
+        with patch.dict(os.environ, {"MEETING_EXTRACT_MODEL": "separate"}):
+            svc.wrap_up(CTX, "wrap", line)
+        self.assertEqual((len(short), len(long)), (2, 2))
+        self.assertIn("عنوان طويل", long[0])
+
+    @patch.dict(os.environ, {"MEETING_SESSION_PROVIDER": "ollama"})
+    def test_open_questions_follow_the_current_topic_and_not_the_speaker_name(self):
+        prompts = []
+        svc = service(model([], answer="We have an open question.", prompts=prompts))
+        svc.start(CTX, "topics", "SYNT")
+        first = "Payment team: We need weekly inventory updates."
+        svc.assist(CTX, "topics", first)
+        self.assertNotIn(QUESTIONS[0]["text"], prompts[-1])
+        svc.assist(CTX, "topics", first, question="What did we leave open?")
+        self.assertIn(QUESTIONS[0]["text"], prompts[-1])
+        svc.assist(CTX, "topics", first + "\nSam: Can we decide on payment methods?")
+        self.assertIn(QUESTIONS[0]["text"], prompts[-1])
+        svc.wrap_up(CTX, "topics", first)
+        self.assertIn(QUESTIONS[0]["text"], prompts[-1])
+
+    def test_topic_filter_keeps_cross_language_and_short_callbacks(self):
+        for line in ("Client: نتكلم عن الدفع", "Sam: Our open question?", "Ola: الدفع بالفيزا only"):
+            self.assertEqual(live.relevant_questions(QUESTIONS, [line]), QUESTIONS)
+        old = [dict(text="الدفع بالكارت؟")]
+        self.assertEqual(live.relevant_questions(old, ["How do we pay?"]), old)
+
+    def test_conflicting_values_come_from_the_granted_record_and_current_quote(self):
+        prior = "Files can be at most 50 MB."
+        spoken = "The upload limit is 15 MB."
+        row = dict(kind="conflict", ref="R1", text="Check a 12 MB limit.", quote=spoken)
+        refs = {"R1": dict(uid="upload", text=prior, type="requirement", status="active")}
+        found, = live.check([row], spoken, refs, set())
+        self.assertIn(prior, found["text"])
+        self.assertIn(spoken, found["text"])
+        self.assertNotIn("12 MB", found["text"])
+        self.assertFalse(live.check([row], spoken, {}, set()))
+
+    def test_unchanged_tail_is_context_not_fresh_evidence(self):
+        prompts = []
+        line = "The deadline is too short."
+        svc = service(model([dict(kind="risk", text="Check the deadline.", quote=line)], prompts=prompts))
+        svc.start(CTX, "scope", "SYNT")
+        svc.assist(CTX, "scope", line)
+        svc.llm = model([dict(kind="risk", text="Check that schedule.", quote=line)], prompts=prompts)
+        result = svc.assist(CTX, "scope", line + "\nA second point about shipping.")
+        self.assertFalse(result["suggestions"])
+        self.assertIn(line, prompts[1].split("<<<BEFORE")[1].split("BEFORE>>>")[0])
+        self.assertNotIn(line, prompts[1].split("<<<NEW")[1])
+
+    def test_ask_after_automatic_analysis_keeps_the_last_line_and_no_repeat(self):
+        prompts = []
+        transcript = "Dev: Team update.\nClient: We have until Monday."
+        svc = service(model([], prompts=prompts))
+        svc.start(CTX, "question", "SYNT")
+        svc.assist(CTX, "question", transcript)
+        svc.llm = model([dict(kind="risk", text="Extra.", quote="We have until Monday.")],
+                        "Monday.", "We have until Monday.", prompts)
+        result = svc.assist(CTX, "question", transcript, question="When is the deadline?")
+        self.assertIn("We have until Monday.", prompts[-1])
+        self.assertIn("When is the deadline?", prompts[-1])
+        self.assertEqual(result["answer"]["lines"], [2])
+        self.assertFalse(result["suggestions"])
+
     def test_conflict_requires_different_ordered_lines_and_no_fake_reference(self):
         old, new = "Use ten minutes.", "Use thirty minutes."
         row = dict(kind="conflict", text="Which limit applies?", earlier_quote=old, quote=new)

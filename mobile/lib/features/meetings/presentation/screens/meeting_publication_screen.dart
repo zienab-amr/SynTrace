@@ -312,6 +312,42 @@ class _MeetingPublicationScreenState extends State<MeetingPublicationScreen> {
     });
   }
 
+  Future<void> _execute(int index) async {
+    final ledger = _ledger;
+    if (!MeetingPublicationRepository.executionReleaseApproved ||
+        ledger == null ||
+        ledger.revision != widget.revision ||
+        !ledger.canExecute(index) ||
+        !_checked ||
+        _busy ||
+        !_allowed) {
+      return;
+    }
+    final target = index == 0 ? 'parent issue' : 'subtask $index';
+    if (!await _confirm(
+      'Create Jira $target?',
+      'Send only this $target for approved revision ${ledger.revision}. '
+      'Jira may notify project members.',
+    )) {
+      return;
+    }
+    if (!_allowed || _busy || !_checked || !identical(ledger, _ledger)) return;
+    await _run((token) async {
+      try {
+        final status = await _api.execute(
+          ledger,
+          index,
+          token,
+          explicitlyConfirmed: true,
+        );
+        if (_valid(token)) setState(() => _acceptLedger(status));
+      } catch (e) {
+        if ({401, 403}.contains(_status(e))) rethrow;
+        await _afterUncertain(token, reloadMeeting: _status(e) == 409);
+      }
+    });
+  }
+
   Future<void> _recover(int index, bool rearm) async {
     final ledger = _ledger;
     if (ledger == null ||
@@ -411,7 +447,7 @@ class _MeetingPublicationScreenState extends State<MeetingPublicationScreen> {
               padding: const EdgeInsets.all(16),
               children: [
                 const Text(
-                  'Review and stage the exact approved draft. External Jira execution remains disabled.',
+                  'Review the approved draft. Saving a plan does not send it to Jira.',
                 ),
                 if (_busy)
                   const Padding(
@@ -429,6 +465,10 @@ class _MeetingPublicationScreenState extends State<MeetingPublicationScreen> {
                   MeetingPublicationLedgerCard(
                     ledger: _ledger!,
                     busy: _busy || !_checked,
+                    onExecute: MeetingPublicationRepository.executionReleaseApproved &&
+                            _ledger!.revision == widget.revision
+                        ? (i) => unawaited(_execute(i))
+                        : null,
                     onRecover: (i, rearm) => unawaited(_recover(i, rearm)),
                     onComplete: () => unawaited(_complete()),
                   ),
