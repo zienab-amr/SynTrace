@@ -64,7 +64,8 @@ class _MeetingPublicationScreenState extends State<MeetingPublicationScreen> {
       _ledger == null &&
       widget.canPrepare &&
       _requestId != null;
-  bool get _canStage => _canPrepare && !_dirty && _prepared?.ready == true;
+  bool get _canStage => _canPrepare && !_dirty && _prepared?.ready == true &&
+      _api.canStagePlan(_prepared!);
 
   @override
   void initState() {
@@ -314,8 +315,8 @@ class _MeetingPublicationScreenState extends State<MeetingPublicationScreen> {
 
   Future<void> _execute(int index) async {
     final ledger = _ledger;
-    if (!MeetingPublicationRepository.executionReleaseApproved ||
-        ledger == null ||
+    if (ledger == null ||
+        !_api.canSendPlan(ledger) ||
         ledger.revision != widget.revision ||
         !ledger.canExecute(index) ||
         !_checked ||
@@ -465,7 +466,7 @@ class _MeetingPublicationScreenState extends State<MeetingPublicationScreen> {
                   MeetingPublicationLedgerCard(
                     ledger: _ledger!,
                     busy: _busy || !_checked,
-                    onExecute: MeetingPublicationRepository.executionReleaseApproved &&
+                    onExecute: _api.canSendPlan(_ledger!) &&
                             _ledger!.revision == widget.revision
                         ? (i) => unawaited(_execute(i))
                         : null,
@@ -525,6 +526,11 @@ class _MeetingPublicationScreenState extends State<MeetingPublicationScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(prepared.title, style: theme.textTheme.titleLarge),
+            if (MeetingPublicationRepository.webTrial) ...[
+              SelectableText('Test request ID: ${prepared.request.requestId}'),
+              if (!_api.canStagePlan(prepared))
+                const Text('Preview only. Staging and sending are disabled for this plan.'),
+            ],
             Text(
               'Jira project: ${prepared.projectKey} · Revision ${prepared.request.expectedRevision}',
             ),
