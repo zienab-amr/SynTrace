@@ -42,6 +42,8 @@ from syntrace_ai.meetings.prompts import (LOCAL_LINES_PROMPT, LIVE_QUESTION_PROM
                                          SESSION_PROMPT,
                                          SPOKEN_NOTE, WRAP_UP_PROMPT)
 
+from .live_state import Ledger, _CHOICE
+
 log = logging.getLogger("syntrace.meetings.session")
 
 KINDS = ("ask_client", "missing", "conflict", "reminder", "risk", "unverified")
@@ -350,6 +352,8 @@ def check(rows, transcript, refs, known, limit=MAX_SUGGESTIONS, *, prior=(), new
             # Never relabel an ambiguous or coincidentally matching earlier utterance.
             if [i + offset for i in tx.evidence_lines(quote, transcript)] != [row["_line"]]:
                 continue
+        if kind == "missing" and _CHOICE.search(quote or ""):
+            kind = "ask_client"
         key = _key(kind, text)
         if key in known:
             continue
@@ -468,6 +472,8 @@ class LiveSessions:
         except Exception as exc:   # no memory is no reason to stop helping
             log.warning("live memory unavailable: %s", type(exc).__name__)
             requirements, questions = [], []
+        ledger = Ledger(s)
+        questions = ledger.questions(questions, new)
         local = os.getenv("MEETING_SESSION_PROVIDER", "").strip().lower() == "ollama"
         if local and question and (not fresh or offset is not None) and os.getenv("MEETING_LOCAL_CUES") == "1":
             from syntrace_ai.meetings.live_cues import duration_answer
@@ -529,6 +535,8 @@ class LiveSessions:
                 data = {"suggestions": []}
             else:
                 data = parse(self.llm(prompt), window=(batch, start, prior) if window else None)
+            if fresh:
+                ledger.observe(refs, batch, start, data.get("resolved"))
             decisions.extend(data["suggestions"])
             start += len(batch)
             prior = [*prior, *batch][-CONTEXT_LINES:]
@@ -543,15 +551,24 @@ class LiveSessions:
             candidates = [r for r in candidates if r["kind"] != "reminder" or r.get("quote") or
                           (isinstance(r.get("ref"), str) and tx.content_words(new_text) &
                            tx.content_words(refs.get(r["ref"], {}).get("text", "")))]
-        found = check(candidates, new_text, refs, known, prior=before, new=new,
+        if fresh and not local and not question:
+            from .live_cues import evidence_checks
+            candidates = evidence_checks([cited_text(line) for line in new], refs, candidates) + candidates
+        found = check(candidates, new_text, refs, known.copy(), prior=before, new=new,
                       first=first, offset=first - 1)
+        found = ledger.filter(found, new, first)
+        known.update(card["id"] for card in found)
         if offset is not None and answer:
             answer["lines"] = [n + offset for n in answer["lines"]]
-        given = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
+        previous = [json.loads(item) for item in s.get("suggestions") or []]
+        # Retire completed reminders without hiding the question in other rooms.
+        previous = [item for item in previous if item["kind"] != "reminder" or
+                    (item.get("ref") or {}).get("uid") not in ledger.closed]
+        given = [json.dumps(f, ensure_ascii=False) for f in (previous + found)[-MAX_KEPT:]]
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.lines_seen = $seen, l.suggestions = $given, "
-                       "l.keys = $keys, l.updated_at = $at, l.partial = $partial",
+                       "l.keys = $keys, l.updated_at = $at, l.partial = $partial, l.resolutions = $resolutions",
                        uid=s["uid"], seen=len(lines), given=given, keys=sorted(known)[-MAX_KEPT * 2:], at=_now(),
-                       partial=partial)
+                       partial=partial, resolutions=ledger.dump())
         return {"suggestions": found, "answer": answer, "lines_seen": len(lines)}
 
     def wrap_up(self, ctx, session_id, transcript, *, offset=None):
@@ -570,6 +587,8 @@ class LiveSessions:
         except Exception as exc:
             log.warning("live memory unavailable: %s", type(exc).__name__)
             requirements, questions = [], []
+        ledger = Ledger(s)
+        questions = ledger.questions(questions, [])
         facts = self._facts(ctx, transcript[-4000:], s["project_key"]) if s.get("evidence_scope_id") else ()
         refs, memory = memory_block(requirements, questions, facts, scoped=bool(s.get("evidence_scope_id")))
         given = [json.loads(x) for x in s.get("suggestions") or []]
@@ -597,8 +616,10 @@ class LiveSessions:
         else:
             reply = self.wrap_llm(WRAP_UP_PROMPT.format(**fields))
         known = set(s.get("keys") or [])
-        found = check(parse(reply, window=window)["suggestions"], transcript, refs, known,
+        found = check(parse(reply, window=window)["suggestions"], transcript, refs, known.copy(),
                       limit=MAX_WRAP_UP, first=(offset or 0) + 1, offset=offset or 0)
+        found = ledger.filter(found, lines, (offset or 0) + 1)
+        known.update(card["id"] for card in found)
         kept = (list(s.get("suggestions") or []) + [json.dumps(f, ensure_ascii=False) for f in found])[-MAX_KEPT:]
         self.run_query("MATCH (l:LiveSession {uid: $uid}) SET l.lines_seen = $seen, l.suggestions = $given, "
                        "l.keys = $keys, l.updated_at = $at",
@@ -614,7 +635,7 @@ class LiveSessions:
         not_asked = [g for g in view["suggestions"] if g["kind"] in ("ask_client", "missing", "reminder")
                      and not g["done"]]
         try:
-            still_open = self.open_questions(ctx, s["project_key"])
+            still_open = Ledger(s).questions(self.open_questions(ctx, s["project_key"]), [])
         except Exception as exc:
             log.warning("open questions unavailable: %s", type(exc).__name__)
             still_open = []

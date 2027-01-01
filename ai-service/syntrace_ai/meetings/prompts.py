@@ -290,7 +290,12 @@ Question from the team: {question}
 
 Return one JSON object and no other text:
 {{"suggestions": [{{"kind": "ask_client|missing|conflict|reminder|risk|unverified", "text": "...", "quote": "...", "ref": "R1|Q1|T1|null"}}],
-  "answer": "...", "answer_quote": "..."}}
+  "answer": "...", "answer_quote": "...", "resolved": [{{"ref":"Q1","line":123}}]}}
+In resolved list only Q labels explicitly answered by a numbered NEW line, or []. Never treat a
+question, tentative proposal or unrelated decision as an answer. Evaluate the final state of NEW.
+Skip settled, withdrawn and superseded topics. Only remind on a current unresolved mention.
+Keep each suggestion about the subject of its quote. Never infer a delivery deadline from agenda time.
+For an explicit undecided choice use ask_client, for an omitted implementation detail use missing.
 
 Suggestions (at most {max}, only when they really help now; [] is a good answer):
 - "ask_client": a short question the team should ask the client now, because what was just said is

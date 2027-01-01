@@ -145,5 +145,5 @@ def bind(live, tx, state, request, scope):
         # An earlier suggestion can itself contain protected material. Rotate the
         # entire cache under the session lock, keeping the transcript cursor.
         tx.run("""MATCH (s:LiveSession {uid:$uid, tenant_id:$tenant})
-                  SET s.evidence_scope_id=$scope, s.keys=[], s.suggestions=[], s.dismissed=[]""",
+                  SET s.evidence_scope_id=$scope, s.keys=[], s.suggestions=[], s.dismissed=[], s.resolutions=[]""",
                uid=state["uid"], tenant=state["tenant_id"], scope=scope_id).consume()

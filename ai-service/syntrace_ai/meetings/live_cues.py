@@ -39,6 +39,53 @@ def changed_limit(spoken, recorded):
     return bool(a and b and a[:2] == b[:2] and a[2] != b[2])
 
 
+def proposed_duration(spoken, recorded):
+    """Compare a direct duration change with one matching policy, never unrelated numbers."""
+    if not re.match(r"^(?:change|set|increase|reduce|extend|shorten)\b", spoken, re.I):
+        return False
+    if any(re.search(r"[?؟;]|\d[,.]\d|\b(?:not|or|if|until|instead|except|only|without|unless)\b", s, re.I)
+           or len(re.findall(r"\d+", s)) != 1 for s in (spoken, recorded)):
+        return False
+    durations = [re.findall(r"\b(\d+) (minute|hour|day|week|month|year)s?\b", s.lower())
+                 for s in (spoken, recorded)]
+    if not all(len(d) == 1 for d in durations):
+        return False
+    (n, u), (m, v) = [d[0] for d in durations]
+    if u != v or int(n) == int(m):
+        return False
+    subjects = [tx.content_words(re.sub(r"\b(\w{4,})s\b", r"\1", re.sub(r"\d+ \w+", "", s.lower())))
+                for s in (spoken, recorded)]
+    overlap = subjects[0] & subjects[1]
+    return len(overlap) >= 3 and len(overlap) >= .6 * max(map(len, subjects))
+
+
+def evidence_checks(lines, refs, rows):
+    """Complement the model only for high-confidence changes and reported deliveries."""
+    extra = []
+    for i, quote in enumerate(lines):
+        if not quote or len(quote) > 240 or tx.mask_sensitive(quote) != quote:
+            continue
+        matches = [k for k, r in refs.items() if r["type"] == "requirement" and r.get("status") == "active"
+                   and proposed_duration(quote, r["text"])]
+        if len(matches) == 1:
+            cue = dict(kind="conflict", ref=matches[0], text="Which duration applies?")
+        elif re.search(r"\b(?:already|بالفعل|امبارح|اللي فات)\b", quote, re.I):
+            cue = suggest(quote, refs, lines[:i])
+            if not cue or cue["kind"] != "unverified":
+                continue
+        else:
+            continue
+        if any(row.get("kind") == cue["kind"] and row.get("quote") and row["quote"] in quote
+               for row in rows if isinstance(row.get("quote"), str)):
+            continue
+        if any(tx.content_words(quote) & tx.content_words(later) and
+               re.search(r"\b(?:withdraw|cancel|correction|unconfirmed|غير مؤكد|الغوا|بسحب)\b", later, re.I)
+               for later in lines[i+1:]):
+            continue
+        extra.append(dict(cue, quote=quote))
+    return extra
+
+
 def suggest(quote, refs, previous=()):
     if not quote or len(quote) > 240 or tx.blames_a_person(quote) or tx.mask_sensitive(quote) != quote:
         return None
@@ -79,7 +126,7 @@ def suggest(quote, refs, previous=()):
         return row("risk", f"Delivery risk — {topic}. What safeguard and rollback plan can we confirm?")
     reported = re.search(r"\balready (?:deployed|delivered|approved|released|shipped|merged|completed)\b", value)
     prior = re.search(r"\b(?:امبارح|بالفعل|خلاص|قبل كده|الاسبوع اللي فات)\b", value)
-    if reported or (prior and re.search(r"\b(?:نزلنا|نشرنا|سلمنا|رفعنا|خلصنا|تم نشر|تم تسليم)\b", value)):
+    if reported or (prior and re.search(r"\b(?:نزلنا|نشرنا|سلمنا|اتسلم(?:ت|وا)?|اتنشر(?:ت|وا)?|رفعنا|خلصنا|تم نشر|تم تسليم)\b", value)):
         relevant = tx.content_words(value) - {"already", "week", "last", "have", "client", "الاسبوع", "اللي", "فات"}
         if relevant and not any(relevant & tx.content_words(tx.normalize(r["text"])) for r in refs.values()):
             return row("unverified", f"Can we verify this claim with a record? “{topic}”")

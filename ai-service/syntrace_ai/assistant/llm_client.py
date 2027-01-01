@@ -158,13 +158,18 @@ def settings(step, provider=None):
     return provider, models
 
 
-def _groq(model, prompt, temperature):
+def _groq(model, prompt, temperature, *, extraction=False):
     from syntrace_ai.assistant import answer_generator as ag
     route = model
     client, model = ag.client_for(model)
     try:
         seed = {k: v for k, v in _payload(model, prompt, temperature).items() if k == "seed"}
         from syntrace_ai.assistant import timing, cancel
+        # Constrain meeting extraction to a JSON object on supported Groq models.
+        # Keep normal parsing and evidence checks, including the invalid-reply retry.
+        if extraction and model.startswith("openai/gpt-oss-"):
+            seed.update(response_format={"type": "json_object"}, reasoning_effort="low",
+                        max_completion_tokens=6000)
         if cancel.left() is not None:
             seed["timeout"] = ag.call_timeout()
         with timing.groq_call("meeting", model):
@@ -445,6 +450,8 @@ def _try(step, provider, models, prompt, temperature, attempts, wait):
                 return cached
             try:
                 kwargs = {"live": True} if step == "session" and call is _ollama else {}
+                if step == "extract" and call is _groq and '"items"' in prompt:
+                    kwargs["extraction"] = True
                 reply = call(model, prompt, temperature, **kwargs).translate(ag._TYPOGRAPHY)
                 ANSWERED_BY.append((step, provider, model))
                 _spend(provider)
