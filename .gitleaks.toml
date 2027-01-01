@@ -26,3 +26,11 @@ condition = "AND"
 paths = ['''(?:^|/)mobile/lib/firebase_options\.dart$''']
 regexTarget = "line"
 regexes = ['''^\s*apiKey:\s*'AIzaS[y]DE6fc0MZ1wIywk6G38lcdtmahoA4Xiok0',\s*$''', '''^\s*apiKey:\s*'AIzaS[y]Brtf7RAaeQmdV6H3nagdX2JlZahjx7R3E',\s*$''']
+
+[[allowlists]]
+description = "Speech lab call passes a runtime key reference and two literal time limits"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(?:^|/)scripts/meeting_lab/turns\.py$''']
+regexTarget = "line"
+regexes = ['''^\s*ticket, reason = await issue\(self\.key, max_seconds=28 if self\.extended else 16\)\s*$''']
