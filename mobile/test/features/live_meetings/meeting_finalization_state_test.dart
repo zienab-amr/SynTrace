@@ -26,6 +26,26 @@ void main() {
     expect(state.shouldPoll, isTrue);
     expect(state.isBusy, isTrue);
   });
+  test('poll through Copilot reconciliation without opening review', () {
+    final waiting = MeetingFinalizationState.fromJson(
+      payload(processing: 'Finalizing')
+        ..['isBusy'] = true
+        ..['captureIncomplete'] = true,
+      'room-1',
+    );
+    expect(waiting.shouldPoll, isTrue);
+    expect(waiting.failed, isFalse);
+    expect(waiting.ready, isFalse);
+    expect(waiting.captureIncomplete, isTrue);
+
+    final recovered = MeetingFinalizationState.fromJson(
+      payload(source: 'source-1')..['captureIncomplete'] = true,
+      'room-1',
+    );
+    expect(recovered.shouldPoll, isFalse);
+    expect(recovered.ready, isTrue);
+    expect(recovered.captureIncomplete, isTrue);
+  });
   test('completed analysis with source is ready', () {
     final state = MeetingFinalizationState.fromJson(
       payload(source: 'source-1'),

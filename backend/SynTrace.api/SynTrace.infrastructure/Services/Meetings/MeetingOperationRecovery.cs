@@ -18,15 +18,28 @@ public sealed class MeetingOperationRecovery(SynTraceDbContext db, LiveRoomCopil
     private bool Enabled => options.Value.EnableMeetingContract && options.Value.EnableMeetingOperationRecovery &&
         !string.IsNullOrWhiteSpace(options.Value.BaseUrl) && !string.IsNullOrWhiteSpace(options.Value.ApiKey);
 
+    // Only a lookup of the durable result gets the shorter delay. Keep the
+    // original grace period for active rooms and the final submission itself.
+    private static IQueryable<MeetingRoom> Due(IQueryable<MeetingRoom> rooms, DateTime now)
+    {
+        var stale = now.AddMinutes(-7);
+        var sealedCutoff = now.AddSeconds(-10);
+        var poll = now.AddSeconds(-30);
+        return rooms.Where(x => x.AiAnalysisInFlight && x.AiOperationId != null &&
+            (x.AiOperationCheckedAtUtc == null || x.AiOperationCheckedAtUtc <= poll) &&
+            (x.AiLastAttemptAtUtc <= stale ||
+             (x.AiLastAttemptAtUtc <= sealedCutoff && x.Status == MeetingRoomStatus.Ended &&
+              x.CaptureSealedAtUtc != null && x.FinalizationAttemptAtUtc == null &&
+              x.AnalysisSourceId == null && x.ProcessingStatus != MeetingProcessingStatus.Completed &&
+              (x.AiOperationStage == "start" || x.AiOperationStage == "apply") &&
+              (x.AiOperationKind == "automatic" || x.AiOperationKind == "ask" ||
+               x.AiOperationKind == "dismiss" || x.AiOperationKind == "wrap-up"))));
+    }
+
     public Task<Guid[]> PendingAsync(CancellationToken ct)
     {
         if (!Enabled) return Task.FromResult(Array.Empty<Guid>());
-        var stale = DateTime.UtcNow.AddMinutes(-7);
-        var poll = DateTime.UtcNow.AddSeconds(-30);
-        return db.MeetingRooms.IgnoreQueryFilters().AsNoTracking().Where(x =>
-            x.AiAnalysisInFlight && x.AiOperationId != null &&
-            x.AiLastAttemptAtUtc <= stale &&
-            (x.AiOperationCheckedAtUtc == null || x.AiOperationCheckedAtUtc <= poll))
+        return Due(db.MeetingRooms.IgnoreQueryFilters().AsNoTracking(), DateTime.UtcNow)
             .OrderBy(x => x.AiOperationCheckedAtUtc).ThenBy(x => x.Id)
             .Select(x => x.Id).Take(24).ToArrayAsync(ct);
     }
@@ -41,14 +54,13 @@ public sealed class MeetingOperationRecovery(SynTraceDbContext db, LiveRoomCopil
             room.AiOperationStage is not ("start" or "apply") ||
             room.AiOperationKind is not ("automatic" or "ask" or "dismiss" or "wrap-up" or "end") ||
             room.AiOperationThroughSequence is not long through || through < 0 || through >= room.NextTranscriptSequence) return;
-        var stale = DateTime.UtcNow.AddMinutes(-7);
-        var poll = DateTime.UtcNow.AddSeconds(-30);
         var query = db.MeetingRooms.IgnoreQueryFilters().Where(x => x.Id == room.Id && x.CompanyId == room.CompanyId &&
             x.AiSessionId == session && x.AiAnalysisInFlight && x.AiOperationId == operation &&
-            x.AiOperationStage == room.AiOperationStage);
-        if (await query.Where(x => x.AiLastAttemptAtUtc <= stale &&
-            (x.AiOperationCheckedAtUtc == null || x.AiOperationCheckedAtUtc <= poll))
-            .ExecuteUpdateAsync(u => u.SetProperty(x => x.AiOperationCheckedAtUtc, DateTime.UtcNow), ct) != 1) return;
+            x.AiOperationStage == room.AiOperationStage && x.AiOperationKind == room.AiOperationKind &&
+            x.AiOperationThroughSequence == through);
+        var now = DateTime.UtcNow;
+        if (await Due(query, now)
+            .ExecuteUpdateAsync(u => u.SetProperty(x => x.AiOperationCheckedAtUtc, now), ct) != 1) return;
         if (!await AuthorizedAsync(room, ct)) return;
 
         var key = MeetingOperationProtocol.Key(operation, room.AiOperationStage)!;
