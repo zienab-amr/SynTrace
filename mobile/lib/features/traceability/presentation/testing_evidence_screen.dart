@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
@@ -306,7 +307,7 @@ class _TestingEvidenceScreenState extends State<TestingEvidenceScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => WorkspaceDetailScaffold(
     appBar: AppBar(title: const Text('Testing & defects')),
     body: PermissionDetailBoundary(
       access: _access,

@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
@@ -281,7 +282,7 @@ class _EvidenceLinksScreenState extends State<EvidenceLinksScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => WorkspaceDetailScaffold(
     appBar: AppBar(title: const Text('Evidence links')),
     body: PermissionDetailBoundary(
       access: _access,

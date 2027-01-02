@@ -10,11 +10,9 @@ class TasksCubit extends Cubit<TasksState> {
   TasksCubit({
     TasksRepository? repository,
     this.projectId,
-    TaskScope scope = TaskScope.all,
-    String? status,
+    this._scope = TaskScope.all,
+    this._status,
   }) : _repository = repository ?? TasksRepository(),
-       _scope = scope,
-       _status = status,
        super(const TasksInitial()) {
     _access = PermissionRuntime.instance.cubit.stream.listen(_onAccess);
   }

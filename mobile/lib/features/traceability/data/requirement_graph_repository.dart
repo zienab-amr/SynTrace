@@ -51,8 +51,7 @@ class RequirementGraphRepository {
         'offset': offset,
         'limit': limit,
         'depth': depth,
-        if (expectedGraphRevision != null)
-          'expectedGraphRevision': expectedGraphRevision,
+        'expectedGraphRevision': ?expectedGraphRevision,
       },
     );
 

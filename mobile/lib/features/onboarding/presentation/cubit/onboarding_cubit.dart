@@ -78,8 +78,9 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       final snapshot = await _gateway.load();
       if (_current(operation)) {
         _publish(snapshot);
-      } else if (!isClosed && operation == _operation)
+      } else if (!isClosed && operation == _operation) {
         invalidateAccess();
+      }
     } catch (error) {
       assert(() {
         debugPrint('[Onboarding] Exception: ${error.runtimeType}');

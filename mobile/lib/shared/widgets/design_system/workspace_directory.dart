@@ -1,3 +1,4 @@
+import 'workspace_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 
@@ -98,33 +99,53 @@ class WorkspaceDirectoryMetrics extends StatelessWidget {
           : constraints.maxWidth >= 230
           ? 2
           : 1;
-      final width = (constraints.maxWidth - (columns - 1) * 8) / columns;
+      const captions = {
+        'All projects': 'Accessible portfolio', 'In progress': 'Active delivery',
+        'Completed': 'Delivered projects', 'On hold': 'Paused work',
+        'All clients': 'Company directory', 'Active': 'Current relationships',
+        'Archived': 'Inactive records', 'Blocked': 'Restricted relationships',
+      };
+      final width = (constraints.maxWidth - (columns - 1) * 10) / columns;
       final colors = context.appColors;
       return Wrap(
-        spacing: 8,
+        spacing: 10,
         runSpacing: 8,
         children: [
-          for (final metric in metrics)
-            SizedBox(
+          for (final (index, metric) in metrics.indexed)
+            WorkspaceArrival(index: index, child: WorkspaceHover(lift: true, child: SizedBox(
               width: width,
               child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 11,
+                padding: EdgeInsets.symmetric(
+                  horizontal: columns == 4 ? 14 : 10,
+                  vertical: columns == 4 ? 13 : 9,
                 ),
                 decoration: BoxDecoration(
                   color: colors.surface,
                   border: Border.all(color: colors.borderStrong),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Column(
+                child: columns < 4 && width >= 130 &&
+                    MediaQuery.textScalerOf(context).scale(12) <= 15
+                    ? Row(children: [
+                        Expanded(flex: 3, child: Text(metric.$1,
+                          maxLines: 2, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
+                            color: colors.textSecondary))),
+                        const SizedBox(width: 5),
+                        Flexible(child: FittedBox(fit: BoxFit.scaleDown,
+                          child: Text(metric.$2?.toString() ?? '—',
+                            style: TextStyle(fontSize: 19, color: colors.textPrimary,
+                              fontWeight: FontWeight.w800)))),
+                      ])
+                    : Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      metric.$1,
+                      metric.$1.toUpperCase(),
                       style: context.appText.labelSmall?.copyWith(
                         color: colors.textSecondary,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 10, letterSpacing: .7,
                       ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -137,10 +158,16 @@ class WorkspaceDirectoryMetrics extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
+                    if (columns == 4 && captions.containsKey(metric.$1)) ...[
+                      const SizedBox(height: 5),
+                      Text(captions[metric.$1]!, maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: colors.textSecondary)),
+                    ],
                   ],
                 ),
               ),
-            ),
+            ))),
         ],
       );
     },

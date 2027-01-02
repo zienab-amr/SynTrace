@@ -428,6 +428,7 @@ services:
       args:
         API_BASE_URL: ${SYNTRACE_FLUTTER_API_URL:-/api}
         APP_ENV: ${SYNTRACE_FLUTTER_APP_ENV:-production}
+        PUBLIC_REACT_URL: "${PUBLIC_REACT_URL:-}"
         ENABLE_MEETING_CONTRACT: "${SYNTRACE_ENABLE_MEETING_CONTRACT:-true}"
     image: syntrace-flutter-web
     expose:

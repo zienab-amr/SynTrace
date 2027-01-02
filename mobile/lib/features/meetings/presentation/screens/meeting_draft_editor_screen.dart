@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -162,7 +163,7 @@ class _MeetingDraftEditorScreenState extends State<MeetingDraftEditorScreen> {
   @override
   Widget build(BuildContext context) {
     if (!widget.isAllowed()) {
-      return Scaffold(
+      return WorkspaceDetailScaffold(
         appBar: AppBar(title: const Text('Draft review')),
         body: const Center(
           child: Text('Meeting review access is unavailable.'),
@@ -170,7 +171,7 @@ class _MeetingDraftEditorScreenState extends State<MeetingDraftEditorScreen> {
       );
     }
 
-    return Scaffold(
+    return WorkspaceDetailScaffold(
       appBar: AppBar(title: const Text('Review Jira draft')),
       body: SafeArea(
         child: Center(
@@ -179,7 +180,8 @@ class _MeetingDraftEditorScreenState extends State<MeetingDraftEditorScreen> {
             child: Form(
               key: _form,
               child: ListView(
-                padding: const EdgeInsets.all(20),
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 14 : 24),
                 children: [
                   Text(
                     'Draft revision ${widget.revision}',

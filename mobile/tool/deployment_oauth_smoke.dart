@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import '../test/core/config/deployment_oauth_cases.dart';
 
 void main() {
@@ -10,5 +12,5 @@ void main() {
       throw StateError('FAIL: $description');
     }
   }
-  print('PASS: $passed deployment and OAuth contract cases.');
+  stdout.writeln('PASS: $passed deployment and OAuth contract cases.');
 }

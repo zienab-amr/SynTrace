@@ -121,14 +121,29 @@ class _MessageBubbleState extends State<MessageBubble> {
     }
   }
 
+  ChatMessage? _lastMessage;
+  Map<String, String>? _lastLabels;
+  String _lastDisplay = '';
+
   String get _visibleContent {
     final message = widget.message;
+    final labels = _visibleLabels;
+    if (identical(message, _lastMessage) && identical(labels, _lastLabels)) {
+      return _lastDisplay;
+    }
+    _lastMessage = message;
+    _lastLabels = labels;
+    _lastDisplay = _display(message, labels);
+    return _lastDisplay;
+  }
+
+  String _display(ChatMessage message, Map<String, String> labels) {
     if (message.role == ChatRole.ai ||
         InternalReferenceDisplay.isIdentifier(message.content)) {
       return InternalReferenceDisplay.text(
         message.content,
         streaming: message.isStreaming,
-        labels: _visibleLabels,
+        labels: labels,
       );
     }
     return message.content;
@@ -728,7 +743,8 @@ class _BlinkingCursorState extends State<_BlinkingCursor>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context) || !TickerMode.of(context)) {
+    if (MediaQuery.disableAnimationsOf(context) ||
+        !TickerMode.valuesOf(context).enabled) {
       _controller.stop();
       _controller.value = 1;
     } else if (!_controller.isAnimating) {

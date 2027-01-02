@@ -1,11 +1,11 @@
 {
-    "name": "mobile",
-    "short_name": "mobile",
+    "name": "SynTrace",
+    "short_name": "SynTrace",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#1E1E2C",
     "theme_color": "#1E1E2C",
-    "description": "A new Flutter project.",
+    "description": "Manage projects, meetings, tasks and requirements in SynTrace.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

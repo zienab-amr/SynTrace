@@ -166,7 +166,7 @@ extension _MeetingViews on MeetingSession {
 
   Widget _callView(BuildContext context, VoidCallback minimize) {
     final participants = <lk.Participant>[
-      if (_room.localParticipant case final local?) local,
+      ?_room.localParticipant,
       ..._room.remoteParticipants.values,
     ];
 

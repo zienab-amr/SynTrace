@@ -1,6 +1,6 @@
-// Runtime-independent contract cases: also executed without Flutter packages.
-import '../../../lib/core/config/deployment_config.dart';
-import '../../../lib/core/config/oauth_config.dart';
+// Shared by flutter test and the Dart smoke runner after package resolution.
+import 'package:syntrace/core/config/deployment_config.dart';
+import 'package:syntrace/core/config/oauth_config.dart';
 
 typedef Case = (String, void Function());
 

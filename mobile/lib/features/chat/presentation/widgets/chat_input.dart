@@ -38,7 +38,7 @@ class ChatInputState extends State<ChatInput> {
     super.initState();
     _controller.addListener(() {
       final hasText = _controller.text.trim().isNotEmpty;
-      if (mounted) {
+      if (mounted && _hasText != hasText) {
         setState(() => _hasText = hasText);
       }
     });
@@ -143,9 +143,72 @@ class ChatInputState extends State<ChatInput> {
     final canSend = _hasText && widget.enabled && !_submitting;
     final viewport = MediaQuery.sizeOf(context);
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final narrow = viewport.width < 600 || viewport.height < 460;
     final quoteHeight = ((viewport.height - keyboard) * .18)
         .clamp(44.0, 112.0)
         .toDouble();
+
+    final field = Focus(
+      onKeyEvent: _handleKeyEvent,
+      child: Scrollbar(
+        controller: _inputScroll,
+        child: TextField(
+          controller: _controller,
+          focusNode: _focusNode,
+          scrollController: _inputScroll,
+          minLines: 1,
+          maxLines: narrow ? (keyboard > 0 ? 2 : 3) : 5,
+          keyboardType: TextInputType.multiline,
+          textInputAction: TextInputAction.send,
+          onSubmitted: (_) {
+            if (!_composing) _handleSend();
+          },
+          style: TextStyle(
+            color: theme.colorScheme.onSurface,
+            fontSize: 14,
+          ),
+          decoration: InputDecoration(
+            hintText: widget.hintText,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: 9,
+            ),
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            filled: false,
+          ),
+        ),
+      ),
+    );
+    final action = widget.onStopTyping != null
+        ? IconButton.filled(
+            tooltip: widget.stopTooltip,
+            onPressed: widget.onStopTyping,
+            icon: const Icon(Icons.stop_rounded, size: 20),
+            style: IconButton.styleFrom(
+              backgroundColor: theme.colorScheme.primary,
+              foregroundColor: theme.colorScheme.onPrimary,
+            ),
+          )
+        : _buildSendButton(canSend, theme);
+
+    final count = ValueListenableBuilder<TextEditingValue>(
+      valueListenable: _controller,
+      builder: (context, value, _) {
+        final length = value.text.length;
+        if (length < 1200) return const SizedBox.shrink();
+        return Text(
+          '$length/2000',
+          style: TextStyle(
+            fontSize: 10,
+            color: length > 2000
+                ? theme.colorScheme.error : theme.colorScheme.onSurfaceVariant,
+          ),
+        );
+      },
+    );
 
     return Container(
       padding: const EdgeInsets.fromLTRB(10, 5, 10, 8),
@@ -223,101 +286,40 @@ class ChatInputState extends State<ChatInput> {
                 ),
               ),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              padding: EdgeInsets.symmetric(horizontal: 6, vertical: narrow ? 3 : 6),
               decoration: BoxDecoration(
                 color: theme.colorScheme.surface,
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(18),
                 border: Border.all(color: theme.colorScheme.outlineVariant),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Focus(
-                    onKeyEvent: _handleKeyEvent,
-                    child: Scrollbar(
-                      controller: _inputScroll,
-                      child: TextField(
-                        controller: _controller,
-                        focusNode: _focusNode,
-                        scrollController: _inputScroll,
-                        minLines: 1,
-                        maxLines: keyboard > 0 ? 3 : 5,
-                        keyboardType: TextInputType.multiline,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) {
-                          if (!_composing) _handleSend();
-                        },
-                        style: TextStyle(
-                          color: theme.colorScheme.onSurface,
-                          fontSize: 14,
-                        ),
-                        decoration: InputDecoration(
-                          hintText: widget.hintText,
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 9,
-                          ),
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          filled: false,
-                        ),
-                      ),
-                    ),
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Row(
+              child: narrow
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [Expanded(child: field), action],
+                    )
+                  : Column(
+                      children: [
+                        field,
+                        Row(
                           children: [
-                            Icon(
-                              Icons.verified_user_outlined,
-                              size: 15,
-                              color: theme.colorScheme.primary,
-                            ),
+                            const SizedBox(width: 8),
+                            Icon(Icons.verified_user_outlined,
+                                size: 15, color: theme.colorScheme.primary),
                             const SizedBox(width: 5),
-                            Flexible(
-                              child: Text(
-                                'Workspace access',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
+                            const Expanded(
+                              child: Text('Workspace access', maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11)),
                             ),
+                            count,
+                            const SizedBox(width: 8),
+                            action,
                           ],
                         ),
-                      ),
-                      if (_controller.text.length >= 1200)
-                        Text(
-                          '${_controller.text.length}/2000',
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: _controller.text.length > 2000
-                                ? theme.colorScheme.error
-                                : theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      if (widget.onStopTyping != null)
-                        IconButton.filled(
-                          tooltip: widget.stopTooltip,
-                          onPressed: widget.onStopTyping,
-                          icon: const Icon(Icons.stop_rounded, size: 20),
-                          style: IconButton.styleFrom(
-                            backgroundColor: theme.colorScheme.primary,
-                            foregroundColor: theme.colorScheme.onPrimary,
-                          ),
-                        )
-                      else
-                        _buildSendButton(canSend, theme),
-                    ],
-                  ),
-                ],
-              ),
+                      ],
+                    ),
             ),
+            if (narrow) Align(alignment: Alignment.centerRight, child: count),
             const SizedBox(height: 5),
             Text(
               'Jarvis can make mistakes. Verify important information.',

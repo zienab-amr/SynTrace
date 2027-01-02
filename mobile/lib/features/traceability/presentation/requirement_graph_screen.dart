@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
@@ -23,7 +24,8 @@ class RequirementGraphScreen extends StatefulWidget {
 class _RequirementGraphScreenState extends State<RequirementGraphScreen> {
   late final _access = PermissionRuntime.instance.cubit.state;
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => WorkspaceDetailScaffold(
+    maxWidth: 1440,
     appBar: AppBar(title: const Text('Traceability graph')),
     body: PermissionDetailBoundary(
       access: _access,
@@ -80,7 +82,7 @@ class _RequirementGraphScreenState extends State<RequirementGraphScreen> {
                     children: [
                       Expanded(
                         child: Text(
-                          '${graph.nodes.length} visible nodes Â· ${graph.edges.length} visible relationships\nRevision ${graph.sourceVersion}',
+                          '${graph.nodes.length} visible nodes · ${graph.edges.length} visible relationships\nRevision ${graph.sourceVersion}',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),

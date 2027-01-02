@@ -24,6 +24,8 @@ class ProjectTeamStep extends StatefulWidget {
 
 class _ProjectTeamStepState extends State<ProjectTeamStep> {
   String _query = '';
+  static const _pageSize = 12;
+  int _visible = _pageSize;
 
   List<EmployeeModel> get _filteredEmployees {
     final query = _query.trim().toLowerCase();
@@ -110,7 +112,10 @@ class _ProjectTeamStepState extends State<ProjectTeamStep> {
 
         TextField(
           onChanged: (value) {
-            setState(() => _query = value);
+            setState(() {
+              _query = value;
+              _visible = _pageSize;
+            });
           },
           decoration: const InputDecoration(
             hintText: 'Search employees...',
@@ -138,13 +143,14 @@ class _ProjectTeamStepState extends State<ProjectTeamStep> {
           ListView.separated(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            itemCount: employees.length,
+            itemCount: employees.length < _visible ? employees.length : _visible,
             separatorBuilder: (_, _) => const SizedBox(height: 12),
             itemBuilder: (context, index) {
               final employee = employees[index];
               final selected = selectedById[employee.id];
 
               return _EmployeeSelectionCard(
+                key: ValueKey(employee.id),
                 employee: employee,
                 selectedMember: selected,
                 onToggle: () => _toggleEmployee(employee),
@@ -153,6 +159,14 @@ class _ProjectTeamStepState extends State<ProjectTeamStep> {
                 },
               );
             },
+          ),
+        if (employees.length > _visible)
+          Center(
+            child: TextButton.icon(
+              onPressed: () => setState(() => _visible += _pageSize),
+              icon: const Icon(Icons.expand_more),
+              label: Text('Show more · $_visible of ${employees.length}'),
+            ),
           ),
       ],
     );
@@ -167,6 +181,7 @@ class _EmployeeSelectionCard extends StatelessWidget {
   final ValueChanged<ProjectMemberRole> onRoleChanged;
 
   const _EmployeeSelectionCard({
+    super.key,
     required this.employee,
     required this.selectedMember,
     required this.onToggle,
@@ -190,7 +205,7 @@ class _EmployeeSelectionCard extends StatelessWidget {
             child: Row(
               children: [
                 CircleAvatar(
-                  radius: 22,
+                  radius: MediaQuery.sizeOf(context).width < 390 ? 16 : 22,
                   backgroundColor: scheme.primaryContainer,
                   child: Text(
                     employee.initials,
@@ -239,7 +254,7 @@ class _EmployeeSelectionCard extends StatelessWidget {
               items: ProjectMemberRole.values.map((role) {
                 return DropdownMenuItem<ProjectMemberRole>(
                   value: role,
-                  child: Text(role.label),
+                  child: Text(role.label, overflow: TextOverflow.ellipsis),
                 );
               }).toList(),
               onChanged: (role) {

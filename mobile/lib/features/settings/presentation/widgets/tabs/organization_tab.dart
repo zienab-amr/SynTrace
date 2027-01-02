@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/permissions/permission_cubit.dart';
@@ -48,51 +49,18 @@ class _OrganizationCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
     final companyName = user.companyName?.trim() ?? '';
-
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: scheme.primary.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Icon(
-                  Icons.business_outlined,
-                  size: 22,
-                  color: scheme.primary,
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('YOUR WORKSPACE', style: theme.textTheme.labelSmall),
-                    const SizedBox(height: 6),
-                    Text(
-                      companyName.isNotEmpty
-                          ? companyName
-                          : 'Organization name not provided',
-                      style: theme.textTheme.titleLarge,
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          WorkspaceBanner(
+            mark: const Icon(Icons.business_outlined),
+            title: companyName.isNotEmpty
+                ? companyName : 'Organization name not provided',
+            description: 'YOUR WORKSPACE',
           ),
-          const SizedBox(height: 20),
-          const Divider(),
-          const SizedBox(height: 12),
+          const SizedBox(height: 18),
           _DetailRow(label: 'Signed in as', value: user.name),
           const SizedBox(height: 14),
           _DetailRow(label: 'Email', value: user.email),
@@ -126,6 +94,17 @@ class _DetailRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
+    if (MediaQuery.sizeOf(context).width < 600 ||
+        MediaQuery.textScalerOf(context).scale(14) > 18) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: theme.textTheme.labelSmall),
+          const SizedBox(height: 4),
+          SelectableText(value, style: theme.textTheme.bodyMedium),
+        ],
+      );
+    }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

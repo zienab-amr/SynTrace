@@ -91,8 +91,20 @@ class _OnboardingWizardScreenState extends State<OnboardingWizardScreen> {
                 children: [
                   SafeArea(
                     child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 720),
+                      child: Container(
+                        constraints: const BoxConstraints(
+                          maxWidth: 720, maxHeight: 850,
+                        ),
+                        margin: MediaQuery.sizeOf(context).width >= 780 &&
+                                MediaQuery.sizeOf(context).height >= 660
+                            ? const EdgeInsets.symmetric(vertical: 24)
+                            : EdgeInsets.zero,
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surface,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: theme.colorScheme.outlineVariant),
+                        ),
+                        clipBehavior: Clip.antiAlias,
                         child: allowed && state is OnboardingInProgress
                             ? _WizardContent(state: state)
                             : state is OnboardingError || !allowed

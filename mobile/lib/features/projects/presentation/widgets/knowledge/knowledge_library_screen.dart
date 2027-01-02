@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/layouts/project_workflow_screen.dart';
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -11,6 +12,7 @@ import 'package:syntrace/shared/widgets/layouts/compact_refresh_list.dart';
 
 import '../../../data/knowledge/project_knowledge_policy.dart';
 import '../../../data/models/project_client_model.dart';
+import '../../../data/models/project_api_model.dart';
 import '../../../data/project_clients_repository.dart';
 import 'project_knowledge_section.dart';
 
@@ -22,16 +24,29 @@ class KnowledgeLibraryScreen extends StatelessWidget {
     final access = context.watch<PermissionCubit>().state;
     return AppPageScaffold(
       title: 'Knowledge sources',
-      subtitle: 'Client sources awaiting project assignment',
+      subtitle: access.allows('Projects.Read')
+          ? 'Browse project sources or unassigned client documents.'
+          : 'Client sources awaiting project assignment',
       showBackButton: true,
-      child:
-          access.snapshot == null ||
-              !ProjectKnowledgePolicy.canOpenLibrary(
-                access.allows,
-                access.isCompanyManager,
-              )
-          ? const Center(child: Text('Knowledge access is restricted.'))
-          : _LibraryContent(key: ObjectKey(access), access: access),
+      bodySlivers: [
+        SliverLayoutBuilder(
+          builder: (context, bounds) {
+            final remaining = bounds.viewportMainAxisExtent - bounds.precedingScrollExtent;
+            return SliverToBoxAdapter(
+              child: SizedBox(
+                // Keep the form scrollable in landscape and with a keyboard.
+                height: remaining < 340 ? 340 : remaining,
+                child: access.snapshot == null ||
+                        !ProjectKnowledgePolicy.canOpenLibrary(
+                          access.allows, access.isCompanyManager,
+                        )
+                    ? const Center(child: Text('Knowledge access is restricted.'))
+                    : _LibraryContent(key: ObjectKey(access), access: access),
+              ),
+            );
+          },
+        ),
+      ],
     );
   }
 }
@@ -48,6 +63,13 @@ class _LibraryContentState extends State<_LibraryContent> {
   final _repository = ProjectClientsRepository();
   List<ProjectClientModel> _clients = const [];
   String? _clientId;
+  ProjectApiModel? _project;
+
+  Future<void> _chooseProject() async {
+    final choice = await chooseWorkspaceProject(context, requireClient: true);
+    if (!_valid || choice == null) return;
+    setState(() => _project = choice);
+  }
   String? _error;
   bool _loading = false;
   bool get _valid =>
@@ -110,40 +132,87 @@ class _LibraryContentState extends State<_LibraryContent> {
   @override
   Widget build(BuildContext context) {
     if (!_valid) return const Center(child: Text('Access changed.'));
-    final compact = MediaQuery.sizeOf(context).width <= 760;
+    final project = _project;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: DropdownButton<String>(
-                isExpanded: true,
-                value: _clientId,
-                hint: const Text('Select client'),
-                items: [
-                  for (final client in _clients)
-                    DropdownMenuItem(
-                      value: client.id,
-                      child: Text(client.name, overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                onChanged: _loading
-                    ? null
-                    : (value) => setState(() => _clientId = value),
+        if (project != null)
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _chooseProject,
+                  child: Row(
+                    children: [
+                      const Icon(Icons.folder_outlined, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(project.name, maxLines: 1,
+                        overflow: TextOverflow.ellipsis)),
+                      const Icon(Icons.expand_more_rounded),
+                    ],
+                  ),
+                ),
               ),
-            ),
-            if (!compact)
+              IconButton(
+                tooltip: 'Back to unassigned client sources',
+                onPressed: () => setState(() => _project = null),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          )
+        else
+          Row(
+            children: [
+              Expanded(
+                child: InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'Client',
+                    prefixIcon: Icon(Icons.business_outlined),
+                    isDense: true,
+                  ),
+                  child: DropdownButton<String>(
+                    underline: const SizedBox.shrink(),
+                    isDense: true,
+                    isExpanded: true,
+                    itemHeight: null,
+                    value: _clientId,
+                    hint: const Text('Select client', overflow: TextOverflow.ellipsis),
+                    items: [
+                      for (final client in _clients)
+                        DropdownMenuItem(
+                          value: client.id,
+                          child: Text(client.name, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: _loading
+                        ? null
+                        : (value) => setState(() => _clientId = value),
+                  ),
+                ),
+              ),
+              if (widget.access.allows('Projects.Read'))
+                IconButton.filledTonal(
+                  tooltip: 'Browse project sources',
+                  icon: const Icon(Icons.folder_open_outlined),
+                  onPressed: _chooseProject,
+                ),
               IconButton(
                 tooltip: 'Refresh clients',
                 onPressed: _loading ? null : _load,
                 icon: const Icon(Icons.refresh),
               ),
-          ],
-        ),
+            ],
+          ),
         const SizedBox(height: 6),
         Expanded(
-          child: _clientId == null
+          child: project != null
+              ? ProjectKnowledgeSection(
+                  key: ValueKey((project.id, project.clientId)),
+                  projectId: project.id,
+                  includeMeetingNotes: true,
+                  clientId: project.clientId,
+                )
+              : _clientId == null
               ? CompactRefreshList(
                   onRefresh: _load,
                   itemCount: 0,
@@ -154,6 +223,8 @@ class _LibraryContentState extends State<_LibraryContent> {
                           _error ??
                               (_clients.isEmpty
                                   ? 'No accessible clients.'
+                                  : widget.access.allows('Projects.Read')
+                                  ? 'Select a client for unassigned sources or tap the folder to choose a project.'
                                   : 'Choose a client to view unassigned knowledge.'),
                           textAlign: TextAlign.center,
                         ),
