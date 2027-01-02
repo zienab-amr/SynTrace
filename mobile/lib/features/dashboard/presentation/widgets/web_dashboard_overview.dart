@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'dart:math' as math;
 
@@ -344,7 +345,14 @@ class WebDashboardOverview extends StatelessWidget {
               columns: columns,
               gap: width < 600 ? 8 : OverviewTokens.gap,
               children: [
-                for (final metric in metrics) _MetricCard(metric: metric),
+                for (final (i, metric) in metrics.indexed)
+                  WorkspaceArrival(
+                    index: i,
+                    child: WorkspaceHover(
+                      lift: metric.route != null,
+                      child: _MetricCard(metric: metric),
+                    ),
+                  ),
               ],
             ),
             SizedBox(height: width < 600 ? 10 : 16),
@@ -386,14 +394,18 @@ class WebDashboardOverview extends StatelessWidget {
               ),
               const SizedBox(height: 9),
               _AdaptiveWrap(
-                columns: width >= 900
+                columns: largeText ? 1 : width >= 900
                     ? 3
                     : width >= 340
                     ? 2
                     : 1,
                 gap: 9,
                 children: [
-                  for (final item in shortcuts) _ShortcutCard(item: item),
+                  for (final item in shortcuts)
+                    WorkspaceHover(
+                      lift: true,
+                      child: _ShortcutCard(item: item),
+                    ),
                 ],
               ),
             ],
@@ -705,8 +717,8 @@ class _Health extends StatelessWidget {
                   alignment: Alignment.center,
                   children: [
                     Positioned.fill(
-                      child: CustomPaint(
-                        painter: _Donut(
+                      child: RepaintBoundary(
+                        child: PortfolioRing(
                           counts: counts,
                           track: context.appColors.borderStrong,
                         ),
@@ -813,10 +825,33 @@ class _Health extends StatelessWidget {
   }
 }
 
+class PortfolioRing extends StatelessWidget {
+  const PortfolioRing({super.key, required this.counts, required this.track});
+  final Map<ProjectApiStatus, int>? counts;
+  final Color track;
+
+  @override
+  Widget build(BuildContext context) {
+    final data = counts;
+    final animate = data != null && data.values.any((value) => value > 0) &&
+        !MediaQuery.disableAnimationsOf(context) && TickerMode.valuesOf(context).enabled;
+    if (!animate) return CustomPaint(painter: _Donut(counts: data, track: track));
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 420),
+      curve: Curves.easeOutCubic,
+      builder: (context, progress, _) => CustomPaint(
+        painter: _Donut(counts: data, track: track, progress: progress),
+      ),
+    );
+  }
+}
+
 class _Donut extends CustomPainter {
   final Map<ProjectApiStatus, int>? counts;
   final Color track;
-  const _Donut({required this.counts, required this.track});
+  final double progress;
+  const _Donut({required this.counts, required this.track, this.progress = 1});
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
@@ -831,8 +866,11 @@ class _Donut extends CustomPainter {
     final total = values.values.fold<int>(0, (sum, value) => sum + value);
     if (total == 0) return;
     var angle = -math.pi / 2;
+    var remaining = 2 * math.pi * progress;
     for (final status in OverviewHealth.order) {
-      final sweep = 2 * math.pi * values[status]! / total;
+      if (remaining <= 0) break;
+      final sweep = math.min(remaining, 2 * math.pi * (values[status] ?? 0) / total);
+      remaining -= sweep;
       if (sweep > 0) {
         canvas.drawArc(
           arc,
@@ -848,6 +886,7 @@ class _Donut extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _Donut oldDelegate) =>
+      oldDelegate.progress != progress ||
       oldDelegate.track != track ||
       OverviewHealth.order.any((s) => oldDelegate.counts?[s] != counts?[s]);
 }
