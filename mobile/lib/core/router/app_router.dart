@@ -53,7 +53,6 @@ import 'package:syntrace/features/settings/presentation/screens/settings_screen.
 import 'package:syntrace/features/splash/presentation/screens/splash_screen.dart';
 import 'package:syntrace/features/onboarding/presentation/cubit/onboarding_cubit.dart';
 import 'package:syntrace/features/onboarding/presentation/screens/onboarding_wizard_screen.dart';
-import 'package:syntrace/features/tasks/presentation/cubit/tasks_cubit.dart';
 import 'package:syntrace/features/tasks/presentation/screens/tasks_screen.dart';
 import 'package:syntrace/shared/widgets/app_shell.dart';
 import 'package:syntrace/features/projects/presentation/screens/clients_screen.dart';
@@ -249,7 +248,11 @@ final appRouter = GoRouter(
           path: AppRoutes.graph,
           builder: (context, state) => PermissionRouteGate(
             path: state.uri.path,
-            builder: (context) => const WorkspaceGraphScreen(),
+            builder: (context) => WorkspaceGraphScreen(
+              project: state.extra is ProjectGraphSearch
+                  ? state.extra as ProjectGraphSearch
+                  : null,
+            ),
           ),
         ),
 
@@ -385,10 +388,7 @@ final appRouter = GoRouter(
           path: AppRoutes.tasks,
           builder: (context, state) => PermissionRouteGate(
             path: state.uri.path,
-            builder: (context) => BlocProvider(
-              create: (context) => TasksCubit(),
-              child: const TasksScreen(),
-            ),
+            builder: (context) => const TasksScreen(),
           ),
         ),
         GoRoute(
@@ -443,7 +443,9 @@ final appRouter = GoRouter(
             path: state.uri.path,
             builder: (_) => BlocProvider(
               create: (_) => AuditCubit()..refresh(),
-              child: const AuditScreen(),
+              child: AuditScreen(
+                employeeId: state.extra is String ? state.extra as String : null,
+              ),
             ),
           ),
         ),
