@@ -19,7 +19,7 @@ class SignupCubit extends Cubit<SignupState> {
     required String password,
     String? phoneNumber,
   }) async {
-    if (state is SignupLoading) return;
+    if (isClosed || state is SignupLoading) return;
     emit(const SignupLoading());
 
     final trimmedEmail = email.trim().toLowerCase();
@@ -27,21 +27,26 @@ class SignupCubit extends Cubit<SignupState> {
     final trimmedFirstName = firstName.trim();
     final trimmedLastName = lastName.trim();
 
-    PendingSignupService.instance.save(
-      SignupRequest(
-        companyName: trimmedCompany,
-        firstName: trimmedFirstName,
-        lastName: trimmedLastName,
-        email: trimmedEmail,
-        phoneNumber: phoneNumber == null || phoneNumber.trim().isEmpty
-            ? null
-            : phoneNumber.trim(),
-        password: password,
-      ),
+    final service = PendingSignupService.instance;
+    final attempt = SignupRequest(
+      companyName: trimmedCompany,
+      firstName: trimmedFirstName,
+      lastName: trimmedLastName,
+      email: trimmedEmail,
+      phoneNumber: phoneNumber == null || phoneNumber.trim().isEmpty
+          ? null
+          : phoneNumber.trim(),
+      password: password,
     );
+    service.save(attempt);
 
     final otpResult = await _repository.sendOtp(trimmedEmail);
-    if (isClosed) return;
+    // Another form can replace this attempt while the request is in flight.
+    if (!identical(service.pendingRequest, attempt)) return;
+    if (isClosed) {
+      service.clear();
+      return;
+    }
     if (otpResult.success) {
       PendingSignupService.instance.markSent();
       emit(OtpSent(trimmedEmail));
@@ -83,7 +88,7 @@ class SignupCubit extends Cubit<SignupState> {
   }
 
   Future<void> verifyOtp({required String email, required String otp}) async {
-    if (state is SignupLoading) return;
+    if (isClosed || state is SignupLoading) return;
     emit(const SignupLoading());
 
     final trimmedEmail = email.trim().toLowerCase();
@@ -119,6 +124,9 @@ class SignupCubit extends Cubit<SignupState> {
       pending.withVerificationToken(token),
     );
     if (isClosed) return;
+    if (!identical(PendingSignupService.instance.pendingRequest, pending)) {
+      return;
+    }
     if (!registerResult.success || registerResult.data == null) {
       emit(
         SignupError(

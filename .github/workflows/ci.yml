@@ -163,15 +163,39 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           git clone --depth 1 --branch "$version" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-      - name: Report any missing Flutter lock entries
-        run: |
-          flutter pub get
-          git diff -- pubspec.lock
-          git diff --exit-code --quiet -- pubspec.lock
       - run: flutter pub get --enforce-lockfile
       - run: flutter analyze --no-pub
       - run: dart tool/deployment_oauth_smoke.dart
-      - run: flutter test --no-pub --concurrency=2
+      - run: flutter test --no-pub --concurrency=2 --reporter expanded
+      - name: Check release startup and signed-out routes in Chrome
+        if: github.event_name == 'pull_request'
+        run: |
+          origin=https://127.0.0.1
+          flutter build web --release --no-pub --dart-define=APP_ENV=production --dart-define="API_BASE_URL=$origin/api" --dart-define=ENABLE_MEETING_CONTRACT=true
+          python3 -m venv "$RUNNER_TEMP/web-check"
+          "$RUNNER_TEMP/web-check/bin/pip" install -q playwright==1.55.0
+          "$RUNNER_TEMP/web-check/bin/python" tool/web_release_check.py
+
+  flutter-android-profile:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/flutter-release-qa'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile an arm64 profile APK for QA without publishing
+        run: |
+          version=$(sed -n 's/^ARG FLUTTER_VERSION=//p' Dockerfile)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git clone --depth 1 --branch "$version" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          export PATH="$RUNNER_TEMP/flutter/bin:$PATH"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          flutter pub get --enforce-lockfile
+          flutter build apk --profile --target-platform android-arm64 --no-pub --dart-define=ENABLE_MEETING_CONTRACT=true
 
   trace-integration:
     runs-on: ubuntu-latest
