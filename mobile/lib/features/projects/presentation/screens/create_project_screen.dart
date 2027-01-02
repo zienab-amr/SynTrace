@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:syntrace/core/permissions/project_permission_policy.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';

@@ -1,3 +1,5 @@
+import 'package:syntrace/shared/widgets/design_system/directory_panel.dart';
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:syntrace/shared/widgets/design_system/workspace_record_row.dart';
 import 'package:syntrace/shared/widgets/design_system/app_status_badge.dart';
 import 'package:flutter/material.dart';
@@ -9,6 +11,7 @@ class ProjectsGrid extends StatelessWidget {
   final void Function(ProjectApiModel project)? onProjectTap;
   final Future<void> Function()? onRefresh;
   final bool asSliver;
+  final Map<String, String> clientNames;
 
   const ProjectsGrid({
     super.key,
@@ -16,6 +19,7 @@ class ProjectsGrid extends StatelessWidget {
     this.onProjectTap,
     this.onRefresh,
     this.asSliver = false,
+    this.clientNames = const {},
   });
 
   @override
@@ -32,11 +36,15 @@ class ProjectsGrid extends StatelessWidget {
   Widget _content(BuildContext context, double width) {
     final usable =
         width / MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
-    if (usable >= 560 && MediaQuery.sizeOf(context).width > 760) {
+    if (useTable(context, width) ||
+        (usable >= 560 && MediaQuery.sizeOf(context).width > 760)) {
       Widget row(BuildContext context, int index) {
         final project = projects[index];
         return WorkspaceRecordRow(
           key: ValueKey(project.id),
+          directory: DirectoryKind.projects,
+          contact: clientNames[project.clientId],
+          last: index == projects.length - 1,
           title: project.name,
           subtitle: project.description?.trim() ?? '',
           icon: Icons.folder_outlined,
@@ -64,9 +72,9 @@ class ProjectsGrid extends StatelessWidget {
       if (asSliver) {
         return SliverList.builder(
           itemCount: projects.length,
-          itemBuilder: (context, index) => Padding(
-            padding: const EdgeInsets.only(bottom: 5),
-            child: row(context, index),
+          itemBuilder: (context, index) => WorkspaceArrival(
+            index: index,
+            child: WorkspaceHover(child: row(context, index)),
           ),
         );
       }
@@ -113,7 +121,7 @@ class ProjectsGrid extends StatelessWidget {
         itemCount: rows,
         itemBuilder: (context, index) => Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: row(context, index),
+          child: WorkspaceArrival(index: index, child: row(context, index)),
         ),
       );
     }
