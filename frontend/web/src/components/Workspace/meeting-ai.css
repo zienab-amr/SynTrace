@@ -119,3 +119,156 @@
 .mai-page .mai-breadcrumb{margin-bottom:8px}.mai-page .mai-heading h1{font-size:28px;letter-spacing:-.035em;margin:5px 0}.mai-page .mai-heading p{font-size:13px}.mai-page .mai-heading .st-eyebrow{display:none}
 .mai-page .mai-nav{border-radius:9px;padding:5px;gap:4px}.mai-page .mai-nav button{font-size:12px;min-height:36px}.mai-page .mai-stats{gap:0;border:1px solid var(--mai-line);border-radius:10px;background:var(--mai-bg);overflow:hidden}.mai-page .mai-stat{border:0;border-radius:0;padding:12px 16px;background:transparent;border-inline-end:1px solid var(--mai-line)}.mai-page .mai-stat:last-child{border-inline-end:0}.mai-page .mai-stat strong{font-size:21px}.mai-page .mai-stat span{font-size:12px}
 .mai-page :is(.mai-main-card,.mai-side-card){border-radius:10px;box-shadow:none}.mai-page .mai-main-card{padding:20px}.mai-page .mai-side-card{padding:16px}.mai-page .mai-card-heading{padding-bottom:14px}.mai-page .mai-card-heading h2{font-size:19px;letter-spacing:-.025em}.mai-page .mai-orb{width:30px;height:30px;border-radius:8px;font-size:17px}.mai-page .mai-source-tabs{margin:14px 0}.mai-page .mai-source-tabs button{font-size:12px}.mai-page .mai-form-grid label{font-size:12px}.mai-page .mai-form-grid :is(input,select,textarea){font-size:13px}.mai-page :is(.mai-primary,.mai-secondary){font-size:12px;min-height:36px}.mai-page :is(button,input,select,textarea):focus-visible{outline:2px solid var(--st-ws-blue);outline-offset:2px}
+
+/* Meeting intelligence — original, two-theme editorial workspace.
+   Existing review and publication components retain their functional structure. */
+.mai-page {
+  --mai-bg:#172332;--mai-raised:#202e3e;--mai-canvas:#101823;--mai-line:#344356;
+  --mai-muted:#a5b4c7;--mai-text:#eef3fa;--mai-accent:#75dfd1;--mai-on-accent:#092f2e;--mai-soft:#21433f;
+  --mai-warn:#f4d195;--mai-danger:#ffb1b9;
+  --st-ws-panel:var(--mai-bg);--st-ws-panel-raised:var(--mai-raised);--st-ws-text:var(--mai-text);--st-ws-line:var(--mai-line);--st-ws-muted:var(--mai-muted);--st-ws-blue:var(--mai-accent);--st-ws-mint:var(--mai-accent);--st-ws-amber:var(--mai-warn);--st-ws-rose:var(--mai-danger);
+  color-scheme:dark;font-size:14px;line-height:1.5;gap:18px;max-width:1640px;padding:clamp(16px,2.3vw,32px);container-type:inline-size;min-width:0;
+}
+:root[data-theme='light'] .mai-page{
+  --mai-bg:#ffffff;--mai-raised:#f0f4f6;--mai-canvas:#f5f7fa;--mai-line:#dce4eb;
+  --mai-text:#172c3e;--mai-muted:#52657b;--mai-accent:#087c72;--mai-on-accent:#fff;--mai-soft:#e3f4f0;--mai-warn:#805a18;--mai-danger:#ad3045;color-scheme:light;
+}
+.mai-page *{box-sizing:border-box}
+.mai-page [hidden]{display:none!important}
+.mai-page button,.mai-page input,.mai-page textarea,.mai-page select{font-family:inherit}
+.mai-page .mai-heading{align-items:center;gap:12px}
+.mai-page .mai-heading h1{font-size:clamp(25px,2.3vw,32px);font-weight:720;letter-spacing:-.045em;line-height:1.2;margin:5px 0 7px}
+.mai-page .mai-heading p{font-size:13px;line-height:1.5}
+.mai-page .mai-breadcrumb{font-size:12px;margin-bottom:9px}
+.mai-page .mai-heading-actions{flex:none}
+.mai-page .mai-navigation{display:flex;justify-content:space-between;gap:16px;align-items:center;border-bottom:1px solid var(--mai-line);min-width:0}
+.mai-page .mai-nav{display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex:1;min-width:0;border:0;background:none;padding:0;border-radius:0}
+.mai-page .mai-nav button{display:flex;align-items:center;justify-content:center;gap:7px;background:transparent;color:var(--mai-muted);border:0;border-radius:7px 7px 0 0;border-bottom:2px solid transparent;padding:13px 10px;font-size:13px;font-weight:650;min-height:48px;white-space:nowrap}
+.mai-page .mai-nav button.is-active{background:var(--mai-soft);color:var(--mai-accent);border:0;border-bottom:2px solid var(--mai-accent)}
+.mai-page .mai-project-switch{display:flex;align-items:center;gap:9px;font-size:12px;color:var(--mai-muted);margin:0 0 7px;white-space:nowrap}
+.mai-page .mai-project-switch select{min-width:130px;max-width:230px}
+.mai-page .mai-layout{grid-template-columns:minmax(0,1fr) minmax(245px,285px);gap:18px;align-items:start}
+.mai-page :is(.mai-main-card,.mai-side-card,.mai-secondary-view){background:var(--mai-bg);border:1px solid var(--mai-line);border-radius:13px;box-shadow:none;min-width:0}
+.mai-page .mai-main-card{padding:clamp(16px,2.2vw,26px)}
+.mai-page .mai-side-card{padding:18px;position:sticky;top:12px}
+.mai-page .mai-card-heading{padding-bottom:17px;align-items:flex-start}
+.mai-page .mai-card-heading h2{font-size:22px;color:var(--mai-text);line-height:1.25;letter-spacing:-.03em;margin:0 0 6px;font-weight:700}
+.mai-page .mai-card-heading p{font-size:13px;line-height:1.55}
+.mai-page .mai-source-label{display:block;margin-top:17px;font-size:13px;font-weight:650}
+.mai-page .mai-source-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0 18px}
+.mai-page .mai-source-tabs button{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:6px;text-align:left;min-height:107px;padding:12px;background:var(--mai-canvas);color:var(--mai-muted);border:1px solid var(--mai-line);border-radius:9px;line-height:1.3;min-width:0}
+.mai-page .mai-source-tabs button strong{font-size:12px;color:var(--mai-text);font-weight:700}
+.mai-page .mai-source-tabs button small{font-size:11px;line-height:1.35;color:var(--mai-muted)}
+.mai-page .mai-source-tabs button.is-active{border-color:var(--mai-accent);background:var(--mai-soft);color:var(--mai-accent)}
+.mai-page .mai-source-tabs button.is-active strong{color:var(--mai-accent)}
+.mai-page .mai-source-tabs button.is-active:after{content:'✓';font-size:11px;position:absolute;right:9px;top:9px}
+.mai-page .mai-form-grid{gap:15px}
+.mai-page :is(.mai-form-grid label,.mai-evidence-toolbar label,.mai-live-transcript,.mai-advanced label,.mai-rewrite-block label,.mai-list-toolbar label){font-size:13px;color:var(--mai-text);font-weight:650;display:grid;gap:6px}
+.mai-page :is(input:not([type=checkbox]):not([type=radio]),select,textarea){border:1px solid var(--mai-line);color:var(--mai-text);background:var(--mai-canvas);border-radius:8px;padding:10px 12px;font-size:13px;min-width:0}
+.mai-page input::placeholder,.mai-page textarea::placeholder{color:var(--mai-muted);opacity:.85}
+.mai-page :is(input,select,textarea):focus{border-color:var(--mai-accent)}
+.mai-page :is(button,input,select,textarea,summary):focus-visible{outline:2px solid var(--mai-accent);outline-offset:2px}
+.mai-page input[type=checkbox]{accent-color:var(--mai-accent)}
+.mai-page textarea{line-height:1.6;resize:vertical}
+.mai-page .mai-form-grid textarea{min-height:145px}
+.mai-page .mai-advanced{padding:11px 12px;border:1px solid var(--mai-line);border-radius:8px}
+.mai-page .mai-advanced summary,.mai-page .mai-source-id summary{cursor:pointer;color:var(--mai-muted);font-size:12px;font-weight:650}
+.mai-page .mai-advanced label{margin-top:12px}
+.mai-page .mai-inline-hint,.mai-page .mai-inline-warning{font-size:12px;line-height:1.5}
+.mai-page :is(.mai-primary,.mai-secondary,.mai-danger,.mai-rewrite-block button){display:inline-flex;align-items:center;justify-content:center;gap:6px;font-weight:650;font-size:13px;padding:9px 13px;min-height:38px;line-height:1.3;border-radius:8px;white-space:normal;cursor:pointer}
+.mai-page .mai-primary{color:var(--mai-on-accent);background:var(--mai-accent);border:1px solid var(--mai-accent);box-shadow:none}
+.mai-page .mai-secondary,.mai-page .mai-rewrite-block button{color:var(--mai-text);border:1px solid var(--mai-line);background:var(--mai-bg)}
+.mai-page .mai-danger{color:var(--mai-danger);background:color-mix(in srgb,var(--mai-danger) 12%,transparent);border:1px solid transparent}
+.mai-page button:disabled{opacity:.45;cursor:not-allowed}
+.mai-page .mai-primary b{margin:0;font-size:15px}
+.mai-page .mai-form-footer,.mai-page .mai-analysis-footer{padding-top:16px;border-top:1px solid var(--mai-line);margin-top:18px;flex-wrap:wrap}
+.mai-page .mai-form-footer>span{font-size:12px;color:var(--mai-muted);overflow-wrap:anywhere}
+.mai-page .mai-source-id{font-size:11px;color:var(--mai-muted);margin-top:6px;overflow-wrap:anywhere}
+.mai-page .mai-stats{grid-template-columns:repeat(4,minmax(0,1fr));background:var(--mai-bg);border-radius:12px}
+.mai-page .mai-stat{padding:14px 18px}
+.mai-page .mai-stat strong{font-size:24px;font-variant-numeric:tabular-nums}
+.mai-page .mai-stat span{font-size:12px}
+.mai-page .mai-side-head{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--mai-line);padding-bottom:14px;margin-bottom:8px;color:var(--mai-accent)}
+.mai-page .mai-side-head strong{display:block;font-size:15px;color:var(--mai-text)}
+.mai-page .mai-side-head small{display:block;font-size:12px;color:var(--mai-muted)}
+.mai-page .mai-capability-list{display:grid;gap:0}
+.mai-page .mai-capability-list>div{display:flex;align-items:flex-start;gap:10px;padding:13px 0;border-bottom:1px solid var(--mai-line)}
+.mai-page .mai-capability-list>div>span{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:8px;background:var(--mai-soft);color:var(--mai-accent)}
+.mai-page .mai-capability-list section{display:grid;gap:4px}
+.mai-page .mai-capability-list strong{font-size:13px;color:var(--mai-text);line-height:1.4}
+.mai-page .mai-capability-list small{font-size:12px;color:var(--mai-muted);line-height:1.4}
+.mai-page .mai-capability-list em{font-size:11px;font-style:normal;color:var(--mai-accent);font-weight:650}
+.mai-page .mai-capability-list em.is-pending{color:var(--mai-warn)}
+.mai-page .mai-side-note{padding:12px;margin:14px 0;background:var(--mai-canvas);border:1px solid var(--mai-line);border-radius:9px}
+.mai-page .mai-side-note strong{font-size:12px}
+.mai-page .mai-side-note p{font-size:12px;color:var(--mai-muted);line-height:1.5;margin:5px 0 0}
+.mai-page .mai-quick-links{display:grid;gap:6px}
+.mai-page .mai-quick-links button{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--mai-text);background:transparent;border:1px solid var(--mai-line);border-radius:8px;text-align:left;padding:9px;cursor:pointer}
+.mai-page .mai-quick-links button svg:last-child{margin-left:auto;color:var(--mai-muted)}
+.mai-page .mai-review-progress{display:grid;gap:8px;padding:12px 0;color:var(--mai-text)}
+.mai-page .mai-review-progress .mai-status{justify-self:start}
+.mai-page progress{width:100%;height:6px;accent-color:var(--mai-accent)}
+.mai-page .mai-review-progress small{color:var(--mai-muted);font-size:12px}
+.mai-page .mai-status{font-size:11px;border-radius:6px;text-transform:capitalize;padding:4px 8px;line-height:1.5}
+.mai-page .mai-summary{background:var(--mai-soft);border:1px solid var(--mai-line);border-radius:10px;padding:16px}
+.mai-page .mai-summary>span{font-size:11px;letter-spacing:.06em;color:var(--mai-accent)}
+.mai-page .mai-summary p{font-size:14px;line-height:1.65;overflow-wrap:anywhere}
+.mai-page .mai-item-heading h3{font-size:18px;font-weight:700}
+.mai-page .mai-item-heading>span{font-size:12px}
+.mai-page .mai-evidence-toolbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:10px;margin-bottom:12px}
+.mai-page .mai-items{gap:12px}
+.mai-page .mai-item{padding:17px;background:var(--mai-bg);border:1px solid var(--mai-line);border-radius:10px;overflow-wrap:anywhere}
+.mai-page .mai-item--proposal{border-inline-start:3px solid var(--mai-warn)}
+.mai-page .mai-item h4{font-size:15px;font-weight:680;color:var(--mai-text)}
+.mai-page .mai-kind{font-size:11px;border-radius:5px;background:var(--mai-soft);padding:4px 8px;color:var(--mai-accent);text-transform:capitalize}
+.mai-page .mai-item-state{font-size:11px}
+.mai-page .mai-item blockquote{padding:10px 12px;color:var(--mai-text);font-size:13px;line-height:1.65;background:var(--mai-canvas);border-color:var(--mai-accent)}
+.mai-page .mai-item blockquote small{display:block;font-size:11px;color:var(--mai-muted)}
+.mai-page .mai-evidence-links{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px}
+.mai-page .mai-evidence-links .mai-secondary{font-size:12px;min-height:30px;padding:5px 9px}
+.mai-page .mai-item-meta span{font-size:11px}
+.mai-page :is(.mai-criteria,.mai-drafts,.mai-suggestions,.mai-user-story,.mai-question,.mai-item .mai-history-links,.mai-item .mai-history-links p,.mai-item .mai-history-links b,.mai-review-hint,.mai-draft-wait,.mai-draft-meta small,.mai-scope-grid ul,.mai-scope-grid strong,.mai-scope-grid small,.mai-run-info,.mai-published){font-size:12px;line-height:1.55}
+.mai-page .mai-drafts section{padding:14px;border:1px solid var(--mai-line);border-radius:9px;background:var(--mai-canvas)}
+.mai-page .mai-drafts section :is(p,li,small){font-size:12px;line-height:1.6}
+.mai-page .mai-draft-review-controls{display:flex;flex-wrap:wrap;gap:8px}
+.mai-page .mai-review-controls{grid-template-columns:minmax(0,1fr);gap:6px}
+.mai-page .mai-alert,.mai-page .mai-processing p,.mai-page .mai-processing strong{font-size:13px}
+.mai-page .mai-empty-items{padding:25px 14px;font-size:13px;border:1px dashed var(--mai-line);border-radius:10px;color:var(--mai-muted)}
+.mai-page .mai-list-toolbar{display:flex;gap:12px;align-items:end;margin:15px 0}
+.mai-page .mai-list-toolbar span{font-size:12px;color:var(--mai-muted)}
+.mai-page :is(.mai-meeting-list,.mai-requirement-list,.mai-open-question-list){display:grid;gap:10px}
+.mai-page :is(.mai-meeting-list,.mai-requirement-list,.mai-open-question-list,.mai-live-suggestions)>article{padding:16px;border:1px solid var(--mai-line);border-radius:10px;background:var(--mai-bg);overflow-wrap:anywhere}
+.mai-page .mai-meeting-row-main strong{font-size:15px}
+.mai-page :is(.mai-meeting-row-main small,.mai-meeting-row-meta,.mai-meeting-row-meta span,.mai-open-question-list small,.mai-change-list small,.mai-change-list span,.mai-live-session-head small,.mai-live-suggestions small,.mai-live-safety){font-size:12px;line-height:1.5}
+.mai-page :is(.mai-live-answer p,.mai-live-suggestions article>strong,.mai-live-suggestions article>p,.mai-open-question-list strong,.mai-change-list p){font-size:14px;line-height:1.6;color:var(--mai-text)}
+.mai-page :is(.mai-live-answer strong,.mai-wrap-up>strong,.mai-text-button,.mai-live-suggestions blockquote,.mai-open-question-list blockquote,.mai-change-list blockquote){font-size:13px}
+.mai-page .mai-live-session-head{padding:15px;background:var(--mai-soft)}
+.mai-page .mai-live-session-head strong{font-size:15px}
+.mai-page .mai-live-start{max-width:640px;margin-top:20px}
+.mai-page .mai-live-start .mai-primary{justify-self:start}
+.mai-page .mai-pdf-upload{gap:12px}
+.mai-page .mai-file-drop{min-height:150px;background:var(--mai-canvas);border-color:var(--mai-muted)}
+.mai-page .mai-file-drop strong{font-size:14px}
+.mai-page .mai-file-drop small,.mai-page .mai-pdf-file-row,.mai-page .mai-pdf-processing>div span,.mai-page .mai-pdf-processing>small{font-size:12px}
+.mai-page .mai-pdf-processing>div strong{font-size:14px}
+.mai-page .mai-draft-editor{background:var(--mai-bg);color:var(--mai-text);border:1px solid var(--mai-line);border-radius:13px}
+.mai-page .mai-original{width:min(850px,95vw);max-height:90dvh;overflow:auto;background:var(--mai-bg);color:var(--mai-text);border:1px solid var(--mai-line);padding:16px;border-radius:12px}
+.mai-page .mai-original::backdrop{background:#071321a8}
+.mai-page .mai-original-actions{display:flex;gap:8px;align-items:center;justify-content:space-between;position:sticky;top:0;background:var(--mai-bg);padding:6px 0 12px;flex-wrap:wrap}
+.mai-page .mai-original img{display:block;width:100%;height:auto;background:#fff}
+@container(max-width:900px){.mai-page .mai-layout{grid-template-columns:minmax(0,1fr)}.mai-page .mai-side-card{position:static}.mai-page .mai-capability-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}.mai-page .mai-navigation{flex-wrap:wrap}.mai-page .mai-project-switch{margin-left:0}}
+@container(max-width:580px){.mai-page .mai-heading{align-items:flex-start;flex-direction:column}.mai-page .mai-nav{display:grid;grid-template-columns:1fr 1fr;width:100%}.mai-page .mai-nav button{justify-content:flex-start;font-size:12px;padding:8px}.mai-page .mai-project-switch{width:100%}.mai-page .mai-project-switch select{max-width:none;flex:1}.mai-page .mai-source-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}.mai-page .mai-form-grid,.mai-page .mai-evidence-toolbar,.mai-page .mai-scope-grid{grid-template-columns:minmax(0,1fr)}.mai-page .mai-stats{grid-template-columns:1fr 1fr}.mai-page .mai-stat:nth-child(-n+2){border-bottom:1px solid var(--mai-line)}.mai-page .mai-capability-list{grid-template-columns:1fr}.mai-page .mai-card-heading{flex-wrap:wrap}.mai-page .mai-form-footer .mai-primary,.mai-page .mai-analysis-footer button{width:100%}}
+@media(prefers-reduced-motion:reduce){.mai-page *{transition:none!important;animation:none!important}}
+.mai-page {gap:14px}
+.mai-page .mai-nav button{min-height:42px;padding:10px}
+.mai-page .mai-card-heading{padding-bottom:13px}
+.mai-page .mai-source-label{margin-top:12px}
+.mai-page .mai-source-tabs{margin-bottom:14px}
+.mai-page .mai-source-tabs button{min-height:94px;padding:10px;gap:4px}
+.mai-page .mai-form-grid textarea{min-height:112px}
+.mai-page .mai-form-grid{gap:12px}
+.mai-page .mai-capability-list{margin:0;padding:0}
+.mai-page .mai-capability-list>div{padding:10px 0}
+.mai-page .mai-side-note{margin:12px 0}
+.mai-page .mai-form-footer{margin-top:12px;padding-top:12px}
+.mai-page .mai-form-footer .mai-primary{min-width:150px}

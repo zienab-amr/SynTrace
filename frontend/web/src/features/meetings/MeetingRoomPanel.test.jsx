@@ -1,7 +1,7 @@
 import { act, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import MeetingRoomPanel from './MeetingRoomPanel.jsx';
+import MeetingRoomPanel, { isTranscriptionWorker } from './MeetingRoomPanel.jsx';
 
 // A controllable stand-in for the SDK, so the tests measure media UI lifecycle
 // without claiming to establish a WebRTC connection to a real SFU.
@@ -32,7 +32,7 @@ vi.mock('livekit-client', () => {
 let root, container, onRenew, onError;
 const joinDetails = { meetingId: 'meeting', participantToken: 'token', serverUrl: 'wss://media.example.test', displayName: 'Martina', transcriptionConsent: true };
 const flush = async (fn = () => {}) => { await act(async () => { await fn(); }); };
-const button = (label) => [...container.querySelectorAll('button')].find(el => el.textContent === label);
+const button = (label) => [...container.querySelectorAll('button')].find(el => (el.getAttribute('aria-label') || el.textContent) === label);
 const render = async () => {
   await flush(() => root.render(<StrictMode><MeetingRoomPanel joinDetails={joinDetails} onError={onError} onRenew={onRenew} onLeave={vi.fn()}/></StrictMode>));
   await flush(() => vi.advanceTimersByTimeAsync(1));
@@ -93,4 +93,11 @@ describe('LiveKit adapter lifecycle, using a mocked SDK', () => {
     await flush(() => button('Reconnect to meeting').click());
     expect(onRenew).toHaveBeenCalledOnce();
   });
+});
+
+it('recognizes only the backend reserved transcription identity for the current meeting', () => {
+  const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  expect(isTranscriptionWorker('transcription-aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa', id)).toBe(true);
+  expect(isTranscriptionWorker('Transcription', id)).toBe(false);
+  expect(isTranscriptionWorker('transcription-bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb', id)).toBe(false);
 });

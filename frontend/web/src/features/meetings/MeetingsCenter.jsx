@@ -14,7 +14,7 @@ import MeetingAI from '../../components/Workspace/MeetingAI.jsx';
 import MeetingRoomPanel from './MeetingRoomPanel.jsx';
 import './live-meetings.css';
 import './meeting-reference.css';
-import jarvisArt from '../../components/Jarvis/assets/jarvis-approved.webp';
+import WorkspaceIcon from '../../components/Workspace/common/WorkspaceIcon.jsx';
 
 const read = (item, camel, pascal) => item?.[camel] ?? item?.[pascal];
 const projectId = (item) => String(read(item, 'projectId', 'ProjectId') ?? read(item, 'id', 'Id') ?? '');
@@ -22,12 +22,27 @@ const projectName = (item) => String(read(item, 'projectName', 'ProjectName') ??
 const errorText = (error) => error?.data?.detail || error?.data?.message || error?.message || 'The meeting request could not be completed.';
 const statusTone = (status) => /live|started|active/i.test(status || '') ? 'live' : /ended|cancel/i.test(status || '') ? 'muted' : 'pending';
 const endedStatus = (status) => /^(ending|ended|cancelled|canceled)$/i.test(status || '');
+const formatOffset = (ms) => { const seconds = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`; };
 const denied = (error) => [401, 403, 404].includes(error?.status);
 
 export default function MeetingsCenter({ projects = [] }) {
   const availableProjects = useMemo(() => projects.filter((item) => projectId(item)), [projects]);
   const [selectedProject, setSelectedProject] = useState(() => projectId(availableProjects[0]));
   const [rooms, setRooms] = useState([]);
+  const [roomPage, setRoomPage] = useState(1);
+  const [roomTotal, setRoomTotal] = useState(0);
+  const [roomSearch, setRoomSearch] = useState('');
+  const [roomTab, setRoomTab] = useState('transcript');
+  const [panelsOpen, setPanelsOpen] = useState(true);
+  const mediaEpoch = useRef(0);
+  const [copied, setCopied] = useState(false);
+  const transcriptRef = useRef(null);
+  const followTranscript = useRef(true);
+  const [following, setFollowing] = useState(true);
+  const scrollLatest = () => {
+    if (transcriptRef.current) transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
+    followTranscript.current = true; setFollowing(true);
+  };
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [title, setTitle] = useState('');
@@ -45,6 +60,9 @@ export default function MeetingsCenter({ projects = [] }) {
   const [inviteUrl, setInviteUrl] = useState('');
   const [roomError, setRoomError] = useState('');
   const [transcript, setTranscript] = useState([]);
+  useEffect(() => {
+    if (followTranscript.current && transcriptRef.current) transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
+  }, [transcript, roomTab]);
   const [copilot, setCopilot] = useState(null);
   const [finalization, setFinalization] = useState(null);
   const [copilotQuestion, setCopilotQuestion] = useState('');
@@ -99,7 +117,7 @@ export default function MeetingsCenter({ projects = [] }) {
       if (room.status === 'fulfilled') {
         if (room.value.id !== id) { setSyncError('The server returned a different meeting.'); return; }
         setActiveRoom(room.value);
-        if (endedStatus(room.value.status)) setJoinDetails(null);
+        if (endedStatus(room.value.status)) { mediaEpoch.current += 1; setJoinDetails(null); }
       }
       if (room.status === 'rejected' || access.status === 'rejected') {
         const reason = room.reason || access.reason;
@@ -108,13 +126,13 @@ export default function MeetingsCenter({ projects = [] }) {
         clearTranscript(); clearCopilot();
         inviteEpoch.current += 1;
         setParticipants([]); setInvitations([]); setInviteUrl(''); setFinalization(null); setReviewSource('');
-        if (denied(room.reason) || denied(access.reason)) setJoinDetails(null);
+        if (denied(room.reason) || denied(access.reason)) { mediaEpoch.current += 1; setJoinDetails(null); }
         return;
       }
       const rights = access.value;
       setCapabilities(rights);
       setSyncError('');
-      if (!rights.canJoin) setJoinDetails(null);
+      if (!rights.canJoin) { mediaEpoch.current += 1; setJoinDetails(null); }
       if (!rights.canReadTranscript) clearTranscript();
       if (!rights.canUseCopilot) clearCopilot();
       if (!rights.canManageInvitations) { inviteEpoch.current += 1; setInvitations([]); setInviteUrl(''); }
@@ -168,11 +186,11 @@ export default function MeetingsCenter({ projects = [] }) {
     if (!selectedProject) { setRooms([]); return; }
     if (!silent) { setLoading(true); setError(''); }
     try {
-      const result = await listMeetingRooms(selectedProject, 1, 50);
-      if (seq === listSequence.current) { setRooms(result.items); setError(''); }
+      const result = await listMeetingRooms(selectedProject, roomPage, 50);
+      if (seq === listSequence.current) { setRooms(result.items); setRoomTotal(result.totalCount ?? result.items.length); setError(''); }
     } catch (err) { if (seq === listSequence.current) setError(errorText(err)); }
     finally { if (seq === listSequence.current) setLoading(false); }
-  }, [selectedProject]);
+  }, [selectedProject, roomPage]);
   useEffect(() => {
     setRooms([]);
     void refresh();
@@ -210,6 +228,7 @@ export default function MeetingsCenter({ projects = [] }) {
     privateEpoch.current += 1;
     inviteEpoch.current += 1;
     transcriptCursor.current = 0; transcriptRows.current = []; copilotRevision.current += 1;
+    setRoomTab('transcript'); setPanelsOpen(true); setCopied(false); mediaEpoch.current += 1; followTranscript.current = true; setFollowing(true);
     setReviewSource(''); setCheckingReview(false); setActiveRoom(room); setJoinDetails(null); setRoomError(''); setSyncError(''); setConsent(''); setCapabilities(null); setParticipants([]); setInvitations([]); setInviteUrl(''); setCopilotQuestion('');
     setTranscript([]); setCopilot(null); setCopilotAnswer(''); setCopilotStatus(''); evidenceScope.current = ''; recoveredOperation.current = ''; setFinalization(null);
     setConsentBusy(false); setCopilotBusy(false); setInviteBusy(false); setLeaving(false); setBusyId('');
@@ -219,6 +238,7 @@ export default function MeetingsCenter({ projects = [] }) {
   const closeRoom = async () => {
     const id = activeRoom?.id;
     const joined = Boolean(joinDetails);
+    mediaEpoch.current += 1;
     roomSequence.current += 1;
     roomIdRef.current = '';
     privateEpoch.current += 1;
@@ -261,7 +281,7 @@ export default function MeetingsCenter({ projects = [] }) {
       if (sequence === roomSequence.current && activeRoom?.id === id) {
         refreshSequence.current += 1;
         setActiveRoom(updated);
-        if (endedStatus(updated.status)) setJoinDetails(null);
+        if (endedStatus(updated.status)) { mediaEpoch.current += 1; setJoinDetails(null); }
         void readRoom(id, { force: true });
       }
       void refresh({ silent: true });
@@ -275,12 +295,13 @@ export default function MeetingsCenter({ projects = [] }) {
   };
   const join = async () => {
     if (!activeRoom || !capabilities?.canJoin || consent === '' || busyId) return;
-    const id = activeRoom.id, sequence = roomSequence.current;
+    const id = activeRoom.id, sequence = roomSequence.current, version = ++mediaEpoch.current;
     setBusyId(id); setRoomError('');
     try {
       const details = await joinMeetingRoom(id, consent === 'yes');
-      if (sequence !== roomSequence.current) return;
+      if (sequence !== roomSequence.current || version !== mediaEpoch.current) return;
       checkedJoin(id, details);
+      checkedConsent(details, details.participantId, consent === 'yes');
       setJoinDetails(details);
       setConsent(details.transcriptionConsent === true ? 'yes' : 'no');
       setMediaVersion(v => v + 1);
@@ -291,26 +312,26 @@ export default function MeetingsCenter({ projects = [] }) {
   const leaveEmployeeMeeting = async () => {
     if (!activeRoom || leaving) return;
     const id = activeRoom.id, sequence = roomSequence.current;
-    setLeaving(true); setJoinDetails(null);
+    mediaEpoch.current += 1; setLeaving(true); setJoinDetails(null);
     try { await leaveMeetingRoom(id); }
     catch (err) { if (sequence === roomSequence.current) setRoomError('Media closed locally. The server could not confirm departure: ' + errorText(err)); }
     finally { if (sequence === roomSequence.current) { setLeaving(false); void readRoom(id, { force: true }); } }
   };
   const renewMedia = async () => {
     if (!activeRoom || !joinDetails || leaving) return;
-    const id = activeRoom.id, sequence = roomSequence.current;
+    const id = activeRoom.id, sequence = roomSequence.current, version = mediaEpoch.current;
     const next = await rejoinMeetingRoom(id);
     checkedJoin(id, next);
-    if (sequence === roomSequence.current && roomIdRef.current === id) { setJoinDetails(next); setMediaVersion(v => v + 1); }
+    if (sequence === roomSequence.current && roomIdRef.current === id && version === mediaEpoch.current) { setJoinDetails(next); setConsent(next.transcriptionConsent === true ? 'yes' : 'no'); setMediaVersion(v => v + 1); }
   };
   const changeConsent = async () => {
     if (!activeRoom || !joinDetails || consentBusy || consent === '') return;
-    const sequence = roomSequence.current;
+    const sequence = roomSequence.current, version = mediaEpoch.current;
     setConsentBusy(true); setRoomError('');
     try {
       const receipt = await updateOwnMeetingConsent(activeRoom.id, consent === 'yes');
       checkedConsent(receipt, joinDetails.participantId, consent === 'yes');
-      if (sequence === roomSequence.current) { setJoinDetails(current => current ? { ...current, transcriptionConsent: consent === 'yes' } : current); void readRoom(activeRoom.id, { force: true }); }
+      if (sequence === roomSequence.current && version === mediaEpoch.current) { setJoinDetails(current => current ? { ...current, transcriptionConsent: consent === 'yes' } : current); void readRoom(activeRoom.id, { force: true }); }
     } catch (err) { if (sequence === roomSequence.current) setRoomError(errorText(err)); }
     finally { if (sequence === roomSequence.current) setConsentBusy(false); }
   };
@@ -356,7 +377,7 @@ export default function MeetingsCenter({ projects = [] }) {
       if (sequence !== roomSequence.current || version !== inviteEpoch.current) return;
       if (!invite.invitationToken) throw new Error('The backend did not return an invitation token.');
       const url = buildPublicGuestJoinUrl(invite.invitationToken);
-      setInviteUrl(url);
+      setInviteUrl(url); setCopied(false);
       setInvitations(current => [invite, ...current.filter(item => item.id !== invite.id)]);
       void readRoom(activeRoom.id, { force: true });
     } catch (err) { if (sequence === roomSequence.current) setRoomError(errorText(err)); }
@@ -402,12 +423,35 @@ export default function MeetingsCenter({ projects = [] }) {
       initialSourceId={reviewSource} onBack={() => setReviewSource('')}/>;
   }
 
+  const suggestionsCount = (copilot?.suggestions || []).filter(item => !item.done).length;
+  const tabs = [
+    capabilities?.canReadTranscript && { id: 'transcript', title: 'Transcript', icon: 'chat', count: transcript.length },
+    capabilities?.canUseCopilot && { id: 'copilot', title: 'Copilot', icon: 'spark', count: suggestionsCount },
+    capabilities?.isHost && { id: 'people', title: 'People', icon: 'users', count: participants.length },
+    capabilities?.canManageInvitations && { id: 'invites', title: 'Invite', icon: 'link' },
+    joinDetails && { id: 'settings', title: 'Settings', icon: 'settings' },
+  ].filter(Boolean);
+  const activeTab = tabs.some(tab => tab.id === roomTab) ? roomTab : tabs[0]?.id;
+  const controlCard = <article className="lm-card lm-card--controls"><div className="lm-card-head"><div><h2>{joinDetails ? 'Meeting controls' : 'Join this meeting'}</h2><p>Choose whether the transcription service may process your speech.</p></div><span className="lm-icon"><WorkspaceIcon name="settings"/></span></div>
+        <div className="lm-consent"><label><input type="radio" name="meeting-consent" value="yes" checked={consent === 'yes'} onChange={() => setConsent('yes')}/> I consent to transcription</label><label><input type="radio" name="meeting-consent" value="no" checked={consent === 'no'} onChange={() => setConsent('no')}/> I do not consent to transcription</label></div>
+        <button className="lm-primary" type="button" disabled={leaving || (joinDetails ? consentBusy || consent === '' : !capabilities?.canJoin || consent === '' || !!busyId)} onClick={joinDetails ? changeConsent : join}>{joinDetails ? (consentBusy ? 'Saving…' : 'Update consent') : busyId ? 'Connecting…' : 'Join meeting'}</button>
+        {!joinDetails && <div className="lm-actions"><button type="button" onClick={() => runRoomAction(activeRoom.id, 'start')} disabled={!capabilities?.canManageInvitations || !!busyId || !created}>Start meeting</button><button type="button" className="lm-danger" onClick={() => runRoomAction(activeRoom.id, 'end')} disabled={!capabilities?.canManageParticipants || !!busyId || !live}>End meeting</button><button type="button" className="lm-danger" onClick={() => runRoomAction(activeRoom.id, 'cancel')} disabled={!capabilities?.canManageInvitations || !!busyId || !created}>Cancel</button></div>}
+      </article>;
+
   if (activeRoom) return <section className="lm-page lm-reference lm-reference--room">
-    <button className="lm-back" onClick={closeRoom} disabled={leaving} type="button">← Back to meetings</button>
-    <div className="lm-heading"><div><span className="lm-eyebrow">LIVE SESSION</span><h1>{activeRoom.title || 'Meeting room'}</h1><p>Manage access, participants and the live session lifecycle.</p></div><span className={`lm-status lm-status--${statusTone(activeRoom.status)}`}>{activeRoom.status || 'Created'}</span></div>
+    <header className="lm-room-header">
+      <div className="lm-room-title"><button className="lm-back" onClick={closeRoom} disabled={leaving} type="button">← Back to meetings</button>
+      <h1>{activeRoom.title || 'Meeting room'}</h1><div className="lm-room-subtitle"><span className={`lm-status lm-status--${statusTone(activeRoom.status)}`}>{activeRoom.status || 'Created'}</span><span>{projectName(availableProjects.find(p => projectId(p) === activeRoom.projectId)) || 'Project meeting'}</span>{activeRoom.startedAtUtc && <span>Started {new Date(activeRoom.startedAtUtc).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span>}</div></div>
+      <div className="lm-top-actions">{joinDetails && tabs.length > 0 && <button className="lm-secondary" type="button" aria-pressed={panelsOpen} onClick={() => setPanelsOpen(open => !open)}><WorkspaceIcon name="panel"/>{panelsOpen ? "Hide panels" : "Show panels"}</button>}{capabilities?.canManageInvitations && <button type="button" className="lm-secondary" onClick={() => { setRoomTab('invites'); setPanelsOpen(true); }}><WorkspaceIcon name="link"/> Invite guests</button>}
+      {joinDetails && capabilities?.canManageParticipants && live && <button type="button" className="lm-danger" disabled={!!busyId} onClick={() => runRoomAction(activeRoom.id, 'end')}>End meeting</button>}</div>
+    </header>
     {roomError && <div className="lm-alert" role="alert">{roomError}</div>}
     {syncError && <div className="lm-alert" role="status">Could not refresh meeting data: {syncError} <button className="lm-secondary" type="button" onClick={() => readRoom(activeRoom.id, { force: true })}>Retry refresh</button></div>}
-    {ended && capabilities?.isHost && <article className="lm-card lm-card--wide">
+    <div className={`lm-room-workspace ${joinDetails ? '' : 'is-lobby'} ${!tabs.length || (joinDetails && !panelsOpen) ? 'no-sidebar' : ''}`}>
+      <div className="lm-room-primary">
+      {joinDetails ? <MeetingRoomPanel key={`${joinDetails.meetingId}:${mediaVersion}`} joinDetails={joinDetails} onLeave={leaveEmployeeMeeting} onRenew={renewMedia} onError={setRoomError}/> : <>
+        <div className="lm-lobby-hero"><span className="lm-lobby-symbol"><WorkspaceIcon name="calendar" size={32}/></span><h2>{ended ? 'Meeting ended' : created ? 'Ready to start?' : live ? 'Join the meeting' : activeRoom.status || 'Meeting room'}</h2><p>{ended ? 'Review the analysis once processing is complete.' : created ? 'Start the room, then join with your transcription preference.' : live ? 'Your camera and microphone stay off until you enable them.' : 'Check the meeting status before joining.'}</p></div>
+            {ended && capabilities?.isHost && <article className="lm-card lm-review-card">
       <h2>Meeting review</h2>
       <p role="status">{finalization?.processingStatus || 'Waiting for the meeting summary'}</p>
       {finalization?.captureIncomplete && <p role="alert">Part of the recording is missing. Check the transcript before approval.</p>}
@@ -416,31 +460,36 @@ export default function MeetingsCenter({ projects = [] }) {
         {checkingReview ? 'Checking…' : canReview(finalization) ? 'Open meeting review' : 'Check analysis status'}
       </button>
     </article>}
-    <div className={joinDetails ? "lm-room-workspace" : "lm-room-workspace is-lobby"}>
-    {joinDetails && <MeetingRoomPanel key={`${joinDetails.meetingId}:${mediaVersion}`} joinDetails={joinDetails} onLeave={leaveEmployeeMeeting} onRenew={renewMedia} onError={setRoomError}/>}
-    <div className="lm-grid lm-reference-grid">
-      <article className="lm-card lm-card--wide lm-card--controls"><div className="lm-card-head"><div><h2>{joinDetails ? 'Meeting controls' : 'Join this meeting'}</h2><p>Transcription consent is required as an explicit choice.</p></div><span className="lm-icon">◉</span></div>
-        <div className="lm-consent"><label><input type="radio" name="meeting-consent" value="yes" checked={consent === 'yes'} onChange={() => setConsent('yes')}/> I consent to transcription</label><label><input type="radio" name="meeting-consent" value="no" checked={consent === 'no'} onChange={() => setConsent('no')}/> I do not consent to transcription</label></div>
-        <button className="lm-primary" type="button" disabled={leaving || (joinDetails ? consentBusy || consent === '' : !capabilities?.canJoin || consent === '' || !!busyId)} onClick={joinDetails ? changeConsent : join}>{joinDetails ? (consentBusy ? 'Saving…' : 'Update consent') : busyId ? 'Connecting…' : 'Join meeting'}</button>
-        <div className="lm-actions"><button type="button" onClick={() => runRoomAction(activeRoom.id, 'start')} disabled={!capabilities?.canManageInvitations || !!busyId || !created}>Start meeting</button><button type="button" className="lm-danger" onClick={() => runRoomAction(activeRoom.id, 'end')} disabled={!capabilities?.canManageParticipants || !!busyId || !live}>End meeting</button><button type="button" className="lm-danger" onClick={() => runRoomAction(activeRoom.id, 'cancel')} disabled={!capabilities?.canManageInvitations || !!busyId || !created}>Cancel</button></div>
-      </article>
-      {capabilities?.isHost && <article className="lm-card lm-card--participants"><div className="lm-card-head"><div><h2>Participants</h2><p>{participants.length} records</p></div><span className="lm-count">{participants.length}</span></div>{participants.length ? <ul className="lm-list">{participants.map((person) => <li key={person.id}><span className="lm-avatar">{(person.displayName || '?').slice(0, 1).toUpperCase()}</span><span className="lm-person"><b>{person.displayName || person.participantIdentity}</b><small>{person.kind || 'Participant'}{person.isHost ? ' · Host' : ''}</small></span>{capabilities?.canManageParticipants && !person.isHost && !person.removedAtUtc && <button type="button" className="lm-text-danger" onClick={() => removeParticipant(person)}>Remove</button>}</li>)}</ul> : <p className="lm-empty">No participant records yet.</p>}</article>}
-      {capabilities?.canReadTranscript && <article className="lm-card lm-card--transcript"><div className="lm-card-head"><div><h2>Live transcript</h2><p>Live transcription from the meeting service (consenting speakers only).</p></div><span className="lm-count">{transcript.length}</span></div>{transcript.length ? <ul className="lm-transcript">{transcript.map((line) => <li key={line.id || line.sequenceNumber}><b>{line.displayName || 'Participant'}</b><p dir="auto">{line.text}</p><small>{line.language || 'Language unavailable'}</small></li>)}</ul> : <p className="lm-empty">Waiting for speech from consenting participants and the transcription service.</p>}</article>}
-      {capabilities?.canUseCopilot && <article className="lm-card lm-card--copilot"><div className="lm-card-head"><div><h2>Meeting Copilot</h2><p>Private assistance based on the meeting context.</p><p>{copilot ? `Analyzed ${copilot.analyzedSequence} of ${copilot.transcriptSequence} transcript segments` : 'Waiting for meeting analysis…'}</p></div><span className="lm-icon lm-jarvis-icon"><img src={jarvisArt} alt="Jarvis"/></span></div><form className="lm-copilot-form" onSubmit={askCopilot}><input value={copilotQuestion} onChange={(e) => setCopilotQuestion(e.target.value)} maxLength={400} placeholder="Ask about this meeting…"/><button className="lm-secondary" type="submit" disabled={!copilot || copilotBusy || copilot.isBusy || !copilotQuestion.trim()}>{copilotBusy || copilot?.isBusy ? 'Thinking…' : 'Ask'}</button></form><button type="button" className="lm-text-danger" onClick={wrapUpCopilot} disabled={!copilot || copilotBusy || copilot.isBusy}>Wrap up meeting Copilot</button>{copilotStatus && <p className="lm-empty" role="status">{copilotStatus}</p>}{copilotAnswer && <div className="lm-suggestion"><span>Jarvis answer</span><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{copilotAnswer}</p></div>}{copilot?.error && <p className="lm-empty">{copilot.error}</p>}{(copilot?.suggestions || []).filter((item) => !item.done).map((suggestion) => <div className="lm-suggestion" key={suggestion.id}><span>{{ask_client: 'Ask Client', missing: 'Missing', conflict: 'Conflict', reminder: 'Reminder', risk: 'Risk', unverified: 'Unverified'}[suggestion.kind] || 'Suggestion'}</span><p>{suggestion.text}</p>{suggestion.quote && <small dir="auto">“{suggestion.quote}”</small>}
+
+        {!endedStatus(activeRoom.status) && controlCard}
+      </>}
+      </div>
+      {tabs.length > 0 && <aside className="lm-room-sidebar" hidden={Boolean(joinDetails && !panelsOpen)}><nav className="lm-room-tabs" aria-label="Meeting panels">
+        {tabs.map(tab => <button type="button" key={tab.id} aria-pressed={activeTab === tab.id} onClick={() => setRoomTab(tab.id)} className={activeTab === tab.id ? 'is-active' : ''}><WorkspaceIcon name={tab.icon} size={18}/><span>{tab.title}</span>{tab.count > 0 && <small>{tab.count}</small>}</button>)}
+      </nav><div className="lm-panel-body" aria-label={tabs.find(tab => tab.id === activeTab)?.title}>
+      {joinDetails && <div hidden={activeTab !== 'settings'}>{controlCard}</div>}
+      {capabilities?.isHost && <article className="lm-card lm-card--participants" hidden={activeTab !== "people"}><div className="lm-card-head"><div><h2>Participants</h2><p>{participants.length} records</p></div><span className="lm-count">{participants.length}</span></div>{participants.length ? <ul className="lm-list">{participants.map((person) => <li key={person.id}><span className="lm-avatar">{(person.displayName || '?').slice(0, 1).toUpperCase()}</span><span className="lm-person"><b>{person.displayName || person.participantIdentity}</b><small>{person.removedAtUtc ? 'Removed' : person.kind || 'Participant'}{person.isHost ? ' · Host' : ''}</small></span>{capabilities?.canManageParticipants && !person.isHost && !person.removedAtUtc && <button type="button" className="lm-text-danger" onClick={() => removeParticipant(person)}>Remove</button>}</li>)}</ul> : <p className="lm-empty">No participant records yet.</p>}</article>}
+      {capabilities?.canReadTranscript && <article className="lm-card lm-card--transcript" hidden={activeTab !== "transcript"}><div className="lm-card-head"><div><h2>Live transcript</h2><p>Live transcription from the meeting service (consenting speakers only).</p></div><span className="lm-count">{transcript.length}</span></div>{transcript.length ? <ul className="lm-transcript" ref={transcriptRef} onScroll={event => { const el = event.currentTarget; followTranscript.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; setFollowing(followTranscript.current); }}>{transcript.map((line) => <li key={line.id || line.sequenceNumber}><div className="lm-transcript-meta"><b>{line.displayName || 'Participant'}</b><small>{Number.isFinite(line.startOffsetMs) ? formatOffset(line.startOffsetMs) : ""}</small></div><p dir="auto">{line.text}</p><small>{line.language || 'Language unavailable'}</small></li>)}</ul> : <p className="lm-empty">Waiting for speech from consenting participants and the transcription service.</p>}{!following && <button type="button" className="lm-secondary" onClick={scrollLatest}>Jump to latest</button>}{transcript.length >= 500 && <small>Showing the latest 500 segments.</small>}</article>}
+      {capabilities?.canUseCopilot && <article className="lm-card lm-card--copilot" hidden={activeTab !== "copilot"}><div className="lm-card-head"><div><h2>Meeting Copilot</h2><p>Private assistance based on the meeting context.</p><p>{copilot ? `Analyzed ${copilot.analyzedSequence} of ${copilot.transcriptSequence} transcript segments` : 'Waiting for meeting analysis…'}</p></div><span className="lm-icon"><WorkspaceIcon name="spark" size={22}/></span></div><div className="lm-copilot-progress"><progress aria-label="Transcript analysis progress" max={Math.max(1,copilot?.transcriptSequence || 0)} value={copilot?.analyzedSequence || 0}/><small>{copilot?.isBusy ? "Processing…" : copilot?.processingStatus || "Awaiting analysis"}</small></div><form className="lm-copilot-form" onSubmit={askCopilot}><input value={copilotQuestion} onChange={(e) => setCopilotQuestion(e.target.value)} maxLength={400} aria-label="Question for Meeting Copilot" placeholder="Ask about this meeting…"/><button className="lm-secondary" type="submit" disabled={!copilot || copilotBusy || copilot.isBusy || !copilotQuestion.trim()}>{copilotBusy || copilot?.isBusy ? 'Thinking…' : 'Ask'}</button></form><button type="button" className="lm-secondary lm-wrap-button" onClick={wrapUpCopilot} disabled={!copilot || copilotBusy || copilot.isBusy}>Wrap up meeting Copilot</button>{copilotStatus && <p className="lm-empty" role="status">{copilotStatus}</p>}{copilotAnswer && <div className="lm-suggestion"><span>Jarvis answer</span><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{copilotAnswer}</p></div>}{copilot?.error && <p className="lm-empty">{copilot.error}</p>}<h3 className="lm-suggestions-title">Suggestions <span>{suggestionsCount}</span></h3>{!suggestionsCount && <p className="lm-empty">No outstanding suggestions.</p>}{(copilot?.suggestions || []).filter((item) => !item.done).map((suggestion) => <div className="lm-suggestion" data-kind={suggestion.kind} key={suggestion.id}><span>{{ask_client: 'Ask Client', missing: 'Missing', conflict: 'Conflict', reminder: 'Reminder', risk: 'Risk', unverified: 'Unverified'}[suggestion.kind] || 'Suggestion'}</span><p>{suggestion.text}</p>{suggestion.quote && <small dir="auto">“{suggestion.quote}”</small>}
         {suggestion.lines?.length > 0 && <small>Evidence lines: {suggestion.lines.join(', ')}</small>}
         {typeof suggestion.ref?.text === 'string' && suggestion.ref.text && <details>
           <summary>View source evidence</summary>
           <p dir="auto">{suggestion.ref.text}</p>
           {typeof suggestion.ref.where === 'string' && <small>{suggestion.ref.where}</small>}
         </details>}<button type="button" disabled={copilotBusy || copilot?.isBusy} onClick={() => dismissSuggestion(suggestion.id)}>Dismiss</button></div>)}{finalization && <p className="lm-finalization">Finalization: {finalization.processingStatus || 'Pending'}{finalization.captureIncomplete ? ' · Capture incomplete' : ''}</p>}</article>}
-      {capabilities?.canManageInvitations && <article className="lm-card lm-card--invitations"><div className="lm-card-head"><div><h2>Guest invitations</h2><p>Create a time-limited public guest link.</p></div><span className="lm-icon">↗</span></div><div className="lm-form-row"><label>Expires in<select value={inviteExpiry} onChange={(e) => setInviteExpiry(e.target.value)}><option value="15">15 minutes</option><option value="60">1 hour</option><option value="240">4 hours</option><option value="1440">24 hours</option></select></label><label>Maximum uses<select value={inviteUses} onChange={(e) => setInviteUses(e.target.value)}><option value="1">1</option><option value="5">5</option><option value="10">10</option><option value="25">25</option></select></label></div><button type="button" className="lm-secondary" disabled={!capabilities?.canManageInvitations || inviteBusy} onClick={createInvite}>{inviteBusy ? 'Creating…' : 'Generate guest link'}</button>{inviteUrl && <div className="lm-copy-row"><input readOnly value={inviteUrl} aria-label="Guest invitation link"/><button type="button" onClick={() => navigator.clipboard?.writeText(inviteUrl)}>Copy</button></div>}{invitations.map((invite) => <div className="lm-invite" key={invite.id}><span>Invitation · {invite.useCount}/{invite.maxUses} uses</span><button type="button" onClick={() => revokeInvite(invite)} disabled={!!invite.revokedAtUtc}>Revoke</button></div>)}</article>}
-    </div></div></section>;
+      {capabilities?.canManageInvitations && <article className="lm-card lm-card--invitations" hidden={activeTab !== "invites"}><div className="lm-card-head"><div><h2>Guest invitations</h2><p>Create a time-limited public guest link.</p></div><span className="lm-icon"><WorkspaceIcon name="link"/></span></div><div className="lm-form-row"><label>Expires in<select value={inviteExpiry} onChange={(e) => setInviteExpiry(e.target.value)}><option value="15">15 minutes</option><option value="60">1 hour</option><option value="240">4 hours</option><option value="1440">24 hours</option></select></label><label>Maximum uses<select value={inviteUses} onChange={(e) => setInviteUses(e.target.value)}><option value="1">1</option><option value="5">5</option><option value="10">10</option><option value="25">25</option></select></label></div><button type="button" className="lm-secondary" disabled={!capabilities?.canManageInvitations || inviteBusy} onClick={createInvite}>{inviteBusy ? 'Creating…' : 'Generate guest link'}</button>{inviteUrl && <div className="lm-copy-row"><input readOnly value={inviteUrl} aria-label="Guest invitation link"/><button type="button" onClick={async () => { try { await navigator.clipboard.writeText(inviteUrl); setCopied(true); } catch { setRoomError("Could not copy automatically. Select and copy the link."); } }}>{copied ? "Copied" : "Copy"}</button></div>}{invitations.map((invite) => <div className="lm-invite" key={invite.id}><span><b>{invite.revokedAtUtc ? "Revoked" : invite.expiresAtUtc && new Date(invite.expiresAtUtc) <= new Date() ? "Expired" : "Guest invitation"}</b><small>{invite.useCount}/{invite.maxUses} uses{invite.expiresAtUtc ? " · Expires " + new Date(invite.expiresAtUtc).toLocaleString() : ""}</small></span><button type="button" onClick={() => revokeInvite(invite)} disabled={!!invite.revokedAtUtc}>Revoke</button></div>)}</article>}
 
+      </div></aside>}
+    </div>
+  </section>;
+
+  const visibleRooms = rooms.filter(room => (room.title || '').toLowerCase().includes(roomSearch.toLowerCase()));
   return <section className="lm-page lm-reference">
-    <div className="lm-heading"><div><span className="lm-eyebrow">SYNTRACE COLLABORATION</span><h1>Live meetings</h1><p>Host project meetings, invite guests and keep meeting access under control.</p></div><div className="lm-live-mark"><i/> REAL-TIME WORKSPACE</div></div>
+    <div className="lm-heading"><div><h1>Live meetings</h1><p>Start a secure video meeting and collaborate with your project team.</p></div></div>
     {error && <div className="lm-alert" role="alert">{error}</div>}
-    <form className="lm-create" onSubmit={createRoom}><div className="lm-create-copy"><span className="lm-eyebrow">NEW SESSION</span><h2>Start a focused conversation</h2><p>Create a project-scoped room. The backend remains the source of truth for membership and permissions.</p></div><div className="lm-create-fields"><label>Project<select value={selectedProject} onChange={(e) => setSelectedProject(e.target.value)} required><option value="">Choose a project</option>{availableProjects.map((project) => <option key={projectId(project)} value={projectId(project)}>{projectName(project)}</option>)}</select></label><label>Meeting title<input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={160} placeholder="e.g. Sprint planning" required/></label><button className="lm-primary" type="submit" disabled={!selectedProject || !title.trim() || creating}>{creating ? 'Creating…' : '+ Create meeting'}</button></div></form>
-    <div className="lm-list-heading"><div><h2>Recent project meetings</h2><p>Rooms returned by the meeting service.</p></div><button className="lm-refresh" type="button" onClick={refresh} disabled={loading}>↻ Refresh</button></div>
-    {loading ? <div className="lm-loading">Loading meeting rooms…</div> : rooms.length ? <div className="lm-room-list">{rooms.map((room) => <article className="lm-room-card" key={room.id}><div className="lm-room-symbol">◉</div><div className="lm-room-main"><h3>{room.title || 'Untitled meeting'}</h3><p>{room.id}</p><div className="lm-room-meta"><span className={`lm-status lm-status--${statusTone(room.status)}`}>{room.status || 'Created'}</span><span>{room.createdAtUtc ? new Date(room.createdAtUtc).toLocaleString() : 'Date unavailable'}</span></div></div><div className="lm-room-actions"><button type="button" className="lm-secondary" onClick={() => openRoom(room)}>Open room</button>{/created|scheduled/i.test(room.status || '') && <button type="button" onClick={() => runRoomAction(room.id, 'start')} disabled={!room.isHost || busyId === room.id}>Start</button>}</div></article>)}</div> : <div className="lm-empty-state"><div>◉</div><h3>No live meetings yet</h3><p>Create the first room for this project. It will appear here after the backend confirms it.</p></div>}
+    <form className="lm-create" onSubmit={createRoom}><div className="lm-create-copy"><span className="lm-icon"><WorkspaceIcon name="calendar" size={25}/></span><h2>New meeting</h2><p>Create a room for your project.</p></div><div className="lm-create-fields"><label>Project<select value={selectedProject} onChange={(e) => { setRoomPage(1); setRoomSearch(""); setSelectedProject(e.target.value); }} required><option value="">Choose a project</option>{availableProjects.map((project) => <option key={projectId(project)} value={projectId(project)}>{projectName(project)}</option>)}</select></label><label>Meeting title<input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={160} placeholder="e.g. Sprint planning" required/></label><button className="lm-primary" type="submit" disabled={!selectedProject || !title.trim() || creating}>{creating ? 'Creating…' : '+ Create meeting'}</button></div></form>
+    <div className="lm-list-heading"><div><h2>Recent project meetings</h2><p>{roomTotal} meetings in this project</p></div><div className="lm-list-tools"><label className="lm-search"><WorkspaceIcon name="search"/><input aria-label="Search this page" placeholder="Search meetings" value={roomSearch} onChange={event => setRoomSearch(event.target.value)}/></label><button className="lm-refresh" type="button" onClick={refresh} disabled={loading}><WorkspaceIcon name="refresh"/> Refresh</button></div></div>
+    {loading ? <div className="lm-loading">Loading meeting rooms…</div> : visibleRooms.length ? <div className="lm-room-list">{visibleRooms.map((room) => <article className="lm-room-card" key={room.id}><div className="lm-room-symbol"><WorkspaceIcon name="calendar" size={23}/></div><div className="lm-room-main"><h3>{room.title || 'Untitled meeting'}</h3><div className="lm-room-meta"><span className={`lm-status lm-status--${statusTone(room.status)}`}>{room.status || 'Created'}</span><span>{room.createdAtUtc ? new Date(room.createdAtUtc).toLocaleString() : 'Date unavailable'}</span></div></div><div className="lm-room-actions"><button type="button" className="lm-secondary" onClick={() => openRoom(room)}>Open room</button>{/created|scheduled/i.test(room.status || '') && <button type="button" onClick={() => runRoomAction(room.id, 'start')} disabled={!room.isHost || busyId === room.id}>Start</button>}</div></article>)}</div> : <div className="lm-empty-state"><div><WorkspaceIcon name="calendar" size={30}/></div><h3>{roomSearch ? "No matching meetings" : "No live meetings yet"}</h3><p>{roomSearch ? "Try another search." : "Create your first meeting for this project."}</p></div>}
+    {roomTotal > 50 && <div className="lm-pagination"><button type="button" className="lm-secondary" disabled={roomPage <= 1 || loading} onClick={() => setRoomPage(page => page - 1)}>Previous</button><span>Page {roomPage} of {Math.ceil(roomTotal / 50)}</span><button type="button" className="lm-secondary" disabled={roomPage * 50 >= roomTotal || loading} onClick={() => setRoomPage(page => page + 1)}>Next</button></div>}
   </section>;
 }

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import MeetingJoinPage from './MeetingJoinPage.jsx';
 
+vi.mock('../../components/common/ThemeToggle.jsx', () => ({ default: () => null }));
 vi.mock('./MeetingRoomPanel.jsx', () => ({ default: ({ joinDetails, onRenew, onLeave }) => <section>
   <p>Guest media: {joinDetails.participantToken}</p>
   <button type="button" onClick={onRenew}>Renew media</button><button type="button" onClick={onLeave}>Leave meeting</button>

@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import MeetingJoinPage from './MeetingJoinPage.jsx';
 import { updateGuestConsent } from './guestApiClient.js';
 
+vi.mock('../../components/common/ThemeToggle.jsx', () => ({ default: () => null }));
 vi.mock('./guestLink.js', () => ({ consumeGuestInvitationToken: () => 'test-invitation' }));
 vi.mock('./MeetingRoomPanel.jsx', () => ({ default: () => <div>connected</div> }));
 vi.mock('./guestApiClient.js', () => ({

@@ -1,8 +1,10 @@
+import WorkspaceIcon from './common/WorkspaceIcon.jsx';
+import MeetingPdfPageLink from './MeetingPdfPageLink.jsx';
 import MeetingPublicationPanel from '../../features/publication/MeetingPublicationPanel.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   assistLiveMeeting, createAIMeeting, deleteAIMeeting, deleteLiveMeeting,
-  downloadAIMeetingPdf, editProjectRequirement, endLiveMeeting, getAIMeeting,
+  downloadAIMeetingPdf, downloadOriginalAIMeetingPdf, editProjectRequirement, endLiveMeeting, getAIMeeting,
   getAIMeetingDocument, getMeetingPermissions, getProjectOpenQuestions,
   getProjectRequirementHistory, listAIMeetings, 
   retryAIMeeting, reviewAIMeeting, reviewMeetingDraft, rewriteAIMeetingDocument, saveAIMeetingDocument,
@@ -145,6 +147,12 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
   const [permissionError, setPermissionError] = useState(null);
   const [loadingPermissions, setLoadingPermissions] = useState(true);
   const [view, setView] = useState('analyze');
+  const [evidenceFilter, setEvidenceFilter] = useState('all');
+  const [evidenceQuery, setEvidenceQuery] = useState('');
+  const [permissionAttempt, setPermissionAttempt] = useState(0);
+  const listRequest = useRef(0);
+  const memoryRequest = useRef(0);
+  const analysisRequest = useRef(0);
   const [projectKey, setProjectKey] = useState(projectOptions[0]?.key || '');
   const [sourceType, setSourceType] = useState('online');
   const [title, setTitle] = useState('');
@@ -201,12 +209,13 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
 
   useEffect(() => {
     let alive = true;
+    setLoadingPermissions(true); setPermissionError(null);
     getMeetingPermissions()
       .then((result) => { if (alive) setPermissions(Array.isArray(result?.permissions) ? result.permissions : []); })
       .catch((err) => { if (alive) setPermissionError({ message: messageOf(err, 'Meeting AI permissions could not be loaded.'), status: err?.status }); })
       .finally(() => { if (alive) setLoadingPermissions(false); });
     return () => { alive = false; };
-  }, []);
+  }, [permissionAttempt]);
 
   const has = useCallback((permission) => Boolean(permissions?.includes(permission)), [permissions]);
   const canCreate = has('Meetings.Create') && has('Meetings.ReadPending');
@@ -220,23 +229,35 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
   const canRewrite = canEdit && has('Meetings.UseAgent');
   const canExport = canReadApproved && has('Meetings.ExportPdf');
   const canDelete = has('Meetings.Delete');
+  const canViewOriginal = has('Meetings.ExportPdf') && (meeting?.status === 'approved' ? canReadApproved : canReadPending);
   const canPublish = canReadApproved && has('Meetings.PublishJiraTasks');
   const canManageLive = has('Meetings.ManageLiveSessions');
-  const items = meeting?.items || [];
+  const items = useMemo(() => meeting?.items || [], [meeting?.items]);
   const counts = useMemo(() => Object.fromEntries(itemKinds.map(([kind]) => [kind, items.filter((item) => item.type === kind).length])), [items]);
 
   const refreshMeeting = useCallback(async (id) => {
-    const next = await getAIMeeting(id);
+    const requestVersion = ++analysisRequest.current;
+    let next;
+    try { next = await getAIMeeting(id); }
+    catch (err) {
+      if (analysisRequest.current === requestVersion && [401,403,404].includes(err?.status)) { setMeeting(null); setDocumentText(''); setDocumentDirty(false); }
+      throw err;
+    }
+    if (analysisRequest.current !== requestVersion) return;
+    if (next?.sourceId !== id || String(next.projectKey || '').toLowerCase() !== projectKey.toLowerCase() ||
+        !(next.status === 'approved' ? canReadApproved : canReadPending)) {
+      setMeeting(null); setDocumentText(''); setDocumentDirty(false);
+      throw new Error('Meeting details are unavailable for the current project or account.');
+    }
     setMeeting(next);
     if (next?.status === 'pending_review' || next?.status === 'approved') {
       try {
         const doc = await getAIMeetingDocument(id);
-        setDocumentText(String(field(doc, 'text', 'document', 'content') || ''));
-        setDocumentDirty(false);
+        if (analysisRequest.current === requestVersion) { setDocumentText(String(field(doc, 'text', 'document', 'content') || '')); setDocumentDirty(false); }
       } catch { /* Evidence review remains available when no document can be generated. */ }
     }
     return next;
-  }, []);
+  }, [projectKey, canReadApproved, canReadPending]);
 
   useEffect(() => {
     if (!initialSourceId || !projectKey || loadingPermissions || (!canReadPending && !canReadApproved)) return undefined;
@@ -263,22 +284,29 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
 
   useEffect(() => {
     if (!meeting?.sourceId || meeting.status !== 'processing') return undefined;
-    pollRef.current = window.setInterval(() => {
-      refreshMeeting(meeting.sourceId).catch((err) => setError(messageOf(err, 'Meeting status could not be refreshed.')));
-    }, 3500);
-    return () => window.clearInterval(pollRef.current);
+    let active = true, inFlight = false;
+    const tick = async () => {
+      if (!active || inFlight) return;
+      inFlight = true;
+      try { await refreshMeeting(meeting.sourceId); }
+      catch (err) { if (active) setError(messageOf(err, 'Meeting status could not be refreshed.')); }
+      finally { inFlight = false; }
+    };
+    pollRef.current = window.setInterval(tick, 3500);
+    return () => { active = false; window.clearInterval(pollRef.current); };
   }, [meeting?.sourceId, meeting?.status, refreshMeeting]);
 
   const refreshMeetingList = useCallback(async () => {
     if (!projectKey) return;
     if (!canReadApproved && !canReadPending) { setMeetingRows([]); return; }
+    const requestVersion = ++listRequest.current;
     setLoadingMeetings(true);
     try {
       const response = await listAIMeetings(projectKey, meetingStatus === 'all' ? '' : meetingStatus);
       const visible = rowsOf(response, 'meetings').filter((row) => row.status === 'approved' ? canReadApproved : canReadPending);
-      setMeetingRows(visible);
-    } catch (err) { setError(messageOf(err, 'Project meetings could not be loaded.')); }
-    finally { setLoadingMeetings(false); }
+      if (requestVersion === listRequest.current) setMeetingRows(visible);
+    } catch (err) { if (requestVersion === listRequest.current) setError(messageOf(err, 'Project meetings could not be loaded.')); }
+    finally { if (requestVersion === listRequest.current) setLoadingMeetings(false); }
   }, [projectKey, meetingStatus, canReadApproved, canReadPending]);
 
   useEffect(() => {
@@ -287,15 +315,15 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
 
   const refreshProjectMemory = useCallback(async () => {
     if (!projectKey || !canReadApproved) return;
+    const requestVersion = ++memoryRequest.current;
     setLoadingMemory(true);
     try {
       const [history, questions] = await Promise.all([
         getProjectRequirementHistory(projectKey, historyQuery), getProjectOpenQuestions(projectKey),
       ]);
-      setHistoryRows(rowsOf(history, 'requirements'));
-      setOpenQuestions(rowsOf(questions, 'openQuestions'));
-    } catch (err) { setError(messageOf(err, 'Project memory could not be loaded.')); }
-    finally { setLoadingMemory(false); }
+      if (requestVersion === memoryRequest.current) { setHistoryRows(rowsOf(history, 'requirements')); setOpenQuestions(rowsOf(questions, 'openQuestions')); }
+    } catch (err) { if (requestVersion === memoryRequest.current) setError(messageOf(err, 'Project memory could not be loaded.')); }
+    finally { if (requestVersion === memoryRequest.current) setLoadingMemory(false); }
   }, [projectKey, historyQuery, canReadApproved]);
 
   useEffect(() => {
@@ -303,6 +331,7 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
   }, [view, refreshProjectMemory]);
 
   const resetMeeting = () => {
+    analysisRequest.current += 1; setEvidenceFilter('all'); setEvidenceQuery('');
     setMeeting(null); setDocumentText(''); setDocumentDirty(false); setRewritePrompt(''); setRewritePart(''); setRewriteWarnings([]); setDecisions({}); setEditingDraft(null);
     setJiraLinks({}); setLinkedSourceId(''); setText(''); setPdf(null); setPdfKind('transcript'); setPdfPageCount(null); setPdfInputKey((value) => value + 1); setTitle(''); setGlossary('');
     setSourceType('online'); setMeetingDate(localDateTime());
@@ -355,20 +384,13 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
     const approve = Object.entries(decisions).filter(([, value]) => value === 'approve').map(([id]) => id);
     const remove = Object.entries(decisions).filter(([, value]) => value === 'delete').map(([id]) => id);
     const hasConfirmedLinks = Object.values(jiraLinks).some((values) => Array.isArray(values) && values.some(Boolean));
-    const remainingItems = items.filter((item) => item.status !== 'approved' && !remove.includes(item.id) && !approve.includes(item.id));
-    const finalizingSource = remainingItems.length === 0;
-    const finalProposalWithoutDraft = finalizingSource && items.some((item) => {
-      const isProposal = item.needsReview || String(item.text || '').startsWith('Proposed:');
-      const draftEligible = item.type === 'requirement' && (!item.relation || ['new', 'change'].includes(item.relation)) && item.clarity !== 'unclear';
-      return isProposal && draftEligible && decisions[item.id] === 'approve' && !(item.drafts || []).length;
-    });
-    if (finalProposalWithoutDraft) {
-      return setError('An accepted proposal needs its Jira draft generated before the meeting is approved. Approve the meeting first, then review the draft in its own revisioned workflow.');
-    }
+    // The AI service's review_source accepts proposals, then draft_accepted generates
+    // their drafts. Rejecting a proposal without a draft here deadlocked final approval.
     if (!approve.length && !remove.length && !hasConfirmedLinks && items.length > 0) {
       return setError('Choose an evidence item decision or confirm a Jira link before saving the meeting review.');
     }
     if (!items.length && !window.confirm('The AI returned no review items. Approve this empty analysis and finish the meeting review?')) return;
+    if (documentDirty) return setError('Save or discard document changes before reviewing evidence.');
     setBusy('review'); setError('');
     try {
       const links = Object.fromEntries(Object.entries(jiraLinks)
@@ -376,6 +398,9 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
         .filter(([, values]) => values.length));
       const result = await reviewAIMeeting(meeting.sourceId, { approve, remove, links });
       setDecisions({}); setJiraLinks({});
+      if (result?.status === 'approved' && !canReadApproved) {
+        resetMeeting(); setView('meetings'); setNotice('Evidence review saved. Approved details require Meetings.ReadApproved.'); return;
+      }
       setMeeting(result);
       setNotice(result?.status === 'approved' ? 'Meeting approved and its accepted evidence was sent to project memory.' : 'Evidence review decisions were saved. Jira draft approval remains a separate revisioned action.');
       if (result?.sourceId) await refreshMeeting(result.sourceId);
@@ -460,6 +485,14 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
     setBusy('pdf'); setError('');
     try { await downloadAIMeetingPdf(meeting.sourceId); }
     catch (err) { setError(messageOf(err, 'PDF export is unavailable.')); }
+    finally { setBusy(''); }
+  };
+
+  const handleOriginalPdf = async () => {
+    if (!canViewOriginal || !meeting?.sourceId) return;
+    setBusy('original-pdf'); setError('');
+    try { await downloadOriginalAIMeetingPdf(meeting.sourceId); }
+    catch (err) { setError(messageOf(err, 'Original PDF could not be downloaded.')); }
     finally { setBusy(''); }
   };
 
@@ -586,63 +619,66 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
     setNotice('This new source will be linked to the approved meeting. It will not overwrite the original.');
   };
 
+  const controlsLocked = Boolean(busy || submitting || inspectingPdf || publishingDraft || editingDraft);
+  const filteredItems = items.filter(item => (evidenceFilter === 'all' || (evidenceFilter === 'pending' ? item.status !== 'approved' : item.type === evidenceFilter)) &&
+    (!evidenceQuery || String(item.text || '').toLowerCase().includes(evidenceQuery.toLowerCase()) || String(item.evidence || '').toLowerCase().includes(evidenceQuery.toLowerCase())));
+  const changeProject = (nextProject) => {
+    if (liveSession || controlsLocked || nextProject === projectKey) return;
+    listRequest.current += 1; memoryRequest.current += 1; resetMeeting();
+    setHistoryRows([]); setOpenQuestions([]); setMeetingRows([]); setEditingRequirement({});
+    setLoadingMeetings(false); setLoadingMemory(false); setHistoryQuery(''); setProjectKey(nextProject);
+  };
+  const sections = [
+    ['analyze', 'Analysis', 'spark'], ['meetings', 'Meeting history', 'calendar'],
+    ['memory', 'Project memory', 'database'], ['live', 'Transcript assistant', 'chat'],
+  ];
   return (
     <main className="mai-page st-view-enter">
       {publishingDraft && meeting?.sourceId && <MeetingPublicationPanel meetingId={meeting.sourceId} draft={publishingDraft} onClose={() => setPublishingDraft(null)} onChanged={() => refreshMeeting(meeting.sourceId)}/>}
       <header className="mai-heading">
         <div>
           <div className="mai-breadcrumb"><button type="button" onClick={onBack}>{initialSourceId ? 'Back to meeting' : 'Workspace'}</button><span>/</span><strong>Meeting AI</strong></div>
-          <span className="st-eyebrow">MEETING INTELLIGENCE</span>
           <h1>Meeting AI</h1>
-          <p>Evidence-backed requirements, a traceable project memory and live meeting guidance.</p>
+          <p>Turn meeting evidence into reviewed requirements, decisions and actions.</p>
         </div>
         <div className="mai-heading-actions">
-          <span className="mai-live-mark"><i/> AI WORKFLOW</span>
-          <button type="button" className="mai-secondary" onClick={() => { resetMeeting(); setView('analyze'); }}>New analysis</button>
+          
+          <button type="button" className="mai-primary" disabled={controlsLocked} onClick={() => { resetMeeting(); setView('analyze'); }}><WorkspaceIcon name="plus" size={17}/> New analysis</button>
         </div>
       </header>
 
-      {permissionError && <div className="mai-alert mai-alert--warning"><strong>{permissionError.status === 404 || permissionError.status === 503 ? 'Meeting API is not deployed or enabled yet.' : permissionError.status === 403 ? 'Meeting permissions could not be read for this account.' : 'Could not connect to the Meeting API.'}</strong><span>{permissionError.message}</span><small>The authenticated /api/meetings contract must be deployed and enabled in the backend.</small></div>}
+      {permissionError && <div className="mai-alert mai-alert--warning"><strong>{permissionError.status === 404 || permissionError.status === 503 ? 'Meeting API is not deployed or enabled yet.' : permissionError.status === 403 ? 'Meeting permissions could not be read for this account.' : 'Could not connect to the Meeting API.'}</strong><span>{permissionError.message}</span><small>The authenticated /api/meetings contract must be deployed and enabled in the backend.</small><button type="button" className="mai-secondary" disabled={loadingPermissions} onClick={() => setPermissionAttempt(v => v + 1)}>Retry permissions</button></div>}
       {error && <div className="mai-alert mai-alert--error" role="alert">{error}</div>}
       {notice && <div className="mai-alert mai-alert--success" role="status">{notice}</div>}
 
-      <nav className="mai-nav" aria-label="Meeting AI sections">
-        {[
-          ['analyze', 'Analyze meeting'], ['meetings', 'Project meetings'],
-          ['memory', 'Project memory'], ['live', 'Live assistant'],
-        ].map(([id, label]) => <button key={id} type="button" className={view === id ? 'is-active' : ''} onClick={() => { setView(id); setError(''); }}>{label}</button>)}
-        <label className="mai-project-switch">Project
-          <select value={projectKey} disabled={Boolean(liveSession)} onChange={(event) => { const nextProject = event.target.value; resetMeeting(); setHistoryRows([]); setOpenQuestions([]); setMeetingRows([]); setProjectKey(nextProject); }}>
-            {projectOptions.map((project) => <option key={project.key} value={project.key}>{project.name}</option>)}
-          </select>
-        </label>
-      </nav>
+      <div className="mai-navigation"><nav className="mai-nav" aria-label="Meeting AI sections">
+        {sections.map(([id, label, icon]) => <button key={id} type="button" aria-pressed={view === id} className={view === id ? 'is-active' : ''} onClick={() => { setView(id); setError(''); }}><WorkspaceIcon name={icon}/>{label}</button>)}
+      </nav><label className="mai-project-switch">Project
+        <select value={projectKey} disabled={Boolean(liveSession) || controlsLocked || Boolean(initialSourceId)} onChange={(event) => changeProject(event.target.value)}>
+          {projectOptions.length === 0 && <option value="">No project available</option>}
+          {projectOptions.map((project) => <option key={project.key} value={project.key}>{project.name}</option>)}
+        </select>
+      </label></div>
 
       {view === 'analyze' && <>
-        <section className="mai-stats">
+        {meeting && <section className="mai-stats">
           <Stat value={items.length || '—'} label="Extracted items"/>
           <Stat value={counts.requirement || 0} label="Requirements"/>
           <Stat value={counts.action_item || 0} label="Action items"/>
           <Stat value={meeting?.rejectedItems ?? '—'} label="Evidence rejected"/>
-        </section>
+        </section>}
         <div className="mai-layout">
           <section className="mai-main-card">
             {!meeting ? <>
-              <div className="mai-card-heading"><div><span className="mai-step">01 / INPUT</span><h2>{linkedSourceId ? 'Add a meeting correction' : 'Start with a meeting'}</h2><p>{linkedSourceId ? 'This correction is a new source linked to an approved meeting. The original record stays intact.' : 'Submit a transcript, written notes or a PDF document. Scanned Arabic and English pages are supported through the AI processing service.'}</p></div><span className="mai-orb">✳</span></div>
+              <div className="mai-card-heading"><div><h2>{linkedSourceId ? 'Add a meeting correction' : 'Create analysis'}</h2><p>{linkedSourceId ? 'This correction is a new source linked to an approved meeting. The original record stays intact.' : 'Submit notes, a transcript or a PDF. Arabic and English scanned pages are supported.'}</p></div></div>
               {linkedSourceId && <div className="mai-link-banner">Linked to approved meeting <code>{linkedSourceId}</code><button type="button" onClick={() => setLinkedSourceId('')}>Remove link</button></div>}
               <form className="mai-form" onSubmit={handleSubmit}>
-                <div className="mai-source-tabs" role="group" aria-label="Meeting source type">
-                  {[['online','Online meeting'],['offline','Offline meeting'],['note','Written notes'],['pdf','PDF document']].map(([value, label]) => <button key={value} type="button" className={sourceType === value ? 'is-active' : ''} onClick={() => setSourceType(value)}>{label}</button>)}
+                <label className="mai-source-label">Meeting source</label><div className="mai-source-tabs" role="group" aria-label="Meeting source type">
+                  {[['online','Online meeting','chat','Transcript from a call'],['offline','Offline meeting','users','In-person discussion'],['note','Written notes','edit','Meeting notes'],['pdf','PDF document','book','Document or transcript']].map(([value, label, icon, detail]) => <button key={value} type="button" className={sourceType === value ? 'is-active' : ''} aria-pressed={sourceType === value} onClick={() => setSourceType(value)}><WorkspaceIcon name={icon} size={22}/><strong>{label}</strong><small>{detail}</small></button>)}
                 </div>
                 <div className="mai-form-grid">
-                  <label>SynTrace project (internal project ID)
-                    <select value={projectKey} onChange={(event) => setProjectKey(event.target.value)} required>
-                      <option value="">Choose a project</option>
-                      {projectOptions.map((project) => <option key={project.key} value={project.key}>{project.name}</option>)}
-                    </select>
-                  </label>
-                  <label>Meeting date<input type="datetime-local" value={meetingDate} onChange={(event) => setMeetingDate(event.target.value)}/></label>
-                  <label className="mai-full">Meeting title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={300} placeholder="e.g. Checkout flow requirements review"/></label>
+                  <label>Meeting title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={300} placeholder="e.g. Sprint requirements review"/></label>
+                  <label>Meeting date<input type="date" value={meetingDate.slice(0,10)} onChange={(event) => setMeetingDate(event.target.value)}/></label>
                   {sourceType === 'pdf' ? <div className="mai-full mai-pdf-upload">
                     <label>PDF type
                       <select value={pdfKind} onChange={(event) => setPdfKind(event.target.value)}>
@@ -662,16 +698,16 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
                     }}/><span className="mai-file-icon">↥</span><strong>{inspectingPdf ? 'Checking PDF…' : (pdf?.name || 'Choose a PDF file')}</strong><small>PDF only · maximum 10 MiB · maximum 100 pages · maximum 12 scanned pages</small></label>
                     {pdf && <div className="mai-pdf-file-row"><span>{pdfPageCount ? `${pdfPageCount} pages detected` : 'Page count will be verified during processing'} · {(pdf.size / (1024 * 1024)).toFixed(2)} MiB</span><div><button type="button" className="mai-secondary" onClick={() => { if (pdfInputRef.current) pdfInputRef.current.value = ''; pdfInputRef.current?.click(); }}>Replace</button><button type="button" className="mai-secondary" onClick={() => { setPdf(null); setPdfPageCount(null); setPdfInputKey((value) => value + 1); }}>Remove</button></div></div>}
                     <p className="mai-inline-hint">Scanned Arabic and English PDFs are supported. The AI service verifies the 12-scanned-page limit and extracts the text.</p>
-                  </div> : <label className="mai-full">Transcript or meeting notes<textarea rows={11} value={text} onChange={(event) => setText(event.target.value)} maxLength={400000} placeholder="Paste the transcript or notes here. Arabic and English can be mixed…"/></label>}
-                  <label className="mai-full">Project glossary <small className="mai-inline-hint">Optional · up to 200 terms, comma or line separated</small><input value={glossary} onChange={(event) => setGlossary(event.target.value)} placeholder="Product names, acronyms, client terminology…"/></label>
+                  </div> : <label className="mai-full">Transcript or meeting notes<textarea dir="auto" rows={5} value={text} onChange={(event) => setText(event.target.value)} maxLength={400000} placeholder="Paste the transcript or notes here. Arabic and English can be mixed…"/></label>}
+                  <details className="mai-full mai-advanced"><summary>Project glossary (optional)</summary><label>Terms · comma or line separated<input value={glossary} onChange={(event) => setGlossary(event.target.value)} placeholder="Product names, acronyms, client terminology…"/></label></details>
                 </div>
                 {!projectOptions.length && <p className="mai-inline-warning">No accessible SynTrace ProjectId values were returned for this account. Ask an administrator to assign you to a project.</p>}
                 {loadingPermissions && <p className="mai-inline-hint">Checking meeting permissions…</p>}
                 {permissions && !canCreate && <p className="mai-inline-warning">Your role needs both Meetings.Create and Meetings.ReadPending to submit a meeting.</p>}
-                <div className="mai-form-footer"><span><i/> Company and project permissions are enforced by the backend.</span><button className="mai-primary" type="submit" disabled={submitting || inspectingPdf || loadingPermissions || !canCreate || !projectKey}>{submitting ? 'Submitting…' : linkedSourceId ? 'Submit correction' : 'Analyze meeting'} <b>→</b></button></div>
+                <div className="mai-form-footer"><span>{sourceType === "pdf" ? (pdf ? pdf.name : "No file selected") : `${text.length.toLocaleString()} characters`}</span><button className="mai-primary" type="submit" disabled={submitting || inspectingPdf || loadingPermissions || !canCreate || !projectKey}>{submitting ? 'Submitting…' : linkedSourceId ? 'Submit correction' : 'Analyze meeting'} <b>→</b></button></div>
               </form>
             </> : <>
-              <div className="mai-card-heading"><div><span className="mai-step">02 / ANALYSIS</span><h2>{meeting.title || 'Meeting analysis'}</h2><p>{currentProject?.name || meeting.projectKey} · {meeting.meetingDate ? new Date(meeting.meetingDate).toLocaleString() : 'Date not supplied'}</p><small className="mai-source-id">Source ID: {meeting.sourceId}{meeting.linkedSourceId ? ` · Correction of ${meeting.linkedSourceId}` : ''}</small></div><StatePill value={meeting.status}/></div>
+              <div className="mai-card-heading"><div><h2>{meeting.title || 'Meeting analysis'}</h2><p>{currentProject?.name || meeting.projectKey} · {meeting.meetingDate ? new Date(meeting.meetingDate).toLocaleString() : 'Date not supplied'}</p><details className="mai-source-id"><summary>Record details</summary>Source ID: {meeting.sourceId}{meeting.linkedSourceId ? ` · Correction of ${meeting.linkedSourceId}` : ''}</details></div><StatePill value={meeting.status}/></div>
               {nextMeetingPrompts.length > 0 && <section className="mai-wrap-up"><strong>Carry forward to the next meeting</strong><div className="mai-live-suggestions">{nextMeetingPrompts.map((prompt) => <article key={prompt.id}><StatePill value={prompt.kind}/><p>{prompt.text}</p></article>)}</div></section>}
           {meeting.status === 'processing' && <div className="mai-processing"><span className="mai-spinner"/><div><strong>Analyzing the conversation</strong><p>Extracting requirements, decisions, risks and evidence. This view refreshes automatically.</p></div></div>}
               {meeting.status === 'failed' && <div className="mai-inline-warning">{meeting.error || meeting.analysisError || 'Analysis failed.'}{canCreate ? ' Use Retry to process the stored source again.' : ' Check the service and ask an administrator for retry permission.'}<button type="button" className="mai-secondary" onClick={() => handleRetry(meeting.sourceId)} disabled={!canCreate || busy === `retry:${meeting.sourceId}`}>{busy === `retry:${meeting.sourceId}` ? 'Retrying…' : 'Retry same meeting'}</button></div>}
@@ -680,6 +716,8 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
                 <div><span>PDF type</span><strong>{(meeting.pdfKind || pdfKind) === 'client_document' ? 'Client Document' : (meeting.pdfKind || pdfKind) === 'transcript' ? 'Meeting Transcript' : pretty(meeting.pdfKind || pdfKind || 'PDF')}</strong></div>
                 {Number.isFinite(meeting.pageCount) && <div><span>Pages</span><strong>{meeting.pageCount}</strong></div>}
                 {Number.isFinite(meeting.ocrPages) && <div><span>OCR pages</span><strong>{meeting.ocrPages}</strong></div>}
+                {canViewOriginal && Number.isFinite(meeting.pageCount) && meeting.pageCount > 0 && <MeetingPdfPageLink meeting={meeting} initial={1}>View original PDF</MeetingPdfPageLink>}
+                {canViewOriginal && <button type="button" className="mai-secondary" disabled={busy === "original-pdf"} onClick={handleOriginalPdf}>{busy === "original-pdf" ? "Downloading…" : "Download original PDF"}</button>}
                 {Number.isFinite(meeting.unreadablePages) && <div><span>Unreadable pages</span><strong>{meeting.unreadablePages}</strong></div>}
                 {(meeting.ocrPages > 0 || meeting.unreadablePages > 0) && <p className="mai-alert mai-alert--warning"><strong>Review OCR-extracted content before relying on it.</strong><span>OCR may misread text, especially in scanned pages. Verify the extracted evidence against the original PDF.</span></p>}
                 {meeting.unreadablePageNumbers?.length > 0 && <small>Pages needing review: {meeting.unreadablePageNumbers.join(', ')}</small>}
@@ -696,14 +734,16 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
                 {meeting.runInfo.extractFallback && <small>Extraction fallback: {meeting.runInfo.extractFallback}</small>}
               </details>}
 
-              <div className="mai-item-heading"><div><span className="mai-step">EXTRACTED FROM SOURCE</span><h3>Evidence review</h3></div><span>{items.length} items</span></div>
-              {items.length ? <div className="mai-items">{items.map((item) => {
+              <div className="mai-item-heading"><div><h3>Evidence review</h3></div><span>{filteredItems.length} of {items.length} items</span></div>
+              {items.length > 0 && <div className="mai-evidence-toolbar"><label>Filter evidence<select value={evidenceFilter} onChange={event => setEvidenceFilter(event.target.value)}><option value="all">All evidence</option><option value="pending">Needs review</option>{itemKinds.map(([kind,label]) => <option key={kind} value={kind}>{label} ({counts[kind] || 0})</option>)}</select></label><label>Search evidence<input value={evidenceQuery} onChange={event => setEvidenceQuery(event.target.value)} placeholder="Find text or quote…"/></label></div>}
+              {items.length ? <div className="mai-items">{filteredItems.length === 0 && <p className="mai-empty-items">No evidence matches this filter.</p>}{filteredItems.map((item) => {
                 const isProposal = Boolean(item.needsReview || String(item.text || '').startsWith('Proposed:'));
                 return <article className={`mai-item ${isProposal ? 'mai-item--proposal' : ''}`} key={item.id}>
                   <div className="mai-item-top"><span className={`mai-kind mai-kind--${item.type}`}>{pretty(item.type)}</span><span className="mai-item-state">{pretty(item.status)}{isProposal ? ' · Proposal to review' : ''}</span></div>
-                  <h4>{item.text}</h4>
+                  <h4 dir="auto">{item.text}</h4>
                   {item.userStory && <p className="mai-user-story">{item.userStory}</p>}
                   {(item.evidence || item.evidenceLines?.length > 0 || item.evidencePages?.length > 0) && <blockquote>{item.evidence}{item.evidenceLines?.length > 0 && <small> · Lines {item.evidenceLines.join(', ')}</small>}{item.evidencePages?.length > 0 && <small> · Pages {item.evidencePages.join(', ')}</small>}</blockquote>}
+                  {canViewOriginal && meeting.sourceType === 'pdf' && Number.isFinite(meeting.pageCount) && item.evidencePages?.length > 0 && <div className="mai-evidence-links">{[...new Set(item.evidencePages.map(Number))].filter(page => Number.isInteger(page) && page >= 1 && page <= meeting.pageCount).map(page => <MeetingPdfPageLink key={page} meeting={meeting} initial={page}>View page {page}</MeetingPdfPageLink>)}</div>}
                   <div className="mai-item-meta">
                     {item.speaker && <span>Speaker · {item.speaker}</span>}{item.owner && <span>Owner · {item.owner}</span>}{item.due && <span>Due · {item.due}</span>}
                     {item.priority && <span>Priority · {pretty(item.priority)}</span>}{item.category && <span>Scope · {pretty(item.category)}</span>}{item.clarity && <span>Clarity · {pretty(item.clarity)}</span>}
@@ -715,7 +755,7 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
                   {item.acceptanceSuggested?.length > 0 && <div className="mai-criteria mai-criteria--suggested"><strong>AI-suggested criteria · not agreed by the client</strong><TextList values={item.acceptanceSuggested}/></div>}
                   {item.priorityQuote && <p className="mai-question">Priority evidence: “{item.priorityQuote}”</p>}
                   {item.clarifyingQuestion && <p className="mai-question">Clarification needed: {item.clarifyingQuestion}</p>}
-                  {item.suggestedLinks?.length > 0 && <div className="mai-suggestions mai-suggestions--select"><strong>Suggested Jira links · select only links you have verified</strong><div>{item.suggestedLinks.map((link) => { const key = typeof link === 'string' ? link : (link.key || link.jiraKey); return key ? <label key={key}><input type="checkbox" checked={(jiraLinks[item.id] || []).includes(key)} onChange={(event) => setJiraLinks((current) => ({ ...current, [item.id]: event.target.checked ? [...new Set([...(current[item.id] || []), key])] : (current[item.id] || []).filter((value) => value !== key) }))}/>{key}</label> : null; })}</div></div>}
+                  {item.suggestedLinks?.length > 0 && meeting.status === "pending_review" && canApprove && <div className="mai-suggestions mai-suggestions--select"><strong>Suggested Jira links · select only links you have verified</strong><div>{item.suggestedLinks.map((link) => { const key = typeof link === 'string' ? link : (link.key || link.jiraKey); return key ? <label key={key}><input type="checkbox" checked={(jiraLinks[item.id] || []).includes(key)} onChange={(event) => setJiraLinks((current) => ({ ...current, [item.id]: event.target.checked ? [...new Set([...(current[item.id] || []), key])] : (current[item.id] || []).filter((value) => value !== key) }))}/>{key}</label> : null; })}</div></div>}
                   {item.jiraLinks?.length > 0 && <div className="mai-suggestions"><strong>Confirmed Jira links</strong><span>{item.jiraLinks.map((link) => link.key || link).join(' · ')}</span></div>}
                   {item.answeredBy?.length > 0 && <div className="mai-history-links"><strong>Answered by a later meeting</strong>{item.answeredBy.map((entry) => <div key={entry.id}><b>{entry.title || 'Meeting'} · {entry.meetingDate || ''}</b><p>{entry.text}</p></div>)}</div>}
                   {item.relatedEarlier?.length > 0 && <div className="mai-history-links"><strong>Related earlier meeting evidence</strong>{item.relatedEarlier.map((entry) => <div key={entry.id}><b>{entry.title || pretty(entry.type)} · {entry.meetingDate || ''}</b><p>{entry.text}</p></div>)}</div>}
@@ -740,7 +780,7 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
                     <select aria-label={`Review ${item.text}`} value={decisions[item.id] || ''} onChange={(event) => setDecisions((current) => ({ ...current, [item.id]: event.target.value }))}>
                       <option value="">Choose item decision</option><option value="approve">Approve item</option><option value="delete">Delete item</option>
                     </select>
-                    <small className="mai-review-hint">Choose a suggestion above to confirm a Jira link. Unlisted keys cannot be linked from this review.</small>
+                    {item.suggestedLinks?.length > 0 && <small className="mai-review-hint">Select only verified Jira links above.</small>}
                   </div>}
                 </article>;
               })}</div> : meeting.status !== 'processing' && <div className="mai-empty-items">No extracted items were returned for this meeting. Review the source details and analysis note before approving.</div>}
@@ -761,38 +801,39 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
           </section>
 
           <aside className="mai-side-card">
-            <div className="mai-side-head"><span className="mai-side-icon">✳</span><div><strong>Meeting AI controls</strong><small>Permission-aware workflow</small></div></div>
+            <div className="mai-side-head"><WorkspaceIcon name={meeting ? "tasks" : "spark"} size={22}/><div><strong>{meeting ? 'Review progress' : 'Analysis workflow'}</strong><small>{currentProject?.name || 'Select a project'}</small></div></div>
+            {meeting && <div className="mai-review-progress"><StatePill value={meeting.status}/><strong>{items.filter(item => item.status === 'approved').length} / {items.length} approved</strong><progress max={Math.max(items.length,1)} value={items.filter(item => item.status === 'approved').length}/><small>{Object.values(decisions).filter(Boolean).length} unsaved decisions</small></div>}
             <div className="mai-capability-list">
               {[
-                ['01', 'Evidence review', 'Every accepted item is reviewed before memory indexing', canApprove ? 'Available' : 'Restricted'],
-                ['02', 'Project memory', 'Approved requirement history and unanswered questions', canReadApproved ? 'Available' : 'Restricted'],
-                ['03', 'Live assistance', 'Transcript increments, reminders, conflicts and wrap-up', canManageLive ? 'Available' : 'Restricted'],
-                ['04', 'Jira publishing', 'Only separately approved drafts can create Jira issues', canPublish ? 'Available' : 'Restricted'],
-              ].map(([number, label, detail, status]) => <div key={number}><span>{number}</span><section><strong>{label}</strong><small>{detail}</small><em className={status === 'Restricted' ? 'is-pending' : ''}>{status}</em></section></div>)}
+                ['tasks', 'Evidence review', 'Review each extracted item before approval.', canApprove],
+                ['database', 'Project memory', 'Approved requirements and open questions.', canReadApproved],
+                ['chat', 'Transcript assistant', 'Manual transcript questions and risks.', canManageLive],
+                ['link', 'Jira publication', 'Publish approved, current drafts only.', canPublish],
+              ].map(([icon, label, detail, available]) => <div key={icon}><span><WorkspaceIcon name={icon} size={20}/></span><section><strong>{label}</strong><small>{detail}</small><em className={available ? '' : 'is-pending'}>{loadingPermissions ? 'Checking…' : available ? 'Available' : 'Restricted'}</em></section></div>)}
             </div>
-            <div className="mai-side-note"><strong>Approval gates are intentional</strong><p>Suggested requirements, proposed items and suggested acceptance criteria are not client agreements. Project memory updates only after meeting approval. Jira issues are created only when an authorized user publishes an approved draft.</p></div>
-            <div className="mai-side-foot"><span className="mai-lock">⌑</span><span>Backend re-checks tenant, project and role permissions on every operation.</span></div>
+            <div className="mai-side-note"><strong>Review before publishing</strong><p>AI suggestions are not client agreements. Evidence approval updates project memory; Jira drafts require separate approval.</p></div>
+            <div className="mai-quick-links"><button type="button" onClick={() => setView('meetings')}><WorkspaceIcon name="calendar"/> Meeting history <WorkspaceIcon name="arrow" size={14}/></button><button type="button" onClick={() => setView('memory')}><WorkspaceIcon name="database"/> Project memory <WorkspaceIcon name="arrow" size={14}/></button></div>
           </aside>
         </div>
       </>}
 
       {view === 'meetings' && <section className="mai-main-card mai-secondary-view">
-        <div className="mai-card-heading"><div><span className="mai-step">PROJECT RECORDS</span><h2>Meetings in this project</h2><p>Browse processing state, review progress, and approved meetings. The list does not return transcripts.</p></div><button type="button" className="mai-secondary" onClick={refreshMeetingList} disabled={loadingMeetings}>{loadingMeetings ? 'Refreshing…' : 'Refresh list'}</button></div>
+        <div className="mai-card-heading"><div><h2>Meetings in this project</h2><p>Browse processing state, review progress, and approved meetings. The list does not return transcripts.</p></div><button type="button" className="mai-secondary" onClick={refreshMeetingList} disabled={loadingMeetings}>{loadingMeetings ? 'Refreshing…' : 'Refresh list'}</button></div>
         <div className="mai-list-toolbar"><label>Status<select value={meetingStatus} onChange={(event) => setMeetingStatus(event.target.value)}>{statusOptions.filter(([value]) => value !== 'processing' || canReadPending).filter(([value]) => value !== 'pending_review' || canReadPending).filter(([value]) => value !== 'failed' || canReadPending).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><span>{meetingRows.length} meetings</span></div>
         {!canReadApproved && !canReadPending ? <div className="mai-empty-items">Your role does not have Meetings.ReadApproved or Meetings.ReadPending.</div> : loadingMeetings ? <div className="mai-processing"><span className="mai-spinner"/><strong>Loading project meetings…</strong></div> : meetingRows.length ? <div className="mai-meeting-list">{meetingRows.map((row) => <article key={row.sourceId}>
-          <div className="mai-meeting-row-main"><div><strong>{row.title || `${pretty(row.sourceType)} meeting`}</strong><small>{row.meetingDate || 'Date not supplied'} · {row.sourceType} · {row.sourceId}</small></div><StatePill value={row.status}/></div>
+          <div className="mai-meeting-row-main"><div><strong>{row.title || `${pretty(row.sourceType)} meeting`}</strong><small>{row.meetingDate || 'Date not supplied'} · {row.sourceType}</small></div><StatePill value={row.status}/></div>
           <div className="mai-meeting-row-meta"><span>{row.items ?? 0} extracted items</span><span>{row.toReview ?? 0} require review</span>{row.linkedSourceId && <span>Correction of {row.linkedSourceId}</span>}</div>
           {row.error && <p className="mai-question">{row.error}</p>}
           <div className="mai-meeting-row-actions"><button type="button" className="mai-secondary" onClick={() => openMeeting(row.sourceId)} disabled={busy === `open:${row.sourceId}`}>{busy === `open:${row.sourceId}` ? 'Opening…' : 'Open details'}</button>
             {row.status === 'failed' && canCreate && <button type="button" className="mai-secondary" onClick={() => handleRetry(row.sourceId)} disabled={busy === `retry:${row.sourceId}`}>Retry</button>}
             {row.status === 'approved' && canCreate && canReadApproved && <button type="button" className="mai-secondary" onClick={() => goToCorrection(row)}>Add correction</button>}
-            {has('Meetings.Delete') && (row.status === 'approved' ? canReadApproved : canReadPending) && <button type="button" className="mai-danger" onClick={() => handleDelete(row.sourceId)} disabled={busy === `delete:${row.sourceId}`}>Delete</button>}
+            {canDelete && (row.status === 'approved' ? canReadApproved : canReadPending) && <button type="button" className="mai-danger" onClick={() => handleDelete(row.sourceId)} disabled={busy === `delete:${row.sourceId}`}>Delete</button>}
           </div>
         </article>)}</div> : <div className="mai-empty-items">No meetings found for this project and status.</div>}
       </section>}
 
       {view === 'memory' && <section className="mai-main-card mai-secondary-view">
-        <div className="mai-card-heading"><div><span className="mai-step">APPROVED KNOWLEDGE</span><h2>Project memory</h2><p>Requirement lifecycle across approved meetings, including clarifications, edits, drops and restorations.</p></div><button type="button" className="mai-secondary" onClick={refreshProjectMemory} disabled={loadingMemory || !canReadApproved}>{loadingMemory ? 'Refreshing…' : 'Refresh memory'}</button></div>
+        <div className="mai-card-heading"><div><h2>Project memory</h2><p>Requirement lifecycle across approved meetings, including clarifications, edits, drops and restorations.</p></div><button type="button" className="mai-secondary" onClick={refreshProjectMemory} disabled={loadingMemory || !canReadApproved}>{loadingMemory ? 'Refreshing…' : 'Refresh memory'}</button></div>
         {!canReadApproved ? <div className="mai-empty-items">This section requires Meetings.ReadApproved.</div> : <>
           <section className="mai-memory-section"><div className="mai-item-heading"><div><span className="mai-step">REQUIREMENTS</span><h3>Requirement history</h3></div><span>{historyRows.length} records</span></div>
             <div className="mai-memory-search"><input value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') refreshProjectMemory(); }} placeholder="Search requirement text or lifecycle history…"/><button type="button" className="mai-secondary" onClick={refreshProjectMemory} disabled={loadingMemory}>Search</button></div>
@@ -810,7 +851,7 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
       </section>}
 
       {view === 'live' && <section className="mai-main-card mai-secondary-view">
-        <div className="mai-card-heading"><div><span className="mai-step">LIVE MEETING SUPPORT</span><h2>Live meeting assistant</h2><p>Paste the transcript as it grows. The AI reads new lines, checks project context and suggests questions, missing details, conflicts and risks.</p></div><span className="mai-live-mark"><i/> LIVE</span></div>
+        <div className="mai-card-heading"><div><h2>Transcript assistant</h2><p>Paste a transcript as it grows (manual input, not a video call). The AI reads new lines, checks project context and suggests questions, missing details, conflicts and risks.</p></div>{liveSession && <StatePill value={liveSession.status || "live"}/>}</div>
         {!canManageLive ? <div className="mai-empty-items">This section requires Meetings.ManageLiveSessions. Starting or continuing a session is checked by the backend.</div> : !liveSession ? <form className="mai-form mai-live-start" onSubmit={handleStartLive}>
           <div className="mai-form-grid"><label className="mai-full">Meeting title<input value={liveTitle} onChange={(event) => setLiveTitle(event.target.value)} maxLength={300} placeholder="Optional meeting title"/></label></div>
           <button type="submit" className="mai-primary" disabled={busy === 'live-start' || !projectKey}>{busy === 'live-start' ? 'Starting…' : 'Start live assistant'} <b>→</b></button>

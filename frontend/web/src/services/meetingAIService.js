@@ -295,3 +295,21 @@ export async function downloadAIMeetingPdf(sourceId) {
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
+
+// Authorized original-page preview; the gateway returns a rendered PNG, not an iframe.
+export async function getOriginalPage(sourceId, page, signal) {
+  if (!Number.isInteger(page) || page < 1) throw new Error('Choose a valid PDF page.');
+  return downloadBlob(`${idPath(sourceId)}/original/pages/${page}`, { accept: 'image/png', signal });
+}
+
+export async function downloadOriginalAIMeetingPdf(sourceId) {
+  const blob = await downloadBlob(`${idPath(sourceId)}/original.pdf`, { accept: 'application/pdf' });
+  if (!/^application\/pdf(?:;|$)/i.test(blob.type)) throw new Error('The server did not return a PDF.');
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `syntrace-original-${String(sourceId).replace(/[^a-zA-Z0-9_-]/g, '')}.pdf`;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor); anchor.click(); anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}

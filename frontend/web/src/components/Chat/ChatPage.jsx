@@ -187,9 +187,7 @@ function mapServerMessages(items) {
 export default function ChatPage({ currentUser, userAvatar, companionState = 'idle', onCompanionState, companion }) {
   const [conversations, setConversations] = useState([]);
   const [replyTargets, setReplyTargets] = useState([]);
-  const [activeId, updateActiveId] = useState(null);
-  const selectionRef = useRef(null);
-  const setActiveId = (id) => { selectionRef.current = id; updateActiveId(id); };
+  const [activeId, setActiveId] = useState(null);
   const [historySearch, setHistorySearch] = useState('');
   const [historyActionNotice, setHistoryActionNotice] = useState('');
   const [contextOpen, setContextOpen] = useState(false);
@@ -236,11 +234,7 @@ export default function ChatPage({ currentUser, userAvatar, companionState = 'id
     pendingRequestRef.current.controller?.abort();
     pendingRequestRef.current = { firstClientMessageId: null, clientMessageId: null, conversationId: null, messageId: null, controller: null, version: pendingRequestRef.current.version + 1 };
     inFlightKeysRef.current.clear();
-    setDrafts({}); setDraftEpoch(n=>n+1); setConversations([]); setSourceMap({}); setSelectedSourceId(''); updateActiveId(null); setReplyTargets([]); setSending(false); setStopping(false);
-  }), []);
-
-  useEffect(() => sessionScope.subscribe(({ kind }) => {
-    if (kind === 'reset') selectionRef.current = null;
+    setDrafts({}); setDraftEpoch(n=>n+1); setConversations([]); setSourceMap({}); setSelectedSourceId(''); setActiveId(null); setReplyTargets([]); setSending(false); setStopping(false);
   }), []);
 
   // Keep the sources drawer mounted briefly after closing so it can animate out.
@@ -363,23 +357,22 @@ export default function ChatPage({ currentUser, userAvatar, companionState = 'id
 
   useEffect(() => {
     if (permissions.loading) return undefined;
-    if (!can(PK.Assistant.ReadHistory)) { setActiveId(null); setLoadingHistory(false); setConversations((items) => items.filter((item) => item.isDraft)); return undefined; }
+    if (!can(PK.Assistant.ReadHistory)) { setLoadingHistory(false); setConversations((items) => items.filter((item) => item.isDraft)); return undefined; }
     let alive = true;
-    const epoch = scopeEpoch.current;
     setLoadingHistory(true);
     listConversations()
       .then((raw) => {
-        if (!alive || epoch !== scopeEpoch.current) return;
+        if (!alive) return;
         const mapped = unwrapItems(raw, ['conversations']).map(mapConversation).filter((item) => item.id);
         setConversations(mapped);
         const deepLink = consumePendingDeepLink('assistant');
-        const wanted = deepLink?.params?.conversationId || selectionRef.current;
-        setActiveId(wanted && mapped.some((item) => item.id === wanted) ? wanted : mapped[0]?.id || null);
+        const wanted = deepLink?.params?.conversationId;
+        if (mapped.length) setActiveId(wanted && mapped.some((item) => item.id === wanted) ? wanted : mapped[0].id);
       })
       .catch((error) => { if (alive) setLoadError(errorText(error)); })
       .finally(() => { if (alive) setLoadingHistory(false); });
     return () => { alive = false; };
-  }, [permissions.loading, permissions.revision, permissionsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [permissions.loading, permissions.revision]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!can(PK.Assistant.ReadHistory) || !activeId || activeConversation?.isDraft) {
