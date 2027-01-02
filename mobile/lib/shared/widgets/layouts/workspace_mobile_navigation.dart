@@ -73,8 +73,11 @@ class WorkspaceMobileNavigation extends StatelessWidget {
           ),
         ),
         child: NavigationBar(
+          animationDuration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero : const Duration(milliseconds: 210),
           selectedIndex: selected,
-          labelBehavior: MediaQuery.textScalerOf(context).scale(1) > 1.25
+          labelBehavior: MediaQuery.textScalerOf(context).scale(1) > 1.25 ||
+                  (MediaQuery.sizeOf(context).width < 360 && destinations.length >= 4)
               ? NavigationDestinationLabelBehavior.onlyShowSelected
               : NavigationDestinationLabelBehavior.alwaysShow,
           onDestinationSelected: (index) {
@@ -88,7 +91,8 @@ class WorkspaceMobileNavigation extends StatelessWidget {
             for (final entry in destinations)
               NavigationDestination(
                 key: ValueKey(entry.route),
-                icon: WebIcon(entry.icon),
+                icon: WebIcon(entry.icon, size: 21),
+                selectedIcon: WebIcon(entry.icon, size: 22, color: scheme.primary),
                 label: entry.label,
                 tooltip: entry.label,
               ),
