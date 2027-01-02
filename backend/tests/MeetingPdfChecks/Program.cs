@@ -3,9 +3,22 @@ using System.Net.Http.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using SynTrace.Api.Health;
+using SynTrace.Application.Contracts.Meetings;
 using SynTrace.Domain.Entities;
 using SynTrace.Infrastructure.Options;
 using SynTrace.Infrastructure.Persistence.Context;
+
+const string local = "72a2ddac-aac5-4307-a048-05976b4526a1";
+static bool InScope(string project, string jira = "QA") =>
+    MeetingOperationPolicy.IsPublicationProjectInScope([local, "QA", "custom"], ["QA"], project, jira);
+if (!InScope(local) || !InScope(local.ToUpperInvariant()) || !InScope("QA") ||
+    InScope("72A2DDAC-AAC5-4307-A048-05976B4526A2") || InScope("CUSTOM") || InScope("qa") ||
+    InScope(local, "qa") || InScope(local.ToUpperInvariant(), "OTHER") ||
+    InScope(" " + local) || InScope("{" + local + "}") || InScope(local.Replace("-", "")) ||
+    MeetingOperationPolicy.IsPublicationProjectInScope([], ["QA"], local, "QA") ||
+    MeetingOperationPolicy.IsPublicationProjectInScope([local], [], local.ToUpperInvariant(), "QA"))
+    throw new Exception("Unexpected meeting publication project access");
+Console.WriteLine("PASS publication GUID casing, exact Jira keys and missing project scopes");
 
 await using var conn = new SqliteConnection("Data Source=:memory:");
 await conn.OpenAsync();
