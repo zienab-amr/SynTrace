@@ -217,7 +217,7 @@ export default function MeetingRoomPanel({ joinDetails, onLeave, onError, onRene
           </div>)}
         </div> : <div className="lm-media-orb" aria-hidden="true">◉</div>}
         <span className={`lm-media-state lm-media-state--${mediaState}`} role="status">{connected ? 'Connected securely' : mediaState === 'connecting' ? 'Connecting' : mediaState === 'error' ? 'Connection error' : 'Not connected'}</span>
-        <h2>{connected ? 'You’re in the meeting' : mediaState === 'error' ? 'Unable to connect to meeting media' : 'Join the live conversation'}</h2><p>{message}</p>
+        <h2 className={connected ? "lm-connected-title" : undefined}>{connected ? 'You’re in the meeting' : mediaState === 'error' ? 'Unable to connect to meeting media' : 'Join the live conversation'}</h2><p className={connected ? "lm-connected-message" : undefined}>{message}</p>
         {!connected ? <div className="lm-connect-actions"><button className="lm-primary" type="button" onClick={retry} disabled={mediaBusy || mediaState === 'connecting'}>{mediaState === 'connecting' || mediaBusy ? 'Connecting…' : 'Reconnect to meeting'}</button></div>
           : <div className="lm-device-controls">
             <button type="button" className={micEnabled ? 'is-on' : ''} aria-pressed={micEnabled} onClick={() => setDevice('microphone')} disabled={mediaBusy}>{micEnabled ? 'Mute microphone' : 'Enable microphone'}</button>
@@ -231,7 +231,7 @@ export default function MeetingRoomPanel({ joinDetails, onLeave, onError, onRene
       }}>Enable meeting audio</button>}
       <div className="lm-audio-tracks">{roster.flatMap(person => person.audio.map(entry => <MediaTrack key={`${person.id}:${entry.id}`} track={entry.track}/>))}</div>
     </div>
-    <div className="lm-session-details"><span>Meeting ID</span><code>{joinDetails.meetingId}</code><span>Participant</span><code>{joinDetails.displayName || joinDetails.participantIdentity || joinDetails.participantId}</code><span>Transcription consent</span><b>{joinDetails.transcriptionConsent === true ? 'Consented' : joinDetails.transcriptionConsent === false ? 'Declined' : 'Recorded by server'}</b><span>Media status</span><b className={`lm-session-status is-${mediaState}`}>{mediaState}</b></div>
+    <details className="lm-session-details"><summary>Connection details</summary><span>Meeting ID</span><code>{joinDetails.meetingId}</code><span>Participant</span><code>{joinDetails.displayName || joinDetails.participantIdentity || joinDetails.participantId}</code><span>Transcription consent</span><b>{joinDetails.transcriptionConsent === true ? 'Consented' : joinDetails.transcriptionConsent === false ? 'Declined' : 'Recorded by server'}</b><span>Media status</span><b className={`lm-session-status is-${mediaState}`}>{mediaState}</b></details>
     <div className="lm-room-footer"><p>Leaving or disconnecting does not end the meeting.</p><button type="button" className="lm-secondary" onClick={onLeave}>Leave meeting</button></div>
   </div>;
 }
