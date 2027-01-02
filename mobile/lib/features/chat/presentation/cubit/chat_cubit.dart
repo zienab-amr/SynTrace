@@ -55,7 +55,7 @@ class ChatCubit extends Cubit<ChatState> {
             !AssistantPermissionPolicy.canOpen(_permissionCheck)) {
           _invalidatePendingRequests();
           unawaited(_closeAssistantRealtime());
-          _currentConversationId = null;
+          _conversationId = null;
           emit(
             const ChatErrorState(
               'Access changed. Reopen the chat to refresh history.',
@@ -144,7 +144,29 @@ class ChatCubit extends Cubit<ChatState> {
   final Uuid _uuid = const Uuid();
 
   String? _lastFailedMessage;
-  String? _currentConversationId;
+  // Only an opaque selection is retained across route-gate recreation.
+  // Never retain messages, and never reuse a selection across auth sessions.
+  static CacheSessionGuard? _selectionOwner;
+  static String? _selection;
+  String? _conversationId;
+  String? get _currentConversationId => _conversationId;
+  set _currentConversationId(String? value) {
+    _conversationId = value;
+    if (_injectedDio == null && _sessionValid) {
+      _selectionOwner = _guard;
+      _selection = value;
+    }
+  }
+
+  String? _recoverSelection() {
+    final owner = _selectionOwner;
+    final guard = _guard;
+    if (_injectedDio != null || owner == null || guard == null ||
+        owner.scope != guard.scope || owner.generation != guard.generation) {
+      return null;
+    }
+    return _selection;
+  }
   CancelToken? _cancelToken;
   DateTime? _requestStartedAt;
   String? _firstClientMessageId;
@@ -730,11 +752,13 @@ class ChatCubit extends Cubit<ChatState> {
       }
       return;
     }
+    final wanted = _recoverSelection();
     _invalidatePendingRequests();
-    _currentConversationId = null;
+    _conversationId = null;
     final generation = _generation;
     emit(const ChatLoading());
     if (!canReadHistory) {
+      _currentConversationId = null;
       if (canUseAssistant) {
         emit(const ChatLoaded());
       } else {
@@ -749,7 +773,15 @@ class ChatCubit extends Cubit<ChatState> {
       );
       if (!_isCurrent(generation)) return;
       _requireStatus(response, 200);
-      emit(ChatLoaded(sessions: _parseSessions(response.data)));
+      final sessions = _parseSessions(response.data);
+      emit(ChatLoaded(sessions: sessions));
+      for (final session in sessions) {
+        if (session.id == wanted) {
+          await openSession(session);
+          return;
+        }
+      }
+      _currentConversationId = null;
     } catch (e) {
       if (!_isCurrent(generation)) return;
       _handleDioError(e, '');
