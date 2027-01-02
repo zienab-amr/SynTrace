@@ -44,7 +44,11 @@ export function normalizeJoinResponse(payload) {
   const raw = unwrap(payload) || {};
   const serverUrl = str(pick(raw, 'serverUrl', 'ServerUrl'));
   const participantToken = str(pick(raw, 'participantToken', 'ParticipantToken'));
-  if (!/^wss:\/\//i.test(serverUrl) || !participantToken) throw new Error('The meeting service returned an invalid media connection response.');
+  let mediaUrl;
+  try { mediaUrl = new URL(serverUrl); } catch { /* handled below */ }
+  if (!mediaUrl || mediaUrl.protocol !== 'wss:' || !mediaUrl.hostname || mediaUrl.username || mediaUrl.password || mediaUrl.search || mediaUrl.hash || !participantToken.trim()) {
+    throw new Error('The meeting service returned an invalid media connection response.');
+  }
   return {
     meetingId: str(pick(raw, 'meetingId', 'MeetingId')),
     participantId: str(pick(raw, 'participantId', 'ParticipantId')),
@@ -161,8 +165,8 @@ export const normalizeFinalization = (payload) => {
 };
 
 export const listMeetingRooms = (projectId, page = 1, pageSize = 20) =>
-  request(`${base}?${query({ projectId, page, pageSize })}`, { retryOn401: false }).then(normalizeMeetingPage);
-export const getMeetingRoom = (id) => request(path(id), { retryOn401: false }).then(normalizeMeetingRoom);
+  request(`${base}?${query({ projectId, page, pageSize })}`, {}).then(normalizeMeetingPage);
+export const getMeetingRoom = (id) => request(path(id), {}).then(normalizeMeetingRoom);
 export const createMeetingRoom = (projectId, title, requestId) => {
   if (!String(projectId || '').trim()) throw new Error('Choose a project before creating a meeting.');
   if (!String(title || '').trim()) throw new Error('Enter a meeting title before creating a meeting.');
@@ -183,21 +187,21 @@ export const rejoinMeetingRoom = (id) =>
 export const leaveMeetingRoom = (id) => request(path(id, '/leave'), { method: 'POST', retryOn401: false });
 export const endMeetingRoom = (id) => request(path(id, '/end'), { method: 'POST', retryOn401: false }).then(normalizeMeetingRoom);
 
-export const getMeetingCapabilities = (id) => request(path(id, '/capabilities'), { retryOn401: false }).then(normalizeCapabilities);
-export const listMeetingParticipants = (id, page = 1, pageSize = 50) => request(path(id, `/participants${pageQuery(page, pageSize)}`), { retryOn401: false }).then(normalizeParticipantPage);
+export const getMeetingCapabilities = (id) => request(path(id, '/capabilities'), {}).then(normalizeCapabilities);
+export const listMeetingParticipants = (id, page = 1, pageSize = 50) => request(path(id, `/participants${pageQuery(page, pageSize)}`), {}).then(normalizeParticipantPage);
 export const removeMeetingParticipant = (id, participantId) => request(path(id, `/participants/${encodeURIComponent(participantId)}/remove`), { method: 'POST', retryOn401: false });
 export const updateOwnMeetingConsent = (id, transcriptionConsent) => request(path(id, '/consent'), { method: 'PUT', body: { transcriptionConsent }, retryOn401: false });
 
 export const createMeetingInvitation = (id, { expiresInMinutes, maxUses }) =>
   request(path(id, '/invitations'), { method: 'POST', body: { expiresInMinutes, maxUses }, retryOn401: false }).then(normalizeInvitation);
-export const listMeetingInvitations = (id, page = 1, pageSize = 20) => request(path(id, `/invitations${pageQuery(page, pageSize)}`), { retryOn401: false }).then(normalizeInvitationPage);
+export const listMeetingInvitations = (id, page = 1, pageSize = 20) => request(path(id, `/invitations${pageQuery(page, pageSize)}`), {}).then(normalizeInvitationPage);
 export const revokeMeetingInvitation = (id, invitationId) => request(path(id, `/invitations/${encodeURIComponent(invitationId)}/revoke`), { method: 'POST', retryOn401: false });
 
-export const getMeetingTranscript = (id, after = 0, take = 100) => request(path(id, `/transcript?${query({ after, take })}`), { retryOn401: false }).then(normalizeTranscript);
-export const getMeetingCopilot = (id) => request(path(id, '/copilot'), { retryOn401: false }).then(normalizeCopilot);
+export const getMeetingTranscript = (id, after = 0, take = 100) => request(path(id, `/transcript?${query({ after, take })}`), {}).then(normalizeTranscript);
+export const getMeetingCopilot = (id) => request(path(id, '/copilot'), {}).then(normalizeCopilot);
 export const askMeetingCopilot = (id, question) => request(path(id, '/copilot/ask'), { method: 'POST', body: { question }, timeoutMs: 180000, retryOn401: false }).then(normalizeCopilotAction);
 export const dismissMeetingSuggestion = (id, suggestionId) => request(path(id, '/copilot/dismiss'), { method: 'POST', body: { suggestionId }, retryOn401: false }).then(normalizeCopilotAction);
 export const wrapUpMeetingCopilot = (id) => request(path(id, '/copilot/wrap-up'), { method: 'POST', timeoutMs: 180000, retryOn401: false }).then(normalizeCopilotAction);
-export const getRecoveredCopilotAnswer = (id, operationId) => request(path(id, `/copilot/recovered-answer/${encodeURIComponent(operationId)}`), { retryOn401: false });
+export const getRecoveredCopilotAnswer = (id, operationId) => request(path(id, `/copilot/recovered-answer/${encodeURIComponent(operationId)}`), {});
 
-export const getMeetingFinalization = (id) => request(path(id, '/finalization'), { retryOn401: false }).then(normalizeFinalization);
+export const getMeetingFinalization = (id) => request(path(id, '/finalization'), {}).then(normalizeFinalization);

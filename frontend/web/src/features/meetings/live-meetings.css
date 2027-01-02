@@ -57,3 +57,12 @@
 .lm-session-details{min-width:0;overflow-wrap:anywhere}
 @media(max-width:900px){.lm-media-room{grid-template-columns:minmax(0,1fr)}.lm-session-details{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.lm-session-details span{margin-top:0}.lm-room-footer{grid-column:auto}}
 @media(max-width:560px){.lm-media-stage{min-height:330px;padding:22px 14px}.lm-session-details{grid-template-columns:minmax(0,1fr)}.lm-device-controls{flex-wrap:wrap;justify-content:center}.lm-room-footer{align-items:stretch;flex-direction:column}.lm-room-footer .lm-secondary{width:100%}}
+
+/* Keep participants visible even with camera off; screen content must not be cropped. */
+.lm-camera-placeholder{height:100%;min-height:180px;display:grid;place-items:center;background:radial-gradient(circle,#274c60,#112638)}
+.lm-camera-placeholder b{display:grid;place-items:center;width:72px;height:72px;border-radius:50%;background:#377b86;color:#fff;font-size:26px}
+.lm-video-tile.lm-screen-share{grid-column:1/-1;aspect-ratio:16/9}
+.lm-video-tile.lm-screen-share video{object-fit:contain;background:#071725}
+.lm-media-room .lm-audio-tracks{display:block;position:absolute;left:0;top:0;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+.lm-actions button:disabled{opacity:.45;cursor:not-allowed}
+.lm-guest-consent-control{width:min(100%,1100px);margin:10px auto;text-align:right}

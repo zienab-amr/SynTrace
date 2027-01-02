@@ -12,16 +12,18 @@ vi.mock('../../components/Workspace/MeetingAI.jsx', () => ({ default: () => null
 vi.mock('./MeetingRoomPanel.jsx', () => ({ default: ({ joinDetails }) => <span>MEDIA-{joinDetails.meetingId}</span> }));
 vi.mock('./meetingRoomService.js', () => ({
   getMeetingRoom: async id => ({ id, status: 'active' }),
-  listMeetingParticipants: async () => ({ items: [{ id: 'user', displayName: 'Taylor' }] }), removeMeetingParticipant: vi.fn(),
+  listMeetingParticipants: vi.fn(), removeMeetingParticipant: vi.fn(),
   getMeetingCapabilities: vi.fn(), getMeetingFinalization: async id => ({ meetingId: id }),
   listMeetingRooms: async () => ({ items: ['a', 'b'].map(id => ({ id, title:id, status:'active' })) }),
-  getMeetingTranscript: async () => ({ items: [{ id: '1', text: 'private text' }] }),
+  getMeetingTranscript: async () => ({ items: [{ id: '1', sequenceNumber: 1, text: 'private text' }], nextAfter: 1, hasMore: false }),
   joinMeetingRoom: vi.fn(),
 }));
 
 let root, el;
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  api.listMeetingParticipants.mockResolvedValue({ items: [{ id: 'user', displayName: 'Taylor' }] });
+  api.removeMeetingParticipant.mockImplementation(async () => { api.listMeetingParticipants.mockResolvedValue({ items: [] }); });
   api.getMeetingCapabilities.mockResolvedValue({ canReadTranscript: true, canJoin: true });
   el = document.createElement('div');
   document.body.append(el);
