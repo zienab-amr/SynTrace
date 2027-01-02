@@ -353,126 +353,153 @@ class _ChatScreenState extends State<ChatScreen> {
       return const SizedBox.shrink();
     }
 
-    return Column(
-      children: [
-        _buildChatHeader(context, state, isMobile, showSidebarToggle),
-        StreamBuilder(
-          stream: PermissionRuntime.instance.cubit.stream,
-          builder: (context, _) {
-            final allowed = JiraWritePolicy.canOpen(
-              PermissionRuntime.instance.cubit.allows,
-            );
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        return Column(
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: bounds.maxHeight * .42),
+              child: SingleChildScrollView(
+                primary: false,
+                child: Column(
+                  children: [
+                    _buildChatHeader(context, state, isMobile, showSidebarToggle),
+                    StreamBuilder(
+                      stream: PermissionRuntime.instance.cubit.stream,
+                      builder: (context, _) {
+                        final allowed = JiraWritePolicy.canOpen(
+                          PermissionRuntime.instance.cubit.allows,
+                        );
 
-            if (!allowed) return const SizedBox.shrink();
+                        if (!allowed) return const SizedBox.shrink();
 
-            return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.edit_note),
-                  label: const Text('Jira Write Mode'),
-                  onPressed: state.isBusy
-                      ? null
-                      : () {
-                          Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(
-                              builder: (_) => BlocProvider(
-                                create: (_) => ProjectsCubit(),
-                                child: const JiraWriteScreen(),
-                              ),
+                        return Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 12, vertical: isMobile ? 2 : 6),
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: OutlinedButton.icon(
+                              icon: const Icon(Icons.edit_note),
+                              label: const Text('Jira Write Mode'),
+                              onPressed: state.isBusy
+                                  ? null
+                                  : () {
+                                      Navigator.of(context).push<void>(
+                                        MaterialPageRoute<void>(
+                                          builder: (_) => BlocProvider(
+                                            create: (_) => ProjectsCubit(),
+                                            child: const JiraWriteScreen(),
+                                          ),
+                                        ),
+                                      );
+                                    },
                             ),
-                          );
-                        },
-                ),
-              ),
-            );
-          },
-        ),
-        if (state.hasError)
-          ChatErrorBanner(
-            error: state.error!,
-            onRetry:
-                context.read<ChatCubit>().canReadHistory &&
-                    context.read<ChatCubit>().needsHistoryRefresh &&
-                    !state.isBusy
-                ? () => context.read<ChatCubit>().retryLastMessage()
-                : null,
-            onDismiss: context.read<ChatCubit>().needsHistoryRefresh
-                ? null
-                : () => context.read<ChatCubit>().dismissError(),
-          ),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final sources = _visibleSources(state);
-              final showSources = _sourcesOpen && sources.isNotEmpty;
-              if (!showSources) return _buildMessages(context, state);
-              final panel = _buildSourcesPanel(context, sources);
-              if (constraints.maxWidth < 850) return panel;
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(child: _buildMessages(context, state)),
-                  SizedBox(width: 285, child: panel),
-                ],
-              );
-            },
-          ),
-        ),
-        if (MeetingContractRepository.enabled &&
-            state.messages.any((m) => m.meeting?['sessionId'] != null))
-          Builder(
-            builder: (context) {
-              final meeting = state.messages
-                  .lastWhere((m) => m.meeting?['sessionId'] != null)
-                  .meeting!;
-              if (meeting['ended'] == true) return const SizedBox.shrink();
-              return Wrap(
-                spacing: 8,
-                children: [
-                  TextButton.icon(
-                    icon: const Icon(Icons.notes),
-                    label: const Text('Add transcript'),
-                    onPressed: state.isBusy
-                        ? null
-                        : () => _addTranscript(context),
-                  ),
-                  TextButton(
-                    onPressed: state.isBusy
-                        ? null
-                        : () => context.read<ChatCubit>().sendMessage(
-                            'End the meeting',
                           ),
-                    child: const Text('Finish meeting'),
-                  ),
-                ],
-              );
-            },
-          ),
-        if (context.read<ChatCubit>().canUseAssistant)
-          Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 800),
-              child: ChatInput(
-                key: _chatInputKey,
-                onSend: (text, quotes) => context.read<ChatCubit>().sendMessage(
-                  text,
-                  quotedExcerpts: quotes,
+                        );
+                      },
+                    ),
+                    if (state.hasError)
+                      ChatErrorBanner(
+                        error: state.error!,
+                        onRetry:
+                            context.read<ChatCubit>().canReadHistory &&
+                                context.read<ChatCubit>().needsHistoryRefresh &&
+                                !state.isBusy
+                            ? () => context.read<ChatCubit>().retryLastMessage()
+                            : null,
+                        onDismiss: context.read<ChatCubit>().needsHistoryRefresh
+                            ? null
+                            : () => context.read<ChatCubit>().dismissError(),
+                      ),
+                  ],
                 ),
-                enabled: context.read<ChatCubit>().canSend,
-                onStopTyping: context.read<ChatCubit>().canCancelForeground
-                    ? () => _cancelGeneration(context)
-                    : state.isStreaming
-                    ? context.read<ChatCubit>().stopTyping
-                    : null,
-                stopTooltip: context.read<ChatCubit>().canCancelForeground
-                    ? 'Stop generation'
-                    : 'Stop typing animation',
               ),
             ),
-          ),
-      ],
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  if (!_sourcesOpen) return _buildMessages(context, state);
+                  final sources = _visibleSources(state);
+                  if (sources.isEmpty) return _buildMessages(context, state);
+                  final panel = _buildSourcesPanel(context, sources);
+                  if (constraints.maxWidth < 850) return panel;
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: _buildMessages(context, state)),
+                      SizedBox(width: 285, child: panel),
+                    ],
+                  );
+                },
+              ),
+            ),
+            if (MeetingContractRepository.enabled &&
+                state.messages.any((m) => m.meeting?['sessionId'] != null))
+              Builder(
+                builder: (context) {
+                  final meeting = state.messages
+                      .lastWhere((m) => m.meeting?['sessionId'] != null)
+                      .meeting!;
+                  if (meeting['ended'] == true) return const SizedBox.shrink();
+                  return ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: bounds.maxHeight * .15),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: Wrap(
+                        spacing: 8,
+                        children: [
+                          TextButton.icon(
+                            icon: const Icon(Icons.notes),
+                            label: const Text('Add transcript'),
+                            onPressed: state.isBusy
+                                ? null
+                                : () => _addTranscript(context),
+                          ),
+                          TextButton(
+                            onPressed: state.isBusy
+                                ? null
+                                : () => context.read<ChatCubit>().sendMessage(
+                                    'End the meeting',
+                                  ),
+                            child: const Text('Finish meeting'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            if (context.read<ChatCubit>().canUseAssistant)
+              Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: 800,
+                    maxHeight: (bounds.maxHeight * .42).clamp(0.0, 360.0).toDouble(),
+                  ),
+                  child: SingleChildScrollView(
+                    reverse: true,
+                    primary: false,
+                    child: ChatInput(
+                      key: _chatInputKey,
+                      onSend: (text, quotes) => context.read<ChatCubit>().sendMessage(
+                        text,
+                        quotedExcerpts: quotes,
+                      ),
+                      enabled: context.read<ChatCubit>().canSend,
+                      onStopTyping: context.read<ChatCubit>().canCancelForeground
+                          ? () => _cancelGeneration(context)
+                          : state.isStreaming
+                          ? context.read<ChatCubit>().stopTyping
+                          : null,
+                      stopTooltip: context.read<ChatCubit>().canCancelForeground
+                          ? 'Stop generation'
+                          : 'Stop typing animation',
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -582,12 +609,24 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     final lastMessage = state.messages.isNotEmpty ? state.messages.last : null;
+    // Build this index once per settled conversation, not per visible bubble.
+    final canEditTurns = !state.isBusy &&
+        context.read<ChatCubit>().canSend &&
+        context.read<ChatCubit>().canReadHistory &&
+        !state.messages.any((m) => m.isWorking);
+    final completedAnswers = <String>{
+      if (canEditTurns)
+        for (final item in state.messages)
+          if (!item.isWorking && !item.hasError && !item.isCancelled)
+            item.id,
+    };
     final showTyping =
         state.isSending &&
         (lastMessage == null || lastMessage.role == ChatRole.user);
 
     return ListView.builder(
       controller: _scrollController,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       itemCount: state.messages.length + (showTyping ? 1 : 0),
       itemBuilder: (context, index) {
@@ -638,19 +677,10 @@ class _ChatScreenState extends State<ChatScreen> {
                     }
                   : null,
               onEdit:
-                  context.read<ChatCubit>().canSend &&
-                      !state.isBusy &&
+                  canEditTurns &&
                       message.role == ChatRole.user &&
                       !AssistantPermissionPolicy.isRedacted(message.content) &&
-                      context.read<ChatCubit>().canReadHistory &&
-                      !state.messages.any((m) => m.isWorking) &&
-                      state.messages.any(
-                        (m) =>
-                            m.id == 'ai-${message.id}' &&
-                            !m.isWorking &&
-                            !m.hasError &&
-                            !m.isCancelled,
-                      )
+                      completedAnswers.contains('ai-${message.id}')
                   ? (newText) => context.read<ChatCubit>().editMessage(
                       message.id,
                       newText,
@@ -814,7 +844,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 ],
               ),
             ),
-            if (!isMobile)
+            if (!isMobile && MediaQuery.textScalerOf(context).scale(14) <= 18)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 child: Row(
