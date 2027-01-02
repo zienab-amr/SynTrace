@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -54,6 +55,8 @@ class JiraActivityScreen extends StatelessWidget {
                 if (github) 'github',
               ])
                 ChoiceChip(
+                  showCheckmark: false,
+                  selectedColor: Theme.of(context).colorScheme.primaryContainer,
                   label: Text(
                     source == null
                         ? 'All sources'
@@ -178,8 +181,21 @@ class JiraActivityScreen extends StatelessWidget {
                             ),
                           ),
                         ),
-                      ActivityEventTile(event: event, key: ValueKey(event.id)),
-                      const Divider(height: 1),
+                      WorkspaceArrival(
+                        key: ValueKey(event.id),
+                        index: index,
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.surface,
+                            border: Border.all(
+                              color: Theme.of(context).colorScheme.outlineVariant,
+                            ),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: ActivityEventTile(event: event),
+                        ),
+                      ),
                     ],
                   );
                 },

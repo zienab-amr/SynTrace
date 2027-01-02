@@ -1,3 +1,6 @@
+import 'notification_preferences_view.dart';
+import 'package:syntrace/features/tasks/presentation/widgets/task_detail_dialog.dart';
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'dart:async';
 
@@ -44,6 +47,17 @@ class _NotificationCenterScreenState extends State<_NotificationList> {
   bool _hasLoaded = false;
   bool _busy = false;
   bool _unreadOnly = false;
+  bool _preferences = false;
+
+  void _showUnread(bool value) {
+    if (_busy || value == _unreadOnly) return;
+    setState(() {
+      _unreadOnly = value;
+      _items = [];
+      _next = null;
+    });
+    _load();
+  }
   String? _source;
   String? _error;
   @override
@@ -114,6 +128,24 @@ class _NotificationCenterScreenState extends State<_NotificationList> {
     }
   }
 
+  void _open(WorkspaceNotification item) {
+    if (_busy) return;
+    final access = context.read<PermissionCubit>().state;
+    if (!access.allows('Notifications.Read')) return;
+    if (!item.isRead) {
+      unawaited(_write(() => _repository.setRead(item.id, true)));
+    }
+    final project = item.projectTarget(access.allows);
+    final issue = item.issueTarget(access.allows);
+    if (issue != null) {
+      unawaited(showTaskDetail(context, issue));
+    } else if (project != null) {
+      context.push(AppRoutes.projectDetailsById(project));
+    } else if (item.opensHistory && access.allows('Assistant.ReadHistory')) {
+      context.push('${AppRoutes.chat}?history=1');
+    }
+  }
+
   Future<void> _write(Future<void> Function() write) async {
     await _run(write);
     if (mounted) {
@@ -127,11 +159,23 @@ class _NotificationCenterScreenState extends State<_NotificationList> {
   Widget build(BuildContext context) {
     final access = context.watch<PermissionCubit>().state;
     return AppPageScaffold(
-      title: 'Notifications',
-      subtitle: 'Your workspace updates',
+      title: 'Notification center',
+      subtitle: 'Updates about assistant answers, projects, roles and access.',
+      actions: [
+        InboxSwitch(
+          labels: const ('Inbox', 'Preferences'),
+          selected: _preferences,
+          onChanged: (value) => setState(() => _preferences = value),
+        ),
+      ],
       maxContentWidth: 1040,
-      onRefresh: () => _load(),
-      bodySlivers: [
+      onRefresh: _preferences ? null : () => _load(),
+      bodySlivers: _preferences ? const [
+        SliverToBoxAdapter(child: Card(
+          child: Padding(padding: EdgeInsets.all(12),
+            child: NotificationPreferencesView(embedded: true)),
+        )),
+      ] : [
         SliverToBoxAdapter(
           child: Column(
             children: [
@@ -149,22 +193,13 @@ class _NotificationCenterScreenState extends State<_NotificationList> {
                       )
                     else
                       const Text('Unread count unavailable'),
-                    FilterChip(
-                      label: const Text('Unread only'),
+                    InboxSwitch(
+                      labels: const ('All', 'Unread'),
                       selected: _unreadOnly,
-                      onSelected: _busy
-                          ? null
-                          : (v) {
-                              setState(() {
-                                _unreadOnly = v;
-                                _items = [];
-                                _next = null;
-                              });
-                              _load();
-                            },
+                      onChanged: _busy ? null : _showUnread,
                     ),
                     TextButton(
-                      onPressed: _busy
+                      onPressed: _busy || _unread == 0
                           ? null
                           : () => _write(_repository.readAll),
                       child: Text(
@@ -205,6 +240,7 @@ class _NotificationCenterScreenState extends State<_NotificationList> {
                         onSelected: _busy
                             ? null
                             : (_) {
+                                if (source == _source) return;
                                 setState(() {
                                   _source = source;
                                   _items = [];
@@ -255,32 +291,78 @@ class _NotificationCenterScreenState extends State<_NotificationList> {
               return const SizedBox.shrink();
             }
             final n = _items[index];
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: WorkspaceNotificationCard(
-                key: ValueKey(n.id),
-                notification: n,
-                onToggleRead: _busy
-                    ? null
-                    : () => _write(() => _repository.setRead(n.id, !n.isRead)),
-                onOpenHistory:
-                    n.opensHistory && access.allows('Assistant.ReadHistory')
-                    ? () {
-                        if (context.read<PermissionCubit>().allows(
-                          'Assistant.ReadHistory',
-                        )) {
-                          context.push('${AppRoutes.chat}?history=1');
-                        }
-                      }
-                    : null,
-                onRefreshAccess: n.changesAccess && !_busy
-                    ? () => PermissionRuntime.instance.refresh()
-                    : null,
+            final history = n.opensHistory && access.allows('Assistant.ReadHistory');
+            final label = n.projectTarget(access.allows) != null
+                ? 'Open project'
+                : n.issueTarget(access.allows) != null
+                ? 'Open Jira issue'
+                : null;
+            return WorkspaceArrival(
+              key: ValueKey(n.id),
+              index: index,
+              child: WorkspaceHover(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: WorkspaceNotificationCard(
+                    notification: n,
+                    openLabel: label,
+                    onOpen: _busy || (label == null && !history && n.isRead)
+                        ? null
+                        : () => _open(n),
+                    onToggleRead: _busy
+                        ? null
+                        : () => _write(() => _repository.setRead(n.id, !n.isRead)),
+                    onOpenHistory: history && !_busy ? () => _open(n) : null,
+                    onRefreshAccess: n.changesAccess && !_busy
+                        ? () => PermissionRuntime.instance.refresh()
+                        : null,
+                  ),
+                ),
               ),
             );
           },
         ),
       ],
+    );
+  }
+}
+
+
+class InboxSwitch extends StatelessWidget {
+  const InboxSwitch({
+    super.key, required this.labels, required this.selected, required this.onChanged,
+  });
+
+  final (String, String) labels;
+  final bool selected;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.sizeOf(context).width < 380 ||
+        MediaQuery.textScalerOf(context).scale(14) > 18) {
+      return Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        children: [
+          for (final value in [false, true])
+            ChoiceChip(
+              showCheckmark: false,
+              label: Text(value ? labels.$2 : labels.$1),
+              selected: selected == value,
+              onSelected: onChanged == null ? null : (_) => onChanged!(value),
+            ),
+        ],
+      );
+    }
+    return SegmentedButton<bool>(
+      showSelectedIcon: false,
+      segments: [
+        ButtonSegment(value: false, label: Text(labels.$1)),
+        ButtonSegment(value: true, label: Text(labels.$2)),
+      ],
+      selected: {selected},
+      onSelectionChanged: onChanged == null ? null : (set) => onChanged!(set.first),
     );
   }
 }
