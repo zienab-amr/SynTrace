@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
@@ -146,9 +147,12 @@ class _ProjectHeader extends StatelessWidget {
             title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: compact
+            style: (compact
                 ? theme.textTheme.titleMedium
-                : theme.textTheme.titleLarge,
+                : theme.textTheme.titleLarge)?.copyWith(
+              letterSpacing: -.5,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
         if (mobile && actions.isNotEmpty)
@@ -166,7 +170,9 @@ class _ProjectHeader extends StatelessWidget {
       alignment: WrapAlignment.start,
       spacing: 6,
       runSpacing: 4,
-      children: actions,
+      children: [
+        for (final action in actions) WorkspaceHover(lift: true, child: action),
+      ],
     );
 
     return Padding(
@@ -177,7 +183,9 @@ class _ProjectHeader extends StatelessWidget {
               children: [
                 heading,
                 AnimatedSize(
-                  duration: const Duration(milliseconds: 180),
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : const Duration(milliseconds: 180),
                   curve: Curves.easeOutCubic,
                   alignment: Alignment.topCenter,
                   child: compact || actions.isEmpty

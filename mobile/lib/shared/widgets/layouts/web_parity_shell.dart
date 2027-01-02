@@ -1,3 +1,5 @@
+import 'directory_search.dart';
+import 'package:flutter/services.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
@@ -29,8 +31,18 @@ class WebParityShell extends StatefulWidget {
 
 class _WebParityShellState extends State<WebParityShell> {
   bool _navigationVisible = true;
+  final _active = DirectoryBus();
+  final _focus = FocusNode(debugLabel: 'Workspace search');
+
+  @override
+  void dispose() {
+    _active.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
 
   Future<void> _openMobileNavigation(List<_NavEntry> entries, Uri uri) async {
+    String query = '';
     final route = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -46,69 +58,88 @@ class _WebParityShellState extends State<WebParityShell> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
           selectedTileColor: colors.primary.withValues(alpha: .10),
           leading: WebIcon(entry.icon, size: 19),
-          title: Text(entry.label, style: const TextStyle(fontSize: 13)),
+          title: Text(entry.label, style: TextStyle(
+            fontSize: 14,
+            fontWeight: entry.selected(uri) ? FontWeight.w700 : FontWeight.w500,
+          )),
           trailing: entry.selected(uri)
               ? const WebIcon(Icons.check, size: 16)
               : null,
           onTap: () => Navigator.of(sheetContext).pop(entry.route),
         );
-        return FractionallySizedBox(
-          heightFactor: .86,
-          child: SafeArea(
-            top: false,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 8, 6),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Navigate workspace',
-                          style: Theme.of(sheetContext).textTheme.titleMedium,
+        final bottom = MediaQuery.viewInsetsOf(sheetContext).bottom;
+        return Padding(
+          padding: EdgeInsets.only(bottom: bottom),
+          child: FractionallySizedBox(
+            heightFactor: bottom > 0 ? 1 : .88,
+            child: SafeArea(
+              top: false,
+              child: StatefulBuilder(
+                builder: (context, update) {
+                  final visible = entries.where((entry) =>
+                      entry.label.toLowerCase().contains(query) ||
+                      entry.group.toLowerCase().contains(query)).toList();
+                  return CustomScrollView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 8, 10),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  textInputAction: TextInputAction.search,
+                                  decoration: const InputDecoration(
+                                    hintText: 'Navigate workspace',
+                                    prefixIcon: WebIcon(Icons.search, size: 18),
+                                    isDense: true,
+                                  ),
+                                  onChanged: (value) => update(
+                                    () => query = value.trim().toLowerCase(),
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Close navigation',
+                                onPressed: () => Navigator.pop(sheetContext),
+                                icon: const WebIcon(Icons.close),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      IconButton(
-                        tooltip: 'Close navigation',
-                        onPressed: () => Navigator.pop(sheetContext),
-                        icon: const WebIcon(Icons.close),
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(10, 0, 10, 16),
+                        sliver: SliverList.list(
+                          children: [
+                            if (visible.isEmpty)
+                              const Padding(
+                                padding: EdgeInsets.all(20),
+                                child: Text('No matching pages'),
+                              ),
+                            for (final group in const [
+                              'WORKSPACE', 'AI TOOLS', 'MANAGE', 'ACCOUNT',
+                            ])
+                              if (visible.any((entry) => entry.group == group)) ...[
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(10, 12, 10, 5),
+                                  child: Text(group, style: TextStyle(
+                                    fontSize: 10, letterSpacing: 1.2,
+                                    fontWeight: FontWeight.w700,
+                                    color: colors.onSurfaceVariant,
+                                  )),
+                                ),
+                                for (final entry in visible)
+                                  if (entry.group == group) tile(entry),
+                              ],
+                          ],
+                        ),
                       ),
                     ],
-                  ),
-                ),
-                const Divider(height: 1),
-                Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(10, 4, 10, 12),
-                    children: [
-                      for (final group in const [
-                        'WORKSPACE',
-                        'AI TOOLS',
-                        'MANAGE',
-                        'ACCOUNT',
-                      ])
-                        if (entries.any((entry) => entry.group == group)) ...[
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(10, 11, 10, 3),
-                            child: Text(
-                              group,
-                              style: TextStyle(
-                                fontSize: 10,
-                                letterSpacing: .8,
-                                fontWeight: FontWeight.w700,
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                          for (final entry in entries.where(
-                            (entry) => entry.group == group,
-                          ))
-                            tile(entry),
-                        ],
-                    ],
-                  ),
-                ),
-              ],
+                  );
+                },
+              ),
             ),
           ),
         );
@@ -139,7 +170,7 @@ class _WebParityShellState extends State<WebParityShell> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
+
     final permissions = context.watch<PermissionCubit>().state;
     bool can(String route) =>
         PermissionRoutePolicy.canOpen(route, permissions.allows);
@@ -289,6 +320,8 @@ class _WebParityShellState extends State<WebParityShell> {
       ),
     ];
     final uri = GoRouterState.of(context).uri;
+    // Read the insets before Scaffold removes them from its resized body.
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     final mobileDestinations = <WorkspaceMobileDestination>[
       for (final (route, label) in const [
         (AppRoutes.dashboard, 'Home'),
@@ -317,16 +350,21 @@ class _WebParityShellState extends State<WebParityShell> {
               key: const ValueKey('full-viewport-workspace'),
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _WorkspaceHeader(
-                  compact: compact,
-                  navigationVisible: !compact && _navigationVisible,
-                  onToggle: compact
-                      ? () => _openMobileNavigation(entries, uri)
-                      : () => setState(
-                          () => _navigationVisible = !_navigationVisible,
-                        ),
-                  canOpenProjects: can(AppRoutes.projects),
-                  canOpenNotifications: can(AppRoutes.notifications),
+                ValueListenableBuilder<DirectoryTarget?>(
+                  valueListenable: _active,
+                  builder: (context, target, _) => _WorkspaceHeader(
+                    target: target,
+                    searchFocus: _focus,
+                    compact: compact,
+                    navigationVisible: !compact && _navigationVisible,
+                    onToggle: compact
+                        ? () => _openMobileNavigation(entries, uri)
+                        : () => setState(
+                            () => _navigationVisible = !_navigationVisible,
+                          ),
+                    canOpenProjects: can(AppRoutes.projects),
+                    canOpenNotifications: can(AppRoutes.notifications),
+                  ),
                 ),
                 Expanded(
                   child: Flex(
@@ -338,7 +376,7 @@ class _WebParityShellState extends State<WebParityShell> {
                           key: const ValueKey('workspace-navigation'),
                           duration: MediaQuery.disableAnimationsOf(context)
                               ? Duration.zero
-                              : const Duration(milliseconds: 240),
+                              : const Duration(milliseconds: 175),
                           curve: Curves.easeInOutCubic,
                           width: _navigationVisible ? railWidth : 0,
                           clipBehavior: Clip.hardEdge,
@@ -353,11 +391,24 @@ class _WebParityShellState extends State<WebParityShell> {
                                   alignment: Alignment.topLeft,
                                   minWidth: railWidth,
                                   maxWidth: railWidth,
-                                  child: _WorkspaceNavigation(
-                                    entries: entries,
-                                    uri: uri,
-                                    compact: false,
-                                    dark: dark,
+                                  child: ColoredBox(
+                                    color: AppColors.railLight,
+                                    child: Column(
+                                      children: [
+                                        Expanded(child: _WorkspaceNavigation(
+                                          entries: entries,
+                                          uri: uri,
+                                          compact: false,
+                                          dark: true,
+                                        )),
+                                        if (constraints.maxHeight >= 630 &&
+                                            can(AppRoutes.chat) &&
+                                            uri.path != AppRoutes.chat)
+                                          _JarvisDock(
+                                            onTap: () => _navigateIfAllowed(AppRoutes.chat),
+                                          ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
@@ -370,13 +421,17 @@ class _WebParityShellState extends State<WebParityShell> {
                           context: context,
                           removeTop: true,
                           removeBottom: true,
-                          child: widget.child,
+                          child: DirectoryScope(
+                            active: _active,
+                            inline: compact,
+                            child: widget.child,
+                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
-                if (compact && MediaQuery.viewInsetsOf(context).bottom == 0)
+                if (compact && !keyboardOpen && constraints.maxHeight >= 380)
                   WorkspaceMobileNavigation(
                     destinations: mobileDestinations,
                     onNavigate: _navigateIfAllowed,
@@ -399,7 +454,15 @@ class _WebParityShellState extends State<WebParityShell> {
                   borderRadius: BorderRadius.circular(
                     compact ? 0 : WebWorkspaceMetrics.frameRadius,
                   ),
-                  child: content,
+                  child: CallbackShortcuts(
+                    bindings: {
+                      if (!compact) ...{
+                        const SingleActivator(LogicalKeyboardKey.keyK, control: true): () => _focus.requestFocus(),
+                        const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () => _focus.requestFocus(),
+                      },
+                    },
+                    child: content,
+                  ),
                 ),
               ),
             );
@@ -464,7 +527,7 @@ class _WorkspaceNavigation extends StatelessWidget {
     );
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: dark ? AppColors.railDark : context.appColors.surface,
+        color: dark ? AppColors.railLight : context.appColors.surface,
         border: Border(
           right: compact
               ? BorderSide.none
@@ -532,16 +595,14 @@ class _NavigationItem extends StatelessWidget {
   });
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final colors = context.appColors;
-    final accent = dark ? AppColors.railActiveIcon : const Color(0xFF168FD2);
-    final muted = dark ? AppColors.railText : colors.textSecondary;
+    const accent = AppColors.railActiveIcon;
+    const muted = AppColors.railText;
     return Semantics(
       selected: selected,
       button: true,
       child: Material(
         color: selected
-            ? (dark ? AppColors.railSelected : colors.selected)
+            ? AppColors.railSelected
             : Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(9),
@@ -556,7 +617,7 @@ class _NavigationItem extends StatelessWidget {
           onTap: () {
             if (!selected) context.go(entry.route);
           },
-          hoverColor: dark ? AppColors.railHover : colors.surfaceMuted,
+          hoverColor: AppColors.railHover,
           child: SizedBox(
             height: compact
                 ? 48
@@ -582,10 +643,10 @@ class _NavigationItem extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: compact ? 11 : 13,
+                      fontSize: compact ? 11 : 12,
                       fontWeight: FontWeight.w600,
                       color: selected
-                          ? (dark ? AppColors.railActiveText : accent)
+                          ? AppColors.railActiveText
                           : muted,
                     ),
                   ),
@@ -605,10 +666,14 @@ class _NavigationItem extends StatelessWidget {
 class _WorkspaceHeader extends StatelessWidget {
   final bool compact, navigationVisible, canOpenProjects, canOpenNotifications;
   final VoidCallback onToggle;
+  final DirectoryTarget? target;
+  final FocusNode searchFocus;
   const _WorkspaceHeader({
     required this.compact,
     required this.navigationVisible,
     required this.onToggle,
+    required this.searchFocus,
+    required this.target,
     required this.canOpenProjects,
     required this.canOpenNotifications,
   });
@@ -616,15 +681,20 @@ class _WorkspaceHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final colors = context.appColors;
-    final foreground = dark ? AppColors.brandIce : colors.textPrimary;
-    final muted = dark ? AppColors.railMuted : colors.textSecondary;
-    final border = dark ? AppColors.railBorder : colors.borderStrong;
-    final controlFill = dark ? AppColors.railControl : colors.surfaceMuted;
+    const foreground = AppColors.brandIce;
+    const muted = Color(0xFFB6CDE5);
+    const border = Color(0x384D87AF);
+    const controlFill = Color(0xFF132D4D);
+    final showSearch = canOpenProjects || target != null;
     final duration = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
-        : const Duration(milliseconds: 240);
+        : const Duration(milliseconds: 175);
     final search = TextField(
+      key: ObjectKey(target),
+      controller: target?.controller,
+      onChanged: target?.onChanged,
+      focusNode: searchFocus,
+      cursorColor: AppColors.brandBlue,
       maxLength: 200,
       textInputAction: TextInputAction.search,
       style: TextStyle(color: foreground, fontSize: 13),
@@ -632,7 +702,24 @@ class _WorkspaceHeader extends StatelessWidget {
         isDense: true,
         filled: true,
         fillColor: controlFill,
-        hintText: 'Search projects…',
+        hintText: target?.hint ?? 'Find a project…',
+        suffixIcon: target == null
+            ? const Center(widthFactor: 1, child: Text('Ctrl K   ',
+                style: TextStyle(color: muted, fontSize: 11)))
+            : ValueListenableBuilder<TextEditingValue>(
+                valueListenable: target!.controller,
+                builder: (_, value, _) => value.text.isEmpty
+                    ? const SizedBox.shrink()
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        onPressed: () {
+                          target!.controller.clear();
+                          target!.onChanged('');
+                        },
+                        icon: const Icon(Icons.close, size: 17, color: muted),
+                      ),
+              ),
+        suffixIconConstraints: const BoxConstraints(maxWidth: 65, maxHeight: 40),
         hintStyle: TextStyle(color: muted, fontSize: 13),
         prefixIcon: WebIcon(AppIcons.search, size: 17, color: muted),
         prefixIconConstraints: const BoxConstraints(
@@ -654,6 +741,10 @@ class _WorkspaceHeader extends StatelessWidget {
         ),
       ),
       onSubmitted: (value) {
+        if (target != null) {
+          searchFocus.unfocus();
+          return;
+        }
         if (!canOpenProjects) return;
         context.go(AppRoutes.projects, extra: value.trim());
       },
@@ -669,7 +760,7 @@ class _WorkspaceHeader extends StatelessWidget {
         tooltip: label,
         onPressed: onTap,
         style: IconButton.styleFrom(
-          backgroundColor: controlFill,
+          backgroundColor: icon == AppIcons.notifications ? Colors.white : controlFill,
           side: BorderSide(color: border),
           foregroundColor: foreground,
           shape: RoundedRectangleBorder(
@@ -681,21 +772,23 @@ class _WorkspaceHeader extends StatelessWidget {
                 turns: navigationVisible ? 0 : .5,
                 duration: duration,
                 curve: Curves.easeInOut,
-                child: WebIcon(icon, size: 19, color: foreground),
+                child: WebIcon(icon, size: 19, color: icon == AppIcons.notifications
+                ? AppColors.railLight : foreground),
               )
-            : WebIcon(icon, size: 19, color: foreground),
+            : WebIcon(icon, size: 19, color: icon == AppIcons.notifications
+                ? AppColors.railLight : foreground),
       );
     }
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: dark ? AppColors.brandNavy : colors.surface,
+        color: AppColors.railLight,
         border: Border(bottom: BorderSide(color: border)),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final separateSearch =
-              !compact && constraints.maxWidth < 1100 && canOpenProjects;
+              !compact && constraints.maxWidth < 1100 && showSearch;
           return Padding(
             padding: EdgeInsets.fromLTRB(
               compact ? 8 : 12,
@@ -723,11 +816,11 @@ class _WorkspaceHeader extends StatelessWidget {
                       child: LogoMark(size: compact ? 32 : 38),
                     ),
                     const SizedBox(width: 5),
-                    if (!compact || constraints.maxWidth >= 360)
+                    if (!compact || constraints.maxWidth >= 340)
                       ConstrainedBox(
                         constraints: BoxConstraints(
                           maxWidth: compact
-                              ? (constraints.maxWidth * .23)
+                              ? (constraints.maxWidth * .22)
                                     .clamp(55.0, 103.0)
                                     .toDouble()
                               : 145,
@@ -783,16 +876,18 @@ class _WorkspaceHeader extends StatelessWidget {
                         ),
                       ),
                     const Spacer(),
-                    if (!compact && !separateSearch && canOpenProjects)
+                    if (!compact && !separateSearch && showSearch)
                       SizedBox(width: 280, child: search),
-                    if (!compact && !separateSearch && canOpenProjects)
+                    if (!compact && !separateSearch && showSearch)
                       const Spacer(),
-                    if (canOpenNotifications)
+                    if (canOpenNotifications) ...[
                       control(
                         label: 'Notifications',
                         icon: AppIcons.notifications,
                         onTap: () => context.go(AppRoutes.notifications),
                       ),
+                      SizedBox(width: compact ? 2 : 6),
+                    ],
                     control(
                       label: 'Switch theme',
                       icon: dark ? AppIcons.sun : AppIcons.moon,
@@ -818,4 +913,50 @@ class _WorkspaceHeader extends StatelessWidget {
       ),
     );
   }
+}
+
+
+class _JarvisDock extends StatelessWidget {
+  const _JarvisDock({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
+    child: Material(
+      color: const Color(0xFF132E50),
+      shape: RoundedRectangleBorder(
+        side: const BorderSide(color: AppColors.railBorder),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        hoverColor: AppColors.railSelected,
+        child: Row(
+          children: [
+            const SizedBox(width: 6),
+            Image.asset('assets/icons/jarvis-approved.webp',
+              width: 58, height: 66, cacheWidth: 160,
+              excludeFromSemantics: true,
+              errorBuilder: (_, _, _) => const Icon(Icons.auto_awesome,
+                color: AppColors.brandBlue, size: 35)),
+            const SizedBox(width: 6),
+            const Expanded(child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('JARVIS', style: TextStyle(color: Colors.white,
+                  fontWeight: FontWeight.w800, letterSpacing: 1.4, fontSize: 12)),
+                Text('AI companion', style: TextStyle(
+                  color: AppColors.railText, fontSize: 11)),
+              ],
+            )),
+            const Icon(Icons.arrow_outward_rounded,
+              size: 15, color: AppColors.brandBlue),
+            const SizedBox(width: 8),
+          ],
+        ),
+      ),
+    ),
+  );
 }

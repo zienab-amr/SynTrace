@@ -1,3 +1,4 @@
 #include "Generated.xcconfig"
 
 #include? "OAuth.local.xcconfig"
+#include? "Push.local.xcconfig"

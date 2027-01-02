@@ -262,35 +262,19 @@ class _JiraWriteScreenState extends State<JiraWriteScreen> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 850),
                 child: ListView(
-                  padding: const EdgeInsets.all(20),
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: widget.inWorkspace ? 0 : 14,
+                    vertical: widget.inWorkspace ? 4 : 14,
+                  ),
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: colors.primaryContainer,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(
-                            Icons.auto_awesome,
-                            color: colors.onPrimaryContainer,
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Plan changes with Jarvis',
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            'Prepare Jira changes for review. '
-                            'Execution is currently disabled.',
-                          ),
-                        ],
-                      ),
+                    const WorkspaceBanner(
+                      mark: Icon(Icons.auto_awesome),
+                      title: 'Plan changes with Jarvis',
+                      description: 'Prepare Jira changes for review. '
+                          'Execution is currently disabled.',
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 14),
                     if (_persistent != null && _persistentRequest != null)
                       JiraPersistentPreviewPanel(
                         key: ValueKey(_persistent!.id),
@@ -488,7 +472,7 @@ class _JiraWriteScreenState extends State<JiraWriteScreen> {
             subtitle: 'Prepare Jira changes for review.',
             child: body,
           )
-        : Scaffold(
+        : WorkspaceDetailScaffold(
             appBar: AppBar(title: const Text('Jira Write Mode')),
             body: body,
           );

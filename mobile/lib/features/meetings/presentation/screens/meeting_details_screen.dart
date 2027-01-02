@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
@@ -176,7 +177,7 @@ class _MeetingDetailsScreenState extends State<MeetingDetailsScreen>
             state.isRefreshingDetails ||
             state.isLoadingDetails;
 
-        return Scaffold(
+        return WorkspaceDetailScaffold(
           backgroundColor: theme.scaffoldBackgroundColor,
 
           appBar: AppBar(
@@ -185,7 +186,6 @@ class _MeetingDetailsScreenState extends State<MeetingDetailsScreen>
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
-            backgroundColor: theme.scaffoldBackgroundColor,
 
             actions: [
               if (MediaQuery.sizeOf(context).width > 760)

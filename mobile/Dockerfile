@@ -49,12 +49,15 @@ ARG APP_ENV=production
 # The meeting screens (Meeting AI, requirements, open questions, live help) stay hidden until the
 # backend's meeting contract is enabled too (SYNTRACE_ENABLE_MEETING_CONTRACT).
 ARG ENABLE_MEETING_CONTRACT=false
+# Optional public HTTPS origin of the guest page. The client adds /web/meeting/join.
+ARG PUBLIC_REACT_URL=
 
 # Build production web application
 RUN flutter build web \
     --release \
     --no-pub \
     --dart-define=APP_ENV=${APP_ENV} \
+    --dart-define="PUBLIC_REACT_URL=${PUBLIC_REACT_URL}" \
     --dart-define=API_BASE_URL=${API_BASE_URL} \
     --dart-define=ENABLE_MEETING_CONTRACT=${ENABLE_MEETING_CONTRACT}
 

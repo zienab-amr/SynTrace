@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -151,7 +152,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 const SizedBox(height: 8),
 
-                _buildContent(selected),
+                WorkspaceArrival(
+                  key: ValueKey(selected),
+                  child: _buildContent(selected),
+                ),
               ],
             ),
           );
@@ -213,11 +217,20 @@ class _SettingsTabs extends StatelessWidget {
     ];
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth >= 680) {
-          return Wrap(
-            spacing: AppSpacing.xs,
-            runSpacing: AppSpacing.xs,
-            children: buttons,
+        if (constraints.maxWidth >= 680 &&
+            MediaQuery.textScalerOf(context).scale(14) <= 18) {
+          return Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: context.appColors.surface,
+              border: Border.all(color: context.appColors.borderStrong),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Wrap(
+              spacing: AppSpacing.xs,
+              runSpacing: AppSpacing.xs,
+              children: buttons,
+            ),
           );
         }
         return InputDecorator(

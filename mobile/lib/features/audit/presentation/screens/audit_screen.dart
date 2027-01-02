@@ -1,3 +1,5 @@
+import 'package:syntrace/shared/widgets/layouts/directory_search.dart';
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -9,12 +11,25 @@ import '../cubit/audit_cubit.dart';
 import '../widgets/audit_entry_card.dart';
 
 class AuditScreen extends StatefulWidget {
-  const AuditScreen({super.key});
+  const AuditScreen({super.key, this.employeeId});
+  final String? employeeId;
   @override
   State<AuditScreen> createState() => _AuditScreenState();
 }
 
-class _AuditScreenState extends State<AuditScreen> {
+class _AuditScreenState extends State<AuditScreen> with DirectorySearch<AuditScreen> {
+  String _term = '';
+  late String? _actor = widget.employeeId;
+
+  @override
+  String get searchHint => 'Search loaded audit logs';
+
+  @override
+  void searchDirectory(String value) {
+    final term = value.trim().toLowerCase();
+    if (mounted && term != _term) setState(() => _term = term);
+  }
+
   bool _failedOnly = false;
 
   @override
@@ -23,20 +38,46 @@ class _AuditScreenState extends State<AuditScreen> {
     final cubit = context.read<AuditCubit>();
     return BlocBuilder<AuditCubit, AuditState>(
       builder: (context, state) {
-        final items = _failedOnly
+        final items = !_failedOnly && _term.isEmpty && _actor == null
             ? state.items
-                  .where((e) => e.statusCode < 200 || e.statusCode >= 300)
-                  .toList()
-            : state.items;
+            : state.items.where((e) =>
+                e.matchesSearch(_term, failedOnly: _failedOnly, actor: _actor),
+              ).toList(growable: false);
         return AppPageScaffold(
-          filterBar: allowed && state.status == AuditStatus.ready
-              ? Align(
-                  alignment: Alignment.centerLeft,
-                  child: FilterChip(
-                    label: const Text('Non-2xx in loaded records'),
-                    selected: _failedOnly,
-                    onSelected: (value) => setState(() => _failedOnly = value),
+          searchBar: allowed && inlineSearch && state.status == AuditStatus.ready
+              ? TextField(
+                  controller: directoryController,
+                  onChanged: searchDirectory,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: searchHint,
+                    suffixIcon: _term.isEmpty ? null : IconButton(
+                      tooltip: 'Clear search',
+                      onPressed: () {
+                        directoryController.clear();
+                        searchDirectory('');
+                      },
+                      icon: const Icon(Icons.close),
+                    ),
                   ),
+                )
+              : null,
+          filterBar: allowed && state.status == AuditStatus.ready
+              ? Wrap(
+                  spacing: 8,
+                  children: [
+                    if (_actor != null)
+                      InputChip(
+                        label: const Text('Selected employee'),
+                        onDeleted: () => setState(() => _actor = null),
+                      ),
+                    FilterChip(
+                      label: const Text('Non-2xx only'),
+                      selected: _failedOnly,
+                      onSelected: (value) => setState(() => _failedOnly = value),
+                    ),
+                  ],
                 )
               : null,
           title: 'Audit logs',
@@ -79,7 +120,10 @@ class _AuditScreenState extends State<AuditScreen> {
                 itemCount: items.length + 1,
                 itemBuilder: (context, index) {
                   if (index < items.length) {
-                    return AuditEntryCard(entry: items[index]);
+                    return WorkspaceArrival(
+                      index: index,
+                      child: AuditEntryCard(entry: items[index]),
+                    );
                   }
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 16),

@@ -42,22 +42,12 @@ Future<void> main() async {
     ),
   );
 
-  try {
-    await CacheService.instance.initialize();
-  } catch (_) {
-    debugPrint('Local cache initialization failed.');
-  }
-
+  // Restore the session only after the cache is ready for invalidation.
   await Future.wait<void>([
+    _restoreSession(),
     ThemeController.initialize(),
-    CurrentUserService.instance.loadFromStorage(),
+    _purgeHistory(),
   ]);
-
-  try {
-    await ChatLocalStorageService.purgeLegacyHistory();
-  } catch (_) {
-    debugPrint('Legacy conversation cleanup could not be confirmed.');
-  }
 
   PermissionRuntime.instance.initialize();
   NotificationRuntime.instance.initialize();
@@ -71,6 +61,23 @@ Future<void> main() async {
   unawaited(PushNotificationRuntime.instance.initialize());
   if (CurrentUserService.instance.user != null) {
     unawaited(_refreshRestoredProfile());
+  }
+}
+
+Future<void> _restoreSession() async {
+  try {
+    await CacheService.instance.initialize();
+  } catch (_) {
+    debugPrint('Local cache initialization failed.');
+  }
+  await CurrentUserService.instance.loadFromStorage();
+}
+
+Future<void> _purgeHistory() async {
+  try {
+    await ChatLocalStorageService.purgeLegacyHistory();
+  } catch (_) {
+    debugPrint('Legacy conversation cleanup could not be confirmed.');
   }
 }
 

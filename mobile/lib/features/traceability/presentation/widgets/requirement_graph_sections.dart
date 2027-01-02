@@ -26,9 +26,9 @@ class RequirementGraphSections extends StatelessWidget {
               ),
               label: Text(
                 '${section.section}: ${section.state}'
-                '${section.total == null ? "" : " Â· ${section.total}"}'
-                '${section.limited ? " Â· limited" : ""}'
-                '${section.canLoadMore ? " Â· load more" : ""}',
+                '${section.total == null ? "" : " · ${section.total}"}'
+                '${section.limited ? " · limited" : ""}'
+                '${section.canLoadMore ? " · load more" : ""}',
               ),
               onPressed: state.busy
                   ? null

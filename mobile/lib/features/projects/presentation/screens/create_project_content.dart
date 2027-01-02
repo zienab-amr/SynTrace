@@ -60,31 +60,41 @@ extension _CreateProjectContent on _CreateProjectViewState {
       );
     }
 
-    return Column(
-      children: [
-        ProjectWizardProgress(currentStep: _currentStep),
-
-        Expanded(
-          child: SingleChildScrollView(
-            controller: _scrollController,
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.only(bottom: 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildStep(state),
-
-                if (state.errorMessage != null) ...[
-                  const SizedBox(height: 20),
-                  CreateProjectErrorBanner(message: state.errorMessage!),
-                ],
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final large = MediaQuery.textScalerOf(context).scale(14) > 18;
+        final short = bounds.maxHeight < (large ? 410 : 285);
+        final progress = ProjectWizardProgress(currentStep: _currentStep);
+        final controls = _buildBottomActions(state);
+        final content = SingleChildScrollView(
+          controller: _scrollController,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (short) progress,
+              WorkspaceArrival(
+                key: ValueKey(_currentStep),
+                child: _buildStep(state),
+              ),
+              if (state.errorMessage != null) ...[
+                const SizedBox(height: 16),
+                CreateProjectErrorBanner(message: state.errorMessage!),
               ],
-            ),
+              if (short) controls,
+            ],
           ),
-        ),
-
-        _buildBottomActions(state),
-      ],
+        );
+        // Preserve the form and focus when the keyboard changes the available height.
+        return Column(
+          children: [
+            if (!short) progress,
+            Expanded(key: const ValueKey('project-step-body'), child: content),
+            if (!short) controls,
+          ],
+        );
+      },
     );
   }
 
@@ -136,7 +146,7 @@ extension _CreateProjectContent on _CreateProjectViewState {
           githubRepository: _selectedRepository?.fullName,
           jiraProject: _selectedJiraProject == null
               ? null
-              : '${_selectedJiraProject!.key} Â· '
+              : '${_selectedJiraProject!.key} · '
                     '${_selectedJiraProject!.name}',
           onEdit: _goToStep,
         );
@@ -216,34 +226,49 @@ extension _CreateProjectContent on _CreateProjectViewState {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 16),
-        child: Row(
-          children: [
-            if (_currentStep > 0) ...[
-              Expanded(
-                child: AppButton(
-                  label: 'Back',
-                  icon: Icons.arrow_back_rounded,
-                  variant: AppButtonVariant.outline,
-                  onPressed: () {
-                    _goToStep(_currentStep - 1);
-                  },
-                ),
-              ),
-
-              const SizedBox(width: 12),
-            ],
-
-            Expanded(
-              flex: 2,
-              child: AppButton(
-                label: isLastStep ? 'Create project' : 'Continue',
-                icon: isLastStep ? Icons.add_rounded : null,
-                trailingIcon: isLastStep ? null : Icons.arrow_forward_rounded,
-                onPressed: enabled ? _next : null,
-              ),
-            ),
-          ],
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final large = MediaQuery.textScalerOf(context).scale(14) > 18;
+            final next = AppButton(
+              label: isLastStep ? 'Create project' : 'Continue',
+              icon: isLastStep ? Icons.add_rounded : null,
+              trailingIcon: isLastStep ? null : Icons.arrow_forward_rounded,
+              onPressed: enabled ? _next : null,
+            );
+            if (_currentStep == 0) return next;
+            void back() => _goToStep(_currentStep - 1);
+            final compact = box.maxWidth < 440 || large;
+            if (box.maxWidth < 280 || large) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  next,
+                  TextButton(onPressed: back, child: const Text('Back')),
+                ],
+              );
+            }
+            return Row(
+              children: [
+                if (compact)
+                  IconButton.outlined(
+                    tooltip: 'Back',
+                    onPressed: back,
+                    icon: const Icon(Icons.arrow_back_rounded),
+                  )
+                else
+                  Expanded(
+                    child: AppButton(
+                      label: 'Back', icon: Icons.arrow_back_rounded,
+                      variant: AppButtonVariant.outline,
+                      onPressed: back,
+                    ),
+                  ),
+                const SizedBox(width: 10),
+                Expanded(flex: 2, child: next),
+              ],
+            );
+          },
         ),
       ),
     );

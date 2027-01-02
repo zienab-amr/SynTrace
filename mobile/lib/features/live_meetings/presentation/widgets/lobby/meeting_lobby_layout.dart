@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:flutter/material.dart';
 import 'package:syntrace/core/theme/app_radius.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
@@ -36,44 +37,14 @@ class MeetingLobbyLayout extends StatelessWidget {
     final colors = context.appColors;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 880;
+        final wide = constraints.maxWidth >= 880 &&
+            MediaQuery.textScalerOf(context).scale(14) <= 18;
         final inset = wide ? AppSpacing.desktopPage : AppSpacing.lg;
-        final header = Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: colors.selected,
-                borderRadius: AppRadius.pill,
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 7,
-                ),
-                child: Text(
-                  status,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: theme.colorScheme.onPrimaryContainer,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Text(
-              title,
-              style: wide
-                  ? theme.textTheme.headlineMedium
-                  : theme.textTheme.headlineSmall,
-            ),
-            const SizedBox(height: AppSpacing.xs),
-            Text(
-              description,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: colors.textSecondary,
-              ),
-            ),
-          ],
+        final header = WorkspaceBanner(
+          mark: const Icon(Icons.videocam_outlined),
+          caption: status,
+          title: title,
+          description: description,
         );
         final previewSection = preview == null
             ? null
@@ -85,13 +56,13 @@ class MeetingLobbyLayout extends StatelessWidget {
                     style: theme.textTheme.titleMedium,
                   ),
                   const SizedBox(height: AppSpacing.sm),
-                  preview!,
+                  RepaintBoundary(child: preview!),
                 ],
               );
         final preferences = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (consent != null) consent!,
+            ?consent,
             if (error != null) ...[
               const SizedBox(height: AppSpacing.md),
               DecoratedBox(
@@ -125,7 +96,7 @@ class MeetingLobbyLayout extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         header,
-                        const SizedBox(height: AppSpacing.xl),
+                        SizedBox(height: wide ? 20 : 12),
                         if (wide && previewSection != null)
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -138,7 +109,7 @@ class MeetingLobbyLayout extends StatelessWidget {
                         else ...[
                           if (previewSection != null) ...[
                             previewSection,
-                            const SizedBox(height: AppSpacing.xl),
+                            SizedBox(height: wide ? 20 : 12),
                           ],
                           preferences,
                         ],

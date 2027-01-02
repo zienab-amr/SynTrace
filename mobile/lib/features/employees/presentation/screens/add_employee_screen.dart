@@ -1,3 +1,5 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -203,7 +205,7 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
     final theme = Theme.of(context);
 
     if (!_sessionValid || !context.read<EmployeesCubit>().canCreate) {
-      return Scaffold(
+      return WorkspaceDetailScaffold(
         appBar: AppBar(title: const Text('Add member')),
         body: const Center(
           child: Text('You do not have permission to add members.'),
@@ -213,15 +215,14 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
 
     return PopScope(
       canPop: !_isSubmitting,
-      child: Scaffold(
-        backgroundColor: theme.scaffoldBackgroundColor,
+      child: WorkspaceDetailScaffold(
         appBar: AppBar(
           title: const Text('Add member'),
-          backgroundColor: theme.scaffoldBackgroundColor,
         ),
         body: SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 14 : 24),
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 560),
@@ -230,18 +231,19 @@ class _AddEmployeeScreenState extends State<AddEmployeeScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const AppSectionHeader(
+                      const WorkspaceBanner(
+                        mark: Icon(Icons.person_add_outlined),
                         title: 'Expand your team',
-                        subtitle:
+                        description:
                             'Create an account for a new '
                             'workspace member.',
                       ),
                       const SizedBox(height: 24),
-                      _buildPersonalDetails(),
+                      WorkspaceArrival(index: 0, child: _buildPersonalDetails()),
                       const SizedBox(height: 20),
-                      _buildAccountDetails(),
+                      WorkspaceArrival(index: 1, child: _buildAccountDetails()),
                       const SizedBox(height: 20),
-                      _buildRoleSelection(),
+                      WorkspaceArrival(index: 2, child: _buildRoleSelection()),
                       if (_errorMessage != null) ...[
                         const SizedBox(height: 16),
                         _EmployeeFormError(message: _errorMessage!),

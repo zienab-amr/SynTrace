@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:flutter/material.dart';
 import '../../data/notification_repository.dart';
 
@@ -75,43 +76,73 @@ class _NotificationPreferencesViewState
             ),
           ),
         if (v != null) ...[
-          SwitchListTile(
-            title: const Text('Jira'),
-            subtitle: const Text('Updates from Jira'),
-            value: v.jiraEnabled,
-            onChanged: _busy
-                ? null
-                : (x) => _update(
-                    NotificationPreferences(
-                      x,
-                      v.gitHubEnabled,
-                      v.internalEnabled,
-                    ),
-                  ),
+          WorkspaceArrival(
+            index: 0,
+            child: Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: SwitchListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                secondary: MediaQuery.sizeOf(context).width < 390 ||
+                        MediaQuery.textScalerOf(context).scale(14) > 18
+                    ? null : Icon(Icons.task_alt_outlined),
+                title: const Text('Jira'),
+                subtitle: const Text('Updates from Jira'),
+                value: v.jiraEnabled,
+                onChanged: _busy
+                    ? null
+                    : (x) => _update(
+                        NotificationPreferences(
+                          x,
+                          v.gitHubEnabled,
+                          v.internalEnabled,
+                        ),
+                      ),
+              ),
+            ),
           ),
-          SwitchListTile(
-            title: const Text('GitHub'),
-            subtitle: const Text('Updates from GitHub'),
-            value: v.gitHubEnabled,
-            onChanged: _busy
-                ? null
-                : (x) => _update(
-                    NotificationPreferences(
-                      v.jiraEnabled,
-                      x,
-                      v.internalEnabled,
-                    ),
-                  ),
+          WorkspaceArrival(
+            index: 1,
+            child: Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: SwitchListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                secondary: MediaQuery.sizeOf(context).width < 390 ||
+                        MediaQuery.textScalerOf(context).scale(14) > 18
+                    ? null : Icon(Icons.code_rounded),
+                title: const Text('GitHub'),
+                subtitle: const Text('Updates from GitHub'),
+                value: v.gitHubEnabled,
+                onChanged: _busy
+                    ? null
+                    : (x) => _update(
+                        NotificationPreferences(
+                          v.jiraEnabled,
+                          x,
+                          v.internalEnabled,
+                        ),
+                      ),
+              ),
+            ),
           ),
-          SwitchListTile(
-            title: const Text('Internal updates'),
-            subtitle: const Text('Updates from SynTrace'),
-            value: v.internalEnabled,
-            onChanged: _busy
-                ? null
-                : (x) => _update(
-                    NotificationPreferences(v.jiraEnabled, v.gitHubEnabled, x),
-                  ),
+          WorkspaceArrival(
+            index: 2,
+            child: Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: SwitchListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                secondary: MediaQuery.sizeOf(context).width < 390 ||
+                        MediaQuery.textScalerOf(context).scale(14) > 18
+                    ? null : Icon(Icons.notifications_none_rounded),
+                title: const Text('Internal updates'),
+                subtitle: const Text('Updates from SynTrace'),
+                value: v.internalEnabled,
+                onChanged: _busy
+                    ? null
+                    : (x) => _update(
+                        NotificationPreferences(v.jiraEnabled, v.gitHubEnabled, x),
+                      ),
+              ),
+            ),
           ),
         ],
         TextButton(

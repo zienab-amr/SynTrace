@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import '../widgets/lobby/meeting_consent_card.dart';
 import '../controllers/meeting_access_controller.dart';
 import 'package:syntrace/shared/widgets/workspace_status_view.dart';
@@ -381,7 +382,7 @@ class _MeetingLobbyScreenState extends State<MeetingLobbyScreen>
       LiveMeetingStatus.failed => 'Unavailable',
       null => 'Checking status',
     };
-    return Scaffold(
+    return WorkspaceDetailScaffold(
       appBar: AppBar(
         title: const Text('Meeting lobby'),
         actions: [

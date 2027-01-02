@@ -24,7 +24,23 @@ class ProjectsCubit extends Cubit<ProjectsState> {
     _session.userNotifier.addListener(_onSessionChanged);
   }
 
-  List<ProjectApiModel> _allProjects = [];
+  List<ProjectApiModel> _allProjects = const [];
+  Map<ProjectApiStatus, int> _statusCounts = const {};
+  List<String> _names = const [];
+
+  void _replaceProjects(List<ProjectApiModel> projects) {
+    _allProjects = List.unmodifiable(projects);
+    final counts = {for (final status in ProjectApiStatus.values) status: 0};
+    _names = [
+      for (final project in projects)
+        '${project.name}\n${project.description ?? ''}'.toLowerCase(),
+    ];
+    for (final project in projects) {
+      final status = project.status ?? ProjectApiStatus.unknown;
+      counts[status] = counts[status]! + 1;
+    }
+    _statusCounts = Map.unmodifiable(counts);
+  }
 
   String _searchQuery = '';
   ProjectApiStatus? _selectedStatus;
@@ -70,7 +86,7 @@ class ProjectsCubit extends Cubit<ProjectsState> {
       unawaited(subscription.cancel());
     }
 
-    _allProjects = [];
+    _replaceProjects(const []);
     _searchQuery = '';
     _selectedStatus = null;
 
@@ -165,7 +181,7 @@ class ProjectsCubit extends Cubit<ProjectsState> {
 
       if (!_canPublish(guard)) return;
 
-      _allProjects = List.unmodifiable(projects);
+      _replaceProjects(projects);
       _hasData = true;
       _isFromCache = false;
       _isStale = false;
@@ -219,7 +235,7 @@ class ProjectsCubit extends Cubit<ProjectsState> {
       return;
     }
 
-    _allProjects = List.unmodifiable(entry.data);
+    _replaceProjects(entry.data);
     _hasData = true;
 
     _isFromCache = true;
@@ -260,7 +276,7 @@ class ProjectsCubit extends Cubit<ProjectsState> {
   void _clearVisibleData() {
     _expiryTimer?.cancel();
 
-    _allProjects = [];
+    _replaceProjects(const []);
     _hasData = false;
     _isFromCache = false;
     _isStale = false;
@@ -284,7 +300,7 @@ class ProjectsCubit extends Cubit<ProjectsState> {
   }
 
   void search(String query) {
-    if (isClosed) return;
+    if (isClosed || _searchQuery == query) return;
 
     _searchQuery = query;
 
@@ -323,33 +339,22 @@ class ProjectsCubit extends Cubit<ProjectsState> {
 
     final query = _searchQuery.trim().toLowerCase();
 
-    final filtered = _allProjects.where((project) {
-      final matchesStatus =
-          _selectedStatus == null || project.status == _selectedStatus;
-
-      final matchesSearch =
-          query.isEmpty ||
-          project.name.toLowerCase().contains(query) ||
-          (project.description ?? '').toLowerCase().contains(query);
-
-      return matchesStatus && matchesSearch;
-    }).toList();
+    final filtered = query.isEmpty && _selectedStatus == null
+        ? _allProjects
+        : List<ProjectApiModel>.unmodifiable([
+            for (int i = 0; i < _allProjects.length; i++)
+              if ((_selectedStatus == null || _allProjects[i].status == _selectedStatus) &&
+                  (query.isEmpty || _names[i].contains(query)))
+                _allProjects[i],
+          ]);
 
     emit(
       ProjectsLoaded(
-        projects: List.unmodifiable(filtered),
+        projects: filtered,
         searchQuery: _searchQuery,
         selectedStatus: _selectedStatus,
         totalCount: _allProjects.length,
-        statusCounts: Map.unmodifiable({
-          for (final status in ProjectApiStatus.values)
-            status: _allProjects
-                .where(
-                  (project) =>
-                      (project.status ?? ProjectApiStatus.unknown) == status,
-                )
-                .length,
-        }),
+        statusCounts: _statusCounts,
         isRefreshing: _isLoading,
         isFromCache: _isFromCache,
         isStale: _isStale,

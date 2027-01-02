@@ -14,8 +14,11 @@ class WorkspaceNotification {
     required this.source,
     required this.isRead,
     this.createdAtUtc,
+    this.projectId,
+    this.resourceId,
   });
   final String id, eventType, title, description, source;
+  final String? projectId, resourceId;
   final bool isRead;
   final DateTime? createdAtUtc;
   factory WorkspaceNotification.fromJson(Map json) => WorkspaceNotification(
@@ -26,6 +29,8 @@ class WorkspaceNotification {
         : 'Workspace update',
     description: json['description'] as String? ?? '',
     source: json['source'] as String,
+    projectId: json['projectId'] is String ? json['projectId'] as String : null,
+    resourceId: json['resourceId'] is String ? json['resourceId'] as String : null,
     isRead: json['isRead'] as bool,
     createdAtUtc: json['createdAtUtc'] is String
         ? _created(json['createdAtUtc'] as String)
@@ -37,6 +42,34 @@ class WorkspaceNotification {
       caseSensitive: false,
     ).hasMatch(value);
     return DateTime.tryParse(hasOffset ? value : '${value}Z')?.toUtc();
+  }
+
+  // Only identifiers with the expected format may be used by in-app routes.
+  // A GitHub resource is a repository binding, not the project ID.
+  static final _project = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+  static final _issue = RegExp(r'^[A-Z][A-Z0-9_]{0,63}-[1-9][0-9]{0,15}$');
+
+  String? projectTarget(bool Function(String) allows) {
+    final id = projectId;
+    if (id == null || !_project.hasMatch(id) || !allows('Projects.Read')) {
+      return null;
+    }
+    final origin = source.toLowerCase();
+    if (origin == 'internal' && eventType == 'membership.changed') return id;
+    if (origin == 'github' && allows('GitHub.ReadActivity')) return id;
+    return null;
+  }
+
+  String? issueTarget(bool Function(String) allows) {
+    final key = resourceId;
+    if (source.toLowerCase() != 'jira' || key == null || !_issue.hasMatch(key) ||
+        !allows('Projects.Read') || !allows('Jira.Read') ||
+        !allows('Tasks.Read')) {
+      return null;
+    }
+    return key;
   }
 
   bool get changesAccess =>

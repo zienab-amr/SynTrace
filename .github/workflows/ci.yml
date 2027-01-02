@@ -273,6 +273,7 @@ jobs:
             build_args: |
               API_BASE_URL=/api
               ENABLE_MEETING_CONTRACT=true
+              PUBLIC_REACT_URL=${{ vars.PUBLIC_REACT_URL }}
               SECURITY_REFRESH=${{ github.sha }}
 
     steps:
@@ -385,6 +386,7 @@ jobs:
             build_args: |
               API_BASE_URL=/api
               ENABLE_MEETING_CONTRACT=true
+              PUBLIC_REACT_URL=${{ vars.PUBLIC_REACT_URL }}
               SECURITY_REFRESH=${{ github.sha }}
 
     steps:

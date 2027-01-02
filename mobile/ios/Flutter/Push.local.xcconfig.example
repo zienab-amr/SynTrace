@@ -1,0 +1,7 @@
+// Copy to Push.local.xcconfig only after enabling Push Notifications for your App ID.
+// Use development for a development profile and production for a distribution profile.
+// Check the final signed app's aps-environment before distributing it.
+SYNTRACE_APS_ENVIRONMENT = development
+
+// With native OAuth, replace the next line with CODE_SIGN_ENTITLEMENTS = Runner/OAuthPush.entitlements
+CODE_SIGN_ENTITLEMENTS = Runner/Push.entitlements
