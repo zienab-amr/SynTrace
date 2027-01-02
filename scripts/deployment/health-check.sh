@@ -15,10 +15,11 @@ check_http() {
     local NAME="$1"
     local URL="$2"
     local ATTEMPTS="${3:-30}"
+    local DEADLINE=$((SECONDS + 420))
 
     echo "Checking $NAME..."
 
-    for ((i=1; i<=ATTEMPTS; i++)); do
+    for ((i=1; i<=ATTEMPTS && SECONDS<DEADLINE; i++)); do
         if curl -fsS --max-time 5 "$URL" >/dev/null 2>&1; then
             echo "PASS: $NAME"
             return 0
@@ -65,7 +66,12 @@ check_http "React Dashboard" \
 check_http "Flutter Application" \
     "http://127.0.0.1:8082/"
 
-check_http "AI Service Readiness" "http://127.0.0.1:8000/health"
+# AI startup took 340s with intent warmup enabled while Jira embeddings were running on staging.
+# Give a newly started AI process up to seven minutes to become ready.
+# Retain the shorter check for the existing service before deployment.
+ai_attempts=30
+if [[ "$MODE" == final ]]; then ai_attempts=140; fi
+check_http "AI Service Readiness" "http://127.0.0.1:8000/health" "$ai_attempts"
 
 CONTAINERS=(
     syntrace-backend-1

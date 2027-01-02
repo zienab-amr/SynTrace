@@ -46,3 +46,34 @@ Only the isolated overlay enables both MEETING_LOCAL_CUES and MEETING_LOCAL_REVI
 The checked-live-open route accepts one to seven fully cited, unresolved turns within 1,800 characters. It requires a completed capture, a matching project and session, exact quotes, stable sequence numbers and a single verified cue per turn. It creates no agreement, owner or implementation draft. If evidence is incomplete or a decision may be present, the ordinary extraction, writing and planning path remains in use. Measure those runs separately. Disabling both local flags restores the normal model path.
 
 The offline Android run uses the inventory notification example in technical.py and requires no external speech request. The speech-linked Android run takes the evidence and question from the sealed synthetic call. Both use the same isolated transport. No Jira credentials belong in either run.
+
+## Private Flutter Web publication trial
+
+The release Dockerfile and CI builds keep Jira execution off. Run the following
+commands from the repository root with the Flutter version pinned in the mobile
+Dockerfile. Serve the output only in an isolated, access-controlled test session
+with the normal same-origin gateway. Do not replace the public Flutter bundle.
+
+```sh
+(cd mobile && flutter pub get --enforce-lockfile)
+bash scripts/meeting_lab/flutter/web_trial.sh
+```
+
+The preview in `mobile/build/meeting-trial-preview` can prepare a plan but cannot
+stage or send it. Check the linked site and SYNTECH project, search for an existing
+test issue, and review the meeting evidence. Select the approved single Task
+without subtasks and copy its test request ID from the preparation screen.
+This ID is public build metadata derived from the tenant, operator, meeting,
+draft and revision. Never provide a password, token or OAuth material.
+
+```sh
+bash scripts/meeting_lab/flutter/web_trial.sh "$REVIEWED_REQUEST_ID"
+```
+
+The output in `mobile/build/meeting-trial-single` requires that same account and
+revision. Check the plan again before staging. Only a matching staged receipt
+from the current screen can enable sending. An explicit confirmation consumes
+the local attempt before the request leaves the app. If the response is lost,
+read the server ledger and synchronize a confirmed result. Never start a new
+draft to retry an uncertain outcome. A reload cannot arm an existing ledger.
+The server remains responsible for access, project policy and idempotency.

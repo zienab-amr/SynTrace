@@ -153,6 +153,8 @@ async def run(c, folder):
             await asyncio.wait_for(processor,240)
         except TimeoutError:
             failed.append('backlog')
+            report(stage='analysis-backlog', through=seen, received=len(receipt),
+                   pending=max(0, len(receipt)-seen), waitSeconds=240)
         for _ in range(65):
             if timing(folder)[-1][2] >= seen:
                 break
@@ -161,7 +163,7 @@ async def run(c, folder):
         ui = timing(folder)
         assert all(r[0] == mid for r in ui)
         by_turn = {i:[] for i in intervals}
-        overlap = [min(a[1],b[1])-max(a[0],b[0]) for i,a in intervals.items() for b in [intervals[i+1]] if i%2==0]
+        overlap = technical.paired_overlaps_ms(intervals, len(media))
         indices = {p['participantId']:idx for idx,p in enumerate(people[:3])}
         for row in rows:
             mic = indices[row['participantId']]
@@ -198,7 +200,7 @@ async def run(c, folder):
             report(stage='coverage',turn=i+1,seq=ns,kinds=kinds,appMs=read-end if read else None)
         report(stage='call',duration=round((intervals[len(media)-1][1]-intervals[0][0])/1000,1),
                audio=round(sum(len(m)/32000 for m in media)), overlaps=sum(t>0 for t in overlap),
-               overlapSeconds=round(sum(max(t,0) for t in overlap)/1000,1),
+               overlapSeconds=round(sum(overlap)/1000,1),
                transcript=len(rows), turns=sum(map(bool,by_turn.values())),arabic=arabic,english=english,
                analyzed=seen, errors=len(failed), assistKinds=sorted(set(v[0]['kind'] for v in cards.values())),
                cards=len(cards), androidCards=max(t[3] for t in ui))

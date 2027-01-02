@@ -116,8 +116,8 @@ public sealed class MeetingGateway(
         var path = Path(id) + "/drafts/" + SafeId(draftId, "draft") + "/publication-reservation";
         var ctx = await GetContextAsync(ct);
         RequireOperation(MeetingOperationPolicy.CanPublishJiraTasks(ctx.Grants));
-        if (!ctx.Projects.Contains(input.ProjectKey, StringComparer.Ordinal) ||
-            !ctx.JiraKeys.Contains(input.JiraProjectKey, StringComparer.Ordinal))
+        if (!MeetingOperationPolicy.IsPublicationProjectInScope(
+                ctx.Projects, ctx.JiraKeys, input.ProjectKey, input.JiraProjectKey))
             throw new RequestFailureException(403, "Meeting publication project is not accessible.");
         if (input.PublicationId == Guid.Empty || input.ApprovedRevision < 0 ||
             input.PayloadFingerprint is not { Length: 64 } ||
@@ -167,8 +167,8 @@ public sealed class MeetingGateway(
     {
         var ctx = await GetContextAsync(ct);
         RequireOperation(MeetingOperationPolicy.CanPublishJiraTasks(ctx.Grants));
-        if (!ctx.Projects.Contains(input.ProjectKey, StringComparer.Ordinal) ||
-            !ctx.JiraKeys.Contains(input.JiraProjectKey, StringComparer.Ordinal))
+        if (!MeetingOperationPolicy.IsPublicationProjectInScope(
+                ctx.Projects, ctx.JiraKeys, input.ProjectKey, input.JiraProjectKey))
             throw new RequestFailureException(403, "Meeting publication project is not accessible.");
         if (input.PublicationId == Guid.Empty || input.ApprovedRevision < 0 ||
             input.PayloadFingerprint is not { Length: 64 } ||

@@ -48,3 +48,33 @@ The readiness check reports a successful discovery cycle within 30 seconds. It d
 In Jarvis, ask e.g. `Requirement: Reset password` or `متطلب: تسجيل الدخول`. A single explicit name or UUID can retrieve current project evidence with the host's short-lived SQL grant. Ambiguous, stale or denied results add no SQL evidence. Delivery acceptance does not prove deployment.
 
 Use `python tests/score_capture.py path/to/review.jsonl` on approved samples outside the repository. One UTF-8 JSON object per aligned utterance, with reference and transcript strings, optional latencyMs from utterance end to persisted final text, and suggestions and requirements objects. Both contain expected and observed arrays of reviewer-assigned IDs. Match equivalent items to the same ID, label false positives separately and keep repeated predictions. The report includes word error rate after case folding and punctuation removal, nearest-rank p50/p95 delay and micro precision/recall. Missing denominators return null. Synthetic test results do not measure live model quality.
+
+## One LiveKit meeting with ElevenLabs
+
+Use the trial branch and its matching capture image. The optional overlay
+targets one Flutter-created meeting and does not change the standard release.
+Validate configuration without displaying credentials or starting services.
+
+```sh
+docker compose --profile ai --profile capture -f docker-compose.yml \
+  -f scripts/meeting_lab/elevenlabs-trial.yml config --quiet
+```
+
+Supply STT_TRIAL_MEETING_ID for the approved test room. The trial defaults to
+disabled, even when the normal CAPTURE_ENABLED flag is set. Check the LiveKit
+and ElevenLabs free allowances for the full run, including each simultaneous
+microphone, and confirm paid overages and automatic billing are disabled.
+STT_TRIAL_FREE_CONFIRMED=1 records an operator confirmation only. It cannot
+check a balance or limit the bill. If these conditions are unknown, leave
+MEETING_TRIAL_CAPTURE_ENABLED off.
+
+The enabled trial requires STT_CLOUD_ALLOWLIST=elevenlabs, ELEVENLABS_API_KEY
+from the server secret store, the dedicated RabbitMQ account, and normal
+backend authorization. After verification, MEETING_TRIAL_CAPTURE_ENABLED=1
+selects the trial worker. It uses the existing LiveKit permissions, explicit
+speaker consent, separate microphone streams, policy refreshes and transcript
+acknowledgements. There is no provider fallback. Keep the existing journal
+and exclusive worker guard. Foreign pending rooms block the trial before
+discovery. Let the original worker finish them. Do not discard journal data.
+Monitor usage and final transcript receipts, then stop the trial worker
+after completion. Discovery alone does not prove transcription succeeded.

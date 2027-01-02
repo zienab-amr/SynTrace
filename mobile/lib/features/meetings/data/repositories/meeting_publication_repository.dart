@@ -1,10 +1,12 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/network/api_client.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 
 import '../models/meeting_publication_models.dart';
+import 'meeting_web_trial.dart';
 
 class MeetingPublicationRepository {
   MeetingPublicationRepository({ApiClient? api})
@@ -15,6 +17,44 @@ class MeetingPublicationRepository {
   static const executionReleaseApproved = bool.fromEnvironment(
     'ENABLE_MEETING_JIRA_EXECUTION',
   );
+
+  static const webTrial = kIsWeb && executionReleaseApproved;
+  final _trial = webTrial
+      ? MeetingWebTrial(
+          const String.fromEnvironment('MEETING_WEB_TRIAL_REQUEST'),
+        )
+      : null;
+
+  String _operatorRequest(String meeting, String draft, int revision) {
+    final scope = CacheScope.fromCurrentUser();
+    if (scope == null) return '';
+    return meetingPublicationRequestId(
+      tenantId: scope.tenantId,
+      userId: scope.userId,
+      meetingId: meeting,
+      draftId: draft,
+      revision: revision,
+    );
+  }
+
+  bool canStagePlan(MeetingPublicationPreparation plan) =>
+      _trial?.permits(
+        plan,
+        _operatorRequest(
+          plan.meetingId,
+          plan.draftId,
+          plan.request.expectedRevision,
+        ),
+      ) ??
+      true;
+
+  bool canSendPlan(MeetingPublicationStatus status) =>
+      executionReleaseApproved &&
+      (_trial?.canSend(
+            status,
+            _operatorRequest(status.meetingId, status.draftId, status.revision),
+          ) ??
+          true);
 
   static bool canAccess(bool Function(String) allows) =>
       allows('Meetings.ReadApproved') && allows('Meetings.PublishJiraTasks');
@@ -136,6 +176,9 @@ class MeetingPublicationRepository {
     MeetingPublicationPreparation prepared,
     CancelToken token,
   ) async {
+    if (!canStagePlan(prepared)) {
+      throw StateError('Outside the approved web trial.');
+    }
     final request = prepared.stageRequest();
     final data = (await _request(
       '${_path(prepared.meetingId, prepared.draftId)}/publish/stage',
@@ -153,6 +196,15 @@ class MeetingPublicationRepository {
         'Staged plan does not match preparation. Reload status.',
       );
     }
+    _trial?.remember(
+      prepared,
+      _operatorRequest(
+        prepared.meetingId,
+        prepared.draftId,
+        prepared.request.expectedRevision,
+      ),
+      result,
+    );
     return result;
   }
 
@@ -162,11 +214,12 @@ class MeetingPublicationRepository {
     CancelToken token, {
     required bool explicitlyConfirmed,
   }) async {
-    if (!executionReleaseApproved ||
+    if (!canSendPlan(ledger) ||
         !explicitlyConfirmed ||
         !ledger.canExecute(index)) {
       throw StateError('This publication step cannot be sent.');
     }
+    _trial?.consume();
     final result = (await _request(
       '${_path(ledger.meetingId, ledger.draftId)}/publication/steps/$index/execute',
       token,
@@ -180,11 +233,14 @@ class MeetingPublicationRepository {
     if (!ledger.samePlan(updated) ||
         ledger.steps.length != updated.steps.length ||
         updated.steps[index].state == 'pending' ||
-        ledger.steps.take(index).any(
-          (step) =>
-              updated.steps[step.index].state != 'succeeded' ||
-              updated.steps[step.index].resultIssueKey != step.resultIssueKey,
-        )) {
+        ledger.steps
+            .take(index)
+            .any(
+              (step) =>
+                  updated.steps[step.index].state != 'succeeded' ||
+                  updated.steps[step.index].resultIssueKey !=
+                      step.resultIssueKey,
+            )) {
       throw const FormatException('Unconfirmed publication result.');
     }
     return updated;
