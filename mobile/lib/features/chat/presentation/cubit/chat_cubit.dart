@@ -50,17 +50,21 @@ class ChatCubit extends Cubit<ChatState> {
         access,
       ) {
         if (isClosed) return;
-        if (!_sessionValid ||
-            access.snapshot == null ||
-            !AssistantPermissionPolicy.canOpen(_permissionCheck)) {
-          _invalidatePendingRequests();
-          unawaited(_closeAssistantRealtime());
-          _conversationId = null;
-          emit(
-            const ChatErrorState(
-              'Access changed. Reopen the chat to refresh history.',
-            ),
-          );
+        final allowed = AssistantPermissionPolicy.canOpen(access.allows);
+        if (_sessionValid && allowed) return;
+
+        _invalidatePendingRequests();
+        unawaited(_closeAssistantRealtime());
+        _conversationId = null;
+
+        // PermissionRouteGate replaces this cubit on every resource epoch,
+        // even with unchanged grants. Only the new route may reload history.
+        if (access.status == PermissionStatus.loading || allowed) {
+          emit(const ChatLoading());
+        } else if (access.status == PermissionStatus.unavailable) {
+          emit(const ChatErrorState('Could not verify assistant access.'));
+        } else {
+          emit(const ChatErrorState('Assistant access is restricted.'));
         }
       });
     }
@@ -107,7 +111,15 @@ class ChatCubit extends Cubit<ChatState> {
       (!(state as ChatLoaded).isSending || _isTurnActive);
 
   void _onSessionChanged() {
-    if (_sessionValid || isClosed) return;
+    if (isClosed) return;
+    final guard = _guard;
+    if (guard != null &&
+        CacheSession.instance.isValid(
+          scope: guard.scope,
+          generation: guard.generation,
+        )) {
+      return;
+    }
     _invalidatePendingRequests();
     unawaited(_closeAssistantRealtime());
     _currentConversationId = null;
