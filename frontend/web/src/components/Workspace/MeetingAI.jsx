@@ -670,7 +670,7 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
         <div className="mai-layout">
           <section className="mai-main-card">
             {!meeting ? <>
-              <div className="mai-card-heading"><div><h2>{linkedSourceId ? 'Add a meeting correction' : 'Create analysis'}</h2><p>{linkedSourceId ? 'This correction is a new source linked to an approved meeting. The original record stays intact.' : 'Submit notes, a transcript or a PDF. Arabic and English scanned pages are supported.'}</p></div></div>
+              <div className="mai-card-heading"><div><h2>{linkedSourceId ? 'Add a meeting correction' : 'Analyze a meeting'}</h2><p>{linkedSourceId ? 'This correction is a new source linked to an approved meeting. The original record stays intact.' : 'Submit notes, a transcript or a PDF. Arabic and English scanned pages are supported.'}</p></div></div>
               {linkedSourceId && <div className="mai-link-banner">Linked to approved meeting <code>{linkedSourceId}</code><button type="button" onClick={() => setLinkedSourceId('')}>Remove link</button></div>}
               <form className="mai-form" onSubmit={handleSubmit}>
                 <label className="mai-source-label">Meeting source</label><div className="mai-source-tabs" role="group" aria-label="Meeting source type">
@@ -801,6 +801,7 @@ export default function MeetingAI({ projects = [], onBack, initialSourceId = '' 
           </section>
 
           <aside className="mai-side-card">
+            {!meeting && <div className="mai-brand-hero" aria-hidden="true"><img src={`${import.meta.env.BASE_URL}assets/syntrace-mark.webp`} alt="" /></div>}
             <div className="mai-side-head"><WorkspaceIcon name={meeting ? "tasks" : "spark"} size={22}/><div><strong>{meeting ? 'Review progress' : 'Analysis workflow'}</strong><small>{currentProject?.name || 'Select a project'}</small></div></div>
             {meeting && <div className="mai-review-progress"><StatePill value={meeting.status}/><strong>{items.filter(item => item.status === 'approved').length} / {items.length} approved</strong><progress max={Math.max(items.length,1)} value={items.filter(item => item.status === 'approved').length}/><small>{Object.values(decisions).filter(Boolean).length} unsaved decisions</small></div>}
             <div className="mai-capability-list">

@@ -272,3 +272,18 @@
 .mai-page .mai-side-note{margin:12px 0}
 .mai-page .mai-form-footer{margin-top:12px;padding-top:12px}
 .mai-page .mai-form-footer .mai-primary{min-width:150px}
+
+/* Reference glass treatment, scoped to Meeting AI only. */
+.mai-page{--mai-bg:#102b40;--mai-raised:#173a50;--mai-canvas:#0c2237;--mai-line:#416477;--mai-text:#f1f8ff;--mai-muted:#b5ccdc;--mai-accent:#65e3d4;--mai-soft:#174b55;--mai-on-accent:#092d36;--mai-glass:linear-gradient(145deg,#173c51,#0b253a 70%);background:radial-gradient(ellipse at 90% 0%,#174a5e 0%,transparent 48%),#081e32;border-radius:18px}
+:root[data-theme='light'] .mai-page{--mai-bg:#e4f2fa;--mai-raised:#f0f8fc;--mai-canvas:#edf6fb;--mai-line:#afcbdc;--mai-text:#10263e;--mai-muted:#435e73;--mai-accent:#006d80;--mai-soft:#ccecf3;--mai-on-accent:#fff;--mai-glass:linear-gradient(145deg,#f1f9fd,#d5eaf4 80%);background:radial-gradient(ellipse at 95% 0%,#c3e8ed,transparent 55%),#dcecf6}
+.mai-page :is(.mai-main-card,.mai-side-card,.mai-stat,.mai-secondary-view){background:var(--mai-glass);border-radius:18px;box-shadow:inset 0 1px 0 #ffffff30,0 8px 24px #071b3010}
+.mai-page .mai-nav{background:var(--mai-glass);border:1px solid var(--mai-line);border-radius:14px;padding:5px;flex:0 1 auto}
+.mai-page .mai-nav button{border-radius:9px;min-height:38px;padding:8px 12px;border:1px solid transparent}
+.mai-page .mai-nav button.is-active{border:1px solid var(--mai-accent);box-shadow:inset 0 1px 0 #ffffff40}
+.mai-page .mai-navigation{border-bottom:0;flex-wrap:wrap}
+.mai-page .mai-source-tabs button{align-items:center;text-align:center;justify-content:center;border-radius:13px;min-height:100px}
+.mai-page .mai-primary{background:linear-gradient(115deg,#087f80,#075b8b);color:white;border-color:#168c9d;border-radius:11px;box-shadow:inset 0 1px 0 #ffffff35}
+.mai-page .mai-brand-hero{display:grid;place-items:center;min-height:155px;margin-bottom:18px;border-radius:14px;background:linear-gradient(145deg,transparent 35%,#49c8d41c 35%,#49c8d408 70%,transparent 70%),radial-gradient(ellipse at 50% 75%,#36c9c52b,transparent 65%);border:1px solid var(--mai-line)}
+.mai-page .mai-brand-hero img{width:100px;height:110px;object-fit:contain;filter:drop-shadow(0 12px 15px #16b8bd45)}
+.mai-page :is(.mai-item,.mai-document,.mai-scope-grid>div){border-radius:13px;box-shadow:inset 0 1px 0 #ffffff20}
+.mai-page .mai-review-progress progress{accent-color:var(--mai-accent);width:100%}
