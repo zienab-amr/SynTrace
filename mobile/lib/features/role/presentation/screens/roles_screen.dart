@@ -248,14 +248,6 @@ class _RolesScreenState extends State<RolesScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'ACCESS CONTROL',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: colors.primary,
-                  letterSpacing: .8,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
                 'Choose what each role can do. Changes apply to every employee holding that role.',
                 style: theme.textTheme.bodySmall,
               ),
@@ -275,7 +267,7 @@ class _RolesScreenState extends State<RolesScreen> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: ListTile(
-            tileColor: colors.surfaceContainerLow,
+            tileColor: colors.surface,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
               side: BorderSide(color: colors.outlineVariant),
@@ -309,7 +301,9 @@ class _RolesScreenState extends State<RolesScreen> {
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (canEdit && MediaQuery.sizeOf(context).width >= 900)
+                if (canEdit &&
+                    MediaQuery.sizeOf(context).width >= 960 &&
+                    MediaQuery.textScalerOf(context).scale(14) <= 18)
                   TextButton.icon(
                     onPressed: () => _openRolePermissions(role),
                     icon: const Icon(Icons.tune),
