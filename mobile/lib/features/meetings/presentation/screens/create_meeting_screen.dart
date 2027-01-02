@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../data/models/knowledge_source_model.dart';
@@ -257,13 +258,12 @@ class _CreateMeetingScreenState extends State<CreateMeetingScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
 
     return BlocBuilder<MeetingNotesCubit, MeetingNotesState>(
       builder: (context, state) {
         final isSaving = state.isCreating;
         if (!context.read<MeetingNotesCubit>().canCreateSavedNote) {
-          return Scaffold(
+          return WorkspaceDetailScaffold(
             appBar: AppBar(title: const Text('New Meeting Note')),
             body: const Center(
               child: Text('Meeting creation access is unavailable.'),
@@ -273,18 +273,17 @@ class _CreateMeetingScreenState extends State<CreateMeetingScreen> {
 
         return PopScope(
           canPop: !isSaving,
-          child: Scaffold(
-            backgroundColor: theme.scaffoldBackgroundColor,
+          child: WorkspaceDetailScaffold(
             appBar: AppBar(
               leading: IconButton(
                 icon: const Icon(Icons.arrow_back),
                 onPressed: isSaving ? null : _handleBack,
               ),
               title: const Text('New Meeting Note'),
-              backgroundColor: theme.scaffoldBackgroundColor,
             ),
             body: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 14 : 24),
               child: Form(
                 key: _formKey,
                 child: Column(

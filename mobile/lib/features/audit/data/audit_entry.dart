@@ -88,6 +88,15 @@ class AuditEntry {
     _ => operation,
   };
 
+  bool matchesSearch(String normalized, {required bool failedOnly, String? actor}) {
+    if (actor != null && actor != employeeId) return false;
+    if (failedOnly && statusCode >= 200 && statusCode < 300) return false;
+    if (normalized.isEmpty) return true;
+    return [title, operation, targetType, targetId, employeeId,
+      details?.module, statusCode.toString(),
+    ].any((field) => field?.toLowerCase().contains(normalized) ?? false);
+  }
+
   String get changeType => switch (operation) {
     'Authorization.RolePermissionsChanged' => 'Permission keys',
     'Authorization.EmployeeRolesChanged' => 'Role IDs',

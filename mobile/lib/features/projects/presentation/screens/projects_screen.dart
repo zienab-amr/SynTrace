@@ -1,9 +1,17 @@
+import 'package:syntrace/shared/widgets/design_system/directory_panel.dart';
+import 'package:syntrace/shared/widgets/layouts/directory_search.dart';
+import 'package:syntrace/core/permissions/permission_cubit.dart';
+import '../cubit/clients_cubit.dart';
+import '../widgets/create_project/create_client_dialog.dart';
+import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
+import '../cubit/clients_state.dart';
+import '../../data/models/project_client_model.dart';
 import 'package:syntrace/shared/widgets/design_system/workspace_directory.dart';
 import '../../data/models/project_api_model.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:syntrace/core/permissions/project_permission_policy.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 
@@ -30,8 +38,17 @@ class ProjectsScreen extends StatefulWidget {
   State<ProjectsScreen> createState() => _ProjectsScreenState();
 }
 
-class _ProjectsScreenState extends State<ProjectsScreen> {
-  final _searchController = TextEditingController();
+class _ProjectsScreenState extends State<ProjectsScreen>
+    with DirectorySearch<ProjectsScreen> {
+  String? _clientId;
+
+  @override
+  String get searchHint => 'Search projects…';
+
+  @override
+  void searchDirectory(String value) {
+    if (mounted) context.read<ProjectsCubit>().search(value);
+  }
 
   @override
   void initState() {
@@ -41,20 +58,30 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     cubit.loadProjects();
     final initial = widget.initialSearch;
     if (initial != null) {
-      _searchController.text = initial;
+      directoryController.text = initial;
       cubit.search(initial);
     }
   }
 
   @override
-  void dispose() {
-    _searchController.dispose();
-
-    super.dispose();
+  Widget build(BuildContext context) {
+    final permission = context.watch<PermissionCubit>().state;
+    final readClients = ProjectPermissionPolicy.canReadClients(permission.allows);
+    if (!readClients) return _page(const []);
+    return BlocProvider<ClientsCubit>(
+      create: (_) => ClientsCubit()..load(),
+      child: BlocBuilder<ClientsCubit, ClientsState>(
+        builder: (context, clients) => _page(
+          clients.clients ?? const [],
+          directory: context.read<ClientsCubit>(),
+        ),
+      ),
+    );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _page(List<ProjectClientModel> clients, {ClientsCubit? directory}) {
+    final names = {for (final client in clients) client.id: client.name};
+    final activeClient = names.containsKey(_clientId) ? _clientId : null;
     return ValueListenableBuilder<UserModel?>(
       valueListenable: CurrentUserService.instance.userNotifier,
       builder: (context, user, _) {
@@ -64,6 +91,10 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
 
         return BlocBuilder<ProjectsCubit, ProjectsState>(
           builder: (context, state) {
+            final projects = state is ProjectsLoaded
+                ? (activeClient == null ? state.projects : state.projects
+                    .where((p) => p.clientId == activeClient).toList())
+                : const <ProjectApiModel>[];
             return AppPageScaffold(
               title: 'Projects',
               subtitle:
@@ -71,6 +102,14 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
               maxContentWidth: 1200,
               onRefresh: context.read<ProjectsCubit>().refresh,
               actions: [
+                if (!inlineSearch)
+                  IconButton(
+                    tooltip: 'Refresh projects',
+                    onPressed: state is ProjectsLoading ||
+                        (state is ProjectsLoaded && state.isRefreshing)
+                        ? null : context.read<ProjectsCubit>().refresh,
+                    icon: const WebIcon(Icons.refresh, size: 19),
+                  ),
                 if (ProjectPermissionPolicy.canReadClients(
                   PermissionRuntime.instance.cubit.allows,
                 ))
@@ -79,11 +118,22 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                     label: const Text('Clients'),
                     onPressed: () => context.push('/projects/clients'),
                   ),
+                if (directory != null && directory.state.canMutate &&
+                    PermissionRuntime.instance.cubit.allows('Clients.Create'))
+                  IconButton.outlined(
+                    tooltip: 'New client',
+                    icon: const Icon(Icons.person_add_alt_1_outlined, size: 19),
+                    onPressed: () async {
+                      if (!directory.state.canMutate) return;
+                      final created = await CreateClientDialog.show(context);
+                      if (!mounted || directory.isClosed || created == null) return;
+                      await directory.load();
+                    },
+                  ),
                 if (canCreate) const CreateButton(),
               ],
               summary:
-                  state is ProjectsLoaded &&
-                      MediaQuery.sizeOf(context).width > 760
+                  state is ProjectsLoaded
                   ? WorkspaceDirectoryMetrics(
                       metrics: [
                         ('All projects', state.totalCount),
@@ -102,30 +152,15 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       ],
                     )
                   : null,
-              searchBar: LayoutBuilder(
-                builder: (context, bounds) {
-                  final search = _buildSearchBar();
-                  if (state is! ProjectsLoaded) return search;
-                  final filters = ProjectStatusFilter(
-                    selectedStatus: state.selectedStatus,
-                    onChanged: context.read<ProjectsCubit>().filterByStatus,
-                  );
-                  if (bounds.maxWidth >= 580 &&
-                      MediaQuery.textScalerOf(context).scale(1) <= 1.2) {
-                    return Row(
-                      children: [
-                        Expanded(flex: 3, child: search),
-                        const SizedBox(width: 20),
-                        Expanded(flex: 2, child: filters),
-                      ],
-                    );
-                  }
-                  return Column(
-                    children: [search, const SizedBox(height: 8), filters],
-                  );
-                },
+              searchBar: DirectoryPanel(
+                kind: DirectoryKind.projects,
+                count: state is ProjectsLoaded ? projects.length : null,
+                cached: state is ProjectsLoaded && state.isFromCache,
+                search: inlineSearch ? _buildSearchBar() : null,
+                filters: state is ProjectsLoaded
+                    ? _filters(state, names, activeClient) : null,
               ),
-              bodySlivers: _buildContent(state, canCreate),
+              bodySlivers: _buildContent(state, canCreate, projects, names),
             );
           },
         );
@@ -133,7 +168,84 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     );
   }
 
-  List<Widget> _buildContent(ProjectsState state, bool canCreate) {
+  Widget _filters(ProjectsLoaded state, Map<String, String> names,
+      String? activeClient) {
+    final status = ProjectStatusFilter(
+      selectedStatus: state.selectedStatus,
+      onChanged: context.read<ProjectsCubit>().filterByStatus,
+    );
+    if (inlineSearch) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: status),
+              if (names.isNotEmpty)
+                IconButton(
+                  tooltip: 'Filter by client',
+                  icon: Badge(
+                    isLabelVisible: activeClient != null,
+                    child: const Icon(Icons.tune_rounded),
+                  ),
+                  onPressed: () => _pickClient(names, activeClient),
+                ),
+            ],
+          ),
+          if (state.hasActiveFilters || activeClient != null)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    activeClient == null ? 'Filters applied' : names[activeClient]!,
+                    style: Theme.of(context).textTheme.labelMedium,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 2,
+                  ),
+                ),
+                TextButton(
+                  onPressed: _clearFilters,
+                  child: const Text('Clear filters'),
+                ),
+              ],
+            ),
+        ],
+      );
+    }
+    return LayoutBuilder(builder: (context, box) {
+      final wide = box.maxWidth >= 540 &&
+          MediaQuery.textScalerOf(context).scale(12) <= 15;
+      return Wrap(spacing: 10, runSpacing: 10,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          SizedBox(width: wide ? 184 : box.maxWidth, child: status),
+          if (names.isNotEmpty)
+            SizedBox(width: wide ? 180 : box.maxWidth,
+              child: DropdownButtonFormField<String>(
+                key: ValueKey(activeClient),
+                initialValue: activeClient,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Client', isDense: true),
+                items: [
+                  const DropdownMenuItem<String>(value: null, child: Text('All clients')),
+                  for (final client in names.entries)
+                    DropdownMenuItem(value: client.key,
+                      child: Text(client.value, overflow: TextOverflow.ellipsis)),
+                ],
+                onChanged: (id) => setState(() => _clientId = id),
+              )),
+          if (wide || state.hasActiveFilters || activeClient != null)
+            TextButton(
+              onPressed: state.hasActiveFilters || activeClient != null
+                  ? _clearFilters : null,
+              child: const Text('Clear filters'),
+            ),
+        ]);
+    });
+  }
+
+  List<Widget> _buildContent(ProjectsState state, bool canCreate,
+      List<ProjectApiModel> projects, Map<String, String> names) {
     if (state is ProjectsInitial || state is ProjectsLoading) {
       return [
         const SliverToBoxAdapter(
@@ -152,22 +264,18 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       ];
     }
     if (state is ProjectsLoaded) {
-      if (state.projects.isEmpty) {
+      if (projects.isEmpty) {
         return [SliverToBoxAdapter(child: _buildEmptyState(state, canCreate))];
       }
       return [
-        SliverToBoxAdapter(
-          child: _ProjectsResultHeader(
-            visibleCount: state.projects.length,
-            totalCount: state.totalCount ?? state.projects.length,
-            hasFilters: state.hasActiveFilters,
-            onRefresh: context.read<ProjectsCubit>().refresh,
-          ),
-        ),
-        const SliverToBoxAdapter(child: SizedBox(height: 8)),
+        if (state.isRefreshing)
+          const SliverToBoxAdapter(child: LinearProgressIndicator()),
+        if (state.syncError != null)
+          SliverToBoxAdapter(child: Text(state.syncError!)),
         ProjectsGrid(
           asSliver: true,
-          projects: state.projects,
+          projects: projects,
+          clientNames: names,
           onProjectTap: (project) => context.push(
             AppRoutes.projectDetailsById(Uri.encodeComponent(project.id)),
           ),
@@ -178,7 +286,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   }
 
   Widget _buildEmptyState(ProjectsLoaded state, bool canCreate) {
-    final hasFilters = state.hasActiveFilters;
+    final hasFilters = state.hasActiveFilters || _clientId != null;
 
     return EmptyStateView(
       icon: hasFilters ? Icons.search_off_rounded : Icons.folder_open_outlined,
@@ -205,10 +313,10 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
 
   Widget _buildSearchBar() {
     return ValueListenableBuilder<TextEditingValue>(
-      valueListenable: _searchController,
+      valueListenable: directoryController,
       builder: (context, value, _) {
         return TextField(
-          controller: _searchController,
+          controller: directoryController,
           onChanged: context.read<ProjectsCubit>().search,
           decoration: InputDecoration(
             hintText: 'Search projects...',
@@ -218,7 +326,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                 : IconButton(
                     tooltip: 'Clear search',
                     onPressed: () {
-                      _searchController.clear();
+                      directoryController.clear();
 
                       context.read<ProjectsCubit>().search('');
                     },
@@ -230,49 +338,43 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     );
   }
 
-  void _clearFilters() {
-    _searchController.clear();
-
-    context.read<ProjectsCubit>().clearFilters();
-  }
-}
-
-class _ProjectsResultHeader extends StatelessWidget {
-  final int visibleCount;
-  final int totalCount;
-  final bool hasFilters;
-  final VoidCallback onRefresh;
-
-  const _ProjectsResultHeader({
-    required this.visibleCount,
-    required this.totalCount,
-    required this.hasFilters,
-    required this.onRefresh,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            hasFilters
-                ? '$visibleCount of $totalCount projects'
-                : '$totalCount projects',
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+  Future<void> _pickClient(Map<String, String> names, String? activeId) async {
+    final access = PermissionRuntime.instance.cubit.state;
+    if (!ProjectPermissionPolicy.canReadClients(access.allows)) return;
+    final id = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 560),
+      builder: (sheet) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheet).bottom),
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            height: MediaQuery.sizeOf(sheet).height * .72,
+            child: PermissionDetailBoundary(
+              access: access,
+              child: ClientFilterSheet(
+                clients: names,
+                selectedId: activeId,
+                onSelect: (value) => Navigator.pop(sheet, value),
+              ),
             ),
           ),
         ),
-        if (MediaQuery.sizeOf(context).width > 760)
-          IconButton(
-            tooltip: 'Refresh projects',
-            onPressed: onRefresh,
-            icon: const WebIcon(Icons.refresh_rounded, size: 20),
-          ),
-      ],
+      ),
     );
+    if (!mounted || id == null || access.snapshot == null ||
+        !identical(access, PermissionRuntime.instance.cubit.state)) {
+      return;
+    }
+    setState(() => _clientId = id.isEmpty ? null : id);
+  }
+
+  void _clearFilters() {
+    setState(() => _clientId = null);
+    directoryController.clear();
+
+    context.read<ProjectsCubit>().clearFilters();
   }
 }

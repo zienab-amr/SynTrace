@@ -4,7 +4,7 @@ import 'dart:async';
 
 import 'package:syntrace/features/notifications/data/services/push_notification_runtime.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 
@@ -42,22 +42,12 @@ Future<void> main() async {
     ),
   );
 
-  try {
-    await CacheService.instance.initialize();
-  } catch (_) {
-    debugPrint('Local cache initialization failed.');
-  }
-
+  // Restore the session only after the cache is ready for invalidation.
   await Future.wait<void>([
+    _restoreSession(),
     ThemeController.initialize(),
-    CurrentUserService.instance.loadFromStorage(),
+    _purgeHistory(),
   ]);
-
-  try {
-    await ChatLocalStorageService.purgeLegacyHistory();
-  } catch (_) {
-    debugPrint('Legacy conversation cleanup could not be confirmed.');
-  }
 
   PermissionRuntime.instance.initialize();
   NotificationRuntime.instance.initialize();
@@ -71,6 +61,23 @@ Future<void> main() async {
   unawaited(PushNotificationRuntime.instance.initialize());
   if (CurrentUserService.instance.user != null) {
     unawaited(_refreshRestoredProfile());
+  }
+}
+
+Future<void> _restoreSession() async {
+  try {
+    await CacheService.instance.initialize();
+  } catch (_) {
+    debugPrint('Local cache initialization failed.');
+  }
+  await CurrentUserService.instance.loadFromStorage();
+}
+
+Future<void> _purgeHistory() async {
+  try {
+    await ChatLocalStorageService.purgeLegacyHistory();
+  } catch (_) {
+    debugPrint('Legacy conversation cleanup could not be confirmed.');
   }
 }
 
@@ -103,7 +110,14 @@ class SynTraceApp extends StatelessWidget {
             themeMode: mode,
             themeAnimationDuration: const Duration(milliseconds: 180),
             themeAnimationCurve: Curves.easeInOut,
-            builder: (_, child) => MeetingSessionHost(child: child!),
+            builder: (_, child) {
+              // go_router 14 and flutter_markdown 0.7 still resolve SDK
+              // MaterialLocalizations and Theme. Retire with those versions.
+              // ignore: deprecated_member_use
+              return MaterialUiCompatibilityBridge(
+                child: MeetingSessionHost(child: child!),
+              );
+            },
             routerConfig: appRouter,
           );
         },

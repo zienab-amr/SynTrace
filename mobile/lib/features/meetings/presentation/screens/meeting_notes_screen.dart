@@ -1,8 +1,9 @@
+import 'package:syntrace/shared/widgets/layouts/directory_search.dart';
 import 'package:syntrace/shared/widgets/design_system/workspace_directory.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'package:syntrace/core/theme/app_colors.dart';
@@ -33,7 +34,7 @@ class MeetingNotesScreen extends StatelessWidget {
     }
     return DefaultTabController(
       length: 2,
-      child: Scaffold(
+      child: WorkspaceDetailScaffold(
         appBar: AppBar(
           title: const Text('Meetings'),
           bottom: const TabBar(
@@ -63,14 +64,15 @@ class _SavedNotes extends StatefulWidget {
   State<_SavedNotes> createState() => _SavedNotesState();
 }
 
-class _SavedNotesState extends State<_SavedNotes> {
-  final _search = TextEditingController();
+class _SavedNotesState extends State<_SavedNotes> with DirectorySearch<_SavedNotes> {
   String _query = '';
 
   @override
-  void dispose() {
-    _search.dispose();
-    super.dispose();
+  String get searchHint => 'Search loaded meeting notes';
+
+  @override
+  void searchDirectory(String value) {
+    if (mounted && value != _query) setState(() => _query = value);
   }
 
   @override
@@ -161,10 +163,10 @@ class _SavedNotesState extends State<_SavedNotes> {
                 label: const Text('New note'),
               ),
           ],
-          searchBar: verified
+          searchBar: verified && inlineSearch
               ? TextField(
-                  controller: _search,
-                  onChanged: (value) => setState(() => _query = value),
+                  controller: directoryController,
+                  onChanged: searchDirectory,
                   textInputAction: TextInputAction.search,
                   decoration: InputDecoration(
                     isDense: true,
@@ -175,7 +177,7 @@ class _SavedNotesState extends State<_SavedNotes> {
                         : IconButton(
                             tooltip: 'Clear search',
                             onPressed: () {
-                              _search.clear();
+                              directoryController.clear();
                               setState(() => _query = '');
                             },
                             icon: const WebIcon(Icons.close),
@@ -285,7 +287,7 @@ class _SavedNotesState extends State<_SavedNotes> {
                             onPressed: state.isMutating || state.isRefreshing
                                 ? null
                                 : () {
-                                    _search.clear();
+                                    directoryController.clear();
                                     setState(() => _query = '');
                                     if (cubit.filters.isActive) {
                                       cubit.applyFilters(

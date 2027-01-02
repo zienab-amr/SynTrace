@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class MeetingParticipantGrid extends StatelessWidget {
   const MeetingParticipantGrid({
@@ -32,20 +32,17 @@ class MeetingParticipantGrid extends StatelessWidget {
             focus < itemCount &&
             itemCount > 1 &&
             constraints.maxHeight >= 260) {
-          final others = [
-            for (var i = 0; i < itemCount; i++)
-              if (i != focus) i,
-          ];
-          final wide = constraints.maxWidth >= 760;
+          final wide = constraints.maxWidth >= 760 ||
+              (constraints.maxWidth >= 560 && constraints.maxHeight < 400);
           final strip = ListView.separated(
             scrollDirection: wide ? Axis.vertical : Axis.horizontal,
-            itemCount: others.length,
+            itemCount: itemCount - 1,
             separatorBuilder: (_, _) =>
                 SizedBox(width: wide ? 0 : 8, height: wide ? 8 : 0),
             itemBuilder: (context, index) => SizedBox(
               width: wide ? null : 156,
               height: wide ? 130 : null,
-              child: itemBuilder(context, others[index]),
+              child: itemBuilder(context, index < focus ? index : index + 1),
             ),
           );
           final stage = itemBuilder(context, focus);
@@ -70,15 +67,16 @@ class MeetingParticipantGrid extends StatelessWidget {
                   ),
           );
         }
-        const padding = 12.0;
-        const gap = 10.0;
+        final compact = constraints.maxWidth < 500;
+        final padding = compact ? 8.0 : 12.0;
+        final gap = compact ? 6.0 : 10.0;
 
         final width = constraints.maxWidth;
         final height = constraints.maxHeight;
 
         final columns = switch (itemCount) {
           1 => 1,
-          2 => width >= 720 ? 2 : 1,
+          2 => width >= 720 || (width >= 460 && height < 350) ? 2 : 1,
           _ =>
             width >= 1100
                 ? 4
@@ -99,7 +97,7 @@ class MeetingParticipantGrid extends StatelessWidget {
             : availableHeight.clamp(columns == 1 ? 150.0 : 120.0, 420.0);
 
         return GridView.builder(
-          padding: const EdgeInsets.all(padding),
+          padding: EdgeInsets.all(padding),
           itemCount: itemCount,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,

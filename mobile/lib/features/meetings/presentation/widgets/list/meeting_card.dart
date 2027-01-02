@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:syntrace/shared/widgets/design_system/workspace_record_row.dart';
 import '../../../data/models/knowledge_source_model.dart';

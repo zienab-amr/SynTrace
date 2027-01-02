@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class ProjectWizardProgress extends StatelessWidget {
   final int currentStep;
@@ -11,8 +11,49 @@ class ProjectWizardProgress extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
 
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final duration = reduced ? Duration.zero : const Duration(milliseconds: 180);
+    final compact = MediaQuery.sizeOf(context).width < 600 ||
+        MediaQuery.sizeOf(context).height < 540 ||
+        MediaQuery.textScalerOf(context).scale(14) > 18;
+    if (compact) {
+      final step = currentStep.clamp(0, _steps.length - 1).toInt();
+      return Padding(
+        padding: const EdgeInsets.only(top: 4, bottom: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                'Step ${step + 1} of ${_steps.length}   ·   ${_steps[step]}',
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: scheme.primary, fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(children: [
+              for (var i = 0; i < _steps.length; i++) ...[
+                if (i != 0) const SizedBox(width: 5),
+                Expanded(
+                  child: AnimatedContainer(
+                    duration: duration,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(4),
+                      color: i <= step ? scheme.primary : scheme.outlineVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ]),
+          ],
+        ),
+      );
+    }
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 20),
+      padding: const EdgeInsets.symmetric(vertical: 14),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -29,7 +70,7 @@ class ProjectWizardProgress extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 17),
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
+                  duration: duration,
                   width: 12,
                   height: 2,
                   color: i < currentStep
@@ -67,7 +108,8 @@ class _WizardStep extends StatelessWidget {
     return Column(
       children: [
         AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero : const Duration(milliseconds: 180),
           width: 36,
           height: 36,
           decoration: BoxDecoration(

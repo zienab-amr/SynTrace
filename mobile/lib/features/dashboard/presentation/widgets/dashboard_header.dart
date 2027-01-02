@@ -1,5 +1,5 @@
 import 'package:syntrace/shared/widgets/web_icon.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/permissions/permission_route_policy.dart';
 import 'package:syntrace/core/router/routes.dart';

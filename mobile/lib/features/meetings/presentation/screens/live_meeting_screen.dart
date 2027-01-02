@@ -1,6 +1,7 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../chat/data/models/chat_message.dart';
 import '../../../chat/presentation/widgets/message_bubble.dart';
@@ -221,7 +222,7 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => WorkspaceDetailScaffold(
     appBar: AppBar(title: const Text('Live meeting assistant')),
     bottomNavigationBar: _session != null && _ended == null
         ? Padding(
@@ -240,7 +241,8 @@ class _LiveMeetingScreenState extends State<LiveMeetingScreen> {
     resizeToAvoidBottomInset: false,
     body: ListView(
       controller: _scroll,
-      padding: const EdgeInsets.all(24),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 14 : 24),
       children: [
         if (_busy) const LinearProgressIndicator(),
         if (_error case final error?)

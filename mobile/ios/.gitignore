@@ -34,3 +34,4 @@ Runner/GeneratedPluginRegistrant.*
 !default.perspectivev3
 
 Flutter/OAuth.local.xcconfig
+Flutter/Push.local.xcconfig

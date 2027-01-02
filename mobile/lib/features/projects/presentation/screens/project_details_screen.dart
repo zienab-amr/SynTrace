@@ -1,8 +1,12 @@
+import 'package:go_router/go_router.dart';
+import 'package:syntrace/core/permissions/permission_route_policy.dart';
+import 'package:syntrace/core/router/routes.dart';
+import 'package:syntrace/features/graph/presentation/screens/workspace_graph_screen.dart';
 import '../widgets/details/project_details_layout.dart';
 import 'package:syntrace/features/live_meetings/presentation/screens/project_live_meetings_screen.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/features/traceability/data/traceability_repository.dart';
 import 'package:syntrace/features/traceability/presentation/traceability_screen.dart';
 
@@ -156,6 +160,27 @@ class _ProjectDetailsViewState extends State<_ProjectDetailsView>
                             ProjectLiveMeetingsScreen(projectId: project.id),
                       ),
                     ),
+              ),
+            if (!state.isFromCache &&
+                !state.isRefreshing &&
+                project.name.trim().isNotEmpty &&
+                PermissionRoutePolicy.canOpen(
+                  AppRoutes.graph, PermissionRuntime.instance.cubit.allows,
+                ))
+              IconButton(
+                tooltip: 'Search knowledge graph for this project',
+                icon: const Icon(Icons.hub_outlined),
+                onPressed: () {
+                  final access = PermissionRuntime.instance.cubit.state.snapshot;
+                  if (access == null ||
+                      !PermissionRoutePolicy.canOpen(AppRoutes.graph, access.allows)) {
+                    return;
+                  }
+                  context.push(
+                    AppRoutes.graph,
+                    extra: ProjectGraphSearch(project.name, access),
+                  );
+                },
               ),
             if (TraceabilityRepository.canRead(
               PermissionRuntime.instance.cubit.allows,

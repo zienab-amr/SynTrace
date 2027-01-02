@@ -1,5 +1,7 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_radius.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
@@ -35,11 +37,23 @@ class MeetingWorkspaceView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final live = rooms.where((room) => room.isActive).toList();
-    final pending = rooms
-        .where((room) => !room.isActive && !room.isTerminal)
-        .toList();
-    final history = rooms.where((room) => room.isTerminal).toList();
+    final live = <LiveMeetingRoom>[];
+    final pending = <LiveMeetingRoom>[];
+    final history = <LiveMeetingRoom>[];
+    for (final room in rooms) {
+      if (room.isActive) {
+        live.add(room);
+      } else if (room.isTerminal) {
+        history.add(room);
+      } else {
+        pending.add(room);
+      }
+    }
+    final sections = [
+      ('Live now', live),
+      ('Other open meetings', pending),
+      ('Past meetings', history),
+    ];
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -61,27 +75,24 @@ class MeetingWorkspaceView extends StatelessWidget {
                     creating: creating,
                     onCreate: onCreate,
                   ),
-                  const SizedBox(height: AppSpacing.xxl),
+                  const SizedBox(height: 16),
                   if (rooms.isEmpty)
                     _EmptyMeetings(total: total, canCreate: canCreate),
-                  if (live.isNotEmpty)
-                    _MeetingSection(
-                      title: 'Live now',
-                      rooms: live,
-                      onOpen: onOpen,
-                    ),
-                  if (pending.isNotEmpty)
-                    _MeetingSection(
-                      title: 'Other open meetings',
-                      rooms: pending,
-                      onOpen: onOpen,
-                    ),
-                  if (history.isNotEmpty)
-                    _MeetingSection(
-                      title: 'Past meetings',
-                      rooms: history,
-                      onOpen: onOpen,
-                    ),
+                  for (final (name, items) in sections)
+                    if (items.isNotEmpty) ...[
+                      _SectionTitle(title: name, count: items.length),
+                      for (final (i, room) in items.indexed)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: WorkspaceArrival(
+                            index: i,
+                            child: _MeetingCard(
+                              room: room,
+                              onOpen: () => onOpen(room),
+                            ),
+                          ),
+                        ),
+                    ],
                   if (total > 20 ||
                       page > 1 ||
                       onNext != null ||
@@ -131,108 +142,67 @@ class _WorkspaceIntro extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
-    final text = context.appText;
     final scheme = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: AppRadius.extraLarge,
-        border: Border.all(color: colors.border),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.xl),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const WorkspaceBanner(
+          caption: 'MEETING WORKSPACE',
+          mark: Icon(Icons.video_camera_front_outlined),
+          title: 'Collaborate in real time',
+          description: 'Join project conversations and review their outcomes.',
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 10, runSpacing: 8,
           children: [
-            Row(
-              children: [
-                WebIcon(
-                  Icons.video_camera_front_outlined,
-                  color: scheme.primary,
-                  size: 22,
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Text(
-                    'MEETING WORKSPACE',
-                    style: text.labelSmall?.copyWith(
-                      color: colors.textSecondary,
-                      letterSpacing: .8,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Text('Collaborate in real time', style: text.headlineSmall),
-            const SizedBox(height: AppSpacing.xs),
-            Text(
-              'Join project conversations and review their outcomes.',
-              style: text.bodyMedium?.copyWith(color: colors.textSecondary),
-            ),
-            const SizedBox(height: AppSpacing.lg),
             Text(
               '$total accessible ${total == 1 ? 'meeting' : 'meetings'}',
-              style: text.labelMedium?.copyWith(color: colors.textSecondary),
-            ),
-            if (canCreate) ...[
-              const SizedBox(height: AppSpacing.md),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: creating ? null : onCreate,
-                  icon: creating
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const WebIcon(Icons.add_rounded),
-                  label: Text(creating ? 'Creating...' : 'New meeting'),
-                ),
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: scheme.onSurfaceVariant,
               ),
-            ],
+            ),
+            if (canCreate)
+              FilledButton.icon(
+                onPressed: creating ? null : onCreate,
+                icon: creating
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const WebIcon(Icons.add_rounded),
+                label: Text(creating ? 'Creating...' : 'New meeting'),
+              ),
           ],
         ),
-      ),
+      ],
     );
   }
 }
 
-class _MeetingSection extends StatelessWidget {
-  const _MeetingSection({
-    required this.title,
-    required this.rooms,
-    required this.onOpen,
-  });
+class _SectionTitle extends StatelessWidget {
+  const _SectionTitle({required this.title, required this.count});
   final String title;
-  final List<LiveMeetingRoom> rooms;
-  final ValueChanged<LiveMeetingRoom> onOpen;
+  final int count;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: AppSpacing.xxl),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.only(top: 6, bottom: 10),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8, runSpacing: 4,
         children: [
-          Row(
-            children: [
-              Expanded(child: Text(title, style: context.appText.titleMedium)),
-              Text(
-                '${rooms.length} on this page',
-                style: context.appText.labelSmall?.copyWith(
-                  color: context.appColors.textSecondary,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          for (final room in rooms)
-            Padding(
-              padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-              child: _MeetingCard(room: room, onOpen: () => onOpen(room)),
+          Text(title, style: context.appText.titleMedium),
+          Text(
+            '$count on this page',
+            style: context.appText.labelSmall?.copyWith(
+              color: context.appColors.textSecondary,
             ),
+          ),
         ],
       ),
     );
@@ -305,7 +275,7 @@ class _MeetingCard extends StatelessWidget {
     final date = (room.startedAtUtc ?? room.createdAtUtc).toLocal();
     final localizations = MaterialLocalizations.of(context);
     final dateLabel =
-        '${localizations.formatMediumDate(date)} Â· ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(date))}';
+        '${localizations.formatMediumDate(date)} · ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(date))}';
 
     return Material(
       color: colors.surface,

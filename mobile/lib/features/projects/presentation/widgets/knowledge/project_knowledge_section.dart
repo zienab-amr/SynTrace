@@ -1,13 +1,14 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
-import 'package:syntrace/shared/widgets/layouts/compact_refresh_list.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_state.dart';
 import 'package:syntrace/features/meetings/data/models/knowledge_source_model.dart';
 
 import '../../../data/knowledge/project_knowledge_policy.dart';
 import '../../../data/knowledge/project_knowledge_repository.dart';
+import '../details/project_team_notes_section.dart';
 import 'knowledge_source_form.dart';
 import 'knowledge_source_detail.dart';
 
@@ -17,7 +18,9 @@ class ProjectKnowledgeSection extends StatefulWidget {
     required this.projectId,
     required this.clientId,
     this.onRefreshClients,
+    this.includeMeetingNotes = false,
   });
+  final bool includeMeetingNotes;
   final String? projectId;
   final String clientId;
   final Future<bool> Function()? onRefreshClients;
@@ -50,6 +53,12 @@ class _ProjectKnowledgeSectionState extends State<ProjectKnowledgeSection> {
                   ),
                 )
                 .toList();
+        if (widget.includeMeetingNotes && widget.projectId != null &&
+            access.allows('Projects.Read') &&
+            (access.allows('Meetings.ReadPending') ||
+             access.allows('Meetings.ReadApproved'))) {
+          kinds.add(KnowledgeSourceKind.meetingNotes);
+        }
         if (access.snapshot == null || kinds.isEmpty) {
           return const Center(
             child: Text(
@@ -62,34 +71,43 @@ class _ProjectKnowledgeSectionState extends State<ProjectKnowledgeSection> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final kind in kinds)
-                  ChoiceChip(
-                    label: Text(kind.value),
-                    labelStyle: const TextStyle(fontSize: 12),
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    selected: selected == kind,
-                    onSelected: (_) => setState(() => _selected = kind),
-                  ),
-              ],
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                spacing: 8,
+                children: [
+                  for (final kind in kinds)
+                    ChoiceChip(
+                      label: Text(kind == KnowledgeSourceKind.meetingNotes
+                          ? 'Meeting notes' : kind.value),
+                      labelStyle: const TextStyle(fontSize: 12),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      selected: selected == kind,
+                      onSelected: (_) => setState(() => _selected = kind),
+                    ),
+                ],
+              ),
             ),
             const SizedBox(height: 4),
             Expanded(
-              child: _KnowledgeContent(
-                key: ValueKey((
-                  access,
-                  selected,
-                  widget.projectId,
-                  widget.clientId,
-                )),
-                projectId: widget.projectId,
-                clientId: widget.clientId,
-                kind: selected,
-                access: access,
-                onRefreshClients: widget.onRefreshClients,
-              ),
+              child: selected == KnowledgeSourceKind.meetingNotes
+                  ? ProjectTeamNotesSection(
+                      projectId: widget.projectId!,
+                      publishedOnly: !access.allows('Meetings.ReadPending'),
+                    )
+                  : _KnowledgeContent(
+                    key: ValueKey((
+                      access,
+                      selected,
+                      widget.projectId,
+                      widget.clientId,
+                    )),
+                    projectId: widget.projectId,
+                    clientId: widget.clientId,
+                    kind: selected,
+                    access: access,
+                    onRefreshClients: widget.onRefreshClients,
+                  ),
             ),
           ],
         );
@@ -259,117 +277,136 @@ class _KnowledgeContentState extends State<_KnowledgeContent> {
       );
     }
     final compact = MediaQuery.sizeOf(context).width <= 760;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Wrap(
-          spacing: 6,
-          runSpacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            if (ProjectKnowledgePolicy.canCreate(
-              widget.kind,
-              widget.access.allows,
-              unlinked: widget.projectId == null,
-              isCompanyAdmin: widget.access.isCompanyManager,
-            ))
-              FilledButton.icon(
-                onPressed: (_busy || _refreshing)
-                    ? null
-                    : () => setState(() => _editing = true),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 40),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: [
+          SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (ProjectKnowledgePolicy.canCreate(
+                      widget.kind,
+                      widget.access.allows,
+                      unlinked: widget.projectId == null,
+                      isCompanyAdmin: widget.access.isCompanyManager,
+                    ))
+                      FilledButton.icon(
+                        onPressed: (_busy || _refreshing)
+                            ? null
+                            : () => setState(() => _editing = true),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 40),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                        ),
+                        icon: const Icon(Icons.add, size: 17),
+                        label: const Text('New source'),
+                      ),
+                    if (!compact)
+                      OutlinedButton.icon(
+                        onPressed: (_busy || _refreshing)
+                            ? null
+                            : () => unawaited(_refresh()),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Refresh'),
+                      ),
+                    ChoiceChip(
+                      label: const Text('All accessible'),
+                      labelStyle: const TextStyle(fontSize: 12),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      selected: _status == null,
+                      onSelected: (_busy || _refreshing)
+                          ? null
+                          : (_) {
+                              setState(() => _status = null);
+                              unawaited(_load());
+                            },
+                    ),
+                    if (widget.access.allows('${widget.kind.value}.ReadApproved'))
+                      ChoiceChip(
+                        label: const Text('Published'),
+                        labelStyle: const TextStyle(fontSize: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        selected: _status == KnowledgeSourceStatus.published,
+                        onSelected: (_busy || _refreshing)
+                            ? null
+                            : (_) {
+                                setState(
+                                  () => _status = KnowledgeSourceStatus.published,
+                                );
+                                unawaited(_load());
+                              },
+                      ),
+                  ],
                 ),
-                icon: const Icon(Icons.add, size: 17),
-                label: const Text('New source'),
-              ),
-            if (!compact)
-              OutlinedButton.icon(
-                onPressed: (_busy || _refreshing)
-                    ? null
-                    : () => unawaited(_refresh()),
-                icon: const Icon(Icons.refresh),
-                label: const Text('Refresh'),
-              ),
-            ChoiceChip(
-              label: const Text('All accessible'),
-              labelStyle: const TextStyle(fontSize: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              selected: _status == null,
-              onSelected: (_busy || _refreshing)
-                  ? null
-                  : (_) {
-                      setState(() => _status = null);
-                      unawaited(_load());
-                    },
+                if (_busy) const LinearProgressIndicator(),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(_error!),
+                  ),
+              ],
             ),
-            if (widget.access.allows('${widget.kind.value}.ReadApproved'))
-              ChoiceChip(
-                label: const Text('Published'),
-                labelStyle: const TextStyle(fontSize: 12),
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                selected: _status == KnowledgeSourceStatus.published,
-                onSelected: (_busy || _refreshing)
-                    ? null
-                    : (_) {
-                        setState(
-                          () => _status = KnowledgeSourceStatus.published,
-                        );
-                        unawaited(_load());
-                      },
-              ),
-          ],
-        ),
-        if (_busy) const LinearProgressIndicator(),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(_error!),
           ),
-        Expanded(
-          child: CompactRefreshList(
-            onRefresh: _refresh,
-            itemCount: _items.length,
-            empty: Text(
-              _busy
-                  ? 'Loading sources…'
-                  : _error != null
-                  ? 'Sources unavailable'
-                  : _more
-                  ? 'No matching sources on this page.'
-                  : 'No accessible sources.',
-              textAlign: TextAlign.center,
+          if (_items.isEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24),
+                child: Text(
+                  _busy
+                      ? 'Loading sources…'
+                      : _error != null
+                      ? 'Sources unavailable'
+                      : _more
+                      ? 'No matching sources on this page.'
+                      : 'No accessible sources.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
             ),
+          SliverList.builder(
+            itemCount: _items.length,
             itemBuilder: (context, index) {
               final item = _items[index];
-              return Card(
-                child: ListTile(
-                  dense: compact,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-                  leading: const Icon(Icons.description_outlined),
-                  title: Text(item.title),
-                  subtitle: Text('v${item.version} · ${item.status.label}'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: (_busy || _refreshing)
-                      ? null
-                      : () => unawaited(_open(item)),
+              return WorkspaceArrival(
+                index: index,
+                child: Card(
+                  child: ListTile(
+                    dense: compact,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                    leading: const Icon(Icons.description_outlined),
+                    title: Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    subtitle: Text('v${item.version} · ${item.status.label}'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: (_busy || _refreshing)
+                        ? null
+                        : () => unawaited(_open(item)),
+                  ),
                 ),
               );
             },
           ),
-        ),
-        if (_more)
-          TextButton(
-            onPressed: (_busy || _refreshing)
-                ? null
-                : () => unawaited(_load(append: true)),
-            child: const Text('Load more'),
-          ),
-      ],
+          if (_more)
+            SliverToBoxAdapter(
+              child: TextButton(
+                onPressed: (_busy || _refreshing)
+                    ? null
+                    : () => unawaited(_load(append: true)),
+                child: const Text('Load more'),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

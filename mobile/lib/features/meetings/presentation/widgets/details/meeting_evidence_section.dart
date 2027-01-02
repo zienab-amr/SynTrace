@@ -1,5 +1,5 @@
 import 'package:syntrace/shared/widgets/design_system/app_expansion_tile.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../data/models/knowledge_source_model.dart';
 
 class MeetingEvidenceSection extends StatelessWidget {

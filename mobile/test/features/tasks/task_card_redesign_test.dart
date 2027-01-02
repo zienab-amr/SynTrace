@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/features/tasks/data/models/task_model.dart';
 import 'package:syntrace/features/tasks/presentation/widgets/task_card.dart';

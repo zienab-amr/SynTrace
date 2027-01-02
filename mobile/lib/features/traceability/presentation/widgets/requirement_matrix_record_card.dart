@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A compact alternative to the desktop matrix. Evidence widgets are supplied
 /// by the same presentation path as the table to preserve its data semantics.

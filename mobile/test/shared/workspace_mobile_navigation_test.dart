@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/shared/widgets/layouts/workspace_mobile_navigation.dart';
 
@@ -38,7 +38,27 @@ void main() {
     expect(find.byKey(const ValueKey('/tasks')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('/projects')));
     expect(opened, '/projects');
-    await tester.tap(find.byTooltip('More workspace destinations'));
+    final moreButton = find.byKey(const ValueKey('workspace-more'));
+    expect(moreButton, findsOneWidget);
+    final destination = tester.widget<NavigationDestination>(moreButton);
+    expect(destination.label, 'More');
+    expect(destination.tooltip, 'More workspace destinations');
+    await tester.tap(moreButton);
+    await tester.pump();
+    expect(more, 1);
+    expect(opened, '/projects');
+  });
+
+  testWidgets('No direct destinations still allows opening the menu', (
+    tester,
+  ) async {
+    var more = 0;
+    await tester.pumpWidget(
+      page(const [], (_) => fail('Unexpected navigation'), () => more++),
+    );
+    expect(find.byType(NavigationBar), findsNothing);
+    await tester.tap(find.text('Workspace navigation'));
+    await tester.pump();
     expect(more, 1);
   });
 
@@ -86,8 +106,12 @@ void main() {
         selected: false,
       ),
     ];
-    await tester.pumpWidget(page(entries, (_) {}, () {}));
+    var more = 0;
+    await tester.pumpWidget(page(entries, (_) {}, () => more++));
     expect(find.byType(NavigationDestination), findsNWidgets(5));
+    await tester.tap(find.byKey(const ValueKey('workspace-more')));
+    await tester.pump();
+    expect(more, 1);
     expect(tester.takeException(), isNull);
   });
 }

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/features/meetings/data/models/meeting_publication_models.dart';
 
 class MeetingPublicationLedgerCard extends StatelessWidget {

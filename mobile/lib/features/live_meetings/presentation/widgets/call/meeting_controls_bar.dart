@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_colors.dart';
 
 class MeetingControlAction {
@@ -162,7 +162,7 @@ class _MeetingControlsBarState extends State<MeetingControlsBar> {
     );
     return SafeArea(
       top: false,
-      minimum: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+      minimum: const EdgeInsets.fromLTRB(8, 4, 8, 8),
       child: Center(
         heightFactor: 1,
         child: ConstrainedBox(
@@ -170,11 +170,11 @@ class _MeetingControlsBarState extends State<MeetingControlsBar> {
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: AppColors.brandNavy,
-              borderRadius: BorderRadius.circular(20),
+              borderRadius: BorderRadius.circular(16),
               border: Border.all(color: AppColors.borderStrongDark),
             ),
             child: Padding(
-              padding: const EdgeInsets.all(10),
+              padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 420 ? 7 : 10),
               child: LayoutBuilder(
                 builder: (context, bounds) {
                   if (widget.connected &&
@@ -204,7 +204,7 @@ class _MeetingControlsBarState extends State<MeetingControlsBar> {
                       if (widget.connected) ...[
                         Wrap(
                           alignment: WrapAlignment.center,
-                          spacing: 10,
+                          spacing: 6,
                           runSpacing: 6,
                           children: [
                             for (final action in actions)

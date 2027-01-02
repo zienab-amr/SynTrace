@@ -1,15 +1,56 @@
 import 'dart:math' as math;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Purely illustrative onboarding art; it never represents live workspace data.
-class IntroScene extends StatelessWidget {
+class IntroScene extends StatefulWidget {
   const IntroScene({super.key, required this.index, required this.active});
   final int index;
   final bool active;
 
   @override
+  State<IntroScene> createState() => _IntroSceneState();
+}
+
+class _IntroSceneState extends State<IntroScene>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _progress = AnimationController(
+    vsync: this, duration: const Duration(milliseconds: 980),
+  );
+  bool? _playing;
+
+  void _sync() {
+    final enabled = widget.active && !MediaQuery.disableAnimationsOf(context);
+    if (_playing == enabled) return;
+    _playing = enabled;
+    if (enabled) {
+      _progress.forward(from: 0);
+    } else {
+      _progress.value = 1;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(covariant IntroScene oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.index != oldWidget.index) _playing = null;
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    _progress.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final reduced = MediaQuery.disableAnimationsOf(context);
+    final index = widget.index;
     return Semantics(
       image: true,
       label: const [
@@ -18,21 +59,13 @@ class IntroScene extends StatelessWidget {
         'Engineering evidence trace illustration',
       ][index],
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(30),
+        borderRadius: BorderRadius.circular(20),
         child: ColoredBox(
           color: const Color(0xFF071525),
           child: RepaintBoundary(
-            child: TweenAnimationBuilder<double>(
-              key: ValueKey((index, active, reduced)),
-              tween: Tween(begin: reduced || !active ? 1.0 : 0.0, end: 1.0),
-              duration: reduced || !active
-                  ? Duration.zero
-                  : const Duration(milliseconds: 2400),
-              curve: Curves.linear,
-              builder: (context, progress, child) => CustomPaint(
-                painter: _ScenePainter(index, progress),
-                child: const SizedBox.expand(),
-              ),
+            child: CustomPaint(
+              painter: _ScenePainter(index, _progress),
+              child: const SizedBox.expand(),
             ),
           ),
         ),
@@ -42,9 +75,10 @@ class IntroScene extends StatelessWidget {
 }
 
 class _ScenePainter extends CustomPainter {
-  const _ScenePainter(this.scene, this.progress);
+  _ScenePainter(this.scene, this.animation) : super(repaint: animation);
   final int scene;
-  final double progress;
+  final Animation<double> animation;
+  double get progress => animation.value;
   static const blue = Color(0xFF36A3FF);
   static const mint = Color(0xFF26E0BB);
   static const ink = Color(0xFF0C2035);
@@ -139,6 +173,7 @@ class _ScenePainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.6,
     );
+    if (t <= 0) return;
     final metric = path.computeMetrics().first;
     final distance = metric.length * t;
     c.drawPath(
@@ -411,5 +446,5 @@ class _ScenePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ScenePainter oldDelegate) =>
-      oldDelegate.scene != scene || oldDelegate.progress != progress;
+      oldDelegate.scene != scene || oldDelegate.animation != animation;
 }

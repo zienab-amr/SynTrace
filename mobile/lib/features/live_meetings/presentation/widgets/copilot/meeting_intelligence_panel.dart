@@ -1,6 +1,6 @@
 import 'meeting_evidence_reference.dart';
 import 'meeting_question_field.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
 

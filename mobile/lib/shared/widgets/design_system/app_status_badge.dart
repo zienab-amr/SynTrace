@@ -1,5 +1,5 @@
 import 'package:syntrace/shared/widgets/web_icon.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_radius.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
 import 'package:syntrace/core/theme/app_text_styles.dart';

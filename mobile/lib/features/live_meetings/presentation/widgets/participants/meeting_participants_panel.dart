@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 
 import '../../../data/repositories/live_meeting_repository.dart';
@@ -214,7 +214,7 @@ class _MeetingParticipantsPanelState extends State<MeetingParticipantsPanel> {
         }
 
         final participants = <lk.Participant>[
-          if (widget.room.localParticipant case final local?) local,
+          ?widget.room.localParticipant,
           ...widget.room.remoteParticipants.values,
         ];
 

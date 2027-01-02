@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'project_overview_surface.dart';
 
 class ProjectUnavailableCard extends StatelessWidget {

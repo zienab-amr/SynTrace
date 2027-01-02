@@ -17,6 +17,7 @@ import 'package:syntrace/core/services/secure_storage_service.dart';
 
 import '../push_device_repository.dart';
 import 'notification_runtime.dart';
+import 'apns_readiness.dart';
 
 class PushNotificationRuntime with WidgetsBindingObserver {
   PushNotificationRuntime._();
@@ -90,6 +91,8 @@ class PushNotificationRuntime with WidgetsBindingObserver {
         _schedule();
       });
 
+      // The API sends message.token. FIDs require a separate server rollout.
+      // ignore: deprecated_member_use
       _messaging.onTokenRefresh.listen((_) {
         if (kDebugMode) {
           debugPrint('[FCM-QA] Firebase token refreshed');
@@ -266,6 +269,8 @@ class PushNotificationRuntime with WidgetsBindingObserver {
 
           if (_tokenResetRequired) {
             try {
+              // Revoke the same token format registered with this server.
+              // ignore: deprecated_member_use
               await _messaging.deleteToken();
 
               if (!_valid(generation)) continue;
@@ -321,12 +326,19 @@ class PushNotificationRuntime with WidgetsBindingObserver {
           }
 
           if (defaultTargetPlatform == TargetPlatform.iOS) {
-            final apnsToken = await _messaging.getAPNSToken();
-
-            if (apnsToken == null || !_valid(generation)) continue;
+            stage = 'apns-token';
+            final ready = await waitForApns(
+              readToken: _messaging.getAPNSToken,
+              isCurrent: () => _valid(generation) && tokenRevision == _tokenRevision,
+            );
+            if (!ready || !_valid(generation) || tokenRevision != _tokenRevision) {
+              continue;
+            }
           }
 
           stage = 'firebase-token';
+          // register() returns no token. Never send a Firebase installation ID as a token.
+          // ignore: deprecated_member_use
           final token = await _messaging.getToken();
 
           if (!_valid(generation) || token == null || token.isEmpty) {

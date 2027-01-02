@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Builds only the selected, authorized section. Changing the section disposes
 /// its old content rather than retaining hidden, permission-scoped views.

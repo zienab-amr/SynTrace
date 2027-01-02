@@ -1,6 +1,11 @@
+import 'package:syntrace/shared/widgets/design_system/directory_panel.dart';
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
+import 'package:syntrace/shared/widgets/layouts/directory_search.dart';
 import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:go_router/go_router.dart';
+import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import '../../data/models/employee_update_request.dart';
@@ -27,8 +32,16 @@ class AllEmployeesScreen extends StatefulWidget {
   State<AllEmployeesScreen> createState() => _AllEmployeesScreenState();
 }
 
-class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
-  final _searchController = TextEditingController();
+class _AllEmployeesScreenState extends State<AllEmployeesScreen>
+    with DirectorySearch<AllEmployeesScreen> {
+  @override
+  String get searchHint => 'Search team…';
+
+  @override
+  void searchDirectory(String value) {
+    final query = value.trim().toLowerCase();
+    if (mounted && query != _query) setState(() => _query = query);
+  }
 
   String _query = '';
 
@@ -45,12 +58,6 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
         cubit.loadEmployees();
       }
     });
-  }
-
-  @override
-  void dispose() {
-    _searchController.dispose();
-    super.dispose();
   }
 
   Future<void> _openAddMember() async {
@@ -224,6 +231,8 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
         return BlocBuilder<EmployeesCubit, EmployeesState>(
           builder: (context, state) {
             final cubit = context.read<EmployeesCubit>();
+            final filtered = state is EmployeesLoaded
+                ? _filter(state.employees) : const <EmployeeModel>[];
             return AppPageScaffold(
               title: 'Team',
               subtitle: 'Company employees and their assigned workspace roles.',
@@ -244,10 +253,13 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
                         : null,
                   ),
               ],
-              searchBar: TextField(
-                controller: _searchController,
-                onChanged: (value) =>
-                    setState(() => _query = value.trim().toLowerCase()),
+              searchBar: DirectoryPanel(
+                kind: DirectoryKind.team,
+                count: state is EmployeesLoaded ? filtered.length : null,
+                cached: state is EmployeesLoaded && state.isFromCache,
+                search: inlineSearch ? TextField(
+                controller: directoryController,
+                onChanged: searchDirectory,
                 decoration: InputDecoration(
                   hintText: 'Search members...',
                   prefixIcon: const WebIcon(Icons.search),
@@ -257,14 +269,15 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
                           tooltip: 'Clear search',
                           icon: const WebIcon(Icons.close),
                           onPressed: () {
-                            _searchController.clear();
+                            directoryController.clear();
                             setState(() => _query = '');
                           },
                         ),
                 ),
+                ) : null,
               ),
               onRefresh: cubit.refresh,
-              bodySlivers: _buildContent(state, user),
+              bodySlivers: _buildContent(state, user, filtered),
             );
           },
         );
@@ -272,7 +285,18 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
     );
   }
 
-  List<Widget> _buildContent(EmployeesState state, UserModel user) {
+  List<EmployeeModel> _filter(List<EmployeeModel> all) =>
+      _query.isEmpty ? all : all.where((employee) {
+      return (employee.phoneNumber ?? '').contains(_query) ||
+          employee.fullName.toLowerCase().contains(_query) ||
+          employee.email.toLowerCase().contains(_query) ||
+          employee.roleNames.any(
+            (role) => workspaceRoleLabel(role).toLowerCase().contains(_query),
+          );
+    }).toList();
+
+  List<Widget> _buildContent(EmployeesState state, UserModel user,
+      List<EmployeeModel> employees) {
     if (state is EmployeesLoading || state is EmployeesInitial) {
       return [
         const SliverToBoxAdapter(
@@ -294,15 +318,6 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
       ];
     }
     if (state is! EmployeesLoaded) return [];
-    final employees = state.employees.where((employee) {
-      return _query.isEmpty ||
-          employee.fullName.toLowerCase().contains(_query) ||
-          employee.email.toLowerCase().contains(_query) ||
-          employee.roleNames.any(
-            (role) => workspaceRoleLabel(role).toLowerCase().contains(_query),
-          );
-    }).toList();
-
     if (employees.isEmpty) {
       return [
         SliverToBoxAdapter(
@@ -316,7 +331,7 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
             onAction: _query.isEmpty
                 ? context.read<EmployeesCubit>().refresh
                 : () {
-                    _searchController.clear();
+                    directoryController.clear();
 
                     setState(() => _query = '');
                   },
@@ -339,9 +354,10 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
 
           final isCurrentUser = employee.id == user.id;
 
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: _EmployeeCard(
+          return WorkspaceArrival(
+            index: index,
+            child: WorkspaceHover(child: _EmployeeCard(
+              last: index == employees.length - 1,
               employee: employee,
               isCurrentUser: isCurrentUser,
               canUpdate:
@@ -362,7 +378,7 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
                   context.read<EmployeesCubit>().canDelete,
               onChangeRole: () => _changeRole(employee),
               onDelete: () => _deleteMember(employee),
-            ),
+            )),
           );
         },
       ),
@@ -371,6 +387,7 @@ class _AllEmployeesScreenState extends State<AllEmployeesScreen> {
 }
 
 class _EmployeeCard extends StatelessWidget {
+  final bool last;
   final EmployeeModel employee;
   final bool isCurrentUser;
   final bool canAssign;
@@ -381,6 +398,7 @@ class _EmployeeCard extends StatelessWidget {
   final VoidCallback onDelete;
 
   const _EmployeeCard({
+    required this.last,
     required this.employee,
     required this.isCurrentUser,
     required this.canAssign,
@@ -396,7 +414,70 @@ class _EmployeeCard extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
-    return AppCard(
+    void openProfile() {
+      if (!PermissionRuntime.instance.cubit.allows('Employees.Read') ||
+          employee.id.isEmpty) {
+        return;
+      }
+      context.push(AppRoutes.profileDetailsById(Uri.encodeComponent(employee.id)));
+    }
+
+    final menu = PopupMenuButton<String>(
+              tooltip: 'Manage member',
+              icon: const Icon(Icons.more_vert),
+              onSelected: (value) {
+                if (value == 'edit') onEdit();
+                if (value == 'role') onChangeRole();
+                if (value == 'delete') onDelete();
+              },
+              itemBuilder: (_) => [
+                if (canUpdate)
+                  const PopupMenuItem(
+                    value: 'edit',
+                    child: Text('Edit member'),
+                  ),
+                if (canAssign)
+                  const PopupMenuItem(
+                    value: 'role',
+                    child: Text('Manage roles'),
+                  ),
+                if (canDelete)
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Text(
+                      'Remove member',
+                      style: TextStyle(color: scheme.error),
+                    ),
+                  ),
+              ],
+            );
+    return LayoutBuilder(builder: (context, box) {
+      if (useTable(context, box.maxWidth)) {
+        return DirectoryLine(kind: DirectoryKind.team, last: last, onTap: openProfile, cells: [
+          Row(children: [
+            CircleAvatar(radius: 16, backgroundColor: scheme.primary.withValues(alpha: .1),
+              child: Text(employee.initials.isEmpty ? '?' : employee.initials,
+                style: TextStyle(fontSize: 11, color: scheme.primary, fontWeight: FontWeight.w700))),
+            const SizedBox(width: 9),
+            Expanded(child: Text(employee.fullName.isEmpty ? employee.email : employee.fullName,
+              maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700))),
+          ]),
+          DirectoryText(employee.email),
+          DirectoryText(employee.phoneNumber),
+          Wrap(runSpacing: 4, spacing: 4, children: [
+            if (employee.roleNames.isEmpty) const DirectoryText('No roles'),
+            for (final role in employee.roleNames)
+              AppStatusBadge(label: workspaceRoleLabel(role), showDot: false),
+          ]),
+          if (canAssign || canDelete || canUpdate) menu
+          else DirectoryText(isCurrentUser ? 'You' : null),
+        ]);
+      }
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: AppCard(
+      onTap: openProfile,
       padding: const EdgeInsets.all(10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -461,38 +542,12 @@ class _EmployeeCard extends StatelessWidget {
             ),
           ),
           if (canAssign || canDelete || canUpdate)
-            PopupMenuButton<String>(
-              tooltip: 'Manage member',
-              icon: const Icon(Icons.more_vert),
-              onSelected: (value) {
-                if (value == 'edit') onEdit();
-                if (value == 'role') onChangeRole();
-                if (value == 'delete') onDelete();
-              },
-              itemBuilder: (_) => [
-                if (canUpdate)
-                  const PopupMenuItem(
-                    value: 'edit',
-                    child: Text('Edit member'),
-                  ),
-                if (canAssign)
-                  const PopupMenuItem(
-                    value: 'role',
-                    child: Text('Manage roles'),
-                  ),
-                if (canDelete)
-                  PopupMenuItem(
-                    value: 'delete',
-                    child: Text(
-                      'Remove member',
-                      style: TextStyle(color: scheme.error),
-                    ),
-                  ),
-              ],
-            ),
+            menu,
         ],
       ),
-    );
+    ),
+      );
+    });
   }
 }
 

@@ -1,5 +1,6 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/models/user_model.dart';
 import 'package:syntrace/core/permissions/permission_cubit.dart';
@@ -170,8 +171,16 @@ class _ProviderGrid extends StatelessWidget {
         spacing: 16,
         runSpacing: 12,
         children: [
-          if (github) SizedBox(width: width, child: const GitHubSection()),
-          if (jira) SizedBox(width: width, child: const JiraSection()),
+          if (github)
+            SizedBox(
+              width: width,
+              child: const WorkspaceArrival(child: GitHubSection()),
+            ),
+          if (jira)
+            SizedBox(
+              width: width,
+              child: const WorkspaceArrival(index: 1, child: JiraSection()),
+            ),
         ],
       );
     },

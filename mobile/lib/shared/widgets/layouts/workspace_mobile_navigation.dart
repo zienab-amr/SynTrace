@@ -1,5 +1,5 @@
 import 'package:syntrace/shared/widgets/web_icon.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 
 /// A presentation-only destination. The shell supplies authorized entries.
@@ -73,8 +73,11 @@ class WorkspaceMobileNavigation extends StatelessWidget {
           ),
         ),
         child: NavigationBar(
+          animationDuration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero : const Duration(milliseconds: 210),
           selectedIndex: selected,
-          labelBehavior: MediaQuery.textScalerOf(context).scale(1) > 1.25
+          labelBehavior: MediaQuery.textScalerOf(context).scale(1) > 1.25 ||
+                  (MediaQuery.sizeOf(context).width < 360 && destinations.length >= 4)
               ? NavigationDestinationLabelBehavior.onlyShowSelected
               : NavigationDestinationLabelBehavior.alwaysShow,
           onDestinationSelected: (index) {
@@ -88,11 +91,13 @@ class WorkspaceMobileNavigation extends StatelessWidget {
             for (final entry in destinations)
               NavigationDestination(
                 key: ValueKey(entry.route),
-                icon: WebIcon(entry.icon),
+                icon: WebIcon(entry.icon, size: 21),
+                selectedIcon: WebIcon(entry.icon, size: 22, color: scheme.primary),
                 label: entry.label,
                 tooltip: entry.label,
               ),
             const NavigationDestination(
+              key: ValueKey('workspace-more'),
               icon: WebIcon(Icons.apps_rounded),
               label: 'More',
               tooltip: 'More workspace destinations',

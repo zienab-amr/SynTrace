@@ -1,5 +1,6 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
@@ -246,7 +247,7 @@ class _DeliveryReviewScreenState extends State<DeliveryReviewScreen> {
   @override
   Widget build(BuildContext context) {
     final row = _data;
-    return Scaffold(
+    return WorkspaceDetailScaffold(
       appBar: AppBar(
         title: const Text('Evidence review'),
         actions: [

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_icons.dart';
 import 'package:syntrace/core/theme/app_spacing.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
@@ -52,7 +52,7 @@ class AppearanceTab extends StatelessWidget {
                       builder: (context, constraints) {
                         final scale = MediaQuery.textScalerOf(context).scale(1);
                         final columns =
-                            constraints.maxWidth >= 270 && scale <= 1.25
+                            constraints.maxWidth >= 330 && scale <= 1.2
                             ? 3
                             : 1;
                         final itemWidth =

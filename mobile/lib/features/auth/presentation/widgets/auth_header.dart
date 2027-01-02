@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/shared/widgets/logo_mark.dart';
 
 class AuthHeader extends StatelessWidget {
@@ -24,7 +24,7 @@ class AuthHeader extends StatelessWidget {
           textAlign: TextAlign.center,
           style: TextStyle(
             color: theme.colorScheme.onSurface,
-            fontSize: 28,
+            fontSize: MediaQuery.sizeOf(context).width < 390 ? 24 : 28,
             fontWeight: FontWeight.bold,
             letterSpacing: -0.5,
           ),
@@ -36,7 +36,7 @@ class AuthHeader extends StatelessWidget {
           subtitle,
           textAlign: TextAlign.center,
           style: TextStyle(
-            color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
+            color: theme.colorScheme.onSurfaceVariant,
             fontSize: 14,
             height: 1.4,
           ),

@@ -19,7 +19,7 @@ import '../widgets/copilot/meeting_intelligence_panel.dart';
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
@@ -166,7 +166,7 @@ extension _MeetingViews on MeetingSession {
 
   Widget _callView(BuildContext context, VoidCallback minimize) {
     final participants = <lk.Participant>[
-      if (_room.localParticipant case final local?) local,
+      ?_room.localParticipant,
       ..._room.remoteParticipants.values,
     ];
 

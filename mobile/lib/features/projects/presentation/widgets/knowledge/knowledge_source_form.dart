@@ -1,5 +1,5 @@
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/features/meetings/data/models/knowledge_source_model.dart';
 import '../../../data/knowledge/project_knowledge_repository.dart';
 

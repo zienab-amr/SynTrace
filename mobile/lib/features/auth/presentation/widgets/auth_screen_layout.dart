@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_colors.dart';
 import 'package:syntrace/core/theme/app_gradients.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
@@ -34,7 +35,10 @@ class AuthScreenLayout extends StatelessWidget {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final wide =
-                  constraints.maxWidth >= 900 && constraints.maxHeight >= 640;
+                  constraints.maxWidth >= 900 &&
+                  constraints.maxHeight >= 640 &&
+                  MediaQuery.textScalerOf(context).scale(14) <= 19;
+              final narrow = constraints.maxWidth < 390;
               return Row(
                 children: [
                   if (wide)
@@ -54,8 +58,8 @@ class AuthScreenLayout extends StatelessWidget {
                         keyboardDismissBehavior:
                             ScrollViewKeyboardDismissBehavior.onDrag,
                         padding: EdgeInsets.symmetric(
-                          horizontal: wide ? 34 : 18,
-                          vertical: 24,
+                          horizontal: wide ? 28 : (narrow ? 10 : 18),
+                          vertical: narrow ? 12 : 24,
                         ),
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 460),
@@ -67,20 +71,25 @@ class AuthScreenLayout extends StatelessWidget {
                               border: Border.all(
                                 color: context.appColors.borderStrong,
                               ),
-                              borderRadius: BorderRadius.circular(20),
+                              borderRadius: BorderRadius.circular(16),
                             ),
                             child: Padding(
                               padding: EdgeInsets.fromLTRB(
-                                wide ? 34 : 20,
+                                wide ? 30 : (narrow ? 14 : 20),
                                 28,
-                                wide ? 34 : 20,
+                                wide ? 30 : (narrow ? 14 : 20),
                                 22,
                               ),
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  AuthHeader(title: title, subtitle: subtitle),
+                                  WorkspaceArrival(
+                                    child: AuthHeader(
+                                      title: title,
+                                      subtitle: subtitle,
+                                    ),
+                                  ),
                                   const SizedBox(height: 24),
                                   ...formFields,
                                   const SizedBox(height: 20),

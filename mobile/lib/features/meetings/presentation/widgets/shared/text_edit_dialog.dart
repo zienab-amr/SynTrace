@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A dialog with one text field. It owns its controller, so the text field is never used after
 /// the controller is disposed while the dialog animates out. Pops with the trimmed text.

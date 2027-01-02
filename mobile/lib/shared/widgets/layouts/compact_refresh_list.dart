@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Refresh remains available for empty and short lists, not only overflowing ones.
 class CompactRefreshList extends StatelessWidget {

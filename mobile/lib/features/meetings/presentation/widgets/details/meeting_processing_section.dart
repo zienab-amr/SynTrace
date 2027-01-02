@@ -1,6 +1,6 @@
 import 'package:syntrace/core/permissions/knowledge_permission_policy.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../data/models/knowledge_source_model.dart';
 import '../../cubit/meeting_notes_state.dart';
 import '../meeting_status_badge.dart';

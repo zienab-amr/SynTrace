@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'bugs_list_view.dart';
 import 'package:syntrace/features/projects/presentation/widgets/overlays/commits_list_view.dart';
 import 'package:syntrace/features/projects/presentation/widgets/overlays/detail_overlay.dart';

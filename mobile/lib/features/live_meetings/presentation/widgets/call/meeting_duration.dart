@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class MeetingDuration extends StatefulWidget {
   const MeetingDuration({
@@ -19,11 +19,27 @@ class MeetingDuration extends StatefulWidget {
 class _MeetingDurationState extends State<MeetingDuration> {
   Timer? _timer;
   @override
-  void initState() {
-    super.initState();
-    if (widget.endedAt != null) return;
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && widget.endedAt == null) setState(() {});
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant MeetingDuration oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncTimer();
+  }
+
+  void _syncTimer() {
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (!visible || widget.endedAt != null ||
+        (widget.startedAt == null && widget.elapsed == null)) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    _timer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
     });
   }
 

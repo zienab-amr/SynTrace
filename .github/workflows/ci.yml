@@ -163,7 +163,14 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           git clone --depth 1 --branch "$version" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Report any missing Flutter lock entries
+        run: |
+          flutter pub get
+          git diff -- pubspec.lock
+          git diff --exit-code --quiet -- pubspec.lock
       - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-pub
+      - run: dart tool/deployment_oauth_smoke.dart
       - run: flutter test --no-pub --concurrency=2
 
   trace-integration:
@@ -273,6 +280,7 @@ jobs:
             build_args: |
               API_BASE_URL=/api
               ENABLE_MEETING_CONTRACT=true
+              PUBLIC_REACT_URL=${{ vars.PUBLIC_REACT_URL }}
               SECURITY_REFRESH=${{ github.sha }}
 
     steps:
@@ -385,6 +393,7 @@ jobs:
             build_args: |
               API_BASE_URL=/api
               ENABLE_MEETING_CONTRACT=true
+              PUBLIC_REACT_URL=${{ vars.PUBLIC_REACT_URL }}
               SECURITY_REFRESH=${{ github.sha }}
 
     steps:

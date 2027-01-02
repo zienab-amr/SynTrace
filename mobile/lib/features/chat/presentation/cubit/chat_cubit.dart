@@ -33,9 +33,8 @@ class ChatCubit extends Cubit<ChatState> {
   ChatCubit({
     Dio? dio,
     bool Function(String)? permissionCheck,
-    bool enableStreaming = const bool.fromEnvironment('ASSISTANT_STREAMING'),
+    this._enableStreaming = const bool.fromEnvironment('ASSISTANT_STREAMING'),
   }) : _injectedDio = dio,
-       _enableStreaming = enableStreaming,
        _permissionCheck =
            permissionCheck ?? PermissionRuntime.instance.cubit.allows,
        super(const ChatInitial()) {

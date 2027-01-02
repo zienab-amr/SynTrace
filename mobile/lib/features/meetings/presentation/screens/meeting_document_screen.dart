@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../data/repositories/meeting_contract_repository.dart';
 import '../../data/repositories/meeting_notes_repository.dart';
@@ -162,10 +163,11 @@ class _MeetingDocumentScreenState extends State<MeetingDocumentScreen> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _confirmDiscard();
       },
-      child: Scaffold(
+      child: WorkspaceDetailScaffold(
         appBar: AppBar(title: const Text('Meeting document')),
         body: ListView(
-          padding: const EdgeInsets.all(24),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 14 : 24),
           children: [
             if (_busy) const LinearProgressIndicator(),
             if (_error case final error?)

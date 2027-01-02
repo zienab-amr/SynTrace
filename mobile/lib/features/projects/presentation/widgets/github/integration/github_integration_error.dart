@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../cubit/github/project_github_state.dart';
 import 'github_integration_surface.dart';
 

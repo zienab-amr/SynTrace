@@ -1,5 +1,5 @@
 import '../../data/models/role_delegation_policy.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/permissions/permission_cubit.dart';
 import 'package:syntrace/core/permissions/permission_state.dart';

@@ -1,3 +1,4 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import '../../data/models/meeting_publication_models.dart'
     show canInspectPublication;
 import '../../data/repositories/meeting_publication_repository.dart';
@@ -24,7 +25,7 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/features/projects/data/models/project_api_model.dart';
@@ -524,11 +525,8 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
     final meeting = _meeting;
     final theme = Theme.of(context);
     final width = MediaQuery.sizeOf(context).width;
-    final inset = width < 600 ? AppSpacing.mobilePage : AppSpacing.desktopPage;
-    final horizontal = widget.embedded
-        ? 0.0
-        : (width > 1040 ? (width - 1040) / 2 + inset : inset);
-    return Scaffold(
+    final horizontal = widget.embedded ? 0.0 : (width < 600 ? 14.0 : 24.0);
+    return WorkspaceDetailScaffold(
       appBar: widget.embedded
           ? null
           : AppBar(
@@ -540,6 +538,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
               }),
             ),
       body: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: EdgeInsets.symmetric(
           horizontal: horizontal,
           vertical: AppSpacing.lg,
@@ -673,6 +672,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
             if (_page == _MeetingPage.online &&
                 _can('Meetings.ManageLiveSessions'))
               Card(
+                margin: const EdgeInsets.only(top: 10),
                 color: theme.colorScheme.primaryContainer,
                 clipBehavior: Clip.antiAlias,
                 child: ListTile(
@@ -829,10 +829,14 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
         if (_projects.isNotEmpty)
           DropdownButtonFormField<String>(
             initialValue: _listProject,
+            isExpanded: true,
             decoration: const InputDecoration(labelText: 'Project'),
             items: [
               for (final project in _projects)
-                DropdownMenuItem(value: project.id, child: Text(project.name)),
+                DropdownMenuItem(
+                  value: project.id,
+                  child: Text(project.name, overflow: TextOverflow.ellipsis),
+                ),
             ],
             onChanged: _busy
                 ? null
@@ -856,6 +860,7 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
               if (_can('Meetings.ReadPending')) ('failed', 'Failed'),
             ])
               ChoiceChip(
+                showCheckmark: false,
                 label: Text(label),
                 selected: _listStatus == value,
                 onSelected: _busy || _listProject == null
@@ -878,8 +883,15 @@ class _MeetingContractScreenState extends State<MeetingContractScreen> {
             ),
           for (final m in meetings)
             Card(
+              margin: const EdgeInsets.only(top: 8),
+              clipBehavior: Clip.antiAlias,
               child: ListTile(
-                leading: Icon(switch (m['status']) {
+                contentPadding: const EdgeInsets.symmetric(
+                  vertical: 6, horizontal: 12,
+                ),
+                leading: MediaQuery.sizeOf(context).width < 400 ||
+                        MediaQuery.textScalerOf(context).scale(14) > 18
+                    ? null : Icon(switch (m['status']) {
                   'approved' => Icons.check_circle_outline,
                   'pending_review' => Icons.rate_review_outlined,
                   'failed' => Icons.error_outline,

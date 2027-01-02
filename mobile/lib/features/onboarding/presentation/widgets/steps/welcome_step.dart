@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/shared/widgets/brand_motion_mark.dart';
 
 class WelcomeStep extends StatelessWidget {

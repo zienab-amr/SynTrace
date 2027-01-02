@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:syntrace/shared/widgets/design_system/design_system.dart';
 
@@ -32,9 +33,10 @@ class ProjectReviewStep extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const AppSectionHeader(
+        const WorkspaceBanner(
+          mark: Icon(Icons.fact_check_outlined),
           title: 'Ready to launch?',
-          subtitle: 'Review your project configuration before creating it.',
+          description: 'Review your project configuration before creating it.',
         ),
 
         const SizedBox(height: 24),

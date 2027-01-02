@@ -1,5 +1,6 @@
+import 'directory_panel.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 
 /// Compact directory record, using workspace surfaces rather than auth gradients.
@@ -12,9 +13,15 @@ class WorkspaceRecordRow extends StatelessWidget {
     required this.icon,
     required this.status,
     this.metadata,
+    this.directory,
+    this.contact,
+    this.last = false,
     this.onTap,
   });
 
+  final DirectoryKind? directory;
+  final String? contact;
+  final bool last;
   final String title;
   final String subtitle;
   final IconData icon;
@@ -31,6 +38,52 @@ class WorkspaceRecordRow extends StatelessWidget {
       borderRadius: BorderRadius.circular(10),
       side: BorderSide(color: colors.border),
     );
+    final kind = directory;
+    if (kind != null) {
+      return LayoutBuilder(builder: (context, box) {
+        if (!useTable(context, box.maxWidth)) {
+          return Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: WorkspaceRecordRow(title: title, subtitle: subtitle,
+              icon: icon, metadata: metadata, status: status, onTap: onTap),
+          );
+        }
+        final details = kind == DirectoryKind.clients;
+        return DirectoryLine(kind: kind, last: last, onTap: onTap, cells: [
+          Row(children: [
+            Container(
+              width: 32, height: 32, alignment: Alignment.center,
+              decoration: BoxDecoration(color: colors.infoSurface,
+                borderRadius: BorderRadius.circular(9)),
+              child: Text(title.trim().isEmpty ? '·' : title.trim().characters.first.toUpperCase(),
+                style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w800)),
+            ),
+            const SizedBox(width: 9),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                if (!details && subtitle.isNotEmpty) DirectoryText(subtitle),
+              ])),
+          ]),
+          DirectoryText(contact),
+          if (details) metadata ?? const DirectoryText(null) else status,
+          if (details) status else metadata ?? const DirectoryText(null),
+          if (onTap != null)
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 9),
+                foregroundColor: scheme.primary,
+                textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+              onPressed: onTap,
+              child: const Text('View'),
+            )
+          else const SizedBox.shrink(),
+        ]);
+      });
+    }
     return Material(
       color: colors.surface,
       shape: shape,
@@ -112,7 +165,7 @@ class WorkspaceRecordRow extends StatelessWidget {
                             spacing: 8,
                             runSpacing: 5,
                             crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [status, if (metadata != null) metadata!],
+                            children: [status, ?metadata],
                           ),
                         ],
                       ),

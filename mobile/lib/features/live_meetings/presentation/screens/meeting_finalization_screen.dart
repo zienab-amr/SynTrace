@@ -1,8 +1,9 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/realtime/signalr_client.dart';
 import 'package:syntrace/core/realtime/signalr_config.dart';
@@ -235,7 +236,7 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
     try {
       // The source ID can disappear after an authorization change.
       final raw = await _repository.finalization(widget.meetingId);
-      if (!_current) return;
+      if (!mounted || !_current) return;
       final verified = MeetingFinalizationState.fromJson(raw, widget.meetingId);
       setState(() => _state = verified);
       if (verified.shouldPoll) {
@@ -284,12 +285,13 @@ class _MeetingFinalizationScreenState extends State<MeetingFinalizationScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final state = _current ? _state : null;
-    return Scaffold(
+    return WorkspaceDetailScaffold(
       appBar: AppBar(title: const Text('Meeting summary')),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 14 : 24),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 560),
               child: Column(

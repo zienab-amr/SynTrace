@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/shared/widgets/design_system/app_status_badge.dart';
 
 import '../../data/models/integration_model.dart';

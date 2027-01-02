@@ -37,7 +37,7 @@ class WorkspaceGraphRepository {
         queryParameters: {
           'limit': limit,
           'depth': 1,
-          if (nodeId != null) 'nodeId': nodeId,
+          'nodeId': ?nodeId,
           if (nodeId == null && search != null && search.trim().isNotEmpty)
             'search': search.trim(),
         },

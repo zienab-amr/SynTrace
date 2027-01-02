@@ -2,7 +2,7 @@ import 'package:syntrace/core/permissions/permission_runtime.dart';
 import '../clients/client_session_boundary.dart';
 
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/shared/widgets/design_system/design_system.dart';

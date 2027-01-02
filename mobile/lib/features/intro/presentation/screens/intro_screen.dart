@@ -1,5 +1,5 @@
 import 'dart:math' as math;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/shared/widgets/logo_mark.dart';
@@ -52,7 +52,7 @@ class _IntroScreenState extends State<IntroScreen> {
     } else {
       _pages.animateToPage(
         index,
-        duration: const Duration(milliseconds: 420),
+        duration: const Duration(milliseconds: 285),
         curve: Curves.easeOutCubic,
       );
     }
@@ -76,7 +76,8 @@ class _IntroScreenState extends State<IntroScreen> {
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, viewport) {
-            final wide = viewport.maxWidth >= 860;
+            final wide = viewport.maxWidth >= 860 &&
+                MediaQuery.textScalerOf(context).scale(14) <= 19;
             final short = viewport.maxHeight < 610;
             final padding = wide ? 32.0 : 16.0;
             return Center(
@@ -134,7 +135,7 @@ class _IntroScreenState extends State<IntroScreen> {
                                     ),
                                     duration: reduced
                                         ? Duration.zero
-                                        : const Duration(milliseconds: 650),
+                                        : const Duration(milliseconds: 320),
                                     curve: Curves.easeOutCubic,
                                     builder: (context, t, child) => Opacity(
                                       opacity: t,
@@ -186,7 +187,7 @@ class _IntroScreenState extends State<IntroScreen> {
                                   }
                                   final artHeight = math.min(
                                     420.0,
-                                    math.max(200.0, space.maxHeight * .56),
+                                    math.max(158.0, space.maxHeight * (short ? .41 : .48)),
                                   );
                                   return SingleChildScrollView(
                                     child: Column(
@@ -205,7 +206,7 @@ class _IntroScreenState extends State<IntroScreen> {
                                             ),
                                           ),
                                         ),
-                                        SizedBox(height: short ? 18 : 28),
+                                        SizedBox(height: short ? 12 : 20),
                                         copy,
                                         const SizedBox(height: 12),
                                       ],
@@ -235,14 +236,14 @@ class _IntroScreenState extends State<IntroScreen> {
                                           ),
                                           child: Padding(
                                             padding: const EdgeInsets.symmetric(
-                                              horizontal: 5,
-                                              vertical: 12,
+                                              horizontal: 10,
+                                              vertical: 17,
                                             ),
                                             child: AnimatedContainer(
                                               duration: reduced
                                                   ? Duration.zero
                                                   : const Duration(
-                                                      milliseconds: 220,
+                                                      milliseconds: 165,
                                                     ),
                                               width: i == _index ? 30 : 9,
                                               height: 6,
@@ -343,7 +344,7 @@ class _StoryCopy extends StatelessWidget {
             ],
           ),
           style: theme.textTheme.headlineLarge?.copyWith(
-            fontSize: wide ? 45 : 32,
+            fontSize: wide ? 45 : (MediaQuery.sizeOf(context).width < 390 ? 26 : 30),
             height: 1.10,
             fontWeight: FontWeight.w800,
             letterSpacing: -1.2,

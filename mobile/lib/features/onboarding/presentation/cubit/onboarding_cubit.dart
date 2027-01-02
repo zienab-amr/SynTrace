@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/theme/theme_controller.dart';
 import 'package:syntrace/features/employees/data/employees_repository.dart';
@@ -78,8 +78,9 @@ class OnboardingCubit extends Cubit<OnboardingState> {
       final snapshot = await _gateway.load();
       if (_current(operation)) {
         _publish(snapshot);
-      } else if (!isClosed && operation == _operation)
+      } else if (!isClosed && operation == _operation) {
         invalidateAccess();
+      }
     } catch (error) {
       assert(() {
         debugPrint('[Onboarding] Exception: ${error.runtimeType}');

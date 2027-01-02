@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'permission_cubit.dart';
 import 'permission_runtime.dart';
 import 'permission_state.dart';

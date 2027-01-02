@@ -1,5 +1,5 @@
 import 'package:syntrace/shared/widgets/web_icon.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_theme_extension.dart';
 import 'package:syntrace/shared/widgets/design_system/app_status_badge.dart';
 
@@ -24,12 +24,17 @@ class ProjectCard extends StatelessWidget {
       _ => AppStatusTone.neutral,
     };
     return Card(
+      color: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colors.borderStrong),
+      ),
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -65,26 +70,16 @@ class ProjectCard extends StatelessWidget {
                     ),
                 ],
               ),
-              const SizedBox(height: 10),
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  minHeight: MediaQuery.sizeOf(context).width > 760
-                      ? MediaQuery.textScalerOf(context).scale(62)
-                      : 0,
-                ),
-                child: Text(
-                  description.isEmpty
-                      ? 'No description provided.'
-                      : description,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: colors.textSecondary,
-                  ),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
+              const SizedBox(height: 8),
+              Text(
+                description.isEmpty ? 'No description provided.' : description,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.textSecondary,
+                  height: 1.45,
                 ),
               ),
-              const SizedBox(height: 14),
-              const Divider(),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,

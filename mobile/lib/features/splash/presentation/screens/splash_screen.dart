@@ -1,5 +1,5 @@
 import 'package:syntrace/features/splash/presentation/widgets/splash_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntrace/core/router/routes.dart';
 import 'package:syntrace/core/services/session_navigation_service.dart';

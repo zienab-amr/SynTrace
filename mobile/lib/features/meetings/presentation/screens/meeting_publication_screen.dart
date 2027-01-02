@@ -1,8 +1,9 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'dart:async';
 
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
@@ -424,12 +425,12 @@ class _MeetingPublicationScreenState extends State<MeetingPublicationScreen> {
   @override
   Widget build(BuildContext context) {
     if (!_allowed) {
-      return Scaffold(
+      return WorkspaceDetailScaffold(
         appBar: AppBar(title: const Text('Publication review')),
         body: const Center(child: Text('Publication access unavailable.')),
       );
     }
-    return Scaffold(
+    return WorkspaceDetailScaffold(
       appBar: AppBar(
         title: const Text('Jira publication plan'),
         actions: [

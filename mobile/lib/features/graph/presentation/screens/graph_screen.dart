@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/features/graph/data/models/graph_models.dart';
 import 'package:syntrace/features/graph/presentation/widgets/graph_explorer_painter.dart';
 import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';

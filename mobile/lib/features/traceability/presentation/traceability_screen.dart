@@ -1,10 +1,11 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'requirement_graph_screen.dart';
 import 'requirement_matrix_view.dart';
 import 'delivery_review_screen.dart';
 import 'testing_evidence_screen.dart';
 import 'evidence_links_screen.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import '../data/traceability_repository.dart';
@@ -13,7 +14,8 @@ class TraceabilityScreen extends StatelessWidget {
   final String projectId;
   const TraceabilityScreen({super.key, required this.projectId});
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => WorkspaceDetailScaffold(
+    maxWidth: 1440,
     appBar: AppBar(title: const Text('Traceability Matrix')),
     body: PermissionDetailBoundary(
       access: PermissionRuntime.instance.cubit.state,
@@ -188,7 +190,7 @@ class _RequirementDetailState extends State<_RequirementDetail> {
   ) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => Scaffold(
+        builder: (_) => WorkspaceDetailScaffold(
           appBar: AppBar(title: Text(title)),
           body: PermissionDetailBoundary(
             access: _access,
@@ -204,7 +206,7 @@ class _RequirementDetailState extends State<_RequirementDetail> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => WorkspaceDetailScaffold(
     appBar: AppBar(title: const Text('Requirement')),
     body: PermissionDetailBoundary(
       access: _access,

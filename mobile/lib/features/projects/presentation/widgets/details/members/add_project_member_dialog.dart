@@ -3,7 +3,7 @@ import 'package:syntrace/core/cache/cache_session.dart';
 import 'package:syntrace/core/cache/cache_authorization_fence.dart';
 import 'package:syntrace/core/permissions/project_permission_policy.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:syntrace/core/services/current_user_service.dart';
 

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 
 import '../../../../data/models/github_activity_model.dart';

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'project_team_notes_section.dart';
 
 class ProjectAiNotesSection extends StatelessWidget {

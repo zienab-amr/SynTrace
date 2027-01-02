@@ -2,9 +2,10 @@ import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:syntrace/shared/presentation/internal_reference_display.dart';
 import 'dart:math' as math;
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:syntrace/core/cache/cache_authorization_fence.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
@@ -20,8 +21,17 @@ import 'package:syntrace/shared/widgets/workspace_status_view.dart';
 import '../../data/workspace_graph_data.dart';
 import '../../data/workspace_graph_repository.dart';
 
+/// A transient search, tied to the grants that opened the project.
+class ProjectGraphSearch {
+  ProjectGraphSearch(String name, this.access)
+      : query = name.trim().characters.take(200).toString();
+  final String query;
+  final PermissionSnapshot access;
+}
+
 class WorkspaceGraphScreen extends StatelessWidget {
-  const WorkspaceGraphScreen({super.key});
+  const WorkspaceGraphScreen({super.key, this.project});
+  final ProjectGraphSearch? project;
   @override
   Widget build(BuildContext context) {
     final access = context.watch<PermissionCubit>().state.snapshot;
@@ -42,10 +52,13 @@ class WorkspaceGraphScreen extends StatelessWidget {
             child: Center(child: Text('Workspace access is not verified.')),
           );
         }
+        final initial = identical(project?.access, access) ? project!.query : '';
         return _GraphBody(
+          initial: initial,
           key: ValueKey((
             scope,
             access.revision,
+            initial,
             CacheAuthorizationFence.instance.epoch,
           )),
           access: access,
@@ -57,7 +70,10 @@ class WorkspaceGraphScreen extends StatelessWidget {
 }
 
 class _GraphBody extends StatefulWidget {
-  const _GraphBody({super.key, required this.access, required this.scope});
+  const _GraphBody({
+    super.key, required this.access, required this.scope, required this.initial,
+  });
+  final String initial;
   final PermissionSnapshot access;
   final CacheScope scope;
   @override
@@ -81,6 +97,8 @@ class _GraphBodyState extends State<_GraphBody> {
   @override
   void initState() {
     super.initState();
+    _query = widget.initial;
+    _search.text = _query;
     _load();
   }
 
@@ -131,6 +149,8 @@ class _GraphBodyState extends State<_GraphBody> {
   }
 
   Map<String, Offset> _positions = {};
+  List<String>? _layoutIds;
+  List<(String, String)>? _layoutEdges;
   Size _scene = Size.zero;
   Set<String> _neighbors = {};
   Offset _point(WorkspaceGraphRecord r) => _positions[r.id]!;
@@ -240,12 +260,31 @@ class _GraphBodyState extends State<_GraphBody> {
     return LayoutBuilder(
       builder: (context, pageBounds) {
         final pageCompact =
-            pageBounds.maxWidth < 780 || pageBounds.maxHeight < 520;
+            pageBounds.maxWidth < 780 ||
+            pageBounds.maxHeight < 640 ||
+            MediaQuery.textScalerOf(context).scale(14) > 19;
         return AppPageScaffold(
           scrollable: pageCompact,
           title: 'Knowledge Graph',
           subtitle: 'Explore relationships across your workspace.',
           actions: [
+            if (widget.initial.isNotEmpty && Navigator.canPop(context))
+              IconButton(
+                tooltip: 'Back to project',
+                onPressed: () => Navigator.maybePop(context),
+                icon: const Icon(Icons.arrow_back_rounded),
+              ),
+            if (_query.isNotEmpty || _root != null || _kind != null)
+              IconButton(
+                tooltip: 'Clear graph filters',
+                onPressed: () {
+                  _search.clear();
+                  _query = '';
+                  _kind = null;
+                  _load();
+                },
+                icon: const Icon(Icons.filter_alt_off_outlined),
+              ),
             IconButton(
               tooltip: 'Reload graph',
               onPressed: _loading ? null : () => _load(root: _root),
@@ -573,11 +612,19 @@ class _GraphBodyState extends State<_GraphBody> {
     List<WorkspaceGraphLink> links,
   ) {
     final colors = context.appColors;
-    _positions = graphPositions(records, links);
-    _scene = Size(
-      _positions.values.fold(0.0, (v, p) => math.max(v, p.dx + 164)),
-      _positions.values.fold(0.0, (v, p) => math.max(v, p.dy + 64)),
-    );
+    // Only node order and connections affect the layout. Selection, theme
+    // and viewport changes can use the same immutable set of positions.
+    final ids = [for (final record in records) record.id];
+    final edges = [for (final link in links) (link.from, link.to)];
+    if (!listEquals(ids, _layoutIds) || !listEquals(edges, _layoutEdges)) {
+      _layoutIds = ids;
+      _layoutEdges = edges;
+      _positions = graphPositions(records, links);
+      _scene = Size(
+        _positions.values.fold(0.0, (v, p) => math.max(v, p.dx + 164)),
+        _positions.values.fold(0.0, (v, p) => math.max(v, p.dy + 64)),
+      );
+    }
     _neighbors = {
       for (final l in links)
         if (l.from == _selected) l.to else if (l.to == _selected) l.from,
@@ -661,10 +708,7 @@ class _GraphBodyState extends State<_GraphBody> {
                                   child: CustomPaint(
                                     painter: _LinksPainter(
                                       links,
-                                      {
-                                        for (final r in records)
-                                          r.id: _point(r),
-                                      },
+                                      _positions,
                                       colors.borderStrong,
                                       Theme.of(context).colorScheme.primary,
                                       _selected,
@@ -912,8 +956,8 @@ class _LinksPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _LinksPainter oldDelegate) =>
-      oldDelegate.links != links ||
-      oldDelegate.positions != positions ||
+      !listEquals(oldDelegate.links, links) ||
+      !mapEquals(oldDelegate.positions, positions) ||
       oldDelegate.line != line ||
       oldDelegate.accent != accent ||
       oldDelegate.selected != selected;

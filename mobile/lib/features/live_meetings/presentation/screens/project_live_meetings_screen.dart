@@ -1,9 +1,10 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import '../controllers/meeting_access_controller.dart';
 import '../widgets/meeting_workspace_view.dart';
 import 'package:syntrace/shared/widgets/workspace_status_view.dart';
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
@@ -277,7 +278,7 @@ class _ProjectLiveMeetingsScreenState extends State<ProjectLiveMeetingsScreen> {
         ? (_accessController.sameSession ? _restoreAccess : null)
         : () => _load(_page);
 
-    return Scaffold(
+    return WorkspaceDetailScaffold(
       appBar: AppBar(
         title: const Text('Meetings'),
         actions: [

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/features/splash/presentation/widgets/splash_view.dart';
 import 'package:syntrace/shared/widgets/logo_mark.dart';

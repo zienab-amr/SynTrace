@@ -1,5 +1,5 @@
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_theme.dart';
 import 'package:syntrace/features/meetings/data/repositories/meeting_contract_repository.dart';
 import 'package:syntrace/features/meetings/presentation/screens/meeting_contract_screen.dart';

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../data/requirement_graph_models.dart';
 import 'requirement_graph_canvas.dart';
 
@@ -58,7 +58,7 @@ class RequirementGraphDetails extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('${edge.type} Â· ${edge.state}'),
+                Text('${edge.type} · ${edge.state}'),
                 Text(
                   graph
                           .nodes[edge.source == selected.id
@@ -69,10 +69,10 @@ class RequirementGraphDetails extends StatelessWidget {
                 ),
                 if (edge.summaryOnly)
                   const Text(
-                    'Summary only â€” not an additional confirmed link.',
+                    'Summary only — not an additional confirmed link.',
                   ),
                 if (edge.isHierarchy)
-                  const Text('Jira hierarchy â€” not implementation evidence.'),
+                  const Text('Jira hierarchy — not implementation evidence.'),
                 if (edge.evidenceId != null)
                   SelectableText('Evidence: ${edge.evidenceId}'),
                 if (edge.sourceVersion != null)

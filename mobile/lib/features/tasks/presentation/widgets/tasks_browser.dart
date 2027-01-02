@@ -1,5 +1,6 @@
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
 import 'package:intl/intl.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'package:syntrace/core/permissions/permission_state.dart';
@@ -14,7 +15,10 @@ import 'task_detail_dialog.dart';
 import 'task_filters.dart';
 
 class TasksBrowser extends StatefulWidget {
-  const TasksBrowser({super.key, this.standalone = false});
+  const TasksBrowser({
+    super.key, this.standalone = false, this.projectFilter,
+  });
+  final Widget? projectFilter;
   final bool standalone;
   @override
   State<TasksBrowser> createState() => _TasksBrowserState();
@@ -99,81 +103,96 @@ class _TasksBrowserState extends State<TasksBrowser> {
             }
             final slivers = <Widget>[
               SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        for (final mode in modes)
-                          ChoiceChip(
-                            label: Text(switch (mode) {
-                              TaskScope.all => 'All Tasks',
-                              TaskScope.mine => 'My Tasks',
-                              TaskScope.bugs => 'Bugs',
-                            }),
-                            selected: cubit.scope == mode,
-                            onSelected: (_) {
-                              if (cubit.scope == mode) return;
-                              _search.clear();
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            for (final mode in modes)
+                              ChoiceChip(
+                                showCheckmark: false,
+                                selectedColor: Theme.of(context).colorScheme.primaryContainer,
+                                label: Text(switch (mode) {
+                                  TaskScope.all => cubit.projectId == null ? 'All Tasks' : 'Project issues',
+                                  TaskScope.mine => 'My Tasks',
+                                  TaskScope.bugs => 'Bugs',
+                                }),
+                                selected: cubit.scope == mode,
+                                onSelected: (_) {
+                                  if (cubit.scope == mode) return;
+                                  _search.clear();
+                                  _status = null;
+                                  _priority = null;
+                                  _statuses = [];
+                                  _priorities = [];
+                                  cubit.setScope(mode);
+                                  setState(() {});
+                                },
+                              ),
+                            IconButton(
+                              tooltip: 'Refresh tasks',
+                              onPressed: cubit.loadTasks,
+                              icon: const Icon(Icons.refresh),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _search,
+                          maxLength: 200,
+                          onChanged: cubit.search,
+                          decoration: const InputDecoration(
+                            prefixIcon: Icon(Icons.search),
+                            hintText: 'Search issues',
+                            counterText: '',
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TaskFilters(
+                          statusFilter: _status,
+                          priorityFilter: _priority,
+                          statuses: _statuses,
+                          priorities: _priorities,
+                          hasActiveFilters:
+                              _search.text.isNotEmpty ||
+                              _status != null ||
+                              _priority != null,
+                          onStatusChanged: (value) {
+                            setState(() => _status = value);
+                            cubit.setStatusFilter(value);
+                          },
+                          onPriorityChanged: (value) {
+                            setState(() => _priority = value);
+                            cubit.setPriorityFilter(value);
+                          },
+                          onClearAll: () {
+                            _search.clear();
+                            setState(() {
                               _status = null;
                               _priority = null;
-                              _statuses = [];
-                              _priorities = [];
-                              cubit.setScope(mode);
-                              setState(() {});
-                            },
-                          ),
-                        IconButton(
-                          tooltip: 'Refresh tasks',
-                          onPressed: cubit.loadTasks,
-                          icon: const Icon(Icons.refresh),
+                            });
+                            cubit.clearFilters();
+                          },
                         ),
+                        const SizedBox(height: 8),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _search,
-                      maxLength: 200,
-                      onChanged: cubit.search,
-                      decoration: const InputDecoration(
-                        prefixIcon: Icon(Icons.search),
-                        hintText: 'Search issues',
-                        counterText: '',
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TaskFilters(
-                      statusFilter: _status,
-                      priorityFilter: _priority,
-                      statuses: _statuses,
-                      priorities: _priorities,
-                      hasActiveFilters:
-                          _search.text.isNotEmpty ||
-                          _status != null ||
-                          _priority != null,
-                      onStatusChanged: (value) {
-                        setState(() => _status = value);
-                        cubit.setStatusFilter(value);
-                      },
-                      onPriorityChanged: (value) {
-                        setState(() => _priority = value);
-                        cubit.setPriorityFilter(value);
-                      },
-                      onClearAll: () {
-                        _search.clear();
-                        setState(() {
-                          _status = null;
-                          _priority = null;
-                        });
-                        cubit.clearFilters();
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                  ],
+                  ),
                 ),
               ),
+              const SliverToBoxAdapter(child: SizedBox(height: 12)),
               ..._results(context, cubit, state),
             ];
             if (widget.standalone) {
@@ -181,6 +200,7 @@ class _TasksBrowserState extends State<TasksBrowser> {
                 title: 'Tasks & bugs',
                 subtitle:
                     'Track synchronized Jira issues across your projects.',
+                filterBar: widget.projectFilter,
                 bodySlivers: slivers,
                 onRefresh: cubit.loadTasks,
               );
@@ -204,6 +224,8 @@ class _TasksBrowserState extends State<TasksBrowser> {
       ? AppPageScaffold(
           title: 'Tasks & bugs',
           subtitle: 'Track synchronized Jira issues across your projects.',
+          filterBar: widget.projectFilter,
+          scrollable: widget.projectFilter != null,
           child: child,
         )
       : child;
@@ -288,17 +310,21 @@ class _TasksBrowserState extends State<TasksBrowser> {
           ),
         )
       else ...[
+        const SliverToBoxAdapter(child: TaskColumnHeader()),
         SliverList.builder(
           itemCount: state.tasks.length,
           itemBuilder: (context, index) {
             final task = state.tasks[index];
             return Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: TaskCard(
-                task: task,
-                onTap: task.key == null
-                    ? null
-                    : () => showTaskDetail(context, task.key!),
+              child: WorkspaceArrival(
+                index: index,
+                child: TaskCard(
+                  task: task,
+                  onTap: task.key == null
+                      ? null
+                      : () => showTaskDetail(context, task.key!),
+                ),
               ),
             );
           },

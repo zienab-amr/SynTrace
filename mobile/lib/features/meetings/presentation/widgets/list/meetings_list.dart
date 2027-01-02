@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../data/models/knowledge_source_model.dart';
 import '../../../data/models/meeting_client_model.dart';
 import 'meeting_card.dart';

@@ -1,12 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class AppColors {
   AppColors._();
 
   // ─── Brand ──────────────────────────────
 
-  static const Color primary = Color(0xFF2479FF);
-  static const Color primaryDark = Color(0xFF1A5FD6);
+  static const Color primary = Color(0xFF0A79AB);
+  static const Color primaryDark = Color(0xFF08688F);
   static const Color primaryLight = Color(0xFF31B9FF);
 
   static const Color actionLight = primary;

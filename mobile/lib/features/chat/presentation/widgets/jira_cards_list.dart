@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/features/chat/data/models/jira_card_model.dart';
 import 'package:syntrace/features/chat/presentation/widgets/jira_card_widget.dart';
 

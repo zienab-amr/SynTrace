@@ -1,10 +1,13 @@
+import 'package:syntrace/shared/widgets/design_system/directory_panel.dart';
+import 'package:syntrace/shared/widgets/design_system/workspace_motion.dart';
+import 'package:syntrace/shared/widgets/layouts/directory_search.dart';
 import 'package:syntrace/shared/widgets/design_system/workspace_directory.dart';
 import 'package:syntrace/shared/widgets/web_icon.dart';
 import 'package:syntrace/shared/widgets/design_system/workspace_record_row.dart';
 import 'package:syntrace/shared/widgets/design_system/app_status_badge.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import '../widgets/clients/client_session_boundary.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
@@ -30,7 +33,16 @@ class _ClientsView extends StatefulWidget {
 }
 
 class _ClientsViewState extends State<_ClientsView>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, DirectorySearch<_ClientsView> {
+  @override
+  String get searchHint => 'Search clients…';
+
+  @override
+  void searchDirectory(String value) {
+    final query = value.trim().toLowerCase();
+    if (mounted && _query != query) setState(() => _query = query);
+  }
+
   String _query = '';
   ClientStatus? _status;
   @override
@@ -86,6 +98,7 @@ class _ClientsViewState extends State<_ClientsView>
             !cubit.isClosed &&
             cubit.state.clients?.any((c) => c.id == client.id) == true,
         child: AlertDialog(
+          scrollable: true,
           title: Text(client.name),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -146,11 +159,17 @@ class _ClientsViewState extends State<_ClientsView>
       final canCreate =
           state.canMutate &&
           PermissionRuntime.instance.cubit.allows('Clients.Create');
+      final counts = {for (final status in ClientStatus.values) status: 0};
+      for (final client in state.clients ?? const <ProjectClientModel>[]) {
+        counts[client.status] = counts[client.status]! + 1;
+      }
       final items = state.clients
           ?.where(
             (c) =>
                 (_status == null || c.status == _status) &&
-                c.name.toLowerCase().contains(_query.trim().toLowerCase()),
+                (_query.isEmpty || c.name.toLowerCase().contains(_query) ||
+                 (c.email ?? '').toLowerCase().contains(_query) ||
+                 (c.phoneNumber ?? '').contains(_query)),
           )
           .toList();
       return AppPageScaffold(
@@ -175,53 +194,64 @@ class _ClientsViewState extends State<_ClientsView>
               },
             ),
         ],
-        summary: state.clients != null && MediaQuery.sizeOf(context).width > 760
+        summary: state.clients != null
             ? WorkspaceDirectoryMetrics(
                 metrics: [
                   ('All clients', state.clients!.length),
                   for (final status in ClientStatus.values)
                     (
                       status.name[0].toUpperCase() + status.name.substring(1),
-                      state.clients!
-                          .where((client) => client.status == status)
-                          .length,
+                      counts[status],
                     ),
                 ],
               )
             : null,
-        searchBar: items == null
-            ? null
-            : TextField(
-                onChanged: (v) => setState(() => _query = v),
-                decoration: const InputDecoration(
-                  hintText: 'Search clients',
-                  prefixIcon: WebIcon(Icons.search),
+        searchBar: DirectoryPanel(
+          kind: DirectoryKind.clients,
+          count: items?.length,
+          cached: state.cached,
+          search: inlineSearch ? TextField(
+            controller: directoryController,
+            onChanged: searchDirectory,
+            decoration: InputDecoration(
+              hintText: searchHint, prefixIcon: const WebIcon(Icons.search),
+              suffixIcon: _query.isEmpty ? null : IconButton(
+                tooltip: 'Clear search',
+                onPressed: () {
+                  directoryController.clear();
+                  searchDirectory('');
+                },
+                icon: const WebIcon(Icons.close),
+              ),
+            ),
+          ) : null,
+          filters: items == null ? null : Wrap(
+            spacing: 12, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              SizedBox(width: inlineSearch ? double.infinity : 196,
+                child: DropdownButtonFormField<ClientStatus>(
+                  key: ValueKey(_status),
+                  initialValue: _status,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Status', isDense: true),
+                  items: [
+                    const DropdownMenuItem<ClientStatus>(
+                      value: null, child: Text('All statuses')),
+                    for (final status in ClientStatus.values)
+                      DropdownMenuItem(value: status,
+                        child: Text(status.name[0].toUpperCase() + status.name.substring(1))),
+                  ],
+                  onChanged: (v) => setState(() => _status = v),
                 ),
               ),
-        filterBar: items == null
-            ? null
-            : DropdownButtonFormField<ClientStatus>(
-                key: ValueKey(_status),
-                initialValue: _status,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Status',
-                  isDense: true,
+              if (!inlineSearch || _status != null)
+                TextButton(
+                  onPressed: _status == null ? null : () => setState(() => _status = null),
+                  child: const Text('Clear status filter'),
                 ),
-                items: [
-                  const DropdownMenuItem<ClientStatus>(
-                    value: null,
-                    child: Text('All statuses'),
-                  ),
-                  ...ClientStatus.values.map(
-                    (s) => DropdownMenuItem<ClientStatus>(
-                      value: s,
-                      child: Text(s.name),
-                    ),
-                  ),
-                ],
-                onChanged: (v) => setState(() => _status = v),
-              ),
+            ],
+          ),
+        ),
         bodySlivers: [
           SliverToBoxAdapter(
             child: Column(
@@ -255,22 +285,19 @@ class _ClientsViewState extends State<_ClientsView>
               itemCount: items.length,
               itemBuilder: (context, i) {
                 final item = items[i];
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: WorkspaceRecordRow(
+                return WorkspaceArrival(
+                  index: i,
+                  child: WorkspaceHover(child: WorkspaceRecordRow(
+                    directory: DirectoryKind.clients,
+                    last: i == items.length - 1,
+                    contact: item.email,
                     key: ValueKey(item.id),
                     title: item.name,
                     subtitle:
                         item.email ??
-                        item.phoneNumber ??
-                        'No contact information',
+                        (item.phoneNumber == null ? 'No contact information' : ''),
                     icon: Icons.business_outlined,
-                    metadata: item.email != null && item.phoneNumber != null
-                        ? Text(
-                            item.phoneNumber!,
-                            style: Theme.of(context).textTheme.bodySmall,
-                          )
-                        : null,
+                    metadata: item.phoneNumber == null ? null : DirectoryText(item.phoneNumber),
                     status: AppStatusBadge(
                       label:
                           item.status.name[0].toUpperCase() +
@@ -283,7 +310,7 @@ class _ClientsViewState extends State<_ClientsView>
                       },
                     ),
                     onTap: () => _open(item, state.cached || state.loading),
-                  ),
+                  )),
                 );
               },
             ),

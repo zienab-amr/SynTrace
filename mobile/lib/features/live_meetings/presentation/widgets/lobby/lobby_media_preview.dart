@@ -1,7 +1,7 @@
 import 'microphone_level_meter.dart';
 import 'dart:async';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_colors.dart';
 import 'package:syntrace/core/theme/app_radius.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;

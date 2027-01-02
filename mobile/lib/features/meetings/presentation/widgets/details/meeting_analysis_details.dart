@@ -1,5 +1,5 @@
 import 'package:syntrace/shared/widgets/design_system/app_expansion_tile.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 List<Map<String, dynamic>> meetingObjects(Object? value) =>
     value is List ? value.whereType<Map<String, dynamic>>().toList() : const [];

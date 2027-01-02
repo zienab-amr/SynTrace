@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Static placeholders avoid perpetual shimmer, layout jumps and inaccessible fake data.
 class WorkspaceLoadingPlaceholder extends StatelessWidget {

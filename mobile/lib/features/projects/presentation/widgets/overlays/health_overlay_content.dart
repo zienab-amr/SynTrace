@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../details/overview/project_unavailable_tab.dart';
 
 class HealthOverlayContent extends StatelessWidget {

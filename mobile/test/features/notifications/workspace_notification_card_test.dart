@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/features/notifications/data/notification_repository.dart';
 import 'package:syntrace/features/notifications/presentation/widgets/workspace_notification_card.dart';

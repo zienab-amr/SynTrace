@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/models/user_model.dart';
 import 'package:syntrace/shared/widgets/user_avatar.dart';
 

@@ -1,9 +1,10 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'jira_metadata_blocker_message.dart';
 import 'jira_creation_correlation_notice.dart';
 import 'jira_explicit_confirmation_dialog.dart';
 import 'dart:async';
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
 import 'package:syntrace/core/cache/cache_session_guard.dart';
 import 'package:syntrace/core/permissions/permission_runtime.dart';
@@ -382,7 +383,7 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
             DropdownMenuItem(
               value: option.id,
               child: Text(
-                '${option.name}${option.destination == null ? '' : ' â†’ ${option.destination}'} Â· ${option.id}',
+                '${option.name}${option.destination == null ? '' : ' → ${option.destination}'} · ${option.id}',
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -480,7 +481,7 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
                         dense: true,
                         title: Text('${field['name']}'),
                         subtitle: Text(
-                          '${field['required'] == true ? 'Required' : 'Optional'} Â· ${field['canSet'] == true ? 'Settable' : 'Not settable'} Â· ${field['hasDefaultValue'] == true ? 'Has default' : 'No default'}',
+                          '${field['required'] == true ? 'Required' : 'Optional'} · ${field['canSet'] == true ? 'Settable' : 'Not settable'} · ${field['hasDefaultValue'] == true ? 'Has default' : 'No default'}',
                         ),
                       ),
                   ],
@@ -497,7 +498,7 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
                   [
                     blocker['field'],
                     blocker['detail'],
-                  ].whereType<String>().join(' Â· '),
+                  ].whereType<String>().join(' · '),
                 ),
               ),
             if (action.blockers.isEmpty)
@@ -511,32 +512,31 @@ class _JiraMetadataReviewScreenState extends State<JiraMetadataReviewScreen> {
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !_busy,
-    child: Scaffold(
+    child: WorkspaceDetailScaffold(
       appBar: AppBar(title: const Text('Review Jira metadata')),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 850),
             child: ListView(
-              padding: const EdgeInsets.all(16),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 390 ? 12 : 16),
               children: [
                 if (!_allowed || _blocked)
                   const Text('Jira review access unavailable.')
                 else if (_receipt != null) ...[
-                  const Icon(Icons.verified_outlined, size: 40),
-                  Text(
-                    'Confirmation saved Â· Revision ${_receipt!.revision}',
-                    style: Theme.of(context).textTheme.titleLarge,
+                  WorkspaceBanner(
+                    mark: const Icon(Icons.verified_outlined),
+                    title: 'Confirmation saved · Revision ${_receipt!.revision}',
+                    description: 'Not executed. No Jira changes have been made.',
                   ),
-                  const Text('Not executed. No Jira changes have been made.'),
                 ] else ...[
-                  Text(
-                    'Review revision ${widget.draft.revision}',
-                    style: Theme.of(context).textTheme.titleLarge,
+                  WorkspaceBanner(
+                    mark: const Icon(Icons.fact_check_outlined),
+                    title: 'Review revision ${widget.draft.revision}',
+                    description: 'Live Jira metadata is an observation, not an execution grant.',
                   ),
-                  const Text(
-                    'Live Jira metadata is an observation, not an execution grant.',
-                  ),
+                  const SizedBox(height: 12),
                   if (!_mustReload && !_expired)
                     JiraPreviewCard(preview: widget.draft.data),
                   if (_expired)

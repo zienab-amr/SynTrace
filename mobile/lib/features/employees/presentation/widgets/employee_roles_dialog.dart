@@ -1,6 +1,6 @@
 import 'package:syntrace/core/permissions/permission_runtime.dart';
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/network/api_response.dart';
 import 'package:syntrace/core/services/current_user_service.dart';
 import '../../data/models/employee_role_set.dart';

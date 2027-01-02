@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/theme_controller.dart';
 import 'package:syntrace/features/onboarding/data/onboarding_data.dart';
 

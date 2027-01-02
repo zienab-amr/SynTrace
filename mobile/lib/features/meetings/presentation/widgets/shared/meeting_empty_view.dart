@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class MeetingEmptyView extends StatelessWidget {
   final Future<void> Function() onRefresh;

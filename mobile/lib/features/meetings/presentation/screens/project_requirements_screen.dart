@@ -1,6 +1,7 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/permissions/permission_detail_boundary.dart';
 import 'package:syntrace/core/permissions/permission_state.dart';
 
@@ -107,10 +108,11 @@ class _ProjectRequirementsScreenState extends State<ProjectRequirementsScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => WorkspaceDetailScaffold(
     appBar: AppBar(title: Text('Requirements · ${widget.projectName}')),
     body: ListView(
-      padding: const EdgeInsets.all(24),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 14 : 24),
       children: [
         if (_busy) const LinearProgressIndicator(),
         if (_error case final error?)

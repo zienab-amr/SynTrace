@@ -1,22 +1,28 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 class AppTypography {
   AppTypography._();
 
   static TextTheme apply(TextTheme theme) {
-    final body = GoogleFonts.dmSansTextTheme(theme);
-
-    return body.copyWith(
-      displayLarge: _heading(theme.displayLarge),
-      displayMedium: _heading(theme.displayMedium),
-      displaySmall: _heading(theme.displaySmall),
-      headlineLarge: _heading(theme.headlineLarge),
-      headlineMedium: _heading(theme.headlineMedium),
-      headlineSmall: _heading(theme.headlineSmall),
-      titleLarge: _heading(theme.titleLarge),
-      titleMedium: _heading(theme.titleMedium),
-      titleSmall: _heading(theme.titleSmall),
+    // google_fonts 6 returns an SDK TextTheme. Only TextStyle is shared
+    // between the two design libraries. Resolve each slot just once.
+    return theme.copyWith(
+      displayLarge: _style(theme.displayLarge),
+      displayMedium: _style(theme.displayMedium),
+      displaySmall: _style(theme.displaySmall),
+      headlineLarge: _style(theme.headlineLarge),
+      headlineMedium: _style(theme.headlineMedium),
+      headlineSmall: _style(theme.headlineSmall),
+      titleLarge: _style(theme.titleLarge),
+      titleMedium: _style(theme.titleMedium),
+      titleSmall: _style(theme.titleSmall),
+      bodyLarge: _style(theme.bodyLarge),
+      bodyMedium: _style(theme.bodyMedium),
+      bodySmall: _style(theme.bodySmall),
+      labelLarge: _style(theme.labelLarge),
+      labelMedium: _style(theme.labelMedium),
+      labelSmall: _style(theme.labelSmall),
     );
   }
 
@@ -28,7 +34,7 @@ class AppTypography {
     return GoogleFonts.dmSans(textStyle: style);
   }
 
-  static TextStyle? _heading(TextStyle? style) {
+  static TextStyle? _style(TextStyle? style) {
     if (style == null) return null;
 
     return GoogleFonts.dmSans(textStyle: style);

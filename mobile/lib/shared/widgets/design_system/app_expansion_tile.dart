@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Provides a local Material surface for expansion tiles inside decorated
 /// containers while preserving their appearance and expansion behavior.

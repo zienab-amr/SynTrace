@@ -1,5 +1,5 @@
 import 'package:syntrace/shared/widgets/design_system/app_expansion_tile.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/models/user_model.dart';
 import 'package:syntrace/core/permissions/permission_cubit.dart';

@@ -1,6 +1,7 @@
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../data/repositories/meeting_contract_repository.dart';
 import '../../data/repositories/meeting_notes_repository.dart';
@@ -54,12 +55,13 @@ class _OpenQuestionsScreenState extends State<OpenQuestionsScreen> {
   @override
   Widget build(BuildContext context) {
     final questions = _questions;
-    return Scaffold(
+    return WorkspaceDetailScaffold(
       appBar: AppBar(title: Text('Open questions · ${widget.projectName}')),
       body: RefreshIndicator(
         onRefresh: _load,
         child: ListView(
-          padding: const EdgeInsets.all(24),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 14 : 24),
           children: [
             if (_busy) const LinearProgressIndicator(),
             if (_error case final error?) ...[

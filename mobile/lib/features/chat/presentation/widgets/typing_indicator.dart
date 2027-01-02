@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syntrace/core/theme/app_colors.dart';
 
 class TypingIndicator extends StatefulWidget {
@@ -18,7 +18,19 @@ class _TypingIndicatorState extends State<TypingIndicator>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1200),
-    )..repeat();
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) ||
+        !TickerMode.valuesOf(context).enabled) {
+      _controller.stop();
+      _controller.value = 0;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
   }
 
   @override
@@ -50,8 +62,9 @@ class _TypingIndicatorState extends State<TypingIndicator>
             ),
           ),
           const SizedBox(width: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          Flexible(
+            child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
             decoration: BoxDecoration(
               color: theme.colorScheme.surface.withValues(alpha: 0.5),
               borderRadius: BorderRadius.circular(16),
@@ -96,14 +109,17 @@ class _TypingIndicatorState extends State<TypingIndicator>
                   },
                 ),
                 const SizedBox(width: 10),
-                Text(
+                Flexible(
+                  child: Text(
                   'AI is thinking...',
                   style: TextStyle(
                     color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
                     fontSize: 12.5,
                   ),
+                  ),
                 ),
               ],
+            ),
             ),
           ),
         ],

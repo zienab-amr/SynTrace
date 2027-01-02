@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../data/models/meeting_note_model.dart';
 import 'meeting_point_style.dart';
 import 'meeting_discussion_point_card.dart';

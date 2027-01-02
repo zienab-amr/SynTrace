@@ -1,4 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:syntrace/shared/widgets/user_avatar.dart';
+import 'package:syntrace/shared/widgets/layouts/app_page_scaffold.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:syntrace/core/permissions/permission_cubit.dart';
 import 'package:syntrace/core/cache/cache_scope.dart';
@@ -81,13 +83,7 @@ class _ProfileTabState extends State<ProfileTab> {
             ? snapshot.roles.map((role) => role.name).toList()
             : const <String>[];
         final name = user.name.trim();
-        final parts = name.split(RegExp(r'\s+'));
-
-        final initials = name.isEmpty
-            ? '?'
-            : parts.length == 1
-            ? parts.first[0].toUpperCase()
-            : '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+        final scope = CacheScope.fromCurrentUser();
 
         return ListView(
           shrinkWrap: widget.embedded,
@@ -99,44 +95,18 @@ class _ProfileTabState extends State<ProfileTab> {
           children: [
             _ProfileCard(
               children: [
-                Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 28,
-                      backgroundColor: colors.selected,
-                      child: Text(
-                        initials,
-                        style: TextStyle(
-                          color: colors.textPrimary,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            name.isEmpty ? 'Name unavailable' : name,
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            user.companyName?.isNotEmpty == true
-                                ? user.companyName!
-                                : 'Workspace member',
-                            style: TextStyle(color: colors.textSecondary),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                WorkspaceBanner(
+                  title: name.isEmpty ? 'Name unavailable' : name,
+                  description: user.companyName?.isNotEmpty == true
+                      ? user.companyName! : 'Workspace member',
+                  mark: UserAvatar(user: user, size: 44),
                 ),
                 const SizedBox(height: 12),
+                if (scope != null && scope.userId == user.id &&
+                    scope.tenantId == user.tenantId)
+                  ProfilePhotoActions(key: ValueKey(scope), scope: scope),
                 Align(
-                  alignment: Alignment.centerLeft,
+                  alignment: Alignment.centerRight,
                   child: FilledButton(
                     onPressed: _openingEditor ? null : _editProfile,
                     style: FilledButton.styleFrom(
@@ -159,7 +129,8 @@ class _ProfileTabState extends State<ProfileTab> {
                 ),
                 LayoutBuilder(
                   builder: (context, bounds) {
-                    final width = bounds.maxWidth >= 620
+                    final width = bounds.maxWidth >= 620 &&
+                            MediaQuery.textScalerOf(context).scale(14) <= 18
                         ? (bounds.maxWidth - 16) / 2
                         : bounds.maxWidth;
                     return Wrap(

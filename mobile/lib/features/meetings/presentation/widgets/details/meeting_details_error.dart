@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../cubit/meeting_notes_state.dart';
 
 class MeetingDetailsError extends StatelessWidget {

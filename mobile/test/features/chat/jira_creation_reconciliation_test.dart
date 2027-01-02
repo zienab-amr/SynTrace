@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syntrace/features/chat/data/jira_write/jira_metadata_review.dart';
 import 'package:syntrace/features/chat/presentation/jira_write/jira_creation_correlation_notice.dart';
