@@ -30,11 +30,23 @@ public sealed class LiveRoomFinalizationProcessor(SynTraceDbContext db, ICurrent
         var room = await access.ResolveAsync(tenant.CompanyId, employee.EmployeeId, id, ct)
             ?? throw new RequestFailureException(403, "Private meeting finalization access is not permitted.");
         var grants = await permissions.LoadAsync(room.CompanyId, room.HostEmployeeId, ct);
-        return new(room.Id, room.Status.ToString(), room.ProcessingStatus.ToString(),
+        // A lost live response can set Failed while its durable operation is still
+        // being checked. Keep status-only clients polling through the first stale
+        // scan, including the interval before capture is sealed. Never mask a
+        // terminal extraction failure or a legacy operation with no key.
+        var reconciling = room.ProcessingStatus == MeetingProcessingStatus.Failed &&
+            room.Status == MeetingRoomStatus.Ended && room.FinalizationAttemptAtUtc is null &&
+            room.AnalysisSourceId is null && room.AiAnalysisInFlight && room.AiOperationId is not null &&
+            room.AiOperationStage is "start" or "apply" &&
+            room.AiOperationKind is "automatic" or "ask" or "dismiss" or "wrap-up" &&
+            room.EndedAtUtc > DateTime.UtcNow.AddMinutes(-8) &&
+            Configured() && options.Value.EnableMeetingOperationRecovery;
+        var status = reconciling ? MeetingProcessingStatus.Finalizing : room.ProcessingStatus;
+        return new(room.Id, room.Status.ToString(), status.ToString(),
             room.NextTranscriptSequence - 1,
             room.CaptureSealedAtUtc is DateTime sealedAt ? Utc(sealedAt) : null,
             room.CaptureIncomplete, grants?.Allows(MeetingPermission.ReadPending) == true ? room.AnalysisSourceId : null,
-            room.AiAnalysisInFlight, room.AiAnalysisError);
+            room.AiAnalysisInFlight, reconciling ? null : room.AiAnalysisError);
     }
 
     public Task<Guid[]> PendingAsync(CancellationToken ct)

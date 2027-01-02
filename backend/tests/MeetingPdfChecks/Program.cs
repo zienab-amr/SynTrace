@@ -65,6 +65,8 @@ await MeetingPdfRecoveryService.ReconcileAsync(db, client, settings, now.AddMinu
 if ((await items.IgnoreQueryFilters().SingleAsync()).CompanyId != "other") throw new Exception("Wrong deletion");
 Console.WriteLine("PASS PDF recovery, access scope, missing acknowledgements, late success and deletion");
 
+await MeetingRecoveryChecks.RunAsync(db);
+
 sealed class Probe : HttpMessageHandler
 {
     public HttpResponseMessage Reply { get; set; } = null!;
