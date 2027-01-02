@@ -205,8 +205,7 @@ class LiveMeetingRepository {
           'POST',
           '${_roomPath(id)}/join',
           body: {
-            if (transcriptionConsent != null)
-              'transcriptionConsent': transcriptionConsent,
+            'transcriptionConsent': ?transcriptionConsent,
           },
         ),
       ),

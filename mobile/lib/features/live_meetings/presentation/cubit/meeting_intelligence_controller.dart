@@ -16,9 +16,8 @@ class MeetingIntelligenceController extends ChangeNotifier {
   MeetingIntelligenceController({
     required this.meetingId,
     LiveMeetingRepository? repository,
-    bool allowRevalidation = true,
-  }) : _repository = repository ?? LiveMeetingRepository(),
-       _allowRevalidation = allowRevalidation {
+    this._allowRevalidation = true,
+  }) : _repository = repository ?? LiveMeetingRepository() {
     CurrentUserService.instance.userNotifier.addListener(_checkAccess);
 
     _permissions = PermissionRuntime.instance.cubit.stream.listen(

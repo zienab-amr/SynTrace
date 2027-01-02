@@ -214,7 +214,7 @@ class _MeetingParticipantsPanelState extends State<MeetingParticipantsPanel> {
         }
 
         final participants = <lk.Participant>[
-          if (widget.room.localParticipant case final local?) local,
+          ?widget.room.localParticipant,
           ...widget.room.remoteParticipants.values,
         ];
 

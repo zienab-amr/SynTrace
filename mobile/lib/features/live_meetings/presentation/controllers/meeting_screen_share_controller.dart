@@ -28,7 +28,7 @@ class MeetingScreenShareController {
 
   @visibleForTesting
   MeetingScreenShareController.forTesting({
-    required Future<lk.LocalVideoTrack> Function() capture,
+    required this._capture,
     Future<void> Function(lk.LocalTrack track)? stopTrack,
     bool isAndroid = false,
     Future<bool> Function()? requestCapturePermission,
@@ -36,8 +36,7 @@ class MeetingScreenShareController {
     bool Function()? isBackgroundEnabled,
     Future<bool> Function()? enableBackground,
     Future<void> Function()? disableBackground,
-  }) : _capture = capture,
-       _stopTrack = stopTrack ?? stopLocalCapture,
+  }) : _stopTrack = stopTrack ?? stopLocalCapture,
        _isAndroidOverride = isAndroid,
        _requestCapturePermission =
            requestCapturePermission ?? (() async => true),
